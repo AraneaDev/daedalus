@@ -248,8 +248,17 @@ const routineKinds = new Set([
 // Whether an event may fold into a run. Results, messages, undelivered briefs and agent requests never do.
 const isRoutine = (event) => routineKinds.has(event.kind);
 
+// The setup step Needs you offers while no orchestrator is online, the browser mirror of
+// `board_copy::SetupStep`.
+const SETUP_STEPS = {
+  choose: { label: "Choose an orchestrator", detail: "Select an online orchestrator in Team." },
+  register: { label: "Register a terminal", detail: "Add an open Agent terminal to the board from Team." },
+  reconnect: { label: "Reconnect an agent", detail: "Reconnect an agent or open an Agent terminal." },
+  open: { label: "Open an Agent", detail: "Open an Agent terminal, then add it to the board from Team." },
+};
+
 export {
-  NOTHING_NEEDS_YOU, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK,
+  NOTHING_NEEDS_YOU, SETUP_STEPS, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK,
   activeAgo, age, asksTitle, blockedTitle, cardState, clientLabels, clientMark, clock, columnEmpty, columnHeading,
   foldLine, goalLine, identity, isRoutine, messageHeader, needsHeading, party, pills, proposalDetail, requestReason,
   revisionChanges, revisionTitle, roleLine, taskMeta, teamHeading, waitingTitle,

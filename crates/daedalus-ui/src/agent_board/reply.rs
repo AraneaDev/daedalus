@@ -235,19 +235,22 @@ pub fn repair_focus_after_snapshot(panel: &mut AgentBoard, board: &Board) {
     if missing_action {
         panel.focused = Some(panel.region_focus());
     }
-    if board.participants.is_empty() {
-        if matches!(
-            panel.focused,
-            Some(Action::TaskFilter | Action::FilterWork(_))
-        ) {
-            panel.focused = Some(panel.region_focus());
-            panel.work_offset = 0.;
-        }
-        panel.task_filter_open = false;
-    } else if let Some(Action::FilterWork(Some(name))) = &panel.focused
-        && !board.participants.iter().any(|member| member.name == *name)
+    // A filter on an agent that left the board goes with it.
+    if panel
+        .work_filter
+        .as_ref()
+        .is_some_and(|name| !board.participants.iter().any(|member| member.name == *name))
     {
-        panel.focused = Some(Action::TaskFilter);
+        panel.work_filter = None;
+    }
+    if let Some(Action::FilterWork(name)) = &panel.focused
+        && (name.is_none() && panel.work_filter.is_none()
+            || name
+                .as_ref()
+                .is_some_and(|name| !board.participants.iter().any(|member| member.name == *name)))
+    {
+        panel.focused = Some(panel.region_focus());
+        panel.work_offset = 0.;
     }
     if panel.details.is_none()
         && let Some(Action::TaskDetails(id)) = panel.focused
@@ -258,10 +261,9 @@ pub fn repair_focus_after_snapshot(panel: &mut AgentBoard, board: &Board) {
                 .is_some_and(|name| task.to != *name)
         })
     {
-        panel.focused = Some(if board.participants.is_empty() {
-            panel.region_focus()
-        } else {
-            Action::TaskFilter
+        panel.focused = Some(match &panel.work_filter {
+            Some(name) => Action::FilterWork(Some(name.clone())),
+            None => panel.region_focus(),
         });
         panel.work_offset = 0.;
     }
@@ -296,8 +298,10 @@ pub fn restore_terminal_visit(panel: &mut AgentBoard, visible: bool, ticket: Uui
             });
             panel.reveal_inspected_entry = true;
             panel.focused = Some(Action::CloseDetails);
-        } else if visit.details.is_some() && panel.work_filter.is_some() {
-            panel.focused = Some(Action::TaskFilter);
+        } else if visit.details.is_some()
+            && let Some(name) = &panel.work_filter
+        {
+            panel.focused = Some(Action::FilterWork(Some(name.clone())));
         } else {
             panel.focused = Some(panel.region_focus());
         }

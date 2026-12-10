@@ -1906,5 +1906,156 @@
    "label": "Idle",
    "tone": "muted"
   }
+ ],
+ "setup_step": [
+  {
+   "step": "choose",
+   "label": "Choose an orchestrator",
+   "detail": "Select an online orchestrator in Team."
+  },
+  {
+   "step": "register",
+   "label": "Register a terminal",
+   "detail": "Add an open Agent terminal to the board from Team."
+  },
+  {
+   "step": "reconnect",
+   "label": "Reconnect an agent",
+   "detail": "Reconnect an agent or open an Agent terminal."
+  },
+  {
+   "step": "open",
+   "label": "Open an Agent",
+   "detail": "Open an Agent terminal, then add it to the board from Team."
+  }
+ ],
+ "team_and_work_labels": {
+  "add_an_open_terminal": "Add an open terminal",
+  "add_to_board": "Add to board",
+  "no_agents": "No agents are on the board yet.",
+  "start_an_agent_terminal": "Start an Agent terminal to add it to the board.",
+  "show_all": "Show all",
+  "show_all_in_conversation": "Show all in Conversation",
+  "goal_pill": "Goal",
+  "waits_for_writer": "waits for a writer",
+  "dismiss": "Dismiss",
+  "reply": "Reply"
+ },
+ "show_tasks_for": [
+  {
+   "name": "builder-1",
+   "text": "Show tasks for builder-1"
+  }
+ ],
+ "showing_tasks_for": [
+  {
+   "name": "builder-1",
+   "text": "Showing tasks for builder-1"
+  }
+ ],
+ "show_all_needs": [
+  {
+   "count": 5,
+   "text": "Show all 5"
+  }
+ ],
+ "card_label": [
+  {
+   "name": "builder-1",
+   "state": "Thinking",
+   "identity": "Claude · sonnet",
+   "text": "builder-1, Thinking, Claude · sonnet"
+  }
+ ],
+ "after_task": [
+  {
+   "number": 2,
+   "text": "after task 2"
+  }
+ ],
+ "work_meta": [
+  {
+   "name": "builder",
+   "at_ms": 1764999160000,
+   "text": "builder · 14m"
+  },
+  {
+   "name": "builder",
+   "at_ms": 0,
+   "text": "builder"
+  },
+  {
+   "name": "the person",
+   "at_ms": 1764999988000,
+   "text": "you · 12s"
+  }
+ ],
+ "done_meta": [
+  {
+   "name": "reviewer",
+   "at_ms": 1764999820000,
+   "text": "reviewer · 3m ago"
+  },
+  {
+   "name": "reviewer",
+   "at_ms": 0,
+   "text": "reviewer"
+  }
+ ],
+ "blocked_detail": [
+  {
+   "at_ms": 1764998140000,
+   "result": "\n  Waiting for the API key\nSecond line",
+   "text": "31m · Waiting for the API key"
+  },
+  {
+   "at_ms": 0,
+   "result": "Needs a decision",
+   "text": "Needs a decision"
+  },
+  {
+   "at_ms": 1764998140000,
+   "result": "",
+   "text": "31m"
+  }
+ ],
+ "asks_detail": [
+  {
+   "message": "Ship it tonight?\nOr wait for review?",
+   "at_ms": 1764999880000,
+   "text": "Ship it tonight? · 2m ago"
+  },
+  {
+   "message": "",
+   "at_ms": 1764999880000,
+   "text": "2m ago"
+  },
+  {
+   "message": "Ship it?",
+   "at_ms": 0,
+   "text": "Ship it?"
+  }
+ ],
+ "live_line": [
+  {
+   "last_line": "cargo test pointer",
+   "text": "› cargo test pointer"
+  },
+  {
+   "last_line": "  running 12 tests  ",
+   "text": "› running 12 tests"
+  },
+  {
+   "last_line": "╰──────────────────────╯",
+   "text": null
+  },
+  {
+   "last_line": "   ",
+   "text": null
+  },
+  {
+   "last_line": null,
+   "text": null
+  }
  ]
 }

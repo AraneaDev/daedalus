@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn empty_agent_board_opens_registration_for_the_available_terminal() {
+fn add_an_open_terminal_offers_the_available_terminal() {
     let mut w = Workbench::new();
     let ws = workspace("Setup guidance");
     let id = ws.id;
@@ -14,7 +14,7 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
         rendered
             .items
             .iter()
-            .any(|item| item.label == "Register an open Agent terminal in Participants.")
+            .any(|item| item.label == "Add an open Agent terminal to the board from Team.")
     );
     let setup = rendered
         .items
@@ -31,7 +31,7 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
             .is_some_and(|editor| editor.kind == daedalus_ui::agent_board::EditorKind::Join(pane))
     );
     w.app.activate_agent_board(Action::CancelEdit);
-    // The setup step stays in Needs you until a terminal is registered.
+    // The setup step stays in Needs you until a terminal is on the board.
     assert!(
         rendered_board(&w)
             .items
@@ -54,17 +54,21 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
         })
         .unwrap();
     assert!(registration.rect.width >= 168. && registration.rect.right() <= 320.);
-    assert!(
-        compact
-            .items
-            .iter()
-            .any(|item| item.label == "No participants are registered.")
+    assert_eq!(
+        registration.label,
+        daedalus_proto::board_copy::ADD_AN_OPEN_TERMINAL
     );
     assert!(
         compact
             .items
             .iter()
-            .all(|item| item.label != "Start an Agent terminal to register a participant.")
+            .any(|item| item.label == daedalus_proto::board_copy::NO_AGENTS)
+    );
+    assert!(
+        compact
+            .items
+            .iter()
+            .all(|item| item.label != daedalus_proto::board_copy::START_AN_AGENT_TERMINAL)
     );
 
     w.app.focus_agent_board(Action::SetupNext);
@@ -450,7 +454,10 @@ fn workspace_terminal_focus_and_board_return_restores_the_task_and_filter_after_
         }),
     );
     assert!(w.app.state.agent_board.details.is_none());
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::FilterWork(Some(name.into())))
+    );
     w.app.state.select_workspace(other_id);
     assert!(agent_board::terminal_context(&w.app.state, pane).is_none());
 }

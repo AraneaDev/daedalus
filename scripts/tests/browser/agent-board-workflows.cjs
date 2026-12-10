@@ -1885,7 +1885,7 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const guidance = board.getByText("Register an open Agent terminal in Participants.", { exact: true });
+  const guidance = board.getByText("Add an open Agent terminal to the board from Team.", { exact: true });
   await guidance.waitFor();
   const context = board.locator("#board-context");
   assert(await context.evaluate((node) => {
@@ -1924,7 +1924,7 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   state.board.participants = [{ name: "builder", pane: fixture.pane, online: true }];
   await board.getByRole("button", { name: "Refresh board", exact: true }).click();
   await board.getByRole("heading", { name: "builder", exact: true }).waitFor();
-  await board.getByText("Select an online orchestrator in Participants.", { exact: true }).waitFor();
+  await board.getByText("Select an online orchestrator in Team.", { exact: true }).waitFor();
   const choose = board.getByRole("button", { name: "Choose an orchestrator", exact: true });
   await choose.press("Enter");
   const lead = board.getByRole("button", { name: "Set orchestrator · builder", exact: true });
@@ -1943,13 +1943,13 @@ test("Agent Board offers a direct action for each setup stage", async (t) => {
   state.board.participants[0].online = false;
   await page.evaluate(() => refreshWorkspace(true));
   await page.evaluate(() => refreshBoard(boardView, { explicit: true }));
-  await board.getByRole("button", { name: "Reconnect a participant", exact: true }).press("Enter");
+  await board.getByRole("button", { name: "Reconnect an agent", exact: true }).press("Enter");
   const reconnect = board.getByRole("button", { name: "Reconnect participant · builder", exact: true });
   assert(await reconnect.evaluate((node) => node === document.activeElement));
 
   state.board = emptyAgentBoard();
   await page.evaluate(() => refreshBoard(boardView, { explicit: true }));
-  await board.getByText("Open an Agent terminal, then register it in Participants.", { exact: true }).waitFor();
+  await board.getByText("Open an Agent terminal, then add it to the board from Team.", { exact: true }).waitFor();
   const startAgent = board.getByRole("button", { name: "Open an Agent", exact: true });
   await startAgent.press("Enter");
   const launch = page.locator("#pane-dialog");
@@ -2178,7 +2178,7 @@ test("Agent Board can switch again while a workspace is still loading", async (t
   assert(await nextRow.evaluate((node) => node === document.activeElement));
   await poll(() => calls.some(({ request }) => request.action === "agent.board" && request.workspace_id === next.id));
   await page.waitForFunction(() => document.getElementById("board-status").textContent === "");
-  await board.getByText("Register an open Agent terminal in Participants.", { exact: true }).waitFor();
+  await board.getByText("Add an open Agent terminal to the board from Team.", { exact: true }).waitFor();
   const proposal = board.getByRole("button", { name: "Propose task", exact: true });
   assert.equal(await proposal.isVisible(), false);
   const captures = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;

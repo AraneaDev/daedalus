@@ -7,7 +7,7 @@ use crate::agent_board::{
     INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Item, PlanAction,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::renderer::{BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, approval_style};
+use crate::renderer::{BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, approval_style, tone_color};
 use crate::text_edit::argument_line_ranges;
 use crate::theme::Rgba;
 use daedalus_proto::agent_bus::{Outcome, Request};
@@ -41,9 +41,12 @@ fn label_style(item: &Item, theme: &Theme, s: f32, approval_hovered: bool) -> La
         Appearance::Title => (18., theme.text_primary, false),
         Appearance::EditorTitle => (16., theme.text_primary, false),
         Appearance::Section | Appearance::AttentionTitle => (14., theme.text_primary, false),
-        Appearance::Context | Appearance::ParticipantHeading { .. } => {
-            (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false)
-        }
+        Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
+        Appearance::ColumnHeading => (13., theme.text_muted, true),
+        Appearance::LastLine => (12., theme.text_muted, false),
+        Appearance::StatePill(tone) => (11., tone_color(theme, tone), false),
+        Appearance::Pill => (11., theme.text_muted, false),
+        Appearance::ClientMark(_) => (11., theme.bg_window, true),
         Appearance::ContextPolicy => (BOARD_CONTEXT_POLICY_FONT_SIZE, theme.text_muted, false),
         Appearance::AttentionReason
         | Appearance::Explanation
@@ -84,9 +87,8 @@ fn label_style(item: &Item, theme: &Theme, s: f32, approval_hovered: bool) -> La
         Appearance::ResultBody => BOARD_RESULT_LINE_HEIGHT,
         Appearance::MessageBody => INBOX_MESSAGE_LINE_HEIGHT,
         Appearance::BoardMeta | Appearance::BriefLine => BOARD_META_LINE_HEIGHT,
-        Appearance::Context
-        | Appearance::AttentionTitle
-        | Appearance::ParticipantHeading { .. } => BOARD_CONTEXT_LINE_HEIGHT,
+        Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
+        Appearance::LastLine => BOARD_META_LINE_HEIGHT,
         Appearance::ContextPolicy => BOARD_CONTEXT_POLICY_LINE_HEIGHT,
         Appearance::AttentionReason
         | Appearance::Explanation
@@ -126,7 +128,6 @@ fn label_padding(
                 item.action,
                 Some(
                     Action::Inbox(_)
-                        | Action::ParticipantTasks(_)
                         | Action::Lead(_)
                         | Action::SetNudges { .. }
                         | Action::Focus(_)
@@ -230,7 +231,10 @@ impl TextRenderer {
     }
 
     fn board_label(&mut self, item: &Item, state: &AppState, theme: &Theme, board_width: f32) {
-        if item.appearance == Appearance::AttentionSurface {
+        if matches!(
+            item.appearance,
+            Appearance::AttentionSurface | Appearance::AgentCard { .. } | Appearance::ColumnBreak
+        ) {
             return;
         }
         let s = self.scale_factor;
@@ -365,8 +369,7 @@ impl TextRenderer {
                 self.board_field_text(spec, "Lead", value, trailing, theme);
             }
             Some(
-                Action::TaskFilter
-                | Action::ActivityParticipantPicker
+                Action::ActivityParticipantPicker
                 | Action::ParticipantPicker(..)
                 | Action::Plan(PlanAction::GoalLeadPicker(_)),
             ) => {
@@ -455,7 +458,7 @@ impl TextRenderer {
                 "Activity participant",
                 state.agent_board.activity_participant_open,
             ),
-            _ => ("Standalone tasks for", state.agent_board.task_filter_open),
+            _ => ("", false),
         };
         let trailing = self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
         let (_, value) = item
@@ -516,32 +519,48 @@ impl TextRenderer {
         padding: f32,
     ) -> bool {
         let s = self.scale_factor;
-        if let Appearance::ParticipantHeading { name_len, .. } = item.appearance {
-            let (name, status) = item.label.split_at(name_len);
-            let heading = self.build_chrome_text_with(
-                ChromeLineSpec {
-                    top: rect.y + 3. * s,
+        match item.appearance {
+            // Marks and pills centre their label on their shape.
+            Appearance::ClientMark(letter) => {
+                let letter = letter.to_string();
+                self.push_chrome_button(ChromeLineSpec {
+                    text: &letter,
+                    left: rect.x,
+                    max_w: rect.width.max(1.),
                     ..spec
-                },
-                ChromeText::WRAP,
-                glyphon::Family::SansSerif,
-                |buffer, attrs, shaping| {
-                    buffer.set_rich_text(
-                        [
-                            (name, attrs.clone()),
-                            (
-                                status,
-                                attrs.clone().color(theme.text_muted.to_glyphon_color()),
-                            ),
-                        ],
-                        attrs,
-                        shaping,
-                        None,
-                    );
-                },
-            );
-            self.chrome_items.extend(heading);
-            return true;
+                });
+                return true;
+            }
+            Appearance::StatePill(_) | Appearance::Pill => {
+                self.push_chrome_button(ChromeLineSpec {
+                    left: rect.x,
+                    max_w: rect.width.max(1.),
+                    ..spec
+                });
+                return true;
+            }
+            Appearance::LastLine => {
+                if let Some(item) = self.build_chrome_text_in_family(
+                    spec,
+                    ChromeText::START,
+                    glyphon::Family::Monospace,
+                ) {
+                    self.chrome_items.push(item);
+                }
+                return true;
+            }
+            // A task card's title sits at its top; the card's other lines are their own
+            // items.
+            Appearance::Task { .. } if rect.height > 40. * s => {
+                self.push_chrome_line(ChromeLineSpec {
+                    top: rect.y + 8. * s,
+                    left: rect.x + 8. * s,
+                    max_w: (rect.width - 16. * s).max(1.),
+                    ..spec
+                });
+                return true;
+            }
+            _ => {}
         }
         if let Appearance::Checkbox { checked } = item.appearance {
             let square = item.checkbox_bounds(s);
@@ -1144,8 +1163,8 @@ mod tests {
                 Appearance::Primary,
             ),
             (
-                172.,
-                "Register participant",
+                184.,
+                "Add an open terminal",
                 Action::Edit(EditorKind::Join(daedalus_proto::PaneId::new())),
                 Appearance::Button,
             ),
@@ -1222,7 +1241,7 @@ mod tests {
                 "Blocked · reviewer-with-a-long-name",
                 "Propose task",
                 "New goal",
-                "Register participant",
+                "Add an open terminal",
                 "Require approval",
                 "Save approval mode"
             ]
@@ -1434,19 +1453,19 @@ mod tests {
         // Bare guidance text starts at the column edge, so the button lines up under it.
         assert_eq!(guidance.rect.x, button.rect.x);
 
-        // The Team region below holds the registration notice.
+        // The Team region below says how to add one.
         let empty = crate::agent_board::layout(&state, Rect::new(0., 0., 320., 1000.), 1.);
         assert!(
             empty
                 .items
                 .iter()
-                .any(|item| item.label == "Start an Agent terminal to register a participant.")
+                .any(|item| item.label == daedalus_proto::board_copy::START_AN_AGENT_TERMINAL)
         );
         assert!(
             empty
                 .items
                 .iter()
-                .all(|item| item.label != "Register participant")
+                .all(|item| item.label != daedalus_proto::board_copy::ADD_AN_OPEN_TERMINAL)
         );
     }
 
@@ -1510,7 +1529,12 @@ mod tests {
                 layout
                     .items
                     .iter()
-                    .find(|item| item.label == name && item.appearance == Appearance::Section)
+                    .find(|item| {
+                        item.appearance == Appearance::Section
+                            && (item.label == name
+                                || item.label.starts_with(&format!("{name} · "))
+                                || name == "Team" && item.label.starts_with("Agents · "))
+                    })
                     .unwrap_or_else(|| panic!("{name} heading at {scale} scale"))
             });
             assert!(

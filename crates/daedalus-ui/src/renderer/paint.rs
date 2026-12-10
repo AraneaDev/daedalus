@@ -304,6 +304,18 @@ pub(super) fn emit_cell_run_quad(
     }
 }
 
+/// The colour a tone draws in.
+pub(super) fn tone_color(theme: &Theme, tone: daedalus_proto::board_copy::Tone) -> Rgba {
+    use daedalus_proto::board_copy::Tone;
+    match tone {
+        Tone::Working => theme.status_ok,
+        Tone::Waiting => theme.status_busy,
+        Tone::Bad => theme.status_err,
+        Tone::Muted => theme.text_muted,
+        Tone::Accent => theme.border_focused,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

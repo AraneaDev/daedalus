@@ -22,7 +22,8 @@
     "expected": {
       "decisionSection": "Needs you",
       "standaloneSection": "Standalone tasks",
-      "recipientLabel": "Standalone tasks for"
+      "recipientLabel": "Standalone tasks for",
+      "workColumns": ["Queued", "In progress", "Done"]
     }
   },
   "board_participants_and_inbox": {

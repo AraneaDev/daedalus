@@ -43,12 +43,21 @@ pub(super) fn focused_extent<'a>(
             Action::ParticipantPicker(field, _) => editor.open_participant_picker == Some(*field),
             _ => false,
         });
-    let start = offsets[row];
+    let mut start = offsets[row];
     let end = offsets
         .get(row + 2)
         .copied()
         .filter(|end| show_next_row && end - start <= height)
         .unwrap_or(offsets[row + 1]);
+    // A card taller than the view keeps its buttons, at its foot, in view.
+    let line = &rows[row];
+    let in_card = super::cards::is_agent_card(line) || super::cards::is_attention(line);
+    if in_card
+        && end - start > height
+        && line.first().and_then(|cell| cell.2.as_ref()) != Some(action)
+    {
+        start = end - height;
+    }
     Some((action, start..end))
 }
 

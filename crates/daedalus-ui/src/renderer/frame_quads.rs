@@ -435,17 +435,30 @@ fn paint_board_item(
         return;
     }
 
-    if let Appearance::ParticipantHeading {
-        separated: true, ..
-    } = item.appearance
-    {
-        let divider = Rect {
-            height: border_w.min(item.rect.height),
-            ..item.rect
+    // The client mark is a small rounded square in the client's colour.
+    if let Appearance::ClientMark(letter) = item.appearance {
+        let colour = match letter {
+            'C' => Rgba::from_rgb_u8(0xd9, 0x77, 0x57),
+            'X' => Rgba::from_rgb_u8(0x9a, 0xa4, 0xff),
+            'A' => Rgba::from_rgb_u8(0x4f, 0xa3, 0xf7),
+            _ => theme.text_muted,
         };
-        if let Some(divider) = divider.intersection(item.visible_rect()) {
-            quads.push(QuadInstance::new(divider, theme.border_unfocused));
-        }
+        quads.push(QuadInstance::new(item.rect, colour).rounded(4. * s, 0.0, 0.0));
+        return;
+    }
+    if matches!(item.appearance, Appearance::StatePill(_) | Appearance::Pill) {
+        let colour = match item.appearance {
+            Appearance::StatePill(tone) => super::tone_color(theme, tone),
+            _ => theme.text_muted,
+        };
+        push_control(
+            quads,
+            item.rect,
+            colour.with_alpha(0.12),
+            colour.with_alpha(0.45),
+            border_w,
+            item.rect.height / 2.,
+        );
         return;
     }
 
@@ -491,6 +504,18 @@ fn paint_board_item(
     let (fill, stroke) = match item.appearance {
         Appearance::Card => (theme.bg_sidebar, theme.border_unfocused),
         Appearance::AttentionSurface => (theme.bg_header, theme.border_unfocused),
+        Appearance::AgentCard { selected } => (
+            if selected {
+                theme.border_focused.with_alpha(0.08)
+            } else {
+                theme.bg_header
+            },
+            if selected {
+                theme.border_focused.with_alpha(0.8)
+            } else {
+                theme.border_unfocused
+            },
+        ),
         Appearance::Task { selected } => (
             if selected {
                 theme.border_focused.with_alpha(0.12)

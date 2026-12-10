@@ -88,10 +88,14 @@ pub enum Action {
     Conversation(ConversationFilter),
     ActivityParticipantPicker,
     CheckBoard,
-    TaskFilter,
-    FocusApprovals,
+    /// Shows one agent's work, or everyone's with `None`. A card's own filter toggles.
     FilterWork(Option<String>),
-    ParticipantTasks(String),
+    /// Shows every Needs you item rather than the first few.
+    ExpandNeedsYou,
+    /// Hides a question to the person, by its event sequence, on this device.
+    DismissAsk(u64),
+    /// Opens a message from the person to the agent that asked.
+    ReplyTo(String),
     TaskDetails(Uuid),
     ResultDetails(u64),
     CloseDetails,
@@ -231,7 +235,10 @@ pub struct AgentBoard {
     pub reveal_inspected_entry: bool,
     pub drawer_offset: f32,
     pub work_filter: Option<String>,
-    pub task_filter_open: bool,
+    /// Needs you shows every item, not only the first few.
+    pub needs_you_expanded: bool,
+    /// Questions to the person hidden on this device, by event sequence.
+    pub dismissed_asks: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -306,4 +313,10 @@ pub(super) enum Target {
     Recovery(Uuid, String, Uuid),
     Reconnect(String),
     Writer(PaneId),
+    /// An agent waiting for approval in its own terminal.
+    Waiting(String),
+    /// A blocked result, by its event sequence.
+    Blocked(u64),
+    /// A question to the person, by its event sequence.
+    Asks(u64),
 }

@@ -187,8 +187,7 @@ impl DaedalusApp {
             return;
         }
         if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key
-            && (self.move_task_filter_focus(&current, *direction == NamedKey::ArrowDown)
-                || self.move_inbox_picker_focus(&current, *direction == NamedKey::ArrowDown)
+            && (self.move_inbox_picker_focus(&current, *direction == NamedKey::ArrowDown)
                 || self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
                 || self.move_goal_lead_focus(&current, *direction == NamedKey::ArrowDown))
         {
@@ -237,43 +236,6 @@ impl DaedalusApp {
             (current + 1).min(choices.len() - 1)
         } else {
             current.saturating_sub(1)
-        };
-        self.focus_agent_board(choices[next].clone());
-        true
-    }
-
-    fn move_task_filter_focus(&mut self, current: &Action, forward: bool) -> bool {
-        let panel = &self.state.agent_board;
-        if !matches!(current, Action::TaskFilter | Action::FilterWork(_)) {
-            return false;
-        }
-        if !panel.task_filter_open {
-            if forward && *current == Action::TaskFilter {
-                self.activate_agent_board(Action::TaskFilter);
-                return true;
-            }
-            return false;
-        }
-        let Some(board) = &panel.snapshot else {
-            return false;
-        };
-        let choices = [Action::TaskFilter, Action::FilterWork(None)]
-            .into_iter()
-            .chain(
-                board
-                    .participants
-                    .iter()
-                    .map(|member| Action::FilterWork(Some(member.name.clone()))),
-            )
-            .collect::<Vec<_>>();
-        let index = choices
-            .iter()
-            .position(|choice| choice == current)
-            .unwrap_or_default();
-        let next = if forward {
-            (index + 1).min(choices.len() - 1)
-        } else {
-            index.saturating_sub(1)
         };
         self.focus_agent_board(choices[next].clone());
         true
@@ -550,11 +512,6 @@ impl DaedalusApp {
 
     fn focus_agent_board_with_anchor(&mut self, action: Action) {
         close_goal_lead_picker_unless(&mut self.state.agent_board.editor, &action);
-        if !matches!(action, Action::TaskFilter | Action::FilterWork(_))
-            && std::mem::take(&mut self.state.agent_board.task_filter_open)
-        {
-            self.state.agent_board.work_offset = 0.;
-        }
         if !matches!(action, Action::InboxPicker | Action::Inbox(_))
             && std::mem::take(&mut self.state.agent_board.inbox_picker_open)
         {

@@ -99,7 +99,7 @@ pub(super) fn measure_board_label(
                 BOARD_CONTEXT_POLICY_FONT_SIZE,
                 BOARD_CONTEXT_POLICY_LINE_HEIGHT,
             ),
-            Appearance::AttentionTitle | Appearance::ParticipantHeading { .. } => (
+            Appearance::AttentionTitle => (
                 explanations.entry(text.into()).or_default(),
                 BOARD_CONTEXT_FONT_SIZE,
                 BOARD_CONTEXT_LINE_HEIGHT,

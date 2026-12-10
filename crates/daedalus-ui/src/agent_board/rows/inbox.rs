@@ -63,7 +63,7 @@ pub(in crate::agent_board) fn inbox_rows(
         return vec![
             vec![label("No participants are registered.", Appearance::Muted)],
             vec![label(
-                "Start an Agent terminal and register it in Participants to give it an inbox.",
+                "Start an Agent terminal and add it to the board from Team to give it an inbox.",
                 Appearance::Explanation,
             )],
         ];

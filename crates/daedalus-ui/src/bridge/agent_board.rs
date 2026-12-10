@@ -1,5 +1,5 @@
 use daedalus_proto::actions_v2::ActionRequest;
-use daedalus_proto::agent_bus::{ApprovalMode, Board, Reply, Request, TaskStage};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, PERSON, Reply, Request, TaskStage};
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::{
     path::{Path, PathBuf},
@@ -159,7 +159,7 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
                 }
             {
                 return Err(
-                    "Participant or terminal availability changed. Check Participants and try again.",
+                    "Participant or terminal availability changed. Check Team and try again.",
                 );
             }
         }
@@ -218,10 +218,11 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
         {
             return Err("Finish or cancel the participant’s assignments before removing them.");
         }
+        // The person sends from outside the board; an agent sender must be online.
         Request::Send { from, to, .. }
-            if !board.participant_online(from) || participant(to).is_none() =>
+            if from != PERSON && !board.participant_online(from) || participant(to).is_none() =>
         {
-            return Err("Check the sender and recipient in Participants.");
+            return Err("Check the sender and recipient in Team.");
         }
         _ => {}
     }

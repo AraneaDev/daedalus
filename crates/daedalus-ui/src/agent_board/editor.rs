@@ -85,7 +85,7 @@ impl EditorKind {
 
     pub fn title(&self) -> &'static str {
         match self {
-            Self::Join(_) => "Register participant",
+            Self::Join(_) => daedalus_proto::board_copy::ADD_AN_OPEN_TERMINAL,
             Self::Reconnect(_) | Self::Rebind { .. } => "Reconnect participant",
             Self::Dispatch => "Dispatch task",
             Self::Message => "Send a message",
@@ -116,7 +116,7 @@ pub enum Field {
 impl Field {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Name => "Participant name",
+            Self::Name => "Name",
             Self::From => "From",
             Self::To => "To",
             Self::Goal => "Goal",

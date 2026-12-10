@@ -140,7 +140,7 @@ fn task_detail_rows(
     if !board.participant_online(&task.to) {
         append_wrapped_as(
             rows,
-            "The recipient is offline. Reconnect them in Participants to keep the assignment.",
+            "The recipient is offline. Reconnect them in Team to keep the assignment.",
             width,
             Appearance::Muted,
         );

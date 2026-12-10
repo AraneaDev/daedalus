@@ -118,7 +118,7 @@ function renderInbox(view) {
   if (status.textContent !== message) status.textContent = message;
   // Empty states name the next step, matching the native board.
   showNextStep("inbox-next", !view.inboxSelection
-    ? "Start an Agent terminal and register it in Participants to give it an inbox." : "");
+    ? "Start an Agent terminal and add it to the board from Team to give it an inbox." : "");
 }
 function showNextStep(id, text) {
   const next = byId(id);

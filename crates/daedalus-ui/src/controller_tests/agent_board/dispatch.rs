@@ -1210,7 +1210,7 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
         Some(&layout),
     );
     let (_, field) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
-    assert_eq!(field.label(), Some("Participant name"));
+    assert_eq!(field.label(), Some("Name"));
     let selection = field.text_selection().unwrap();
     assert_eq!(
         (

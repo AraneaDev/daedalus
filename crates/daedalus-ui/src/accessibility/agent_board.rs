@@ -24,6 +24,9 @@ const WORKSPACE_TABS: NodeId = NodeId(36);
 const TERMINALS_TAB: NodeId = NodeId(37);
 /// The named groups the board's regions read as, in keyboard order. 38 is the Stop
 /// workspace control, so the groups start after it.
+/// Marks an agent card's group id apart from the card control's own id.
+const CARD_GROUP_BIT: u64 = 1 << 62;
+
 const REGION_GROUPS: [(Region, NodeId); 5] = [
     (Region::NeedsYou, NodeId(43)),
     (Region::Team, NodeId(39)),
@@ -236,9 +239,6 @@ fn describe_action(
             let expanded = state.agent_board.inbox_picker_open;
             set_disclosure(child, expanded);
         }
-        Action::TaskFilter => {
-            child.set_expanded(state.agent_board.task_filter_open);
-        }
         Action::Plan(PlanAction::GoalLeadPicker(session)) => {
             if let Some(editor) = state
                 .agent_board
@@ -268,7 +268,6 @@ fn describe_action(
         Action::Lead(name)
         | Action::SetNudges { name, .. }
         | Action::Inbox(name)
-        | Action::ParticipantTasks(name)
         | Action::Edit(EditorKind::Reconnect(name))
         | Action::ConfirmLeave(Some(name))
         | Action::Request(Request::Claim { name } | Request::Leave { name }) => {
@@ -322,7 +321,7 @@ fn item_role(item: &Item, is_outcome: bool, is_lead_option: bool) -> Role {
         Appearance::Title
             | Appearance::EditorTitle
             | Appearance::Section
-            | Appearance::ParticipantHeading { .. }
+            | Appearance::ColumnHeading
             | Appearance::AttentionTitle
             | Appearance::Context
     ) {
@@ -488,6 +487,8 @@ pub(super) fn append(
             })
             .collect();
         let ids = item_ids(workspace, board);
+        // Each agent card reads as a group named for the agent, holding the card's controls.
+        let mut cards: Vec<(Rect, NodeId, Node)> = Vec::new();
         for (index, item) in board.items.iter().enumerate() {
             if matches!(
                 item.appearance,
@@ -566,10 +567,29 @@ pub(super) fn append(
                     named(Role::ListBox, "Online leads")
                 });
                 options.push_child(id);
+            } else if let Appearance::AgentCard { .. } = item.appearance {
+                let group_id = NodeId(id.0 ^ CARD_GROUP_BIT);
+                let mut group = named(
+                    Role::Group,
+                    item.description
+                        .clone()
+                        .unwrap_or_else(|| item.label.clone()),
+                );
+                group.set_bounds(bounds(item.visible_rect()));
+                group.push_child(id);
+                parent(&mut node, &mut groups, region).push_child(group_id);
+                cards.push((item.rect, group_id, group));
+            } else if let Some((_, _, card)) = cards.iter_mut().rev().find(|(rect, _, _)| {
+                rect.contains(item.rect.x + 0.5, item.rect.y + 0.5) && region == Region::Team
+            }) {
+                card.push_child(id);
             } else {
                 parent(&mut node, &mut groups, region).push_child(id);
             }
             nodes.push((id, child));
+        }
+        for (_, id, card) in cards {
+            nodes.push((id, card));
         }
         for (_, id, group) in groups {
             node.push_child(id);

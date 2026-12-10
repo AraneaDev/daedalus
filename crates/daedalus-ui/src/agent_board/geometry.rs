@@ -1,14 +1,13 @@
 use super::{
-    Action, AgentBoard, Appearance, BOARD_CONTEXT_LINE_HEIGHT, BOARD_EXPLANATION_LINE_HEIGHT,
-    BOARD_ITEM_GAP, BOARD_META_LINE_HEIGHT, BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER,
-    BOARD_SECTION_SPACE, BOARD_TEXT_INSET, Board, Cell, Details, Drawer, EditorKind, GoalView,
-    INBOX_MESSAGE_LINE_HEIGHT, PlanAction, PlanView, Popover, Rows, activity_rows, attention,
-    button, control, details_header, details_rows, editor_rows, feedback, inbox_compose,
-    inbox_header, inbox_openers, inbox_rows, label,
+    Action, AgentBoard, Appearance, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP,
+    BOARD_META_LINE_HEIGHT, BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_SECTION_SPACE,
+    BOARD_TEXT_INSET, Board, Cell, Details, Drawer, EditorKind, GoalView,
+    INBOX_MESSAGE_LINE_HEIGHT, PlanAction, PlanView, Popover, Rows, active_plan, activity_rows,
+    attention, board_events, button, control, details_header, details_rows, editor_rows, feedback,
+    inbox_compose, inbox_header, inbox_openers, inbox_rows, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     mission::{self, FrameMode, Region, Regions},
-    participant_action_width, participant_heading, participant_refresh_rows, participants_rows,
-    plans, setup_step, task_rows,
+    plans, roster_rows, setup_step, team_heading_row, team_rows, wall_clock_ms, work_rows,
 };
 use crate::{
     geometry::Rect,
@@ -19,6 +18,7 @@ use uuid::Uuid;
 
 const SETUP_BUTTON_SPAN: f32 = 160.;
 
+mod cards;
 mod scroll;
 
 pub use scroll::BoardScroll;
@@ -139,20 +139,13 @@ impl BoardLayout {
         }
     }
 
+    /// The topmost control under the point: a card's buttons sit on its surface, which
+    /// is a control of its own.
     pub fn action_at(&self, x: f32, y: f32) -> Option<&Item> {
         self.items
             .iter()
-            .find(|item| item.action.is_some() && item.visible_rect().contains(x, y))
+            .rfind(|item| item.action.is_some() && item.visible_rect().contains(x, y))
     }
-}
-
-fn attention_button_width(label: &str, card_width: f32, scale: f32) -> f32 {
-    ((label.len() as f32 * 7. + 23.).min(164.) * scale).min(card_width * 0.47)
-}
-
-fn attention_title_height(title: &str, width: f32, scale: f32) -> f32 {
-    let lines = wrapped_label_lines(title, width, scale, Appearance::AttentionTitle).min(2);
-    (lines as f32 * BOARD_CONTEXT_LINE_HEIGHT * scale).ceil()
 }
 
 fn setup_button_width(width: f32, scale: f32) -> f32 {
@@ -181,26 +174,61 @@ fn policy_status(mode: daedalus_proto::agent_bus::ApprovalMode) -> &'static str 
     }
 }
 
+/// What assistive tech calls an agent card row: its name, state and identity.
+fn description_for(line: &[Cell]) -> Option<String> {
+    if !cards::is_agent_card(line) {
+        return None;
+    }
+    let find = |test: fn(&Appearance) -> bool| {
+        line.iter()
+            .find(|cell| cell.2.is_none() && test(&cell.1))
+            .map_or("", |cell| cell.0.as_str())
+    };
+    Some(daedalus_proto::board_copy::card_label(
+        find(|appearance| *appearance == Appearance::Section),
+        find(|appearance| matches!(appearance, Appearance::StatePill(_))),
+        find(|appearance| *appearance == Appearance::Muted),
+    ))
+}
+
+/// The cells of each column of a row split by `Appearance::ColumnBreak`.
+fn column_groups(line: &[Cell]) -> Option<Vec<&[Cell]>> {
+    matches!(line.first(), Some((_, Appearance::ColumnBreak, _))).then(|| {
+        line.split(|cell| cell.1 == Appearance::ColumnBreak)
+            .skip(1)
+            .collect()
+    })
+}
+
+/// The width of each of `count` columns across `span`, gaps included.
+fn column_width(span: f32, count: usize, scale: f32) -> f32 {
+    (span + BOARD_ITEM_GAP * scale) / count.max(1) as f32
+}
+
 fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
+    let card = (width - BOARD_ITEM_GAP * scale).max(0.);
+    if let Some(groups) = column_groups(line) {
+        let column = column_width(width, groups.len(), scale);
+        return groups
+            .iter()
+            .filter(|group| !group.is_empty())
+            .map(|group| board_body_row_height(group, standard, scale, column))
+            .fold(0., f32::max);
+    }
+    if cards::is_agent_card(line) {
+        return cards::agent_card(line, 0., 0., card, scale).1 + 6. * scale;
+    }
+    if cards::is_work_card(line) {
+        return cards::work_card(line, 0., 0., card, scale).1 + 6. * scale;
+    }
+    if cards::is_attention(line) {
+        return cards::attention(line, 0., 0., card, scale).1 + 3. * scale;
+    }
     match line {
         [
             (_, Appearance::Input | Appearance::DisabledPicker, _)
             | (_, _, Some(Action::ParticipantPicker(_, _))),
         ] => (crate::geometry::FIELD_HEIGHT + 3.) * scale,
-        [
-            (title, Appearance::AttentionTitle, None),
-            (reason, Appearance::AttentionReason, None),
-            (label, _, _),
-        ] => {
-            let card = (width - BOARD_ITEM_GAP * scale).max(0.);
-            let text = card
-                - attention_button_width(label, card, scale)
-                - (5. + 2. * BOARD_TEXT_INSET) * scale;
-            let lines =
-                wrapped_label_lines(reason, text, scale, Appearance::AttentionReason).min(2);
-            (13. + lines as f32 * BOARD_EXPLANATION_LINE_HEIGHT) * scale
-                + attention_title_height(title, text, scale)
-        }
         [
             (text, Appearance::Explanation, None),
             (_, _, Some(Action::SetupNext)),
@@ -210,11 +238,6 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
                 - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
             let lines = wrapped_label_lines(text, available, scale, Appearance::Explanation);
             standard.max((lines as f32 * BOARD_EXPLANATION_LINE_HEIGHT + 8.) * scale)
-        }
-        [(text, appearance @ Appearance::ParticipantHeading { .. }, None)] => {
-            let available = width - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
-            let lines = wrapped_label_lines(text, available, scale, *appearance);
-            standard.max((lines as f32 * BOARD_CONTEXT_LINE_HEIGHT + 8.) * scale)
         }
         [(_, Appearance::ResultBody, None)] => standard.min(BOARD_RESULT_LINE_HEIGHT * scale),
         [(_, Appearance::MessageBody, None)] => standard.min(INBOX_MESSAGE_LINE_HEIGHT * scale),
@@ -279,78 +302,86 @@ impl LayoutBuilder {
                     rect.intersection(view).is_some()
                 })
         };
-        if let [
-            (title, Appearance::AttentionTitle, None),
-            (reason, Appearance::AttentionReason, None),
-            (button, appearance, action),
-        ] = line.as_slice()
-        {
-            let width = (span - BOARD_ITEM_GAP * scale).max(0.);
-            let height = (height - 3. * scale).max(0.);
-            let card = Rect::new(left, y, width, height);
-            if !shows(card) {
+        if let Some(groups) = column_groups(&line) {
+            let column = column_width(span, groups.len(), scale);
+            let groups: Vec<Vec<Cell>> = groups.into_iter().map(<[Cell]>::to_vec).collect();
+            for (index, group) in groups.into_iter().enumerate() {
+                if !group.is_empty() {
+                    let x = left + index as f32 * column;
+                    let width = column - BOARD_ITEM_GAP * scale;
+                    self.push(
+                        group,
+                        y,
+                        height,
+                        x,
+                        width + BOARD_ITEM_GAP * scale,
+                        viewport,
+                    );
+                }
+            }
+            return;
+        }
+        let card_width = (span - BOARD_ITEM_GAP * scale).max(0.);
+        let placement = if cards::is_agent_card(&line) {
+            Some(cards::agent_card(&line, left, y, card_width, scale).0)
+        } else if cards::is_work_card(&line) {
+            Some(cards::work_card(&line, left, y, card_width, scale).0)
+        } else if cards::is_attention(&line) {
+            let (mut placed, card_height) = cards::attention(&line, left, y, card_width, scale);
+            // The decision row sits on a surface of its own.
+            placed.insert(0, (usize::MAX, Rect::new(left, y, card_width, card_height)));
+            Some(placed)
+        } else {
+            None
+        };
+        if let Some(placement) = placement {
+            if !placement.first().is_some_and(|(_, rect)| {
+                shows(Rect {
+                    height: rect.height.max(1.),
+                    ..*rect
+                })
+            }) {
                 return;
             }
-            let inset = (5. * scale).min(height * 0.15);
-            let button_width = attention_button_width(button, width, scale);
-            let button_height = (height - 2. * inset).min(30. * scale);
-            let button_left = card.right() - inset - button_width;
-            let text_width = (button_left - left).max(0.);
-            let title_height =
-                attention_title_height(title, text_width - 2. * BOARD_TEXT_INSET * scale, scale)
-                    .min((height - 2. * inset - BOARD_EXPLANATION_LINE_HEIGHT * scale).max(0.));
-            let reason_y = y + inset + title_height;
-            self.items.extend(
-                [
+            let attention = cards::is_attention(&line);
+            let card_label = description_for(&line);
+            for (index, rect) in placement {
+                let item = if index == usize::MAX {
                     Item {
                         clip: None,
-                        rect: card,
+                        rect,
                         label: String::new(),
                         description: None,
                         appearance: Appearance::AttentionSurface,
                         action: None,
-                    },
+                    }
+                } else {
+                    let (label, appearance, action) = line[index].clone();
+                    let description = match appearance {
+                        Appearance::AgentCard { .. } => card_label.clone(),
+                        _ if attention
+                            && (action.is_some()
+                                || appearance == Appearance::DisabledAttention) =>
+                        {
+                            Some(format!("{}. {}", line[0].0, line[1].0))
+                        }
+                        _ => None,
+                    };
                     Item {
                         clip: None,
-                        rect: Rect::new(left, y + inset, text_width, title_height),
-                        label: title.clone(),
-                        description: None,
-                        appearance: Appearance::AttentionTitle,
-                        action: None,
-                    },
-                    Item {
-                        clip: None,
-                        rect: Rect::new(
-                            left,
-                            reason_y,
-                            text_width,
-                            card.bottom() - inset - reason_y,
-                        ),
-                        label: reason.clone(),
-                        description: None,
-                        appearance: Appearance::AttentionReason,
-                        action: None,
-                    },
-                    Item {
-                        clip: None,
-                        rect: Rect::new(
-                            button_left,
-                            y + (height - button_height) / 2.,
-                            button_width,
-                            button_height,
-                        ),
-                        label: button.clone(),
-                        description: Some(format!("{title}. {reason}")),
-                        appearance: *appearance,
-                        action: action.clone(),
-                    },
-                ]
-                .into_iter()
-                .filter_map(|mut item| {
-                    item.clip = clip_for(item.rect);
-                    shows(item.rect).then_some(item)
-                }),
-            );
+                        rect,
+                        label,
+                        description,
+                        appearance,
+                        action,
+                    }
+                };
+                let mut item = item;
+                item.clip = clip_for(item.rect);
+                if shows(item.rect) {
+                    self.items.push(item);
+                }
+            }
             return;
         }
         let gap = BOARD_ITEM_GAP * scale;
@@ -409,9 +440,9 @@ impl LayoutBuilder {
                 ),
             ] => Some(refresh_span),
             [
-                (_, Appearance::Section, None),
-                (_, _, Some(Action::FocusApprovals)),
-            ] => Some(176. * scale),
+                _,
+                (_, _, Some(Action::FilterWork(None) | Action::Request(Request::Claim { .. }))),
+            ] => Some(112. * scale),
             [
                 (_, Appearance::Section, None),
                 (_, _, Some(Action::Plan(PlanAction::Open(_)))),
@@ -437,55 +468,24 @@ impl LayoutBuilder {
         let other_columns = line.len().saturating_sub(usize::from(refresh_column > 0.));
         let cell_width = match line.as_slice() {
             [(_, _, Some(Action::Edit(EditorKind::Message)))] => span.min(156. * scale),
+            // Links under a list are sized to their labels.
+            [
+                (
+                    text,
+                    Appearance::Button,
+                    Some(
+                        Action::Edit(EditorKind::Join(_))
+                        | Action::ExpandNeedsYou
+                        | Action::Conversation(_),
+                    ),
+                ),
+            ] => (label_span(text, scale, f32::INFINITY) + 40. * scale).min(span),
             _ if standalone_setup => span.min(SETUP_BUTTON_SPAN * scale),
             _ => (span - refresh_column).max(0.) / other_columns.max(1) as f32,
         };
-        // Participant actions are sized to their labels; when the row has room, Remove sits
-        // apart at its far end.
-        let participant_widths = (self.region == Region::Team)
-            .then(|| {
-                line.iter()
-                    .map(participant_action_width)
-                    .collect::<Option<Vec<_>>>()
-            })
-            .flatten()
-            .map(|widths: Vec<f32>| {
-                let total: f32 = widths.iter().sum::<f32>() * scale;
-                let fit = if total > span { span / total } else { 1. };
-                widths
-                    .into_iter()
-                    .map(|width| width * scale * fit)
-                    .collect::<Vec<_>>()
-            });
-        // Admin actions (Set orchestrator, Remove) gather at the far end of the row, away
-        // from the routine ones.
-        let is_admin = |cell: &Cell| {
-            matches!(
-                cell,
-                (_, Appearance::DisabledRemove(_), _)
-                    | (
-                        _,
-                        _,
-                        Some(
-                            Action::ConfirmLeave(Some(_))
-                                | Action::Lead(_)
-                                | Action::SetNudges { .. }
-                        )
-                    )
-            )
-        };
-        let admin_from = participant_widths
-            .as_ref()
-            .and_then(|_| line.iter().position(is_admin))
-            .filter(|&first| first > 0 && line[first..].iter().all(is_admin));
         let mut offset: f32 = 0.;
         for (index, (label, appearance, action)) in line.into_iter().enumerate() {
-            let width = if let Some(widths) = &participant_widths {
-                if admin_from == Some(index) {
-                    offset = offset.max(span - widths[index..].iter().sum::<f32>());
-                }
-                widths[index]
-            } else if let Some(widths) = inbox_header_widths {
+            let width = if let Some(widths) = inbox_header_widths {
                 widths[index]
             } else {
                 match trailing_width {
@@ -629,41 +629,65 @@ fn drawer_content(state: &AppState, span: f32, scale: f32) -> Option<DrawerConte
     })
 }
 
-/// The Needs you band: setup guidance and the decisions waiting on the person, under one
-/// "Needs you" heading. Empty when nothing waits.
+/// The Needs you band: setup guidance and the decisions waiting on the person, under its
+/// "Needs you · {n}" heading. The first few show, then "Show all {n}"; with nothing waiting,
+/// one line says so.
 fn needs_you_rows(state: &AppState, snapshot: &Board, span: f32, scale: f32) -> Rows {
+    use daedalus_proto::board_copy;
     let panel = &state.agent_board;
-    let mut rows = attention::attention_rows(state, snapshot);
+    let mut decisions = attention::attention_rows(state, snapshot);
     let lead_online = snapshot
         .orchestrator
         .as_deref()
         .is_some_and(|name| snapshot.participant_online(name));
+    let mut rows = Vec::new();
+    let mut count = decisions.len();
     if !lead_online && panel.editor.is_none() && panel.details.is_none() {
         let step = setup_step(state, snapshot, false);
-        let guidance = setup_guidance_rows(step.detail(), step.label(), span, scale);
-        if rows.is_empty() {
-            rows.push(vec![label(Region::NeedsYou.label(), Appearance::Section)]);
-        }
-        rows.splice(1..1, guidance);
+        rows.extend(setup_guidance_rows(
+            step.detail(),
+            step.label(),
+            span,
+            scale,
+        ));
+        count += 1;
+    }
+    let heading = if count == 0 {
+        Region::NeedsYou.label().to_string()
+    } else {
+        board_copy::needs_heading(count)
+    };
+    rows.insert(0, vec![label(heading, Appearance::Section)]);
+    if count == 0 {
+        rows.push(vec![label(
+            board_copy::NOTHING_NEEDS_YOU,
+            Appearance::Muted,
+        )]);
+        return rows;
+    }
+    let shown = if panel.needs_you_expanded {
+        decisions.len()
+    } else {
+        mission::NEEDS_YOU_VISIBLE.saturating_sub(count - decisions.len())
+    };
+    let hidden = decisions.len() > shown;
+    decisions.truncate(shown);
+    rows.extend(decisions);
+    if hidden {
+        rows.push(vec![button(
+            board_copy::show_all_needs(count),
+            Action::ExpandNeedsYou,
+        )]);
     }
     rows
 }
 
-/// How tall the Needs you band's rows are under its heading: every guidance line and the
-/// first few decisions, measured as the band lays them out. Later decisions scroll.
+/// How tall the Needs you band's rows are under its heading.
 fn needs_you_height(rows: &Rows, row_height: f32, scale: f32, span: f32) -> f32 {
-    let mut decisions = 0;
-    let mut height = 0.;
-    for line in rows.iter().skip(1) {
-        if matches!(line.first(), Some((_, Appearance::AttentionTitle, None))) {
-            if decisions == mission::NEEDS_YOU_VISIBLE {
-                break;
-            }
-            decisions += 1;
-        }
-        height += board_body_row_height(line, row_height, scale, span);
-    }
-    height
+    rows.iter()
+        .skip(1)
+        .map(|line| board_body_row_height(line, row_height, scale, span))
+        .sum()
 }
 
 /// A label-sized span for a header button, at most `limit`. Measured at the heading size,
@@ -930,16 +954,7 @@ fn layout_scroll(
         if matches!(line, [(_, _, Some(Action::SaveMode))]) {
             return span.min((160. + BOARD_ITEM_GAP) * scale);
         }
-        if matches!(
-            line,
-            [(
-                _,
-                _,
-                Some(
-                    Action::TaskFilter | Action::FilterWork(_) | Action::ActivityParticipantPicker
-                )
-            )]
-        ) {
+        if matches!(line, [(_, _, Some(Action::ActivityParticipantPicker))]) {
             return span.min(320. * scale);
         }
         span
@@ -967,7 +982,15 @@ fn layout_scroll(
             row_height
         };
         leads.push(lead);
-        offsets.push(offsets.last().unwrap() + (lead + height).min(viewport.height));
+        // A card scrolls through whole, so its buttons stay reachable in a short view;
+        // other rows are capped at the view.
+        let card = cards::is_agent_card(line) || cards::is_attention(line);
+        let extent = if card {
+            lead + height
+        } else {
+            (lead + height).min(viewport.height)
+        };
+        offsets.push(offsets.last().unwrap() + extent);
     }
     let actions = rows
         .iter()
@@ -1045,44 +1068,55 @@ fn heading(region: Region) -> Vec<Cell> {
     vec![label(region.label(), Appearance::Section)]
 }
 
-fn team_rows(state: &AppState, span: f32, scale: f32) -> Rows {
+/// The Team column's heading: the running team, or how many agents there are.
+fn team_heading(panel: &AgentBoard) -> Vec<Cell> {
+    let heading = match (&panel.snapshot, &panel.participant_roster) {
+        (Some(board), _) => daedalus_proto::board_copy::team_heading(board),
+        (None, Some(roster)) => daedalus_proto::board_copy::team_heading(&Board {
+            participants: roster.participants.clone(),
+            ..Board::default()
+        }),
+        (None, None) => Region::Team.label().to_string(),
+    };
+    team_heading_row(heading)
+}
+
+fn team_region_rows(state: &AppState) -> Rows {
     let panel = &state.agent_board;
+    let now = wall_clock_ms();
     if let Some(snapshot) = panel.snapshot.as_ref() {
-        return participants_rows(state, snapshot, span / scale);
+        let events = board_events(panel, snapshot);
+        return team_rows(state, snapshot, events, active_plan(panel), now);
     }
     if !panel.supported {
         return Vec::new();
     }
-    // No snapshot yet: show the cached roster.
-    let mut rows = participant_refresh_rows(panel);
-    if let Some(roster) = &panel.participant_roster {
-        if roster.participants.is_empty() {
-            rows.push(vec![label(
-                "No participants are registered.",
-                Appearance::Muted,
-            )]);
-        }
-        rows.extend(
-            roster
-                .participants
-                .iter()
-                .enumerate()
-                .map(|(index, member)| {
-                    participant_heading(member, roster.orchestrator.as_deref(), index > 0, None)
-                }),
-        );
-    }
-    rows
+    // No snapshot yet: show the cached roster, or how reading it went.
+    let (participants, orchestrator) = panel
+        .participant_roster
+        .as_ref()
+        .map_or((&[][..], None), |roster| {
+            (&roster.participants[..], roster.orchestrator.as_deref())
+        });
+    roster_rows(state, participants, orchestrator, now)
 }
 
-fn work_rows(state: &AppState, span: f32, scale: f32, columns: bool) -> Rows {
+fn work_region_rows(state: &AppState, span: f32, scale: f32, columns: bool) -> Rows {
     let panel = &state.agent_board;
     let mut rows = Vec::new();
     if panel.plans_supported {
         rows.extend(plans::compact_rows(panel, text_columns(span, scale)));
     }
     if let Some(snapshot) = panel.snapshot.as_ref() {
-        rows.extend(task_rows(panel, snapshot, columns));
+        let events = board_events(panel, snapshot);
+        rows.extend(work_rows(
+            panel,
+            snapshot,
+            events,
+            active_plan(panel),
+            wall_clock_ms(),
+            columns,
+        ));
     }
     rows
 }
@@ -1116,6 +1150,15 @@ fn conversation_rows(panel: &AgentBoard, span: f32, scale: f32) -> (Rows, Option
     (rows, inbox_compose(snapshot))
 }
 
+/// Whether `label` is the region's heading: its name, or its name with a count ("Needs you
+/// · 3"); Team's reads "Agents · 3" until a team runs.
+fn is_region_heading(region: Region, label: &str) -> bool {
+    let name = region.label();
+    label == name
+        || label.starts_with(&format!("{name} · "))
+        || region == Region::Team && label.starts_with("Agents · ")
+}
+
 /// A phone-width board: Needs you, Team, Work and Conversation stacked in one scroll under
 /// the header. Each region's rect is then the part of the column it holds on screen, so
 /// assistive tech and the pointer still find the regions.
@@ -1145,18 +1188,19 @@ fn layout_compact_column(
         row_regions.extend(std::iter::repeat_n(Region::NeedsYou, needs_you.len()));
         rows.extend(needs_you);
     }
-    let mut section = |rows: &mut Rows, region: Region, body: Rows| {
+    let mut section = |rows: &mut Rows, region: Region, title: Vec<Cell>, body: Rows| {
         sections.push(region);
         row_regions.extend(std::iter::repeat_n(region, body.len() + 1));
-        rows.push(heading(region));
+        rows.push(title);
         rows.extend(body);
     };
     if shows_regions {
-        section(&mut rows, Region::Team, team_rows(state, span, scale));
+        let team = team_region_rows(state);
+        section(&mut rows, Region::Team, team_heading(panel), team);
     }
     if shows_regions || panel.plans_supported {
-        let work = work_rows(state, span, scale, false);
-        section(&mut rows, Region::Work, work);
+        let work = work_region_rows(state, span, scale, false);
+        section(&mut rows, Region::Work, heading(Region::Work), work);
     }
     if shows_regions {
         let (conversation, compose) = conversation_rows(panel, span, scale);
@@ -1164,7 +1208,8 @@ fn layout_compact_column(
             .into_iter()
             .chain(compose.map(|cell| vec![cell]))
             .collect();
-        section(&mut rows, Region::Conversation, conversation);
+        let title = heading(Region::Conversation);
+        section(&mut rows, Region::Conversation, title, conversation);
     }
     let first = b.items.len();
     b.region = Region::Work;
@@ -1181,17 +1226,25 @@ fn layout_compact_column(
         reveal.as_ref(),
     );
     // Each heading starts its region; the region runs to the next heading.
-    let mut starts = Vec::new();
+    let mut found = Vec::new();
     let mut from = first;
     for region in sections {
-        if let Some(index) = b.items[from..].iter().position(|item| {
-            item.label == region.label()
+        let index = b.items[from..].iter().position(|item| {
+            is_region_heading(region, &item.label)
                 && item.action.is_none()
                 && matches!(item.appearance, Appearance::Section)
-        }) {
-            starts.push((region, b.items[from + index].rect.y));
+        });
+        found.push((region, index.map(|index| b.items[from + index].rect.y)));
+        if let Some(index) = index {
             from += index + 1;
         }
+    }
+    // A heading off screen is above the view when a later one shows, else below it.
+    let mut starts = Vec::new();
+    for (index, &(region, top)) in found.iter().enumerate() {
+        let later = found[index + 1..].iter().any(|(_, top)| top.is_some());
+        let top = top.unwrap_or(if later { column.y } else { column.bottom() });
+        starts.push((region, top));
     }
     let content_end = b.items[first..]
         .iter()
@@ -1495,20 +1548,12 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         }
     }
     if shows_regions && (mode != FrameMode::Compact || frame.drawer.is_none()) {
-        let rows = team_rows(
-            state,
-            if gutter_outside {
-                frame.team.width
-            } else {
-                (frame.team.width - BOARD_SCROLLBAR_GUTTER * scale).max(0.)
-            },
-            scale,
-        );
+        let rows = team_region_rows(state);
         layout.team_scroll = layout_region(
             &mut b,
             panel,
             Region::Team,
-            heading(Region::Team),
+            team_heading(panel),
             rows,
             frame.team,
             panel.team_offset,
@@ -1520,7 +1565,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     if let Some(work) = covered(frame.work).filter(|_| shows_regions || panel.plans_supported) {
         let mut rows: Rows = feedback_row.take().into_iter().collect();
         let columns = work.width >= 560. * scale;
-        rows.extend(work_rows(state, work.width, scale, columns));
+        rows.extend(work_region_rows(state, work.width, scale, columns));
         let stacked = frame.conversation.is_none() && frame.drawer.is_none();
         let mut pinned = None;
         if stacked {

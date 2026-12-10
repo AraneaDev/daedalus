@@ -77,6 +77,8 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     each("asks_title", (entry, name) => check(name, copy.asksTitle(entry.name), entry.text));
     each("needs_heading", (entry, name) => check(name, copy.needsHeading(entry.count), entry.text));
     check("nothing_needs_you", copy.NOTHING_NEEDS_YOU, cases.nothing_needs_you);
+    each("setup_step", (entry, name) => check(name, copy.SETUP_STEPS[entry.step],
+      { label: entry.label, detail: entry.detail }));
     each("request_reason", (entry, name) => check(name, copy.requestReason(entry.reason), entry.text));
     each("goal_line", (entry, name) => check(name, copy.goalLine(entry.plan), entry.text));
     each("team_heading", (entry, name) => check(name, copy.teamHeading(entry.board), entry.text));

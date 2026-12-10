@@ -778,10 +778,12 @@ fn attention_action(w: &mut Workbench, label: &str) -> Action {
     let shows = |board: &daedalus_ui::agent_board::BoardLayout| {
         board.items.iter().any(|item| {
             board.region_of(item) == daedalus_ui::agent_board::Region::NeedsYou
-                && item.label.contains(label)
+                && item.label == label
         })
     };
     w.app.state.agent_board.needs_you_offset = 0.;
+    // Every decision, not just the first three.
+    w.app.state.agent_board.needs_you_expanded = true;
     let mut board = rendered_board(w);
     while !shows(&board)
         && let Some(scroll) = board
@@ -797,7 +799,7 @@ fn attention_action(w: &mut Workbench, label: &str) -> Action {
         .items
         .iter()
         .filter(|item| board.region_of(item) == daedalus_ui::agent_board::Region::NeedsYou)
-        .filter(|item| item.label.contains(label))
+        .filter(|item| item.label == label)
         .cloned()
         .filter_map(|item| item.action)
         .collect();
@@ -891,13 +893,18 @@ fn board_decision_queue_keeps_approvals_above_the_standalone_recipient_filter() 
         .activate_agent_board(Action::FilterWork(Some(filter.into())));
     assert!(shown(
         &w,
-        &format!(
-            "{} · {filter}",
-            expected["recipientLabel"].as_str().unwrap()
-        )
+        &daedalus_proto::board_copy::showing_tasks_for(filter)
     ));
-    for section in ["decisionSection", "standaloneSection"] {
-        assert!(shown(&w, expected[section].as_str().unwrap()), "{section}");
+    assert!(shown(&w, expected["decisionSection"].as_str().unwrap()));
+    // The work reads by stage, one column each.
+    for column in expected["workColumns"].as_array().unwrap() {
+        let heading = format!("{} · ", column.as_str().unwrap());
+        assert!(
+            rendered_board(&w).items.iter().any(|item| item.appearance
+                == daedalus_ui::agent_board::Appearance::ColumnHeading
+                && item.label.starts_with(&heading)),
+            "{heading}"
+        );
     }
     // The header goal line opens the goals now.
     let active = w
@@ -913,10 +920,8 @@ fn board_decision_queue_keeps_approvals_above_the_standalone_recipient_filter() 
     assert!(shown(&w, &daedalus_proto::board_copy::goal_line(active)));
     assert!(shown(&w, &next));
     assert!(shown(&w, &queued.goal));
-    attention_action(&mut w, "Review revision");
+    attention_action(&mut w, "Review");
     let review = attention_action(&mut w, "Review task");
-    click(&mut w, Action::FocusApprovals);
-    assert_eq!(w.app.state.agent_board.focused, Some(review.clone()));
     click(&mut w, review.clone());
     assert!(shown(&w, &proposal.done_when));
     click(&mut w, Action::CloseDetails);
@@ -983,8 +988,8 @@ fn attention_items_route_and_deduplicate() {
         .activate_agent_board(Action::FilterWork(Some("someone else".into())));
     assert!(!shown(&w, "Review recovery"));
     let task = attention_action(&mut w, "Review task");
-    let revision = attention_action(&mut w, "Review revision");
-    let reconnect = attention_action(&mut w, "Reconnect participant");
+    let revision = attention_action(&mut w, "Review");
+    let reconnect = attention_action(&mut w, "Reconnect");
     assert!(shown(&w, "2 active assignments"));
     let actions: Vec<_> = rendered_board(&w)
         .items
@@ -992,7 +997,8 @@ fn attention_items_route_and_deduplicate() {
         .filter_map(|item| item.action)
         .collect();
     let order = |target: &Action| actions.iter().position(|action| action == target).unwrap();
-    assert!(order(&task) < order(&revision) && order(&revision) < order(&reconnect));
+    // The revision leads, then the proposals, then the agents to reconnect.
+    assert!(order(&revision) < order(&task) && order(&task) < order(&reconnect));
     click(&mut w, task.clone());
     assert_eq!(
         w.app.state.agent_board.details,
@@ -1048,7 +1054,7 @@ fn attention_items_route_and_deduplicate() {
     snapshot(&mut w, id, ticket, plan_board.clone());
     w.app.activate_agent_board(revision);
     assert_eq!(w.app.state.agent_board.plans.view, None);
-    let updated_revision = attention_action(&mut w, "Review revision");
+    let updated_revision = attention_action(&mut w, "Review");
     click(&mut w, updated_revision);
     assert!(shown(&w, "Approve revision 3"));
     w.app
@@ -1087,7 +1093,12 @@ fn attention_items_route_and_deduplicate() {
     ];
     let ticket = refresh(&mut w, id);
     snapshot(&mut w, id, ticket, plan_board.clone());
-    assert!(!shown(&w, "Wait for a prerequisite"));
+    // A task waiting on its prerequisites is work, not a decision.
+    let board = rendered_board(&w);
+    assert!(!board.items.iter().any(|item| {
+        item.label == "Wait for a prerequisite"
+            && board.region_of(item) == daedalus_ui::agent_board::Region::NeedsYou
+    }));
     let recovery = attention_action(&mut w, "Review recovery");
     let hold = attention_action(&mut w, "Confirm terminal stopped");
     click(&mut w, recovery.clone());
@@ -1151,7 +1162,7 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     w.app.state.agent_board.supported = true;
     w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
     w.app.state.agent_board.snapshot = Some(Board::default());
-    let revision = attention_action(&mut w, "Review revision");
+    let revision = attention_action(&mut w, "Review");
     click(&mut w, revision.clone());
     let detail_focus = w.app.state.agent_board.focused.clone();
     assert_eq!(
@@ -1174,7 +1185,7 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     assert!(shown(&w, "Plan read failed"));
     click(&mut w, Action::AttentionBack);
     assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&revision));
-    assert_eq!(attention_action(&mut w, "Review revision"), revision);
+    assert_eq!(attention_action(&mut w, "Review"), revision);
     assert!(shown(&w, "Goal plans · Plan read failed"));
 
     plan.revision = 3;
@@ -1183,7 +1194,7 @@ fn managed_attention_retains_last_snapshot_and_focus_when_refresh_fails() {
     snapshot(&mut w, id, ticket, board);
     assert!(!shown(&w, "Plan read failed"));
     assert!(!shown(&w, "Revision 2 awaits approval."));
-    let updated = attention_action(&mut w, "Review revision");
+    let updated = attention_action(&mut w, "Review");
     click(&mut w, updated);
     assert!(shown(&w, "Approve revision 3"));
 }
@@ -1205,7 +1216,7 @@ fn attention_focus_returns_to_the_available_tasks_control() {
     w.app.state.agent_board.supported = true;
     w.app.state.agent_board.refresh_at = Some(Instant::now() + std::time::Duration::from_secs(60));
     w.app.state.agent_board.snapshot = Some(Board::default());
-    let control = attention_action(&mut w, "Review revision");
+    let control = attention_action(&mut w, "Review");
     let access_tree = |w: &Workbench| {
         let layout = w.app.layout_for(ViewportMetrics {
             size: winit::dpi::PhysicalSize::new(720, 780),
@@ -1227,11 +1238,22 @@ fn attention_focus_returns_to_the_available_tasks_control() {
     let (node_id, node) = tree
         .nodes
         .iter()
-        .find(|(_, node)| node.label() == Some("Review revision") && node.description().is_some())
+        .find(|(_, node)| node.label() == Some("Review") && node.description().is_some())
         .unwrap();
     assert_eq!(
         node.description(),
-        Some(format!("{}. Revision 2 awaits approval.", plan.goal).as_str()),
+        Some(
+            format!(
+                "{}. {}",
+                daedalus_proto::board_copy::revision_title(
+                    plan.revision,
+                    plan.tasks.len(),
+                    &plan.lead
+                ),
+                plan.goal
+            )
+            .as_str()
+        ),
     );
     assert_eq!(tree.focus, *node_id);
     plan.goal.push_str(" with a teammate");
@@ -1247,7 +1269,8 @@ fn attention_focus_returns_to_the_available_tasks_control() {
             .agent_board_key(&Key::Named(NamedKey::Escape), None, false)
     );
     assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&control));
-    let bounds = Rect::new(0., 0., 420., 250.);
+    // A short phone: the decision's buttons wrap under its text and the column scrolls.
+    let bounds = Rect::new(0., 0., 420., 400.);
     let tasks = agent_board::layout(&w.app.state, bounds, 1.5);
     let attention = tasks
         .items
@@ -1262,10 +1285,10 @@ fn attention_focus_returns_to_the_available_tasks_control() {
     let reason = tasks
         .items
         .iter()
-        .find(|item| item.label == "Revision 2 awaits approval.")
+        .find(|item| item.label == plan.goal)
         .unwrap();
     assert!(title.rect.bottom() <= reason.rect.y);
-    assert!(title.rect.right() <= attention.rect.x && reason.rect.right() <= attention.rect.x);
+    assert!(reason.rect.bottom() <= attention.rect.y);
     assert!(attention.rect.right() <= bounds.right());
     assert!(
         tasks
@@ -1364,7 +1387,8 @@ fn attention_marks_a_missing_writer_terminal_unavailable() {
     let (_, button) = tree
         .nodes
         .iter()
-        .find(|(_, node)| node.label() == Some("Open terminal"))
+        // The writer's row, not an agent card's Open terminal.
+        .find(|(_, node)| node.label() == Some("Open terminal") && node.description().is_some())
         .unwrap();
     assert!(button.is_disabled());
     assert!(!button.supports_action(accesskit::Action::Click));
@@ -1657,7 +1681,7 @@ fn register_existing_terminal_preserves_the_goal_editor() {
     );
     click_label(&mut w, &add_reviewer);
     w.app.commit_text("reviewer".into());
-    click_label(&mut w, "Register participant");
+    click_label(&mut w, "Add to board");
     let join = Request::Join {
         name: "reviewer".into(),
         pane: reviewer.id,
@@ -1685,7 +1709,7 @@ fn register_existing_terminal_preserves_the_goal_editor() {
     snapshot(&mut w, id, plan_refresh, plan_board.clone());
     click_label(&mut w, &add_reviewer);
     w.app.commit_text("reviewer".into());
-    click_label(&mut w, "Register participant");
+    click_label(&mut w, "Add to board");
     let write = board_request(&w, id, join);
     board
         .participants
@@ -1700,7 +1724,7 @@ fn register_existing_terminal_preserves_the_goal_editor() {
 
     click_label(&mut w, "Add existing terminal");
     w.app.commit_text("observer".into());
-    click_label(&mut w, "Register participant");
+    click_label(&mut w, "Add to board");
     let late = board_request(
         &w,
         id,
@@ -1745,7 +1769,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     w.app.commit_text("Document the rollout".into());
     click_label(&mut w, "Add existing terminal");
     w.app.commit_text("builder".into());
-    click_label(&mut w, "Register participant");
+    click_label(&mut w, "Add to board");
     let first_join = board_request(
         &w,
         id,
@@ -1850,7 +1874,7 @@ fn goal_draft_survives_a_competing_plan_and_offline_roster() {
     click_label(&mut w, "New goal");
     click_label(&mut w, "Add existing terminal");
     w.app.commit_text("retired".into());
-    click_label(&mut w, "Register participant");
+    click_label(&mut w, "Add to board");
     let retired = board_request(
         &w,
         other_id,
@@ -2153,7 +2177,7 @@ fn goal_errors_read_as_failures_and_empty_tasks_name_the_next_step() {
     // In the error colour, announced as an alert rather than muted text.
     assert_eq!(error.appearance, Appearance::SectionStatus { failed: true });
     assert!(items.iter().any(|item| {
-        item.label == "Use Propose task to assign work to a participant."
+        item.label == "Nothing queued. Use Propose task to add work."
             && item.appearance == Appearance::Explanation
     }));
     let layout = w.app.layout_for(ViewportMetrics {

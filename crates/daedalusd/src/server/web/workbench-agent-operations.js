@@ -100,7 +100,7 @@ function renderDispatchPolicy(view) {
   byId("board-operation-heading").textContent = label;
   byId("board-operation-submit").textContent = label;
   const sender = orchestrator(view);
-  byId("dispatch-policy").textContent = (sender?.online ? "From " + sender.name + ". " : "Select an online orchestrator in Participants. ") +
+  byId("dispatch-policy").textContent = (sender?.online ? "From " + sender.name + ". " : "Select an online orchestrator in Team. ") +
     policyDescription(view.state.mode);
 }
 function openDispatch(view, brief = null, context = "") {

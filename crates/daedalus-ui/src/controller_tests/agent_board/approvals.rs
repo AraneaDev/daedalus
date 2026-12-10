@@ -91,6 +91,8 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
             ..Default::default()
         },
     );
+    // The last of 21 proposals waits behind Show all.
+    w.app.activate_agent_board(Action::ExpandNeedsYou);
     let review = layout(&w.app.state, Rect::new(0., 0., 440., 560.), 1.)
         .work_scroll
         .unwrap()
@@ -154,7 +156,9 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
     assert!(tree.nodes.iter().any(|(id, node)| {
         *id == tree.focus
             && node.label() == Some("Review task")
-            && node.description() == Some("Earlier proposal 0. To builder · Awaiting approval")
+            && node
+                .description()
+                .is_some_and(|text| text.starts_with("Earlier proposal 0. From lead → builder"))
     }));
 
     w.app.activate_agent_board(Action::TaskDetails(proposal.id));
@@ -223,11 +227,15 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         "the Agent Board replaces the terminal destination even at desktop widths"
     );
     let board = layout.agent_board.unwrap();
-    assert!(
+    // Needs you offers Approve task beside Review task; nothing else approves it.
+    assert_eq!(
         board
             .items
             .iter()
-            .all(|item| item.action != Some(Action::Approve(task.id)))
+            .filter(|item| item.action == Some(Action::Approve(task.id)))
+            .map(|item| board.region_of(item))
+            .collect::<Vec<_>>(),
+        [daedalus_ui::agent_board::Region::NeedsYou]
     );
     let task_card = board
         .items
@@ -247,7 +255,10 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
     let approve = board
         .items
         .iter()
-        .find(|item| item.action == Some(Action::Approve(task.id)))
+        .find(|item| {
+            item.action == Some(Action::Approve(task.id))
+                && board.region_of(item) == daedalus_ui::agent_board::Region::Drawer
+        })
         .unwrap()
         .rect;
     let theme = daedalus_ui::theme::Theme::dark();
@@ -516,13 +527,13 @@ fn keyboard_focus_recovers_when_the_last_approval_disappears() {
             ..Default::default()
         },
     );
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| { item.action == Some(Action::FocusApprovals) })
-    );
-    w.app.focus_agent_board(Action::FocusApprovals);
+    let review = rendered_board(&w)
+        .items
+        .iter()
+        .find(|item| item.label == "Review task")
+        .and_then(|item| item.action.clone())
+        .expect("the proposal waits in Needs you");
+    w.app.focus_agent_board(review);
     w.app.activate_agent_board(Action::CheckBoard);
     let ticket = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, ticket, Ok(Board::default()));

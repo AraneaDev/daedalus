@@ -393,6 +393,8 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
         scale_factor: 1.,
         cell: (8., 18.),
     };
+    // Every decision, as after Show all.
+    w.app.activate_agent_board(Action::ExpandNeedsYou);
     w.app.activate_agent_board(Action::TaskDetails(first));
     let tree = |app: &mut DaedalusApp, layout: &daedalus_ui::layout::WorkspaceLayout| {
         accessibility::workbench_tree_with_layout(
@@ -455,7 +457,9 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
         .iter()
         .find(|(_, node)| {
             node.label() == Some("Review task")
-                && node.description() == Some("Check report 29. To reviewer · Awaiting approval")
+                && node
+                    .description()
+                    .is_some_and(|text| text.starts_with("Check report 29. From lead → reviewer"))
         })
         .unwrap()
         .0;
@@ -715,7 +719,7 @@ fn task_rows_expose_descriptions_for_identical_goals() {
 }
 
 #[test]
-fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
+fn an_agent_card_filters_the_work_and_keeps_focus_on_the_card() {
     use daedalus_proto::agent_bus::Participant;
     use winit::keyboard::{Key, NamedKey};
 
@@ -767,66 +771,40 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
         cell: (8., 18.),
     };
     let items = |w: &Workbench| w.app.layout_for(metrics).agent_board.unwrap().items;
-    let collapsed = items(&w);
-    let filter = collapsed
-        .iter()
-        .find(|item| item.action == Some(Action::TaskFilter))
-        .unwrap();
-    assert_eq!(filter.label, "Standalone tasks for · All participants");
-    assert_eq!(filter.rect.height, 34.);
-    assert_eq!(filter.rect.width, 316.);
-    assert!(
-        !collapsed
-            .iter()
-            .any(|item| matches!(item.action, Some(Action::FilterWork(_))))
-    );
-
-    w.app.activate_agent_board(Action::TaskFilter);
-    let layout = w.app.layout_for(metrics);
-    let tree = accessibility::workbench_tree_with_layout(
-        &w.app.state,
-        1800.,
-        700.,
-        1.,
-        &mut accessibility::TerminalControls::default(),
-        None,
-        Some(&layout),
-    );
-    assert!(tree.nodes.iter().any(|(id, node)| {
-        *id == tree.focus
-            && node.label() == Some("Standalone tasks for · All participants")
-            && node.is_expanded() == Some(true)
-    }));
-    for _ in 0..=names.len() {
-        assert!(
-            w.app
-                .agent_board_key(&Key::Named(NamedKey::ArrowDown), None, false)
-        );
-    }
     let last = Action::FilterWork(names.last().cloned());
-    assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&last));
-    assert!(
-        items(&w)
-            .iter()
-            .any(|item| item.action.as_ref() == Some(&last))
+    // The last of twenty cards is further down the Team column; focus scrolls to it.
+    let board = w.app.layout_for(metrics).agent_board.unwrap();
+    assert!(board.team_scroll.unwrap().actions.contains(&last));
+    w.app.focus_agent_board(last.clone());
+    let card = items(&w)
+        .into_iter()
+        .find(|item| item.action.as_ref() == Some(&last))
+        .expect("every agent's card filters the work");
+    assert_eq!(
+        card.label,
+        daedalus_proto::board_copy::show_tasks_for(names.last().unwrap())
     );
     assert!(
         w.app
             .agent_board_key(&Key::Named(NamedKey::Enter), None, false)
     );
     assert_eq!(w.app.state.agent_board.work_filter.as_ref(), names.last());
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
-    assert!(!w.app.state.agent_board.task_filter_open);
-
-    w.app.activate_agent_board(Action::TaskFilter);
-    assert!(
-        w.app
-            .agent_board_key(&Key::Named(NamedKey::Escape), None, false)
-    );
-    assert!(!w.app.state.agent_board.task_filter_open);
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
-    assert_eq!(w.app.state.agent_board.work_filter.as_ref(), names.last());
+    assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&last));
+    let chip = daedalus_proto::board_copy::showing_tasks_for(names.last().unwrap());
+    assert!(items(&w).iter().any(|item| item.label == chip));
     assert!(w.idle(), "the filter uses the current snapshot");
+
+    // Show all clears it and gives focus back to the card.
+    w.app.activate_agent_board(Action::FilterWork(None));
+    assert!(w.app.state.agent_board.work_filter.is_none());
+    assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&last));
+    assert!(!items(&w).iter().any(|item| item.label == chip));
+    // The card again toggles: on, then off.
+    w.app.activate_agent_board(last.clone());
+    w.app.activate_agent_board(last.clone());
+    assert!(w.app.state.agent_board.work_filter.is_none());
+    w.app.activate_agent_board(last.clone());
+    assert_eq!(w.app.state.agent_board.work_filter.as_ref(), names.last());
 
     let mut snapshot = w.app.state.agent_board.snapshot.clone().unwrap();
     snapshot.tasks.push(Task {
@@ -850,7 +828,7 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
     let ticket = poll_read(&mut w, id);
     snapshot.tasks.clear();
     board_reply(&mut w, id, ticket, Ok(snapshot));
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
+    assert_eq!(w.app.state.agent_board.focused.as_ref(), Some(&last));
 
     w.app.activate_agent_board(Action::CheckBoard);
     let ticket = board_request(&w, id, Request::Board);
@@ -1408,7 +1386,7 @@ fn the_wide_board_uses_the_screen_with_even_margins_and_shared_edges() {
 }
 
 #[test]
-fn the_board_spaces_sections_and_drops_empty_task_stages() {
+fn the_work_region_keeps_every_stage_column_under_its_heading() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::agent_board::{Appearance, layout};
     use daedalus_ui::layout::Rect;
@@ -1460,19 +1438,22 @@ fn the_board_spaces_sections_and_drops_empty_task_stages() {
             .find(|item| item.label == label)
             .unwrap_or_else(|| panic!("missing {label}"))
     };
-    // Only one stage has tasks: no empty "In progress" heading or column.
+    // Every stage keeps its column; an empty one says what comes next.
+    for heading in ["Queued · 1", "In progress · 0", "Done · 0"] {
+        assert_eq!(item(heading).appearance, Appearance::ColumnHeading);
+    }
     assert!(
-        !board
+        board
             .items
             .iter()
-            .any(|item| item.label.starts_with("In progress"))
+            .any(|item| item.label.starts_with("Nothing in progress."))
     );
     let heading = item("Queued · 1");
     let task = item(&queued.goal);
     assert_eq!(task.rect.x, heading.rect.x);
     assert!(
-        task.rect.width > board.regions.work.width - 24.,
-        "the only stage takes the full width: {}",
+        (task.rect.width - heading.rect.width).abs() < 1.,
+        "the card fills its column: {}",
         task.rect.width
     );
     // The stage sits in the Work region, under its heading.
@@ -1482,18 +1463,4 @@ fn the_board_spaces_sections_and_drops_empty_task_stages() {
         board.region_of(heading),
         daedalus_ui::agent_board::Region::Work
     );
-
-    // A heading after other rows gets extra space above it.
-    let board = layout(&w.app.state, Rect::new(0., 0., 1400., 900.), 1.);
-    let sections = board
-        .items
-        .iter()
-        .filter(|item| item.appearance == Appearance::Section && item.label == "Participants")
-        .collect::<Vec<_>>();
-    let policy = board
-        .items
-        .iter()
-        .find(|item| item.action == Some(Action::Mode(ApprovalMode::RequireApproval)))
-        .unwrap();
-    assert!(sections[0].rect.y - policy.rect.bottom() >= 10.);
 }

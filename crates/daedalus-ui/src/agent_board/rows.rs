@@ -5,22 +5,51 @@ mod details;
 mod editor;
 mod inbox;
 mod participants;
-mod tasks;
+mod team;
+mod work;
 
 pub(super) use activity::{activity_rows, event_participants};
 pub(super) use details::{details_header, details_rows};
 pub(super) use editor::editor_rows;
 pub(super) use inbox::{inbox_compose, inbox_header, inbox_openers, inbox_rows};
-#[cfg(test)]
-pub(super) use participants::last_activity_label;
-pub(super) use participants::{
-    participant_action_width, participant_heading, participant_refresh_rows, participants_rows,
-};
-pub(super) use tasks::task_rows;
+pub(super) use team::{roster_rows, team_heading_row, team_rows};
+pub(super) use work::work_rows;
 
 use super::label_layout::{board_label_width, with_board_label_layout};
-use super::{Appearance, Rows, label};
-use daedalus_proto::agent_bus::Task;
+use super::{AgentBoard, Appearance, Rows, label};
+use daedalus_proto::agent_bus::{Board, Event, Task};
+use daedalus_proto::agent_plan::Plan;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Now, in Unix milliseconds, for ages on the board.
+pub(in crate::agent_board) fn wall_clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// The board's events, oldest first: the loaded conversation, or the board's recent ones
+/// until it loads.
+pub(in crate::agent_board) fn board_events<'a>(
+    panel: &'a AgentBoard,
+    board: &'a Board,
+) -> &'a [Event] {
+    if panel.timeline.is_empty() {
+        &board.recent
+    } else {
+        &panel.timeline
+    }
+}
+
+/// The active plan, when the board reads plans.
+pub(in crate::agent_board) fn active_plan(panel: &AgentBoard) -> Option<&Plan> {
+    panel
+        .plans
+        .board
+        .as_ref()
+        .filter(|_| panel.plans_supported)
+        .and_then(|board| board.active.as_ref())
+}
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 

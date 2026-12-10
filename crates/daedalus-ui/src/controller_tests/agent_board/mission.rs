@@ -92,7 +92,12 @@ fn heading(board: &BoardLayout, name: &str) -> Rect {
     board
         .items
         .iter()
-        .find(|item| item.label == name && item.action.is_none())
+        .find(|item| {
+            item.action.is_none()
+                && (item.label == name
+                    || item.label.starts_with(&format!("{name} · "))
+                    || name == "Team" && item.label.starts_with("Agents · "))
+        })
         .unwrap_or_else(|| panic!("{name} heading"))
         .rect
 }
@@ -115,7 +120,7 @@ fn a_wide_board_shows_team_work_and_conversation_side_by_side() {
     assert_eq!(frame.team.width, 260.);
     assert_eq!(conversation.width, 340.);
     assert_eq!(conversation.right(), bounds.right() - 24.);
-    // Work keeps room for a task card on one line.
+    // Work keeps room for a task card's title on one line, over its agent and age.
     assert!(frame.work.width >= 440., "{:?}", frame.work);
     let card = board
         .items
@@ -125,8 +130,8 @@ fn a_wide_board_shows_team_work_and_conversation_side_by_side() {
     assert_eq!(card.rect.x, frame.work.x);
     assert!(card.rect.width >= frame.work.width - 8., "{:?}", card.rect);
     assert!(
-        card.rect.height <= 32.,
-        "the card is one line: {:?}",
+        card.rect.height <= 56.,
+        "the card's title is one line: {:?}",
         card.rect
     );
     assert_eq!(frame.work.x, frame.team.right() + 16.);
@@ -219,7 +224,10 @@ fn a_phone_width_board_stacks_every_region_in_one_column() {
             .iter()
             .all(|rect| rect.x == bounds.x + 8. && rect.width == bounds.width - 16.)
     );
-    assert!(column.windows(2).all(|pair| pair[0].bottom() <= pair[1].y));
+    assert!(
+        column.windows(2).all(|pair| pair[0].bottom() <= pair[1].y),
+        "{column:?}"
+    );
     // The column scrolls as one: Needs you and Team lead, the rest follow further down.
     let scroll = board.work_scroll.as_ref().unwrap();
     assert!(board.team_scroll.is_none() && board.conversation_scroll.is_none());
@@ -433,6 +441,7 @@ fn an_old_preferences_file_with_a_board_tab_still_loads() {
             board: Some(true),
             board_inbox: Some("reviewer".into()),
             search_case: false,
+            dismissed_asks: Vec::new(),
         }
     );
 }
@@ -484,7 +493,7 @@ fn the_needs_you_band_is_as_tall_as_its_items() {
         "no room for a card that is not there: {band:?}"
     );
 
-    // Five decisions: the band shows three and the rest scroll inside it.
+    // Five decisions: the band shows three, then Show all 5.
     let (mut w, id, _) = mission_board();
     let mut snapshot = w.app.state.agent_board.snapshot.clone().unwrap();
     snapshot.proposals = (1..=5)
@@ -495,8 +504,13 @@ fn the_needs_you_band_is_as_tall_as_its_items() {
     answer_poll(&mut w, id, snapshot);
     let board = board_at(&w, viewport("wide"));
     let band = board.regions.needs_you;
-    let scroll = board.needs_you_scroll.as_ref().unwrap();
-    assert!(scroll.max_offset > 0.);
+    let show_all = board
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::ExpandNeedsYou))
+        .expect("Show all under the first three");
+    assert_eq!(show_all.label, "Show all 5");
+    assert!(band.contains(show_all.rect.x, show_all.rect.y));
     let shown = board
         .items
         .iter()

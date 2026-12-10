@@ -46,6 +46,7 @@ impl DaedalusApp {
             *panel = agent_board::AgentBoard {
                 workspace: id,
                 inbox_member,
+                dismissed_asks: saved.dismissed_asks,
                 inbox_selections,
                 supported: panel.supported,
                 plans_supported: panel.plans_supported,

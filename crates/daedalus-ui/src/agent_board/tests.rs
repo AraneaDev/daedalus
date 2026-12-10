@@ -175,7 +175,6 @@ fn escape_closes_open_pickers_innermost_first() {
         workspace_picker_return: Some(0.),
         activity_participant_open: true,
         inbox_picker_open: true,
-        task_filter_open: true,
         ..AgentBoard::default()
     };
     assert_eq!(panel.escape_action(true), Action::WorkspacePicker);
@@ -184,7 +183,7 @@ fn escape_closes_open_pickers_innermost_first() {
     panel.activity_participant_open = false;
     assert_eq!(panel.escape_action(true), Action::InboxPicker);
     panel.inbox_picker_open = false;
-    assert_eq!(panel.escape_action(true), Action::TaskFilter);
+    assert_eq!(panel.escape_action(true), Action::Toggle);
 }
 
 #[test]
@@ -228,24 +227,4 @@ fn escape_without_an_editor_backs_out_of_plans_then_details_then_the_board() {
     assert_eq!(panel.escape_action(false), Action::CloseDetails);
     panel.details = None;
     assert_eq!(panel.escape_action(false), Action::Toggle);
-}
-
-#[test]
-fn last_activity_reads_seconds_minutes_then_hours() {
-    use rows::last_activity_label as label;
-    let now = 10_000_000;
-    assert_eq!(label(None, now), None);
-    for (ago, text) in [
-        (12_000, "active 12s ago"),
-        (59_999, "active 59s ago"),
-        (60_000, "active 1m ago"),
-        (3_599_000, "active 59m ago"),
-        (3_600_000, "active 1h ago"),
-    ] {
-        assert_eq!(label(Some(now - ago), now).as_deref(), Some(text));
-    }
-    assert_eq!(
-        label(Some(now + 5_000), now).as_deref(),
-        Some("active 0s ago")
-    );
 }

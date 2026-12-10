@@ -466,6 +466,147 @@ pub fn is_routine(kind: &EventKind) -> bool {
     )
 }
 
+/// The next setup step the Needs you band offers while no orchestrator is online.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupStep {
+    Choose,
+    Register,
+    Reconnect,
+    Open,
+}
+
+impl SetupStep {
+    /// The name the browser mirror and the fixture use.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Choose => "choose",
+            Self::Register => "register",
+            Self::Reconnect => "reconnect",
+            Self::Open => "open",
+        }
+    }
+
+    /// The step's button label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Choose => "Choose an orchestrator",
+            Self::Register => "Register a terminal",
+            Self::Reconnect => "Reconnect an agent",
+            Self::Open => "Open an Agent",
+        }
+    }
+
+    /// The line that explains the step.
+    pub const fn detail(self) -> &'static str {
+        match self {
+            Self::Choose => "Select an online orchestrator in Team.",
+            Self::Register => "Add an open Agent terminal to the board from Team.",
+            Self::Reconnect => "Reconnect an agent or open an Agent terminal.",
+            Self::Open => "Open an Agent terminal, then add it to the board from Team.",
+        }
+    }
+}
+
+/// The team column's link to the dialog that adds a running terminal, and that
+/// dialog's title.
+pub const ADD_AN_OPEN_TERMINAL: &str = "Add an open terminal";
+/// The dialog's submit button.
+pub const ADD_TO_BOARD: &str = "Add to board";
+/// The Team column with no agents on the board.
+pub const NO_AGENTS: &str = "No agents are on the board yet.";
+/// The Team column with no agents and no terminal to add.
+pub const START_AN_AGENT_TERMINAL: &str = "Start an Agent terminal to add it to the board.";
+/// Clears the work filter.
+pub const SHOW_ALL: &str = "Show all";
+/// Under the Done column.
+pub const SHOW_ALL_IN_CONVERSATION: &str = "Show all in Conversation";
+/// The pill on a plan task's card.
+pub const GOAL_PILL: &str = "Goal";
+/// A plan task that waits for the write slot.
+pub const WAITS_FOR_WRITER: &str = "waits for a writer";
+/// The Needs you button that hides a question on this device.
+pub const DISMISS: &str = "Dismiss";
+/// The Needs you button that answers a question.
+pub const REPLY: &str = "Reply";
+
+/// The accessible label of a card's body, which filters the work to that agent.
+pub fn show_tasks_for(name: &str) -> String {
+    format!("Show tasks for {name}")
+}
+
+/// The chip over the work columns while they show one agent's tasks.
+pub fn showing_tasks_for(name: &str) -> String {
+    format!("Showing tasks for {name}")
+}
+
+/// "Show all 5", under the first Needs you rows.
+pub fn show_all_needs(count: usize) -> String {
+    format!("Show all {count}")
+}
+
+/// What assistive tech calls an agent card: "builder, Thinking, Claude · Opus 5.5".
+pub fn card_label(name: &str, state: &str, identity: &str) -> String {
+    format!("{name}, {state}, {identity}")
+}
+
+/// A plan task waiting on an earlier one: "after task 2".
+pub fn after_task(number: usize) -> String {
+    format!("after task {number}")
+}
+
+/// The agent and age on a queued or running card: "builder · 14m".
+pub fn work_meta(agent: &str, at_ms: u64, now_ms: u64) -> String {
+    match age(now_ms, at_ms) {
+        Some(age) => format!("{} · {age}", party(agent)),
+        None => party(agent).to_string(),
+    }
+}
+
+/// The agent and age on a done card: "builder · 3m ago".
+pub fn done_meta(agent: &str, at_ms: u64, now_ms: u64) -> String {
+    match age(now_ms, at_ms) {
+        Some(age) => format!("{} · {age} ago", party(agent)),
+        None => party(agent).to_string(),
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+}
+
+/// The detail of a blocked agent: "31m · Waiting for the API key".
+pub fn blocked_detail(at_ms: u64, now_ms: u64, result: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let age = age(now_ms, at_ms);
+    parts.extend(age.as_deref());
+    let line = first_line(result);
+    if !line.is_empty() {
+        parts.push(line);
+    }
+    parts.join(" · ")
+}
+
+/// The detail of a question to the person: "Ship it tonight? · 2m ago".
+pub fn asks_detail(text: &str, at_ms: u64, now_ms: u64) -> String {
+    let line = first_line(text);
+    match age(now_ms, at_ms) {
+        Some(age) if line.is_empty() => format!("{age} ago"),
+        Some(age) => format!("{line} · {age} ago"),
+        None => line.to_string(),
+    }
+}
+
+/// A card's live line: the pane's last line after "›". `None` when there is no line, or
+/// when it is only a frame or rule drawn by a terminal app, which says nothing.
+pub fn live_line(last_line: Option<&str>) -> Option<String> {
+    let line = last_line?.trim();
+    let drawing = |c: char| c.is_whitespace() || ('\u{2500}'..='\u{259F}').contains(&c);
+    (!line.chars().all(drawing)).then(|| format!("› {line}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -728,6 +869,87 @@ mod tests {
             let state = card_state(&participant, &board, &timeline);
             assert_eq!(state.label, case["label"].as_str().unwrap());
             assert_eq!(state.tone, tone(case["tone"].as_str().unwrap()));
+        }
+    }
+
+    #[test]
+    fn the_team_and_work_copy_fixture_matches() {
+        let fixture = fixture();
+        let now = fixture["now_ms"].as_u64().unwrap();
+        let cases = |section: &str| fixture[section].as_array().unwrap().clone();
+        let name = |case: &Value| case["name"].as_str().unwrap().to_string();
+        let at = |case: &Value| case["at_ms"].as_u64().unwrap();
+
+        for case in cases("setup_step") {
+            let step = [
+                SetupStep::Choose,
+                SetupStep::Register,
+                SetupStep::Reconnect,
+                SetupStep::Open,
+            ]
+            .into_iter()
+            .find(|step| step.id() == case["step"].as_str().unwrap())
+            .unwrap();
+            assert_eq!(step.label(), case["label"].as_str().unwrap());
+            assert_eq!(step.detail(), case["detail"].as_str().unwrap());
+        }
+        let labels = &fixture["team_and_work_labels"];
+        for (key, value) in [
+            ("add_an_open_terminal", ADD_AN_OPEN_TERMINAL),
+            ("add_to_board", ADD_TO_BOARD),
+            ("no_agents", NO_AGENTS),
+            ("start_an_agent_terminal", START_AN_AGENT_TERMINAL),
+            ("show_all", SHOW_ALL),
+            ("show_all_in_conversation", SHOW_ALL_IN_CONVERSATION),
+            ("goal_pill", GOAL_PILL),
+            ("waits_for_writer", WAITS_FOR_WRITER),
+            ("dismiss", DISMISS),
+            ("reply", REPLY),
+        ] {
+            assert_eq!(labels[key].as_str(), Some(value), "{key}");
+        }
+        for case in cases("show_tasks_for") {
+            assert_eq!(show_tasks_for(&name(&case)), text(&case));
+        }
+        for case in cases("showing_tasks_for") {
+            assert_eq!(showing_tasks_for(&name(&case)), text(&case));
+        }
+        for case in cases("show_all_needs") {
+            let count = case["count"].as_u64().unwrap() as usize;
+            assert_eq!(show_all_needs(count), text(&case));
+        }
+        for case in cases("card_label") {
+            let label = card_label(
+                &name(&case),
+                case["state"].as_str().unwrap(),
+                case["identity"].as_str().unwrap(),
+            );
+            assert_eq!(label, text(&case));
+        }
+        for case in cases("after_task") {
+            let number = case["number"].as_u64().unwrap() as usize;
+            assert_eq!(after_task(number), text(&case));
+        }
+        for case in cases("work_meta") {
+            assert_eq!(work_meta(&name(&case), at(&case), now), text(&case));
+        }
+        for case in cases("done_meta") {
+            assert_eq!(done_meta(&name(&case), at(&case), now), text(&case));
+        }
+        for case in cases("blocked_detail") {
+            let result = case["result"].as_str().unwrap();
+            assert_eq!(blocked_detail(at(&case), now, result), text(&case));
+        }
+        for case in cases("asks_detail") {
+            let message = case["message"].as_str().unwrap();
+            assert_eq!(asks_detail(message, at(&case), now), text(&case));
+        }
+        for case in cases("live_line") {
+            assert_eq!(
+                live_line(case["last_line"].as_str()),
+                optional_text(&case, "text"),
+                "{case}"
+            );
         }
     }
 

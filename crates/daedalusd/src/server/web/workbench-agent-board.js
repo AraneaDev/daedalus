@@ -1,5 +1,5 @@
 import {
-  REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, goalLine,
+  REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, SETUP_STEPS, goalLine,
 } from "./workbench-agent-board-copy.js";
 import {
   boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions, policyStatus,
@@ -639,19 +639,11 @@ async function writeBoard(view, action, fields, success, operation = null) {
 }
 
 function boardSetupStep(view, goal = false) {
-  if (!goal && onlineMembers(view).length) return {
-    kind: "choose", label: "Choose an orchestrator", detail: "Select an online orchestrator in Participants.",
-  };
+  if (!goal && onlineMembers(view).length) return { kind: "choose", ...SETUP_STEPS.choose };
   const pane = participantActions.availableAgentPanes(view)[0];
-  if (pane) return {
-    kind: "register", pane: pane.id, label: "Register a terminal", detail: "Register an open Agent terminal in Participants.",
-  };
-  if (view.state?.participants.length) return {
-    kind: "reconnect", label: "Reconnect a participant", detail: "Reconnect a participant or open an Agent terminal.",
-  };
-  return {
-    kind: "open", label: "Open an Agent", detail: "Open an Agent terminal, then register it in Participants.",
-  };
+  if (pane) return { kind: "register", pane: pane.id, ...SETUP_STEPS.register };
+  if (view.state?.participants.length) return { kind: "reconnect", ...SETUP_STEPS.reconnect };
+  return { kind: "open", ...SETUP_STEPS.open };
 }
 
 function renderBoardSetup(view) {

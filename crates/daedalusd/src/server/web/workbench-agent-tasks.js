@@ -261,7 +261,7 @@ function renderTaskDetails(view, actions) {
     const state = element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued");
     state.className = "sr-only";
     return [title, state, boardBrief(task, { inspector: true }),
-      ...(!online ? [element("p", "The recipient is offline. Reconnect them in Participants to keep the assignment.")] : []), controls];
+      ...(!online ? [element("p", "The recipient is offline. Reconnect them in Team to keep the assignment.")] : []), controls];
   }, "button, #board-task-heading", byId("board-detail-back"));
   byId("board-detail").hidden = false;
   updateBoardPanel();

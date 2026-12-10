@@ -104,8 +104,11 @@ class Accessibility:
             node = nodes.popleft()
             name = self.property(node, "Name")
             matches = name.startswith(label) if prefix else name == label
+            # A description is the exact text, or a test for text that carries an age.
+            actual = self.property(node, "Description")
             if matches and (
-                description is None or self.property(node, "Description") == description
+                description is None
+                or (description(actual) if callable(description) else actual == description)
             ):
                 yield node
             nodes.extend(self.children(node))
@@ -1041,7 +1044,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Tab")
     ui.wait_focus("Register a terminal")
     ui.key("Return")
-    ui.wait_focus("Participant name")
+    ui.wait_focus("Name")
 
     def edit(label, value):
         ui.click_control(label, button=False)
@@ -1065,8 +1068,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
 
     for index, name in enumerate(scenario["seed"]["participants"]):
         if index:
-            ui.click_control("Register participant")
-        edit("Participant name", "x" + name)
+            ui.click_control("Add an open terminal")
+        edit("Name", "x" + name)
         ui.key("Home")
         ui.key("Delete")
         # Return submits the form; the Team button with the same label stays put.
@@ -1137,7 +1140,12 @@ def exercise_agent_board(ui, cli, desktop_captures):
     assert first["done_when"] == "checks pass"
     assert first["artifacts"] == ["report", "notes"]
     ui.wait_control("Needs you")
-    review_description = f"{second['goal']}. To {second['to']} · Awaiting approval"
+    def awaiting(task):
+        # "{goal}. From {lead} → {worker} · proposed 3s ago"
+        prefix = f"{task['goal']}. From {task['from']} → {task['to']} · proposed"
+        return lambda text: text.startswith(prefix)
+
+    review_description = awaiting(second)
     ui.click_control("Review task", description=review_description)
     ui.wait_control("Close")
     ui.key("Escape")
@@ -1147,7 +1155,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     for task in (second, first):
         ui.click_control(
             "Review task",
-            description=f"{task['goal']}. To {task['to']} · Awaiting approval",
+            description=awaiting(task),
         )
         ui.wait_control("Done when · checks pass")
         ui.wait_control("Artifacts · report, notes")
@@ -1188,7 +1196,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
     claim(second)
     assert cli("pane", "close", worker["pane"]).returncode == 0
     replacement = spawn_agent()
-    ui.click_control("Reconnect participant")
+    # The offline agent's card and its Needs you row both offer Reconnect.
+    ui.click_control("Reconnect")
     board = until(
         "Agent Board content",
         lambda: next(
@@ -1252,7 +1261,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     rejected = dispatch("Propose task", "review rejected work")
     ui.click_control(
         "Review task",
-        description=f"{rejected['goal']}. To {rejected['to']} · Awaiting approval",
+        description=awaiting(rejected),
     )
     ui.click_control("Reject task")
     until("proposal removed after rejection", lambda: not agent("board")["proposals"])
@@ -1275,8 +1284,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
     until("queued task removed after cancellation", lambda: not agent("board")["tasks"])
     ui.wait_control("Task cancelled", prefix=True)
 
-    # The Team region lists each participant's Open inbox first.
-    ui.click_control("Open inbox", index=participants.index(worker))
+    # Each agent card offers Open inbox; the orchestrator's card leads the Team column.
+    ui.click_control("Open inbox", index=1)
     ui.wait_control(f"Inbox for {worker['name']}")
     ui.click_control("Send a message")
     ui.click_control(f"Recipient · {worker['name']}")
@@ -1291,9 +1300,11 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("End")
     ui.wait_control(f"{lead} → {worker['name']}")
     ui.wait_control("check the release notes")
-    ui.click_control("Refresh participants")
+    # The header's Refresh board reads the board; the Team heading's lists the agents.
+    ui.click_control("Refresh board", index=1)
     ui.wait_control("Participants refreshed.")
-    ui.click_control("Leave participant", index=participants.index(worker))
+    # The orchestrator's card leads the Team column.
+    ui.click_control("Leave participant", index=1)
     # Removal asks first: focus rests on Keep and nothing leaves until it is confirmed.
     ui.wait_focus("Keep participant")
     assert len(agent("board")["participants"]) == 2
@@ -1312,7 +1323,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control("Lead")
     ui.click_control(f"Lead · {lead}")
     ui.click_control("Add existing terminal")
-    edit("Participant name", "reviewer")
+    edit("Name", "reviewer")
     ui.key("Return")
     until(
         "goal draft registered the existing terminal",
@@ -1371,8 +1382,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.window.configure(width=620, height=800)
     ui.screen.sync()
     ui.click_control(
-        "Review revision",
-        description="review the workspace rollout. Revision 1 awaits approval.",
+        "Review",
+        description=lambda text: text.startswith("Plan revision 1 · ")
+        and text.endswith(". review the workspace rollout"),
     )
     ui.wait_control("Write · reviewer · Online")
     ui.wait_control("Depends on Collect rollout evidence")

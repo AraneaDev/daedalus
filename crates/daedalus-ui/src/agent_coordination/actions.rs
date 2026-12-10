@@ -20,8 +20,8 @@ impl DaedalusApp {
             return;
         }
         let workspace = self.state.active_workspace_id;
-        if matches!(action, Action::SetupNext | Action::FocusApprovals) {
-            self.activate_setup_step(&action, visible, workspace);
+        if action == Action::SetupNext {
+            self.activate_setup_step(visible, workspace);
             return;
         }
         let panel = &mut self.state.agent_board;
@@ -45,7 +45,7 @@ impl DaedalusApp {
             }
             Action::Toggle if visible => self.close_agent_board(workspace),
             Action::Toggle => self.open_agent_board(),
-            Action::SetupNext | Action::FocusApprovals => unreachable!(),
+            Action::SetupNext => unreachable!(),
             Action::OpenDrawer(drawer) => {
                 self.open_drawer(drawer);
                 return;
@@ -57,11 +57,6 @@ impl DaedalusApp {
             }
             Action::Popover(popover) => {
                 if !toggle_popover(panel, visible, popover) {
-                    return;
-                }
-            }
-            Action::ParticipantTasks(name) => {
-                if !filter_tasks(panel, Some(name)) {
                     return;
                 }
             }
@@ -132,12 +127,17 @@ impl DaedalusApp {
                     return;
                 }
             }
-            Action::TaskFilter => toggle_task_filter(panel),
             Action::FilterWork(name) => {
                 if !filter_tasks(panel, name) {
                     return;
                 }
             }
+            Action::ExpandNeedsYou => {
+                panel.needs_you_expanded = true;
+                panel.focused = None;
+            }
+            Action::DismissAsk(sequence) => self.dismiss_ask(sequence),
+            Action::ReplyTo(name) => self.reply_to(name),
             Action::TaskDetails(task) => self.open_task_details(task),
             Action::ResultDetails(sequence) => self.open_result_details(sequence),
             Action::CloseDetails => self.close_task_details(),
@@ -213,23 +213,10 @@ impl DaedalusApp {
         self.request_redraw();
     }
 
-    /// Handles `SetupNext` and `FocusApprovals`, which never reach the main dispatch.
-    fn activate_setup_step(
-        &mut self,
-        action: &Action,
-        visible: bool,
-        workspace: Option<WorkspaceId>,
-    ) {
+    /// Handles `SetupNext`, which never reaches the main dispatch.
+    fn activate_setup_step(&mut self, visible: bool, workspace: Option<WorkspaceId>) {
         let panel = &self.state.agent_board;
         if !visible || workspace != panel.workspace || panel.workspace_picker_return.is_some() {
-            return;
-        }
-        if *action == Action::FocusApprovals {
-            if let Some(Action::Attention(target)) = panel.first_task_approval()
-                && target.resolve(&self.state).is_some()
-            {
-                self.focus_agent_board(Action::Attention(target));
-            }
             return;
         }
         let goal = panel.plans.view == Some(agent_board::PlanView::Overview)
@@ -371,6 +358,38 @@ impl DaedalusApp {
             return true;
         }
         false
+    }
+
+    /// Hides a question to the person on this device; the workspace remembers it.
+    fn dismiss_ask(&mut self, sequence: u64) {
+        use daedalus_ui::view_preferences::DISMISSED_ASKS_KEPT;
+        let panel = &mut self.state.agent_board;
+        if !panel.dismissed_asks.contains(&sequence) {
+            panel.dismissed_asks.push(sequence);
+            let excess = panel
+                .dismissed_asks
+                .len()
+                .saturating_sub(DISMISSED_ASKS_KEPT);
+            panel.dismissed_asks.drain(..excess);
+        }
+        panel.focused = None;
+        let dismissed = panel.dismissed_asks.clone();
+        self.save_workspace_view(|view| view.dismissed_asks = dismissed);
+    }
+
+    /// Opens a message from the person to the agent that asked.
+    fn reply_to(&mut self, name: String) {
+        self.open_editor(EditorKind::Message);
+        let panel = &mut self.state.agent_board;
+        if let Some(editor) = panel
+            .editor
+            .as_mut()
+            .filter(|editor| editor.kind == EditorKind::Message)
+        {
+            editor.set_value(Field::From, daedalus_proto::agent_bus::PERSON.into());
+            editor.set_value(Field::To, name);
+            panel.focused = Some(Action::Field(Field::Message, editor.session));
+        }
     }
 
     fn select_inbox(&mut self, name: String) -> bool {
@@ -718,18 +737,9 @@ fn select_participant(panel: &mut AgentBoard, field: Field, session: Uuid, name:
     }
 }
 
-fn toggle_task_filter(panel: &mut AgentBoard) {
-    if panel
-        .snapshot
-        .as_ref()
-        .is_some_and(|board| !board.participants.is_empty())
-    {
-        panel.task_filter_open = !panel.task_filter_open;
-        panel.focused = Some(Action::TaskFilter);
-    }
-}
-
 // `filter_tasks` and `draft_mode` return false where their arm used to return early.
+/// Filters the work to one agent; that agent's card again, or Show all, clears it. Focus
+/// stays on, or returns to, the agent's card.
 fn filter_tasks(panel: &mut AgentBoard, name: Option<String>) -> bool {
     if name.as_ref().is_some_and(|name| {
         !panel
@@ -739,8 +749,12 @@ fn filter_tasks(panel: &mut AgentBoard, name: Option<String>) -> bool {
     }) {
         return false;
     }
-    panel.task_filter_open = false;
-    panel.focused = Some(Action::TaskFilter);
+    let card = name.clone().or_else(|| panel.work_filter.clone());
+    let name = name.filter(|name| panel.work_filter.as_ref() != Some(name));
+    panel.focused = Some(match card {
+        Some(card) => Action::FilterWork(Some(card)),
+        None => panel.region_focus(),
+    });
     panel.attention_return = None;
     panel.work_filter = name;
     panel.details = None;
@@ -799,9 +813,6 @@ fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
         Action::ConfirmLeave(_) | Action::Request(Request::Leave { .. })
     ) {
         panel.confirm_leave = None;
-    }
-    if !matches!(action, Action::TaskFilter | Action::FilterWork(_)) {
-        panel.task_filter_open = false;
     }
     if !matches!(
         action,

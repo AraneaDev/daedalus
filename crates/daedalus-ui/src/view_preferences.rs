@@ -29,7 +29,12 @@ pub struct WorkspaceViewPreferences {
     pub board: Option<bool>,
     pub board_inbox: Option<String>,
     pub search_case: bool,
+    /// Questions to the person dismissed on this device, by event sequence, newest last.
+    pub dismissed_asks: Vec<u64>,
 }
+
+/// How many dismissed questions a workspace remembers.
+pub const DISMISSED_ASKS_KEPT: usize = 200;
 
 impl ViewPreferences {
     pub fn new(profile: &Path, endpoint: &Path) -> Self {
@@ -140,6 +145,7 @@ mod tests {
             board: Some(true),
             board_inbox: Some("reviewer".into()),
             search_case: true,
+            dismissed_asks: vec![7],
         };
         a.save_workspace(id, &view).unwrap();
         assert_eq!(

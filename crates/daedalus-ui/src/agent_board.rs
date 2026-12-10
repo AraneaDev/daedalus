@@ -32,9 +32,9 @@ pub use model::{
 pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
 use rows::{
-    activity_rows, append_wrapped, details_header, details_rows, editor_rows, event_participants,
-    inbox_compose, inbox_header, inbox_openers, inbox_rows, participant_action_width,
-    participant_heading, participant_refresh_rows, participants_rows, task_rows,
+    active_plan, activity_rows, append_wrapped, board_events, details_header, details_rows,
+    editor_rows, event_participants, inbox_compose, inbox_header, inbox_openers, inbox_rows,
+    roster_rows, team_heading_row, team_rows, wall_clock_ms, work_rows,
 };
 
 impl ActivityType {
@@ -74,7 +74,7 @@ pub fn cancellation_blocker(
         .as_ref()
         .is_some_and(|name| board.participant_online(name))
     {
-        Some("Select an online orchestrator in Participants before canceling.")
+        Some("Select an online orchestrator in Team before canceling.")
     } else {
         None
     }
@@ -317,8 +317,6 @@ impl AgentBoard {
             Action::ActivityParticipantPicker
         } else if self.inbox_picker_open {
             Action::InboxPicker
-        } else if self.task_filter_open {
-            Action::TaskFilter
         } else if let Some(editor) = self.editor.as_ref() {
             if editor.plan_lead_open {
                 Action::Plan(PlanAction::GoalLeadPicker(editor.session))
@@ -404,10 +402,6 @@ pub enum Appearance {
     Muted,
     EditorFeedback,
     Section,
-    ParticipantHeading {
-        name_len: usize,
-        separated: bool,
-    },
     Context,
     ContextPolicy,
     Explanation,
@@ -442,6 +436,22 @@ pub enum Appearance {
         checked: bool,
     },
     Input,
+    /// An agent card's surface; pressing it filters the work to that agent.
+    AgentCard {
+        selected: bool,
+    },
+    /// The client's letter on a coloured square; the label names the client.
+    ClientMark(char),
+    /// An agent's state, or a result's outcome, coloured by its tone.
+    StatePill(daedalus_proto::board_copy::Tone),
+    /// A quiet badge such as "Nudges off" or "Goal".
+    Pill,
+    /// The heading of a work column.
+    ColumnHeading,
+    /// A pane's last line, in the terminal font.
+    LastLine,
+    /// Splits a row into equal columns; each column's cells follow it.
+    ColumnBreak,
 }
 
 impl Appearance {
@@ -455,7 +465,6 @@ impl Appearance {
                 | Self::Muted
                 | Self::EditorFeedback
                 | Self::Section
-                | Self::ParticipantHeading { .. }
                 | Self::Context
                 | Self::Explanation
                 | Self::SectionStatus { .. }
@@ -463,6 +472,8 @@ impl Appearance {
                 | Self::BriefLine
                 | Self::ResultBody
                 | Self::MessageBody
+                | Self::ColumnHeading
+                | Self::LastLine
         )
     }
 }
@@ -555,22 +566,22 @@ pub enum SetupStep {
 }
 
 impl SetupStep {
-    pub fn label(&self) -> &'static str {
+    fn copy(&self) -> daedalus_proto::board_copy::SetupStep {
+        use daedalus_proto::board_copy::SetupStep as Copy;
         match self {
-            Self::ChooseOrchestrator(_) => "Choose an orchestrator",
-            Self::Register(_) => "Register a terminal",
-            Self::Reconnect(_) => "Reconnect a participant",
-            Self::OpenAgent => "Open an Agent",
+            Self::ChooseOrchestrator(_) => Copy::Choose,
+            Self::Register(_) => Copy::Register,
+            Self::Reconnect(_) => Copy::Reconnect,
+            Self::OpenAgent => Copy::Open,
         }
     }
 
+    pub fn label(&self) -> &'static str {
+        self.copy().label()
+    }
+
     fn detail(&self) -> &'static str {
-        match self {
-            Self::ChooseOrchestrator(_) => "Select an online orchestrator in Participants.",
-            Self::Register(_) => "Register an open Agent terminal in Participants.",
-            Self::Reconnect(_) => "Reconnect a participant or open an Agent terminal.",
-            Self::OpenAgent => "Open an Agent terminal, then register it in Participants.",
-        }
+        self.copy().detail()
     }
 }
 

@@ -174,7 +174,8 @@ pub(in crate::agent_board) fn editor_rows(
             EditorKind::Dispatch => board.mode.submit_label(),
             EditorKind::Finish { .. } => "Save task outcome",
             EditorKind::Message => "Send message",
-            EditorKind::Join(_) | EditorKind::Rebind { .. } => editor.kind.title(),
+            EditorKind::Join(_) => daedalus_proto::board_copy::ADD_TO_BOARD,
+            EditorKind::Rebind { .. } => editor.kind.title(),
             _ => "Submit",
         };
         actions.push(control(label, Action::Submit, Appearance::Primary));

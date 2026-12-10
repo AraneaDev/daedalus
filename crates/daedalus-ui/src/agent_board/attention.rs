@@ -1,12 +1,14 @@
 pub use super::model::AttentionTarget;
 use super::model::Target;
 use super::{
-    Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, control, is_visible,
-    label, plan_queries,
+    Action, AgentBoard, Appearance, EditorKind, PlanAction, PlanView, Rows, board_events, control,
+    is_visible, label, plan_queries, wall_clock_ms,
 };
 use crate::state::AppState;
-use daedalus_proto::agent_bus::Board;
+use daedalus_proto::AgentState;
+use daedalus_proto::agent_bus::{Board, EventKind, Outcome, PERSON};
 use daedalus_proto::agent_plan::{PlanStatus, TaskAccess, TaskStatus};
+use daedalus_proto::board_copy;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -16,6 +18,8 @@ struct Item {
     reason: String,
     label: &'static str,
     action: Action,
+    /// The row's other buttons, after the first.
+    more: Vec<(String, Action)>,
 }
 
 fn unavailable_reason(state: &AppState, action: &Action) -> Option<&'static str> {
@@ -98,14 +102,6 @@ impl AppState {
     pub fn sync_agent_board_attention_focus(&mut self) {
         let panel = &self.agent_board;
         let target = match &panel.focused {
-            Some(Action::FocusApprovals)
-                if panel
-                    .snapshot
-                    .as_ref()
-                    .is_none_or(|board| board.proposals.is_empty()) =>
-            {
-                None
-            }
             Some(Action::Attention(target)) => Some(target),
             _ => return,
         };
@@ -130,71 +126,126 @@ impl AppState {
     }
 }
 
+/// The decisions waiting on the person, one row each: title, detail, then the row's
+/// buttons, the first of which goes through the item's target.
 pub(super) fn attention_rows(state: &AppState, board: &Board) -> Rows {
-    let items = items(&state.agent_board, board);
-    if items.is_empty() {
-        return Vec::new();
-    }
-    let mut rows = vec![vec![label(
-        daedalus_proto::board_copy::REGION_NEEDS_YOU,
-        Appearance::Section,
-    )]];
-    rows.extend(items.into_iter().map(|item| {
-        let unavailable = unavailable_reason(state, &item.action);
-        let reason = match unavailable {
-            Some(reason) => format!("{reason} · {}", item.reason),
-            None => item.reason,
-        };
-        vec![
-            label(item.title, Appearance::AttentionTitle),
-            label(reason, Appearance::AttentionReason),
-            if unavailable.is_some() {
-                label(item.label, Appearance::DisabledAttention)
-            } else {
-                control(
-                    item.label,
-                    Action::Attention(item.target),
-                    Appearance::Button,
-                )
-            },
-        ]
-    }));
-    rows
+    items(&state.agent_board, board)
+        .into_iter()
+        .map(|item| {
+            let unavailable = unavailable_reason(state, &item.action);
+            let reason = match unavailable {
+                Some(reason) if item.reason.is_empty() => reason.to_string(),
+                Some(reason) => format!("{reason} · {}", item.reason),
+                None => item.reason,
+            };
+            let mut row = vec![
+                label(item.title, Appearance::AttentionTitle),
+                label(reason, Appearance::AttentionReason),
+                if unavailable.is_some() {
+                    label(item.label, Appearance::DisabledAttention)
+                } else if let Target::Asks(_) = item.target.kind {
+                    // Dismissing is local, so it never goes stale.
+                    control(item.label, item.action, Appearance::Button)
+                } else {
+                    control(
+                        item.label,
+                        Action::Attention(item.target),
+                        Appearance::Button,
+                    )
+                },
+            ];
+            row.extend(
+                item.more
+                    .into_iter()
+                    .map(|(text, action)| control(text, action, Appearance::Button)),
+            );
+            row
+        })
+        .collect()
 }
 
 fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
     let Some(workspace) = panel.workspace else {
         return Vec::new();
     };
+    let now = wall_clock_ms();
     let mut items = Vec::new();
-    let mut add = |kind, title, reason, label, action| {
+    let mut add = |kind, title, reason, label, action, more| {
         items.push(Item {
             target: AttentionTarget { workspace, kind },
             title,
             reason,
             label,
             action,
+            more,
         });
     };
-    for proposal in &board.proposals {
-        add(
-            Target::Task(proposal.id),
-            proposal.goal.clone(),
-            format!("To {} · Awaiting approval", proposal.to),
-            "Review task",
-            Action::TaskDetails(proposal.id),
-        );
-    }
 
     let plan_board = panel.plans.board.as_ref().filter(|_| panel.plans_supported);
     let active = plan_board.and_then(|board| board.active.as_ref());
     if let Some(plan) = active.filter(|plan| plan.status == PlanStatus::AwaitingApproval) {
+        let approve = (!panel.plans.busy()).then(|| {
+            (
+                format!("Approve revision {}", plan.revision),
+                Action::Plan(PlanAction::Approve {
+                    plan_id: plan.id,
+                    revision: plan.revision,
+                }),
+            )
+        });
         add(
             Target::Revision(plan.id, plan.revision),
+            board_copy::revision_title(plan.revision, plan.tasks.len(), &plan.lead),
             plan.goal.clone(),
-            format!("Revision {} awaits approval.", plan.revision),
-            "Review revision",
+            "Review",
             Action::Plan(PlanAction::Open(PlanView::Plan(plan.id))),
+            approve.into_iter().collect(),
+        );
+    }
+
+    for proposal in &board.proposals {
+        add(
+            Target::Task(proposal.id),
+            proposal.goal.clone(),
+            board_copy::proposal_detail(proposal, now),
+            "Review task",
+            Action::TaskDetails(proposal.id),
+            vec![("Approve task".into(), Action::Approve(proposal.id))],
+        );
+    }
+
+    let events = board_events(panel, board);
+    for member in board.participants.iter().filter(|member| member.online) {
+        if member.agent_state == Some(AgentState::WaitingForApproval) {
+            add(
+                Target::Waiting(member.name.clone()),
+                board_copy::waiting_title(&member.name),
+                member.last_line.as_deref().unwrap_or("").trim().to_string(),
+                "Open terminal",
+                Action::Focus(member.pane),
+                Vec::new(),
+            );
+        }
+    }
+    for member in board.participants.iter().filter(|member| member.online) {
+        if board_copy::card_state(member, board, events).label != "Blocked" {
+            continue;
+        }
+        let Some(event) = events.iter().rev().find(|event| {
+            matches!(&event.kind, EventKind::TaskFinished { name, outcome: Outcome::Blocked, .. } if *name == member.name)
+        }) else {
+            continue;
+        };
+        let EventKind::TaskFinished { result, .. } = &event.kind else {
+            continue;
+        };
+        add(
+            Target::Blocked(event.sequence),
+            board_copy::blocked_title(&member.name),
+            board_copy::blocked_detail(event.at_ms, now, result),
+            "Open terminal",
+            Action::Focus(member.pane),
+            vec![("Follow-up task".into(), Action::FollowUp(event.sequence))],
         );
     }
 
@@ -231,6 +282,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
                     plan.id,
                     task.spec.id.clone(),
                 ))),
+                Vec::new(),
             );
         }
     }
@@ -248,8 +300,9 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
             Target::Reconnect(member.name.clone()),
             member.name.clone(),
             format!("Offline · {count} active assignment{suffix}"),
-            "Reconnect participant",
+            "Reconnect",
             Action::Edit(EditorKind::Reconnect(member.name.clone())),
+            Vec::new(),
         );
     }
 
@@ -279,8 +332,34 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
                 "Previous write terminal holds new write work.".into(),
                 review,
                 action,
+                Vec::new(),
             );
         }
+    }
+
+    // Questions to the person, until the person writes to that agent or dismisses them.
+    for (index, event) in events.iter().enumerate() {
+        let EventKind::Message { from, to, text } = &event.kind else {
+            continue;
+        };
+        let answered = events[index + 1..].iter().any(|later| {
+            matches!(&later.kind, EventKind::Message { from: by, to: target, .. } if by == PERSON && target == from)
+        });
+        if to != PERSON
+            || from == PERSON
+            || answered
+            || panel.dismissed_asks.contains(&event.sequence)
+        {
+            continue;
+        }
+        add(
+            Target::Asks(event.sequence),
+            board_copy::asks_title(from),
+            board_copy::asks_detail(text, event.at_ms, now),
+            board_copy::DISMISS,
+            Action::DismissAsk(event.sequence),
+            vec![(board_copy::REPLY.into(), Action::ReplyTo(from.clone()))],
+        );
     }
     items
 }

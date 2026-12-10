@@ -608,12 +608,15 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
         primary.appearance,
         daedalus_ui::agent_board::Appearance::Button
     );
-    assert!(
-        visual
-            .items
-            .iter()
-            .any(|item| item.label == format!("{builder} · Participant · Online · 1 in progress"))
-    );
+    assert!(visual.items.iter().any(|item| {
+        matches!(
+            item.appearance,
+            daedalus_ui::agent_board::Appearance::AgentCard { .. }
+        ) && item
+            .description
+            .as_deref()
+            .is_some_and(|label| label.starts_with(&format!("{builder}, ")))
+    }));
     w.app.activate_agent_board(Action::Inbox(lead.into()));
     let visual = rendered_board(&w);
     assert!(visual.items.iter().any(|item| {

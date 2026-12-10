@@ -21,7 +21,12 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         let target = board
             .items
             .iter()
-            .find(|item| item.label == label && item.action.is_some())
+            // The header's Refresh board reads the board; Team's lists the agents.
+            .find(|item| {
+                item.label == label
+                    && item.action.is_some()
+                    && item.action != Some(Action::CheckBoard)
+            })
             .unwrap_or_else(|| panic!("no control labelled {label}"))
             .rect;
         app.pointer.painted_agent_board = Some((id, board));
@@ -108,7 +113,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         2
     );
 
-    click(&mut w.app, "Refresh participants");
+    click(&mut w.app, "Refresh board");
     let UiCommand::AgentBoard {
         workspace_id,
         ticket,
@@ -128,10 +133,13 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
         },
     );
 
-    click(&mut w.app, "Tasks · 1");
+    click(&mut w.app, "Show tasks for builder");
     let panel = &w.app.state.agent_board;
     assert_eq!(panel.work_filter.as_deref(), Some("builder"));
-    assert_eq!(panel.focused, Some(Action::TaskFilter));
+    assert_eq!(
+        panel.focused,
+        Some(Action::FilterWork(Some("builder".into())))
+    );
     let items = w.app.layout_for(metrics).agent_board.unwrap().items;
     let task_visible = |goal| {
         items
@@ -521,7 +529,9 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     assert_eq!(board.focused, Some(refresh));
     assert!(shown(&w, "Participants refreshed."));
     assert!(shown(&w, "Board unavailable"));
-    assert!(shown(&w, "lead · Orchestrator · Online"));
+    // The roster's orchestrator leads, as Lead.
+    assert!(shown(&w, "lead"));
+    assert!(shown(&w, "Lead"));
     assert!(!shown(&w, "Direct dispatch"));
     assert!(!shown(&w, "Open inbox"));
     assert!(w.idle(), "the roster read must not start another fetch");
@@ -533,9 +543,9 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
 }
 
 #[test]
-fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
+fn card_buttons_wrap_without_stretching_or_squeezing() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::layout;
+    use daedalus_ui::agent_board::{Appearance, layout};
     use daedalus_ui::layout::Rect;
 
     let mut w = Workbench::new();
@@ -564,86 +574,80 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
             ..Default::default()
         },
     );
-    let actions = [
-        Action::Focus(pane),
-        Action::ParticipantTasks("builder".into()),
-        Action::Inbox("builder".into()),
+    let routine = [Action::Focus(pane), Action::Inbox("builder".into())];
+    let admin = [
         Action::Lead("builder".into()),
         Action::SetNudges {
             name: "builder".into(),
             enabled: false,
         },
-        // Remove asks before it sends Leave.
-        Action::ConfirmLeave(Some("builder".into())),
     ];
-    // Buttons are sized to their labels (gap included) and pack into as few rows as fit.
-    let widths = [152., 112., 136., 168., 160., 112.];
-    // The Team region is a column at every width, so the rows pack the same way.
-    for (width, rows) in [(320., vec![2, 1, 1, 2]), (1440., vec![2, 1, 1, 2])] {
+    // Remove asks before it sends Leave.
+    let remove = Action::ConfirmLeave(Some("builder".into()));
+    let mut sizes = Vec::new();
+    for width in [320., 1440.] {
         let board = layout(&w.app.state, Rect::new(0., 0., width, 760.), 1.);
-        let button = |action| {
+        let button = |action: &Action| {
             board
                 .items
                 .iter()
-                .find(|item| item.action.as_ref() == Some(&action))
+                .find(|item| item.action.as_ref() == Some(action))
                 .unwrap()
         };
-        let policy = button(Action::Mode(ApprovalMode::RequireApproval));
-        assert_eq!(policy.rect.width, 136.);
-        let refresh = button(Action::Request(Request::List));
-        assert_eq!(refresh.rect.width, if width <= 630. { 44. } else { 36. });
-        assert_eq!(refresh.rect.height, 29.);
-        assert!(refresh.refresh_icon_only(1.));
-        let controls = board
+        let card = board
             .items
             .iter()
-            .filter(|item| {
-                board.regions.team.contains(item.rect.x, item.rect.y)
-                    && item
-                        .action
-                        .as_ref()
-                        .is_some_and(|action| actions.contains(action))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(controls.len(), actions.len());
-        let left = policy.rect.x;
-        let mut index = 0;
-        let mut previous_y = f32::MIN;
-        for count in rows {
-            let line = &controls[index..index + count];
-            assert!(line.iter().all(|item| item.rect.y == line[0].rect.y));
-            assert!(line[0].rect.y > previous_y);
-            assert_eq!(line[0].rect.x, left, "each row starts at the column edge");
-            previous_y = line[0].rect.y;
-            for (offset, item) in line.iter().enumerate() {
-                assert_eq!(item.action.as_ref(), Some(&actions[index + offset]));
-                assert!(
-                    (widths[index + offset] - 8. ..widths[index + offset])
-                        .contains(&item.rect.width),
-                    "{} width: {}",
-                    item.label,
-                    item.rect.width
-                );
-            }
-            // Remove sits apart from the routine actions: its row holds only admin ones.
-            if line
+            .find(|item| matches!(item.appearance, Appearance::AgentCard { .. }))
+            .unwrap();
+        let open = button(&routine[0]);
+        let inbox = button(&routine[1]);
+        // The routine actions share the first row.
+        assert_eq!(inbox.rect.y, open.rect.y);
+        assert!(inbox.rect.x > open.rect.right());
+        let admin: Vec<_> = admin.iter().map(button).collect();
+        let remove = button(&remove);
+        // Open terminal leads at the card's inner edge; the routine row is theirs alone.
+        assert_eq!(open.rect.x, card.rect.x + 8.);
+        assert!(admin.iter().all(|item| item.rect.y > open.rect.y));
+        // The admin actions follow in order, each row starting at the card's inner edge.
+        assert_eq!(admin[0].rect.x, card.rect.x + 8.);
+        assert!(
+            admin[1].rect.y == admin[0].rect.y && admin[1].rect.x > admin[0].rect.right()
+                || admin[1].rect.y > admin[0].rect.y && admin[1].rect.x == admin[0].rect.x
+        );
+        // Remove sits apart, at the far end of the last row.
+        assert!(remove.rect.y >= admin[1].rect.y);
+        assert!((remove.rect.right() - (card.rect.right() - 8.)).abs() < 1.);
+        assert!(
+            admin
                 .iter()
-                .any(|item| matches!(item.action, Some(Action::ConfirmLeave(_))))
-            {
-                assert!(line.iter().all(|item| matches!(
-                    item.action,
-                    Some(Action::ConfirmLeave(_) | Action::Lead(_) | Action::SetNudges { .. })
-                )));
-                assert_eq!(index + count, actions.len(), "Remove is on the last row");
-            }
-            index += count;
+                .all(|item| item.rect.y < remove.rect.y || item.rect.right() < remove.rect.x)
+        );
+        assert!(remove.rect.bottom() <= card.rect.bottom());
+        // Buttons are sized to their labels at any width, neither stretched nor squeezed.
+        let widths: Vec<f32> = [open, inbox, admin[0], admin[1], remove]
+            .iter()
+            .map(|item| item.rect.width)
+            .collect();
+        for (item, width) in [open, inbox, admin[0], admin[1], remove]
+            .iter()
+            .zip(&widths)
+        {
+            assert!(
+                (60.0..200.).contains(width),
+                "{} width: {width}",
+                item.label
+            );
         }
+        sizes.push(widths);
     }
+    assert_eq!(sizes[0], sizes[1]);
 }
 
 #[test]
-fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
+fn narrow_cards_leave_room_for_the_name_and_state() {
     use daedalus_proto::agent_bus::Participant;
+    use daedalus_ui::agent_board::Appearance;
 
     let mut w = Workbench::new();
     let ws = workspace("Narrow roster");
@@ -651,39 +655,27 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
     let pane = ws.panes[0].id;
     let name = "reviewer-with-a-long-name-for-the-release-coordination-team";
     w.app.state.set_workspaces(vec![ws]);
+    let member = |name: &str, pane, online| Participant {
+        name: name.into(),
+        pane,
+        online,
+        client: None,
+        model: None,
+        nudges: true,
+        last_output_at: None,
+        role: None,
+        auto_approve: false,
+        branch: None,
+        agent_state: None,
+        last_line: None,
+    };
     show_board(
         &mut w,
         id,
         Board {
             participants: vec![
-                Participant {
-                    name: "lead".into(),
-                    pane,
-                    online: true,
-                    client: None,
-                    model: None,
-                    nudges: true,
-                    last_output_at: None,
-                    role: None,
-                    auto_approve: false,
-                    branch: None,
-                    agent_state: None,
-                    last_line: None,
-                },
-                Participant {
-                    name: name.into(),
-                    pane: daedalus_proto::PaneId::new(),
-                    online: false,
-                    client: None,
-                    model: None,
-                    nudges: true,
-                    last_output_at: None,
-                    role: None,
-                    auto_approve: false,
-                    branch: None,
-                    agent_state: None,
-                    last_line: None,
-                },
+                member("lead", pane, true),
+                member(name, daedalus_proto::PaneId::new(), false),
             ],
             orchestrator: Some("lead".into()),
             ..Board::default()
@@ -695,20 +687,35 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
         cell: (8., 18.),
     });
     let items = &layout.agent_board.as_ref().unwrap().items;
-    let heading = |label: &str| items.iter().find(|item| item.label == label).unwrap();
-    let lead = heading("lead · Orchestrator · Online · No assigned tasks");
-    let reviewer = heading(&format!(
-        "{name} · Participant · Offline · No assigned tasks"
-    ));
+    let find = |label: &str, section: bool| {
+        items
+            .iter()
+            .find(|item| item.label == label && (item.appearance == Appearance::Section) == section)
+            .unwrap()
+    };
+    let lead = find("lead", true);
+    let reviewer = find(name, true);
     assert!(
         reviewer.rect.height > lead.rect.height,
         "long names need another line"
     );
-    let inbox = items
+    // The state pill keeps its place beside the wrapped name.
+    let offline = items
         .iter()
-        .find(|item| item.action == Some(Action::Inbox(name.into())))
+        .find(|item| item.label == "Offline" && matches!(item.appearance, Appearance::StatePill(_)))
         .unwrap();
-    assert!(reviewer.rect.bottom() <= inbox.rect.y);
+    assert!(offline.rect.x >= reviewer.rect.right());
+    assert!(offline.rect.right() <= 320.);
+    let reconnect = items
+        .iter()
+        .find(|item| {
+            item.action
+                == Some(Action::Edit(
+                    daedalus_ui::agent_board::EditorKind::Reconnect(name.into()),
+                ))
+        })
+        .unwrap();
+    assert!(reviewer.rect.bottom() <= reconnect.rect.y);
 }
 
 #[test]
@@ -1215,7 +1222,10 @@ fn message_pickers_offer_online_senders_and_registered_recipients() {
 #[test]
 fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::{agent_board::layout, layout::Rect};
+    use daedalus_ui::{
+        agent_board::{Appearance, layout},
+        layout::Rect,
+    };
 
     let mut w = Workbench::new();
     let ws = workspace("Compact board");
@@ -1259,7 +1269,7 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
     let team = board
         .items
         .iter()
-        .find(|item| item.label == "Team")
+        .find(|item| item.label.starts_with("Agents · "))
         .unwrap();
     assert!(
         approval.rect.width / 1.5 >= 120.,
@@ -1272,7 +1282,7 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
         board
             .items
             .iter()
-            .any(|item| item.label.starts_with(&format!("{name} · ")))
+            .any(|item| item.label == name && item.appearance == Appearance::Section)
     );
 }
 
@@ -1357,66 +1367,11 @@ fn the_desktop_header_keeps_its_actions_on_one_row() {
     }
 }
 
-fn heading_at(w: &Workbench, name: &str) -> String {
-    rendered_board(w)
-        .items
-        .into_iter()
-        .map(|item| item.label)
-        .find(|label| label.starts_with(&format!("{name} · ")))
-        .unwrap_or_else(|| panic!("no heading for {name}"))
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-}
-
-#[test]
-fn participant_rows_show_client_model_and_last_activity() {
-    use daedalus_proto::agent_bus::Participant;
-
-    let mut w = Workbench::new();
-    let ws = workspace("Identity");
-    let id = ws.id;
-    let pane = ws.panes[0].id;
-    w.app.state.set_workspaces(vec![ws]);
-    let member = |name: &str, client: Option<&str>, model: Option<&str>| Participant {
-        name: name.into(),
-        pane,
-        online: true,
-        client: client.map(Into::into),
-        model: model.map(Into::into),
-        nudges: true,
-        last_output_at: Some(now_ms() - 4 * 60 * 1000 - 5_000),
-        role: None,
-        auto_approve: false,
-        branch: None,
-        agent_state: None,
-        last_line: None,
-    };
-    show_board(
-        &mut w,
-        id,
-        Board {
-            participants: vec![
-                member("lead", Some("claude"), Some("Opus 5.5")),
-                member("helper", Some("codex"), None),
-                member("plain", None, None),
-            ],
-            orchestrator: Some("lead".into()),
-            ..Board::default()
-        },
-    );
-    assert!(
-        heading_at(&w, "lead")
-            .contains("Claude · Opus 5.5 · Orchestrator · Online · active 4m ago")
-    );
-    assert!(heading_at(&w, "helper").contains("Codex · model unknown · Participant · Online"));
-    let plain = heading_at(&w, "plain");
-    assert!(plain.starts_with("plain · Participant · Online"));
-    assert!(!plain.contains("model unknown"));
+/// Whether an agent's card carries a pill with this label.
+fn has_pill(w: &Workbench, label: &str) -> bool {
+    rendered_board(w).items.into_iter().any(|item| {
+        item.label == label && item.appearance == daedalus_ui::agent_board::Appearance::Pill
+    })
 }
 
 #[test]
@@ -1452,7 +1407,7 @@ fn the_nudge_switch_sends_set_nudges_and_shows_nudges_off() {
             .into_iter()
             .find(|item| item.label == label)
     };
-    assert!(!heading_at(&w, "builder").contains("Nudges off"));
+    assert!(!has_pill(&w, "Nudges off"));
     assert!(find(&w, "Resume nudges").is_none());
     let pause = find(&w, "Pause nudges").unwrap().action.unwrap();
     assert_eq!(
@@ -1472,7 +1427,7 @@ fn the_nudge_switch_sends_set_nudges_and_shows_nudges_off() {
         },
     );
     board_reply(&mut w, id, ticket, Ok(board(false)));
-    assert!(heading_at(&w, "builder").contains("Online · Nudges off"));
+    assert!(has_pill(&w, "Nudges off"));
     assert!(find(&w, "Pause nudges").is_none());
     let resume = find(&w, "Resume nudges").unwrap().action.unwrap();
     assert_eq!(
