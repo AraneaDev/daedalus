@@ -2,9 +2,10 @@ use super::drawer::{DrawerContent, FooterStyle, drawer_content, is_drawer_header
 use super::{
     Action, AgentBoard, Appearance, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP,
     BOARD_META_LINE_HEIGHT, BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_SECTION_SPACE,
-    BOARD_TEXT_INSET, Board, Cell, Details, Drawer, EditorKind, GoalView, MESSAGE_BODY_LINE_HEIGHT,
-    PlanAction, Popover, Rows, active_plan, attention, board_events, button, compose_rows, control,
-    conversation_feed_rows, feedback, label,
+    BOARD_TEXT_INSET, Board, Cell, Details, DraftMode, Drawer, EditorKind, GoalView,
+    MESSAGE_BODY_LINE_HEIGHT, PlanAction, Popover, Rows, TeamAction, active_plan, attention,
+    board_events, button, compose_rows, control, conversation_feed_rows, feedback, first_run,
+    label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     mission::{self, FrameMode, Region, Regions},
     plans, roster_rows, setup_step, team_heading_row, team_rows, work_rows,
@@ -14,7 +15,7 @@ use crate::{
     state::{AppState, WorkspaceView},
 };
 use daedalus_proto::agent_bus::Request;
-use daedalus_proto::board_copy;
+use daedalus_proto::{agent_team, board_copy};
 use uuid::Uuid;
 
 const SETUP_BUTTON_SPAN: f32 = 160.;
@@ -842,9 +843,8 @@ fn layout_header(
     mode: FrameMode,
     show_refresh: bool,
     workspace_picker: bool,
-    goal_editor: bool,
     controls: bool,
-    menu: bool,
+    menu: Option<HeaderMenu>,
 ) {
     let panel = &state.agent_board;
     let (scale, row) = (b.scale, b.row_height);
@@ -894,12 +894,12 @@ fn layout_header(
             state,
             header,
             mode,
-            goal_editor,
+            menu.map(|menu| menu.kept),
             current_workspace.is_some(),
         );
     }
     // A narrow board keeps the header's actions after the first two in "More actions".
-    let back = if menu {
+    let back = if menu.is_some() {
         let open = panel.popover == Some(Popover::MoreActions);
         control(
             board_copy::MORE_ACTIONS,
@@ -929,7 +929,7 @@ fn layout_header_controls(
     state: &AppState,
     header: Rect,
     mode: FrameMode,
-    goal_editor: bool,
+    kept: Option<usize>,
     picker: bool,
 ) {
     let panel = &state.agent_board;
@@ -983,17 +983,55 @@ fn layout_header_controls(
         None,
     );
     left += span;
+    let mut actions = board_actions(state);
+    if let Some(kept) = kept {
+        actions.truncate(kept);
+    }
+    if actions.is_empty() {
+        return;
+    }
+    let (y, start) = if mode == FrameMode::Compact {
+        let start = if picker { x + w * 0.5 } else { x };
+        (header.y + 2. * row, start)
+    } else {
+        (goal_row, left)
+    };
+    // Label-sized, at the end of the row; a short row shrinks them alike.
+    let spans: Vec<f32> = actions
+        .iter()
+        .map(|cell| label_span(&cell.0, scale, f32::INFINITY))
+        .collect();
+    let total: f32 = spans.iter().sum();
+    let room = (x + w - start).max(0.);
+    let fit = if total > room { room / total } else { 1. };
+    let mut left = x + w - total * fit;
+    for (cell, span) in actions.into_iter().zip(spans) {
+        b.push(vec![cell], y, row, left, span * fit, None);
+        left += span * fit;
+    }
+}
+
+/// The board's actions in the header, in order: "Propose task" or "Dispatch task", "New
+/// goal", "Start a team" or, while a team runs, "Add agents to the team", "Add an agent"
+/// while no team runs, and "Stop team" while one does.
+fn board_actions(state: &AppState) -> Vec<Cell> {
+    let panel = &state.agent_board;
+    let Some(snapshot) = panel.snapshot.as_ref() else {
+        return Vec::new();
+    };
+    let editing = |kind: EditorKind| {
+        panel
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.kind == kind)
+    };
     let lead_online = snapshot
         .orchestrator
         .as_deref()
         .is_some_and(|name| snapshot.participant_online(name));
     let mut actions = Vec::new();
     // Like New goal, the dispatch button steps aside while its own form is open.
-    let dispatching = panel
-        .editor
-        .as_ref()
-        .is_some_and(|editor| editor.kind == EditorKind::Dispatch);
-    if lead_online && !dispatching {
+    if lead_online && !editing(EditorKind::Dispatch) {
         actions.push(control(
             snapshot.mode.submit_label(),
             Action::Edit(EditorKind::Dispatch),
@@ -1002,9 +1040,9 @@ fn layout_header_controls(
     }
     // With Propose task beside it, New goal is the second choice rather than a second
     // primary.
-    if !goal_editor && plans::can_create(state) {
+    if !editing(EditorKind::NewGoal) && plans::can_create(state) {
         actions.push(control(
-            "New goal",
+            agent_team::NEW_GOAL,
             Action::Plan(PlanAction::NewGoal),
             if lead_online {
                 Appearance::Button
@@ -1013,22 +1051,28 @@ fn layout_header_controls(
             },
         ));
     }
-    if actions.is_empty() {
-        return;
+    if panel.supported {
+        let team = |label: &str, action: TeamAction| {
+            control(label, Action::Team(action), Appearance::Button)
+        };
+        if snapshot.team.is_some() {
+            actions.push(team(
+                agent_team::ADD_AGENTS_TO_THE_TEAM,
+                TeamAction::Open(DraftMode::AddToTeam),
+            ));
+            actions.push(team(agent_team::STOP_TEAM, TeamAction::ConfirmStop(true)));
+        } else {
+            actions.push(team(
+                agent_team::START_A_TEAM,
+                TeamAction::Open(DraftMode::Team),
+            ));
+            actions.push(team(
+                agent_team::ADD_AN_AGENT,
+                TeamAction::Open(DraftMode::AddAgent),
+            ));
+        }
     }
-    let count = actions.len() as f32;
-    let (y, start) = if mode == FrameMode::Compact {
-        let start = if picker { x + w * 0.5 } else { x };
-        (header.y + 2. * row, start)
-    } else {
-        (goal_row, left)
-    };
-    let span = (134. * scale).min((x + w - start).max(0.) / count);
-    let mut left = x + w - span * count;
-    for cell in actions {
-        b.push(vec![cell], y, row, left, span, None);
-        left += span;
-    }
+    actions
 }
 
 /// Lays `rows` out in `view`, scrolled to `offset` logical pixels, and keeps the focused
@@ -1488,16 +1532,72 @@ fn layout_drawer(
     (scroll, footer_rect)
 }
 
+/// The widest the first-run panel's text runs, in logical pixels.
+const FIRST_RUN_WIDTH: f32 = 720.;
+
+/// The first-run panel in place of the regions, beside the drawer when one is open and
+/// there is room.
+fn layout_first_run(
+    b: &mut LayoutBuilder,
+    layout: &mut BoardLayout,
+    state: &AppState,
+    feedback_row: Option<Vec<Cell>>,
+    gutter_outside: bool,
+) {
+    let panel = &state.agent_board;
+    let (scale, frame) = (b.scale, layout.regions);
+    let mut area = frame.team;
+    for rect in [Some(frame.needs_you), Some(frame.work), frame.conversation]
+        .into_iter()
+        .flatten()
+        .filter(|rect| rect.width > 0. && rect.height > 0.)
+    {
+        let right = area.right().max(rect.right());
+        let bottom = area.bottom().max(rect.bottom());
+        area.x = area.x.min(rect.x);
+        area.y = area.y.min(rect.y);
+        area.width = right - area.x;
+        area.height = bottom - area.y;
+    }
+    if let Some(drawer) = frame.drawer {
+        let width = drawer.x - mission::GUTTER * scale - area.x;
+        if width < 200. * scale
+            || layout.regions.drawer.is_some_and(|_| {
+                mission::frame_mode(layout.bounds.width, scale) == FrameMode::Compact
+            })
+        {
+            return;
+        }
+        area.width = area.width.min(width);
+    }
+    area.width = area.width.min(FIRST_RUN_WIDTH * scale);
+    let mut rows: Rows = feedback_row.into_iter().collect();
+    rows.extend(first_run::first_run_rows(state));
+    b.region = Region::Work;
+    layout.work_scroll = layout_scroll(
+        b,
+        panel,
+        rows,
+        area,
+        panel.work_offset,
+        true,
+        gutter_outside,
+        None,
+    );
+}
+
 /// Which of the header's later actions a narrow board moves into "More actions".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeaderMenu {
+    /// How many of the board's actions stay in the header; the rest moved.
+    pub kept: usize,
     /// Refresh board moved too; Back to terminals always does.
     pub refresh: bool,
 }
 
-/// The header's actions run "Propose task" or "Dispatch task", "New goal", "Refresh board",
-/// "Back to terminals". On a `narrow` board the first two that show stay and the rest move
-/// into "More actions"; `None` when nothing moves.
+/// The header's actions run "Propose task" or "Dispatch task", "New goal", the team
+/// actions, "Refresh board", "Back to terminals". On a `narrow` board the first two that
+/// show stay and the rest move into "More actions"; `None` when nothing moves.
 pub fn header_menu(state: &AppState, narrow: bool) -> Option<HeaderMenu> {
     let panel = &state.agent_board;
     let workspace_picker = state.workspaces.len() > 1 && panel.workspace_picker_return.is_some();
@@ -1506,41 +1606,63 @@ pub fn header_menu(state: &AppState, narrow: bool) -> Option<HeaderMenu> {
     let primaries = header_primaries(state);
     // Back to terminals is last, so it moves whenever anything does.
     (narrow && primaries + usize::from(refreshable) >= 2).then_some(HeaderMenu {
+        kept: primaries.min(2),
         refresh: refreshable && primaries >= 2,
     })
 }
 
-/// How many of "Propose task" or "Dispatch task" and "New goal" the header shows.
+/// The actions "More actions" holds on a narrow board, in order.
+pub fn header_menu_actions(state: &AppState) -> Vec<Action> {
+    let Some(menu) = header_menu(state, true) else {
+        return Vec::new();
+    };
+    let mut actions: Vec<Action> = board_actions(state)
+        .into_iter()
+        .skip(menu.kept)
+        .filter_map(|cell| cell.2)
+        .collect();
+    if menu.refresh {
+        actions.push(Action::CheckBoard);
+    }
+    actions.push(Action::Toggle);
+    actions
+}
+
+/// How many of the board's actions the header shows.
 fn header_primaries(state: &AppState) -> usize {
     let panel = &state.agent_board;
-    let Some(snapshot) = panel.snapshot.as_ref() else {
+    let workspace_picker = state.workspaces.len() > 1 && panel.workspace_picker_return.is_some();
+    if workspace_picker || panel.workspace != state.active_workspace_id {
         return 0;
-    };
-    let editing = |kind: EditorKind| {
-        panel
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.kind == kind)
-    };
-    let lead_online = snapshot
-        .orchestrator
-        .as_deref()
-        .is_some_and(|name| snapshot.participant_online(name));
-    usize::from(lead_online && !editing(EditorKind::Dispatch))
-        + usize::from(!editing(EditorKind::NewGoal) && plans::can_create(state))
+    }
+    board_actions(state).len()
 }
 
 /// The open header popover, under the control that opened it: the policy popover's title,
 /// choices and buttons, or the "More actions" menu. The items it covers go, so only the
 /// popover reads and takes input there.
-fn layout_popover(b: &mut LayoutBuilder, state: &AppState, refresh_in_menu: bool) -> Option<Rect> {
+fn layout_popover(
+    b: &mut LayoutBuilder,
+    state: &AppState,
+    menu: Option<HeaderMenu>,
+) -> Option<Rect> {
     let panel = &state.agent_board;
     let popover = panel.popover?;
-    let opener = Action::Popover(Some(popover));
+    let opener = match popover {
+        Popover::StopTeam => Action::Team(TeamAction::ConfirmStop(true)),
+        _ => Action::Popover(Some(popover)),
+    };
+    // Stop team asked from "More actions" sits under that menu's button.
+    let more = Action::Popover(Some(Popover::MoreActions));
     let anchor = b
         .items
         .iter()
-        .find(|item| item.action.as_ref() == Some(&opener))?
+        .find(|item| item.action.as_ref() == Some(&opener))
+        .or_else(|| {
+            b.items
+                .iter()
+                .find(|item| item.action.as_ref() == Some(&more))
+        })?
         .rect;
     let (scale, row) = (b.scale, b.row_height);
     let pad = 8. * scale;
@@ -1576,8 +1698,40 @@ fn layout_popover(b: &mut LayoutBuilder, state: &AppState, refresh_in_menu: bool
                 ),
             ]);
         }
+        Popover::StopTeam => {
+            let team = panel.running_team()?;
+            let plan_active = panel
+                .plans
+                .board
+                .as_ref()
+                .is_some_and(|board| board.active.is_some());
+            rows.push(vec![label(
+                agent_team::STOP_TEAM_TITLE,
+                Appearance::Section,
+            )]);
+            rows.push(vec![label(
+                agent_team::stop_confirmation(team, plan_active),
+                Appearance::Explanation,
+            )]);
+            rows.push(vec![
+                label("", Appearance::LabelSized),
+                button(
+                    agent_team::CANCEL,
+                    Action::Team(TeamAction::ConfirmStop(false)),
+                ),
+                control(
+                    agent_team::STOP_TEAM,
+                    Action::Team(TeamAction::Stop),
+                    Appearance::Danger,
+                ),
+            ]);
+        }
         Popover::MoreActions => {
-            if refresh_in_menu {
+            let kept = menu.map_or(usize::MAX, |menu| menu.kept);
+            for cell in board_actions(state).into_iter().skip(kept) {
+                rows.push(vec![(cell.0, Appearance::Menu, cell.2)]);
+            }
+            if menu.is_some_and(|menu| menu.refresh) {
                 rows.push(vec![control(
                     board_copy::REFRESH_BOARD,
                     Action::CheckBoard,
@@ -1709,7 +1863,6 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let refreshable = !workspace_picker && current && (panel.supported || panel.plans_supported);
     // Under this width the header's actions after the first two move into "More actions".
     let moved = header_menu(state, bounds.width < HEADER_MENU_FROM * scale);
-    let menu = moved.is_some();
     let refresh_in_menu = refreshable && moved.is_some_and(|moved| moved.refresh);
     let show_refresh = refreshable && !refresh_in_menu;
     let goal_editor = panel
@@ -1765,10 +1918,9 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         mode,
         show_refresh,
         workspace_picker,
-        goal_editor,
         // A compact drawer covers the goal and action rows.
         !(mode == FrameMode::Compact && frame.drawer.is_some()),
-        menu,
+        moved,
     );
     let mut layout = BoardLayout {
         bounds,
@@ -1851,6 +2003,18 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         }
     };
     let shows_regions = panel.supported || panel.snapshot.is_some();
+    if first_run::shows_first_run(panel) {
+        layout_first_run(&mut b, &mut layout, state, feedback_row, gutter_outside);
+        if let (Some(content), Some(rect)) = (drawer, frame.drawer) {
+            let (scroll, footer) = layout_drawer(&mut b, panel, content, rect, gutter_outside);
+            layout.drawer_scroll = scroll;
+            layout.editor_footer = footer;
+        }
+        layout.popover = layout_popover(&mut b, state, moved);
+        finish_layout();
+        layout.items = b.items;
+        return layout;
+    }
     if mode == FrameMode::Compact && frame.drawer.is_none() {
         layout_compact_column(
             &mut b,
@@ -1860,7 +2024,7 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             feedback_row,
             gutter_outside,
         );
-        layout.popover = layout_popover(&mut b, state, refresh_in_menu);
+        layout.popover = layout_popover(&mut b, state, moved);
         finish_layout();
         layout.items = b.items;
         return layout;
@@ -2024,7 +2188,7 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         layout.drawer_scroll = scroll;
         layout.editor_footer = footer;
     }
-    layout.popover = layout_popover(&mut b, state, refresh_in_menu);
+    layout.popover = layout_popover(&mut b, state, moved);
     finish_layout();
     layout.items = b.items;
     layout

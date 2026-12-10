@@ -2008,10 +2008,9 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
     assert!(list.viewport.right() < draft.viewport.x);
     assert!(list.max_offset > 0. && draft.max_offset > 0.);
     let original_draft_offset = draft.offset;
-    let footer = board.editor_footer.expect("fixed goal footer");
-    assert!(board.items.iter().any(|item| {
-        item.action == Some(Action::Submit) && footer.contains(item.rect.x, item.rect.y)
-    }));
+    // Create goal sits directly under the fields, in the draft's own scroll.
+    assert!(board.editor_footer.is_none());
+    assert!(draft.actions.contains(&Action::Submit));
 
     w.app.scroll_agent_board(
         crate::agent_coordination::BoardScrollRegion::Work,
@@ -2070,7 +2069,22 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
     w.app.state.agent_board.drawer_offset = draft.max_offset;
     w.app.activate_agent_board(Action::Submit);
     let feedback = layout(&w.app.state, wide, 1.);
-    assert_eq!(feedback.drawer_scroll.as_ref().unwrap().offset, 0.);
+    // The refusal shows right above Create goal, which keeps focus.
+    let viewport = feedback.drawer_scroll.as_ref().unwrap().viewport;
+    let error = w
+        .app
+        .state
+        .agent_board
+        .editor
+        .as_ref()
+        .unwrap()
+        .error
+        .clone();
+    assert!(feedback.items.iter().any(|item| {
+        Some(&item.label) == error.as_ref()
+            && viewport.contains(item.rect.x, item.rect.y)
+            && viewport.contains(item.rect.x, item.rect.bottom() - 1.)
+    }));
     assert_eq!(
         feedback.work_scroll.as_ref().unwrap().offset,
         list.max_offset

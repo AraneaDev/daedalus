@@ -19,6 +19,10 @@ pub(super) enum LaneFailure {
         workspace_id: WorkspaceId,
         ticket: Uuid,
     },
+    AgentTeam {
+        workspace_id: WorkspaceId,
+        ticket: Uuid,
+    },
     ActionFeed {
         token: u64,
     },
@@ -87,6 +91,14 @@ impl LaneFailure {
                 workspace_id,
                 ticket,
                 result: Box::new(Err("Agent plan task failed unexpectedly.".into())),
+            },
+            Self::AgentTeam {
+                workspace_id,
+                ticket,
+            } => UiEvent::AgentTeam {
+                workspace_id,
+                ticket,
+                result: Box::new(Err("The team action failed unexpectedly.".into())),
             },
             Self::ActionFeed { token } => UiEvent::ActionFeedPage {
                 token,

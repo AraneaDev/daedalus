@@ -5,6 +5,7 @@ mod details;
 mod editor;
 mod participants;
 mod team;
+mod team_dialog;
 mod work;
 
 pub(super) use conversation::{compose_rows, conversation_feed_rows};
@@ -12,6 +13,7 @@ pub(super) use details::task_drawer;
 pub(super) use editor::editor_rows;
 pub(super) use participants::agent_drawer;
 pub(super) use team::{roster_rows, team_heading_row, team_rows};
+pub(super) use team_dialog::{mode_switch, team_dialog};
 pub(super) use work::work_rows;
 
 use super::label_layout::{board_label_width, with_board_label_layout};

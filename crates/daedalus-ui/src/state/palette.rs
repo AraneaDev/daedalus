@@ -11,12 +11,25 @@ impl AppState {
         let board = self.agent_board_visible();
         let terminal = !board && self.focused_pane_id().is_some();
         let image_selected = self.image_preview_selected();
+        // The team commands follow the open board's workspace: a team that runs, or none.
+        let team =
+            (connected && workspace && self.agent_board.workspace == self.active_workspace_id)
+                .then(|| {
+                    self.agent_board
+                        .snapshot
+                        .as_ref()
+                        .map(|board| board.team.is_some())
+                })
+                .flatten();
         let query = self.action_palette.query.trim().to_lowercase();
         let mut commands: Vec<_> = [
             (Terminals, board),
             (NewWorkspace, true),
             (WorkspaceSettings, true),
             (AgentBoard, workspace && !board),
+            (StartTeam(team == Some(true)), connected && workspace),
+            (AddAgent, connected && workspace && team != Some(true)),
+            (StopTeam, team == Some(true)),
             (NewWorktree, connected && workspace),
             (WorkspaceActions, connected && workspace),
             (

@@ -9,19 +9,16 @@ fn add_an_open_terminal_offers_the_available_terminal() {
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, Board::default());
 
-    let rendered = rendered_board(&w);
-    assert!(
-        rendered
+    // An empty board is the first-run panel, which offers the open Agent terminal.
+    let join = Action::Edit(daedalus_ui::agent_board::EditorKind::Join(pane));
+    let offered = |w: &Workbench| {
+        rendered_board(w)
             .items
             .iter()
-            .any(|item| item.label == "Add an open Agent terminal to the board from Team.")
-    );
-    let setup = rendered
-        .items
-        .into_iter()
-        .find(|item| item.label == "Register a terminal")
-        .unwrap();
-    w.app.activate_agent_board(setup.action.unwrap());
+            .any(|item| item.action.as_ref() == Some(&join))
+    };
+    assert!(offered(&w));
+    w.app.activate_agent_board(join.clone());
     assert!(
         w.app
             .state
@@ -31,13 +28,8 @@ fn add_an_open_terminal_offers_the_available_terminal() {
             .is_some_and(|editor| editor.kind == daedalus_ui::agent_board::EditorKind::Join(pane))
     );
     w.app.activate_agent_board(Action::CancelEdit);
-    // The setup step stays in Needs you until a terminal is on the board.
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.label == "Register a terminal")
-    );
+    // The offer stays until a terminal is on the board.
+    assert!(offered(&w));
     let compact = daedalus_ui::agent_board::layout(
         &w.app.state,
         daedalus_ui::layout::Rect::new(0., 0., 320., 640.),
@@ -46,12 +38,7 @@ fn add_an_open_terminal_offers_the_available_terminal() {
     let registration = compact
         .items
         .iter()
-        .find(|item| {
-            item.action
-                == Some(Action::Edit(daedalus_ui::agent_board::EditorKind::Join(
-                    pane,
-                )))
-        })
+        .find(|item| item.action.as_ref() == Some(&join))
         .unwrap();
     assert!(registration.rect.width >= 168. && registration.rect.right() <= 320.);
     assert_eq!(
@@ -62,16 +49,10 @@ fn add_an_open_terminal_offers_the_available_terminal() {
         compact
             .items
             .iter()
-            .any(|item| item.label == daedalus_proto::board_copy::NO_AGENTS)
-    );
-    assert!(
-        compact
-            .items
-            .iter()
             .all(|item| item.label != daedalus_proto::board_copy::START_AN_AGENT_TERMINAL)
     );
 
-    w.app.focus_agent_board(Action::SetupNext);
+    w.app.focus_agent_board(join);
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
     answer_poll(

@@ -511,6 +511,7 @@ async fn handle_command(
         } => clear_all_statuses(conn, sink, workspace_id, token).await?,
         UiCommand::AgentBoard { .. }
         | UiCommand::AgentPlan { .. }
+        | UiCommand::AgentTeam { .. }
         | UiCommand::AgentTerminalTail { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
         UiCommand::CreateWorkspaceOnly {

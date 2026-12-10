@@ -1099,10 +1099,14 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.wait_control("Workspace settings")
     ui.wait_control("New goal")
     ui.wait_control(scenario["goalLineEmpty"])
-    board_mission_regions(ui, scenario)
-    # "More actions" ends the header, so Needs you and its setup step come next.
+    # An empty board is the first-run panel: "More actions" ends the header, then come
+    # its Start a team and the open Agent terminal to add.
+    first_run = BOARD_COPY["first_run"]
+    ui.wait_control(first_run["title"])
     ui.key("Tab")
-    ui.wait_focus("Register a terminal")
+    ui.wait_focus(first_run["start"])
+    ui.key("Tab")
+    ui.wait_focus(first_run["add_terminal"])
     ui.key("Return")
     ui.wait_focus("Name")
 
@@ -1140,6 +1144,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
                 member["name"] == name for member in agent("board")["participants"]
             ),
         )
+    # With agents on the board, its regions replace the first-run panel.
+    board_mission_regions(ui, scenario)
     participants = agent("board")["participants"]
     lead_index = next(
         i for i, member in enumerate(participants) if member["pane"] != spare

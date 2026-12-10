@@ -599,6 +599,31 @@ pub const ADD_TO_BOARD: &str = "Add to board";
 pub const NO_AGENTS: &str = "No agents are on the board yet.";
 /// The Team column with no agents and no terminal to add.
 pub const START_AN_AGENT_TERMINAL: &str = "Start an Agent terminal to add it to the board.";
+/// The first-run panel, which fills the board while it has no agents and no team.
+pub const FIRST_RUN_TITLE: &str = "Set up a team for this workspace";
+pub const FIRST_RUN_BODY: &str =
+    "A lead plans the work and hands tasks to agents. You approve the plan; they do the rest.";
+/// The first-run steps: what to do, then what it does.
+pub const FIRST_RUN_STEPS: [(&str, &str); 3] = [
+    (
+        crate::agent_team::START_A_TEAM,
+        "Opens agent terminals and makes one of them the lead",
+    ),
+    (
+        "Give it a goal",
+        "The lead proposes a plan and the agents it needs",
+    ),
+    ("Approve the plan", "Tasks start; you see them here"),
+];
+/// Above "Add an open terminal" on the first-run panel.
+pub const FIRST_RUN_ALREADY: &str = "Already have agents running?";
+
+/// First-run step `number`, counted from 1: "1 · Start a team · Opens agent terminals…".
+pub fn first_run_step(number: usize) -> String {
+    let (step, detail) = FIRST_RUN_STEPS[number - 1];
+    format!("{number} · {step} · {detail}")
+}
+
 /// Clears the work filter.
 pub const SHOW_ALL: &str = "Show all";
 /// Under the Done column.
@@ -1578,6 +1603,30 @@ mod tests {
                 result: String::new(),
             },
         }
+    }
+
+    #[test]
+    fn the_first_run_copy_fixture_matches() {
+        let fixture = fixture();
+        let first_run = &fixture["first_run"];
+        assert_eq!(first_run["title"].as_str(), Some(FIRST_RUN_TITLE));
+        assert_eq!(first_run["body"].as_str(), Some(FIRST_RUN_BODY));
+        let steps: Vec<String> = get(&first_run["steps"]);
+        assert_eq!(
+            (1..=FIRST_RUN_STEPS.len())
+                .map(first_run_step)
+                .collect::<Vec<_>>(),
+            steps
+        );
+        assert_eq!(
+            first_run["start"].as_str(),
+            Some(crate::agent_team::START_A_TEAM)
+        );
+        assert_eq!(first_run["already"].as_str(), Some(FIRST_RUN_ALREADY));
+        assert_eq!(
+            first_run["add_terminal"].as_str(),
+            Some(ADD_AN_OPEN_TERMINAL)
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use uuid::Uuid;
 mod attention;
 mod drawer;
 mod editor;
+mod first_run;
 mod geometry;
 mod label_layout;
 mod local_time;
@@ -18,6 +19,7 @@ mod plan_editor;
 pub mod plan_queries;
 pub mod reply;
 mod requests;
+pub mod team_draft;
 pub(crate) use label_layout::BoardLabelCaches;
 pub mod plans;
 mod rows;
@@ -26,8 +28,8 @@ mod tests;
 pub use attention::AttentionTarget;
 pub use editor::{Editor, EditorKind, Field};
 pub use geometry::{
-    BoardLayout, BoardScroll, HeaderMenu, Item, header_menu, layout, needs_you_first_hidden,
-    needs_you_neighbour,
+    BoardLayout, BoardScroll, HeaderMenu, Item, header_menu, header_menu_actions, layout,
+    needs_you_first_hidden, needs_you_neighbour,
 };
 pub use mission::{FrameMode, Region, Regions, regions};
 pub use model::{
@@ -39,6 +41,9 @@ pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
 use rows::{
     active_plan, append_wrapped, board_events, compose_rows, conversation_feed_rows, roster_rows,
     team_heading_row, team_rows, wall_clock_ms, work_rows,
+};
+pub use team_draft::{
+    DraftMode, RowField, TeamAction, TeamDraft, TeamField, TeamPicker, TeamShapes,
 };
 
 impl ActivityType {
@@ -120,29 +125,71 @@ impl AgentBoard {
             .unwrap_or_else(|| local_time::utc_offset_minutes(at_ms))
     }
 
-    /// The box `which` names: its draft, its caret and why it last refused to send.
+    /// The box `which` names: its draft, its caret and why it last refused to send. `None`
+    /// for a team field that is gone.
     fn compose_box(
         &mut self,
         which: ComposeBox,
-    ) -> (&mut String, &mut model::ComposeCursor, &mut Option<String>) {
+    ) -> Option<(&mut String, &mut model::ComposeCursor, &mut Option<String>)> {
         match which {
-            ComposeBox::Conversation => (
+            ComposeBox::Conversation => Some((
                 &mut self.conversation_draft,
                 &mut self.conversation_cursor,
                 &mut self.conversation_error,
-            ),
-            ComposeBox::Thread => (
+            )),
+            ComposeBox::Thread => Some((
                 &mut self.thread_draft,
                 &mut self.thread_cursor,
                 &mut self.thread_error,
-            ),
+            )),
+            ComposeBox::Team(field) => {
+                let draft = self.team_draft.as_mut()?;
+                // The caret belongs to one field; another field starts at its end.
+                if draft.cursor_field != Some(field) {
+                    let text = draft.text(field);
+                    draft.cursor =
+                        model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(text));
+                    draft.cursor_field = Some(field);
+                }
+                let TeamDraft {
+                    cursor,
+                    error,
+                    rows,
+                    names,
+                    goal,
+                    shape_name,
+                    ..
+                } = draft;
+                let text = match field {
+                    TeamField::Role(index) => rows.get_mut(index).map(|row| &mut row.role),
+                    TeamField::Model(index) => rows
+                        .get_mut(index)
+                        .map(|row| row.model.get_or_insert_with(String::new)),
+                    TeamField::Name(index) => names.get_mut(index),
+                    TeamField::Goal => Some(goal),
+                    TeamField::ShapeName => Some(shape_name),
+                }?;
+                Some((text, cursor, error))
+            }
         }
     }
 
-    fn compose_text(&self, which: ComposeBox) -> (&str, &model::ComposeCursor) {
+    fn compose_text(&self, which: ComposeBox) -> (&str, model::ComposeCursor) {
         match which {
-            ComposeBox::Conversation => (&self.conversation_draft, &self.conversation_cursor),
-            ComposeBox::Thread => (&self.thread_draft, &self.thread_cursor),
+            ComposeBox::Conversation => (&self.conversation_draft, self.conversation_cursor),
+            ComposeBox::Thread => (&self.thread_draft, self.thread_cursor),
+            ComposeBox::Team(field) => match self.team_draft.as_ref() {
+                Some(draft) => {
+                    let text = draft.text(field);
+                    let cursor = if draft.cursor_field == Some(field) {
+                        draft.cursor
+                    } else {
+                        model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(text))
+                    };
+                    (text, cursor)
+                }
+                None => ("", model::ComposeCursor::default()),
+            },
         }
     }
 
@@ -152,6 +199,11 @@ impl AgentBoard {
         cursor.0.selection_endpoints(draft)
     }
 
+    /// The text a box holds.
+    pub fn compose_value(&self, which: ComposeBox) -> &str {
+        self.compose_text(which).0
+    }
+
     /// Replaces the conversation draft, with the caret at its end.
     pub fn set_compose(&mut self, text: String) {
         self.set_box(ComposeBox::Conversation, text);
@@ -159,34 +211,42 @@ impl AgentBoard {
 
     /// Replaces a box's draft, with the caret at its end.
     pub fn set_box(&mut self, which: ComposeBox, text: String) {
-        let (draft, cursor, error) = self.compose_box(which);
-        *cursor = model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(&text));
-        *draft = text;
-        *error = None;
+        if let Some((draft, cursor, error)) = self.compose_box(which) {
+            *cursor = model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(&text));
+            *draft = text;
+            *error = None;
+        }
+        self.team_text_changed(which);
     }
 
     /// Types into a box, replacing its selection. A box holds one line.
     pub fn compose_insert(&mut self, which: ComposeBox, text: &str) {
         // Pasted lines join with a space rather than running together.
         let text = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-        if let Some(text) = crate::text_edit::filter_modal_text(&text, true) {
-            let (draft, cursor, error) = self.compose_box(which);
+        if let Some(text) = crate::text_edit::filter_modal_text(&text, true)
+            && let Some((draft, cursor, error)) = self.compose_box(which)
+        {
             cursor.0.push_text(draft, &text);
             *error = None;
+            self.team_text_changed(which);
         }
     }
 
     pub fn compose_backspace(&mut self, which: ComposeBox) {
-        let (draft, cursor, error) = self.compose_box(which);
-        if cursor.0.pop_char(draft) {
+        if let Some((draft, cursor, error)) = self.compose_box(which)
+            && cursor.0.pop_char(draft)
+        {
             *error = None;
+            self.team_text_changed(which);
         }
     }
 
     pub fn compose_delete(&mut self, which: ComposeBox) {
-        let (draft, cursor, error) = self.compose_box(which);
-        if cursor.0.delete_char(draft) {
+        if let Some((draft, cursor, error)) = self.compose_box(which)
+            && cursor.0.delete_char(draft)
+        {
             *error = None;
+            self.team_text_changed(which);
         }
     }
 
@@ -196,19 +256,47 @@ impl AgentBoard {
         movement: crate::text_edit::SearchMove,
         select: bool,
     ) {
-        let (draft, cursor, _) = self.compose_box(which);
-        cursor.0.move_cursor(draft, movement, select);
+        if let Some((draft, cursor, _)) = self.compose_box(which) {
+            cursor.0.move_cursor(draft, movement, select);
+        }
     }
 
     pub fn compose_select_all(&mut self, which: ComposeBox) {
-        let (draft, cursor, _) = self.compose_box(which);
-        cursor.0.select_all(draft);
+        if let Some((draft, cursor, _)) = self.compose_box(which) {
+            cursor.0.select_all(draft);
+        }
     }
 
     /// The selected text of a box.
     pub fn compose_selected(&self, which: ComposeBox) -> &str {
         let (draft, cursor) = self.compose_text(which);
         &draft[cursor.0.selection(draft)]
+    }
+
+    /// Sets why a box refused something, such as a failed copy.
+    pub fn set_compose_error(&mut self, which: ComposeBox, message: String) {
+        if let Some((_, _, error)) = self.compose_box(which) {
+            *error = Some(message);
+        }
+    }
+
+    /// A role edit names the agents again; a name or model edit stands as typed.
+    fn team_text_changed(&mut self, which: ComposeBox) {
+        if let ComposeBox::Team(TeamField::Role(_)) = which {
+            self.refresh_team_names();
+        }
+    }
+
+    /// Derives the Start dialog's names from its rows again, keeping clear of the agents on
+    /// the board.
+    pub fn refresh_team_names(&mut self) {
+        let board = self.snapshot.as_ref();
+        if let Some(draft) = self.team_draft.as_mut() {
+            let taken = |name: &str| {
+                board.is_some_and(|board| board.participants.iter().any(|m| m.name == name))
+            };
+            draft.refresh_names(&taken);
+        }
     }
 
     /// The message the agent drawer's box would send: from the person, to that agent.
@@ -352,6 +440,9 @@ impl AgentBoard {
         if let Some(editor) = &self.editor {
             return Some(Drawer::Edit(editor.kind.clone()));
         }
+        if self.team_dialog().is_some() {
+            return Some(Drawer::Team);
+        }
         match &self.plans.view {
             Some(PlanView::Overview) => return Some(Drawer::Goal(GoalView::History)),
             Some(PlanView::Plan(id) | PlanView::Task(id, _)) => {
@@ -366,6 +457,18 @@ impl AgentBoard {
             });
         }
         self.agent_drawer.clone().map(Drawer::Agent)
+    }
+
+    /// The Start dialog's draft while it shows a team mode.
+    pub fn team_dialog(&self) -> Option<&TeamDraft> {
+        self.team_draft
+            .as_ref()
+            .filter(|draft| draft.mode != DraftMode::NewGoal)
+    }
+
+    /// The team running in the board's workspace.
+    pub fn running_team(&self) -> Option<&daedalus_proto::agent_team::Team> {
+        self.snapshot.as_ref()?.team.as_ref()
     }
 
     /// Closes the agent drawer and forgets what it read.
@@ -425,8 +528,15 @@ impl AgentBoard {
     pub fn escape_action(&self, multiple_workspaces: bool) -> Action {
         if multiple_workspaces && self.workspace_picker_return.is_some() {
             Action::WorkspacePicker
+        } else if self.popover == Some(Popover::StopTeam) {
+            Action::Team(TeamAction::ConfirmStop(false))
         } else if self.popover.is_some() {
             Action::Popover(None)
+        } else if let Some(draft) = self.team_dialog() {
+            match draft.picker {
+                Some(picker) => Action::Team(TeamAction::Picker(picker)),
+                None => Action::Team(TeamAction::Close),
+            }
         } else if self.agent_picker_open {
             Action::ConversationAgentPicker
         } else if let Some(name) = self
@@ -503,11 +613,13 @@ impl AgentBoard {
     }
 }
 
-/// The board's two message boxes: the conversation's, and the agent drawer's.
+/// The board's text boxes: the conversation's, the agent drawer's, and the Start dialog's
+/// team fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposeBox {
     Conversation,
     Thread,
+    Team(TeamField),
 }
 
 impl ComposeBox {
@@ -516,6 +628,7 @@ impl ComposeBox {
         match action {
             Action::ComposeField => Some(Self::Conversation),
             Action::ThreadField => Some(Self::Thread),
+            Action::Team(TeamAction::Field(field)) => Some(Self::Team(*field)),
             _ => None,
         }
     }
@@ -525,6 +638,7 @@ impl ComposeBox {
         match self {
             Self::Conversation => Action::ComposeField,
             Self::Thread => Action::ThreadField,
+            Self::Team(field) => Action::Team(TeamAction::Field(field)),
         }
     }
 }

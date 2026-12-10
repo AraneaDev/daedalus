@@ -4,7 +4,7 @@ use crate::agent_board::{
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
     BOARD_EXPLANATION_LINE_HEIGHT, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE,
     BOARD_RESULT_LINE_HEIGHT, BOARD_RESULT_SIZE, BOARD_TEXT_INSET, ComposeBox, Editor, EditorKind,
-    Field, Item, MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, PlanAction,
+    Field, Item, MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, PlanAction, TeamAction,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::renderer::{BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, approval_style, tone_color};
@@ -390,7 +390,8 @@ impl TextRenderer {
             Some(
                 Action::ConversationAgentPicker
                 | Action::ParticipantPicker(..)
-                | Action::Plan(PlanAction::GoalLeadPicker(_)),
+                | Action::Plan(PlanAction::GoalLeadPicker(_))
+                | Action::Team(TeamAction::Picker(_)),
             ) => {
                 self.board_picker_field_label(item, state, theme, spec, rect, padding);
             }
@@ -429,6 +430,9 @@ impl TextRenderer {
             }
             Some(Action::ThreadField) => {
                 self.board_compose_field(state, theme, spec, ComposeBox::Thread)
+            }
+            Some(Action::Team(TeamAction::Field(field))) => {
+                self.board_compose_field(state, theme, spec, ComposeBox::Team(field))
             }
             Some(Action::TaskDetails(_)) => {
                 self.board_task_details_label(item, state, theme, spec, rect, padding);
@@ -479,6 +483,16 @@ impl TextRenderer {
                 daedalus_proto::board_copy::AGENT_PICKER,
                 state.agent_board.agent_picker_open,
             ),
+            Some(Action::Team(TeamAction::Picker(which))) => (
+                item.label
+                    .split_once(" · ")
+                    .map_or("", |(caption, _)| caption),
+                state
+                    .agent_board
+                    .team_draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.picker == Some(which)),
+            ),
             _ => ("", false),
         };
         let trailing = self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
@@ -499,11 +513,15 @@ impl TextRenderer {
         which: ComposeBox,
     ) {
         let panel = &state.agent_board;
-        let value = match which {
-            ComposeBox::Conversation => panel.conversation_draft.as_str(),
-            ComposeBox::Thread => panel.thread_draft.as_str(),
-        };
+        let value = panel.compose_value(which);
         let focused = panel.focused == Some(which.field());
+        // A team field keeps its caption before what it holds, like the editors' fields.
+        if let ComposeBox::Team(field) = which {
+            let spec = self.board_field_value_spec(spec, field.label(), 0., theme);
+            let selection = focused.then(|| panel.compose_selection(which));
+            self.board_editable_line(spec, value, selection, 0..value.len(), theme);
+            return;
+        }
         if value.is_empty() && !focused {
             self.push_chrome_line(ChromeLineSpec {
                 color: theme.text_muted,
@@ -1460,7 +1478,22 @@ mod tests {
         let theme = Theme::dark();
         let mut state = AppState::new();
         state.agent_board.supported = true;
-        state.agent_board.snapshot = Some(Default::default());
+        // Nobody is on the board but a task is left from agents that have gone, so the
+        // board keeps its regions and the setup guidance rather than the first-run panel.
+        state.agent_board.snapshot = Some(daedalus_proto::agent_bus::Board {
+            tasks: vec![daedalus_proto::agent_bus::Task {
+                id: uuid::Uuid::new_v4(),
+                from: "lead".into(),
+                to: "builder".into(),
+                goal: "Left behind".into(),
+                done_when: String::new(),
+                artifacts: Vec::new(),
+                claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
+            }],
+            ..Default::default()
+        });
         let mut renderer = TextRenderer::new(
             &device,
             &queue,

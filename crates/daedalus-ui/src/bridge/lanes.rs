@@ -208,6 +208,7 @@ impl<'a> Lanes<'a> {
         let cmd = self.route_action_feed(cmd)?;
         let cmd = self.route_agent_tail(conn, cmd)?;
         let cmd = self.route_agent_plan(conn, cmd)?;
+        let cmd = self.route_agent_team(conn, cmd)?;
         let cmd = self.route_agent_board(conn, cmd)?;
         self.route_workbench(conn, cmd)
     }
@@ -418,6 +419,25 @@ impl<'a> Lanes<'a> {
             let task = self.agent_board.spawn(operation.run());
             self.pending_failures.insert(task.id(), failure);
         }
+        None
+    }
+
+    fn route_agent_team(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        let UiCommand::AgentTeam {
+            workspace_id,
+            ticket,
+            request,
+            scope,
+        } = cmd
+        else {
+            return Some(cmd);
+        };
+        let operation = self
+            .agent_transport(conn)
+            .team(workspace_id, ticket, request, scope);
+        let failure = operation.failure();
+        let task = self.agent_board.spawn(operation.run());
+        self.pending_failures.insert(task.id(), failure);
         None
     }
 

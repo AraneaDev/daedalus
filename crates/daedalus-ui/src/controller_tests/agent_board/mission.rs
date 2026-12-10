@@ -462,12 +462,20 @@ fn opening_the_board_loads_the_conversation_without_a_refresh() {
 
 #[test]
 fn the_needs_you_band_is_as_tall_as_its_items() {
-    // Setup guidance alone is one line, not a decision card.
+    // Setup guidance alone is one line, not a decision card: an agent without a lead.
     let mut w = Workbench::new();
     let ws = workspace("Guidance only");
     let id = ws.id;
+    let pane = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
-    show_board(&mut w, id, Board::default());
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![member("builder", pane)],
+            ..Board::default()
+        },
+    );
     let board = board_at(&w, viewport("wide"));
     assert!(
         heading(&board, "Needs you").y >= board.regions.needs_you.y,

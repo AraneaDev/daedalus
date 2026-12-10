@@ -3,8 +3,8 @@
 //! task's stage decisions, a revision's approval, an editor's submit, or the agent
 //! drawer's message box.
 
-use super::rows::{agent_drawer, editor_rows, task_drawer};
-use super::{Action, Appearance, Cell, Drawer, EditorKind, PlanView, Rows, plans};
+use super::rows::{agent_drawer, editor_rows, mode_switch, task_drawer, team_dialog};
+use super::{Action, Appearance, Cell, DraftMode, Drawer, EditorKind, PlanView, Rows, plans};
 use crate::state::AppState;
 
 /// What the drawer shows: its pinned header, its rows and its fixed footer.
@@ -46,6 +46,17 @@ pub(super) fn drawer_content(
                 return None;
             }
             let (header, mut rows) = plans::plan_editor_rows(state, editor, columns);
+            // The Start dialog's New goal mode: the mode switch on top, and "Create goal"
+            // directly under its fields rather than at the foot of the drawer.
+            if editor.kind == EditorKind::NewGoal {
+                rows.insert(0, mode_switch(panel, DraftMode::NewGoal));
+                return Some(DrawerContent {
+                    header,
+                    rows,
+                    footer: None,
+                    variable: true,
+                });
+            }
             let footer = matches!(
                 rows.last().map(Vec::as_slice),
                 Some([(_, _, Some(Action::Submit))])
@@ -57,7 +68,7 @@ pub(super) fn drawer_content(
                 header,
                 rows,
                 footer,
-                variable: editor.kind == EditorKind::NewGoal,
+                variable: false,
             });
         }
         let snapshot = panel.snapshot.as_ref()?;
@@ -72,6 +83,15 @@ pub(super) fn drawer_content(
             rows: body,
             footer: Some((actions, FooterStyle::Editor)),
             variable: false,
+        });
+    }
+    if let Some(draft) = panel.team_dialog() {
+        let dialog = team_dialog(panel, draft);
+        return Some(DrawerContent {
+            header: dialog.header,
+            rows: dialog.rows,
+            footer: footer(dialog.footer, FooterStyle::Decisions),
+            variable: true,
         });
     }
     if panel.plans_supported {

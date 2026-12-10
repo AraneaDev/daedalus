@@ -3,8 +3,8 @@ use daedalus_proto::agent_bus::{ApprovalMode, PERSON, Request};
 use daedalus_proto::{PaneId, WorkspaceId};
 use daedalus_ui::agent_board::plans::back_action;
 use daedalus_ui::agent_board::{
-    self, Action, AgentBoard, ComposeBox, ConversationFilter, Drawer, Editor, EditorKind, Field,
-    GoalView, PlanAction, PlanView, Popover,
+    self, Action, AgentBoard, ComposeBox, ConversationFilter, DraftMode, Drawer, Editor,
+    EditorKind, Field, GoalView, PlanAction, PlanView, Popover, TeamAction,
 };
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::ConnectionState;
@@ -20,13 +20,23 @@ impl DaedalusApp {
             return;
         }
         let workspace = self.state.active_workspace_id;
+        // New goal is the Start dialog's first mode: while the dialog shows a team mode,
+        // it switches modes and keeps the team draft.
+        let action = if super::teams::opens_new_goal(&action)
+            && self.state.agent_board.team_dialog().is_some()
+        {
+            Action::Team(TeamAction::Mode(DraftMode::NewGoal))
+        } else {
+            action
+        };
         if action == Action::SetupNext {
             self.activate_setup_step(visible, workspace);
             return;
         }
-        // The header's "More actions" starts on Refresh board when it holds it.
-        let menu_refresh =
-            agent_board::header_menu(&self.state, true).is_some_and(|menu| menu.refresh);
+        // The header's "More actions" starts on its first item.
+        let menu_first = agent_board::header_menu_actions(&self.state)
+            .into_iter()
+            .next();
         let panel = &mut self.state.agent_board;
         let choosing_workspace =
             matches!(action, Action::WorkspacePicker | Action::ChooseWorkspace(_));
@@ -69,7 +79,7 @@ impl DaedalusApp {
                 }
             }
             Action::Popover(popover) => {
-                if !toggle_popover(panel, visible, popover, menu_refresh) {
+                if !toggle_popover(panel, visible, popover, menu_first) {
                     return;
                 }
             }
@@ -84,6 +94,10 @@ impl DaedalusApp {
                 return;
             }
             Action::AttentionBack => attention_back(panel),
+            Action::Team(action) => {
+                self.activate_team(action, visible);
+                return;
+            }
             Action::Plan(action) => self.activate_plan(action),
             Action::Edit(kind) if kind.is_plan() => self.open_plan_editor(kind),
             Action::Conversation(filter) => select_conversation(panel, visible, filter),
@@ -384,6 +398,7 @@ impl DaedalusApp {
                 }))
             }
             Drawer::Edit(kind) => Action::Edit(kind),
+            Drawer::Team => Action::Team(TeamAction::Open(DraftMode::Team)),
             Drawer::Agent(name) => {
                 self.open_agent_drawer(name);
                 return;
@@ -587,6 +602,10 @@ impl DaedalusApp {
             .as_ref()
             .is_some_and(|editor| editor.kind.is_plan());
         let goal_editor = closed_editor.is_some_and(|editor| editor.kind == EditorKind::NewGoal);
+        if goal_editor {
+            // Closing New goal closes the Start dialog, team draft and all.
+            panel.team_draft = None;
+        }
         panel.drawer_offset = 0.;
         if plan_editor && panel.plans.view.is_some() {
             panel.focused = Some(back_action(panel));
@@ -762,7 +781,7 @@ fn toggle_popover(
     panel: &mut AgentBoard,
     visible: bool,
     popover: Option<Popover>,
-    menu_refresh: bool,
+    menu_first: Option<Action>,
 ) -> bool {
     // The control that opened a popover closes it again.
     let popover = popover.filter(|open| panel.popover != Some(*open));
@@ -784,11 +803,12 @@ fn toggle_popover(
                 panel.approval_draft.map_or(mode, |draft| draft.mode),
             ))
         }
-        Some(Popover::MoreActions) => Some(if menu_refresh {
-            Action::CheckBoard
-        } else {
-            Action::Toggle
-        }),
+        Some(Popover::MoreActions) => Some(menu_first.unwrap_or(Action::Toggle)),
+        // Stop team asks from its own control; this path only closes it.
+        Some(Popover::StopTeam) => {
+            panel.popover = None;
+            return false;
+        }
         None => opener,
     };
     true
@@ -985,6 +1005,25 @@ fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
             )
     ) {
         panel.close_agent_drawer();
+    }
+    // Another drawer replaces the Start dialog; its own New goal mode does not.
+    if matches!(
+        action,
+        Action::TaskDetails(_)
+            | Action::ResultDetails(_)
+            | Action::Edit(_)
+            | Action::FollowUp(_)
+            | Action::Plan(PlanAction::Open(_))
+            | Action::OpenDrawer(
+                Drawer::Task(_)
+                    | Drawer::Result(_)
+                    | Drawer::Goal(_)
+                    | Drawer::Edit(_)
+                    | Drawer::Agent(_)
+            )
+    ) && !super::teams::opens_new_goal(action)
+    {
+        panel.team_draft = None;
     }
     if matches!(
         action,

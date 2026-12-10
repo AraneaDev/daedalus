@@ -75,6 +75,15 @@ impl ViewPreferences {
         )
     }
 
+    /// The shape the Start dialog last started a team with, on this device.
+    pub fn last_team_shape(&self) -> Option<String> {
+        read::<String>(&self.profile.join("team-shape.json"))
+    }
+
+    pub fn save_last_team_shape(&self, shape: &str) -> Result<(), String> {
+        write(&self.profile.join("team-shape.json"), &shape)
+    }
+
     pub fn terminal_font_size(&self) -> Option<f32> {
         read::<f32>(&self.profile.join("terminal-font.json"))
             .filter(|value| value.is_finite())
@@ -159,6 +168,8 @@ mod tests {
         a.save_theme(theme).unwrap();
         a.save_default_agent(AgentPreset::Claude).unwrap();
         a.save_terminal_font_size(15.5).unwrap();
+        a.save_last_team_shape("Build + review").unwrap();
+        assert_eq!(b.last_team_shape().as_deref(), Some("Build + review"));
         assert_eq!(b.theme(), Some(theme));
         assert_eq!(b.default_agent(), Some(AgentPreset::Claude));
         assert_eq!(b.terminal_font_size(), Some(15.5));
@@ -167,5 +178,6 @@ mod tests {
         assert_eq!(other_profile.theme(), None);
         assert_eq!(other_profile.default_agent(), None);
         assert_eq!(other_profile.terminal_font_size(), None);
+        assert_eq!(other_profile.last_team_shape(), None);
     }
 }

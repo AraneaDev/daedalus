@@ -3,6 +3,7 @@
 //! board's rendering and input code.
 
 use super::editor::{Editor, EditorKind, Field};
+use super::team_draft::{TeamAction, TeamDraft, TeamShapes};
 use crate::state::line_cursor::LineCursor;
 use crate::ui_commands::WorkspaceScope;
 use daedalus_proto::agent_bus::TaskStage as Stage;
@@ -43,12 +44,16 @@ pub enum Drawer {
     Goal(GoalView),
     Agent(String),
     Edit(EditorKind),
+    /// The Start dialog in one of its team modes; its New goal mode is `Edit(NewGoal)`.
+    Team,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Popover {
     Policy,
     MoreActions,
+    /// "Stop team?", before the team stops.
+    StopTeam,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +134,8 @@ pub enum Action {
     Plan(PlanAction),
     Attention(AttentionTarget),
     AttentionBack,
+    /// The Start dialog's team modes, and stopping the team.
+    Team(TeamAction),
 }
 
 #[derive(Debug)]
@@ -210,6 +217,14 @@ pub struct AgentBoard {
     pub notice_expires: Option<Instant>,
     pub editor: Option<Editor>,
     pub suspended_goal: Option<Editor>,
+    /// The Start dialog's team draft. While its mode is New goal, `editor` holds the goal.
+    pub team_draft: Option<TeamDraft>,
+    /// The shapes the daemon offers, once read.
+    pub team_shapes: Option<TeamShapes>,
+    /// The shape read, save or delete on its way, by ticket.
+    pub team_shapes_pending: Option<Uuid>,
+    /// The team stop on its way, by ticket.
+    pub team_stop: Option<Uuid>,
     pub timeline: Vec<Event>,
     pub timeline_cursor: u64,
     pub timeline_gap: bool,

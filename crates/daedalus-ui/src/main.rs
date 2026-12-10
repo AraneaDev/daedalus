@@ -485,6 +485,12 @@ impl DaedalusApp {
             UiAction::ToggleAgentBoard => {
                 self.activate_agent_board(daedalus_ui::agent_board::Action::Toggle)
             }
+            UiAction::AgentBoard(action) => {
+                if !daedalus_ui::agent_board::is_visible(&self.state) {
+                    self.activate_agent_board(daedalus_ui::agent_board::Action::Toggle);
+                }
+                self.activate_agent_board(action);
+            }
             UiAction::OpenWorkspaceActivity => {
                 if let Some(workspace) = self.state.active_workspace_id {
                     self.open_workspace_activity(workspace);

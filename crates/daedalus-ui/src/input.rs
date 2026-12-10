@@ -46,6 +46,8 @@ pub enum UiAction {
     ToggleActionPalette,
     ToggleCommandPalette,
     ToggleAgentBoard,
+    /// Opens the Agent Board, if it is closed, and does this there.
+    AgentBoard(crate::agent_board::Action),
     CommandPaletteText(String),
     CommandPaletteBackspace,
     CommandPaletteSetQuery(String),

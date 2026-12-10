@@ -2608,5 +2608,17 @@
  ],
  "thread_empty": [
   {"name": "builder", "text": "No messages with builder yet."}
- ]
+ ],
+ "first_run": {
+  "title": "Set up a team for this workspace",
+  "body": "A lead plans the work and hands tasks to agents. You approve the plan; they do the rest.",
+  "steps": [
+   "1 · Start a team · Opens agent terminals and makes one of them the lead",
+   "2 · Give it a goal · The lead proposes a plan and the agents it needs",
+   "3 · Approve the plan · Tasks start; you see them here"
+  ],
+  "start": "Start a team",
+  "already": "Already have agents running?",
+  "add_terminal": "Add an open terminal"
+ }
 }

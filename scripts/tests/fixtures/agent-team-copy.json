@@ -271,5 +271,93 @@
       },
       "text": "team/builder-3 \u00b7 builder-3 \u00b7 git rev-list failed: fatal: bad revision 'master..HEAD'"
     }
+  ],
+  "dialog_labels": {
+    "start_a_team": "Start a team",
+    "add_agents_to_the_team": "Add agents to the team",
+    "add_an_agent": "Add an agent",
+    "stop_team": "Stop team",
+    "stop_team_title": "Stop team?",
+    "new_goal": "New goal",
+    "shape": "Shape",
+    "role": "Role",
+    "client": "Client",
+    "model": "Model",
+    "model_suggestions": "Model suggestions",
+    "count": "Count",
+    "where": "Where",
+    "shared_checkout": "Shared checkout",
+    "own_worktree": "Own worktree",
+    "permissions": "Permissions",
+    "client_default": "Client default",
+    "auto_approve": "Auto-approve",
+    "lead": "Lead",
+    "name": "Name",
+    "goal": "Goal",
+    "extra_agents": "Extra agents the lead may request",
+    "shape_name": "Shape name",
+    "add_role": "Add role",
+    "remove_role": "Remove role",
+    "save_as_shape": "Save as shape",
+    "delete_shape": "Delete shape",
+    "start": "Start",
+    "retry_failed": "Retry failed",
+    "close": "Close",
+    "cancel": "Cancel",
+    "not_sent": "The team action could not be sent."
+  },
+  "outcome_line": [
+    {
+      "outcome": {
+        "spec": {
+          "name": "builder-1",
+          "role": "Builder",
+          "client": "claude"
+        }
+      },
+      "started": true,
+      "text": "builder-1 \u00b7 Started"
+    },
+    {
+      "outcome": {
+        "spec": {
+          "name": "lead",
+          "role": "Builder",
+          "client": "claude"
+        },
+        "error": "lead started but is not the lead: no board"
+      },
+      "started": true,
+      "text": "lead \u00b7 Started \u00b7 lead started but is not the lead: no board"
+    },
+    {
+      "outcome": {
+        "spec": {
+          "name": "builder-2",
+          "role": "Builder",
+          "client": "claude"
+        },
+        "error": "the terminal did not open"
+      },
+      "started": false,
+      "text": "builder-2 \u00b7 Failed \u00b7 the terminal did not open"
+    },
+    {
+      "outcome": {
+        "spec": {
+          "name": "builder-3",
+          "role": "Builder",
+          "client": "claude"
+        }
+      },
+      "started": false,
+      "text": "builder-3 \u00b7 Failed"
+    }
+  ],
+  "goal_not_sent": [
+    {
+      "error": "the lead is offline",
+      "text": "The goal was not sent \u00b7 the lead is offline"
+    }
   ]
 }

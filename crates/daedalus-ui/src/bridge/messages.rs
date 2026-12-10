@@ -60,6 +60,13 @@ pub enum UiCommand {
         request: daedalus_proto::actions_v2::ActionRequest,
         scope: crate::ui_commands::WorkspaceScope,
     },
+    /// A team action: start, grow or stop a team, or read and change the saved shapes.
+    AgentTeam {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        request: daedalus_proto::actions_v2::ActionRequest,
+        scope: crate::ui_commands::WorkspaceScope,
+    },
     /// The text rows of an agent's terminal, for the agent drawer's tail. A plain read: it
     /// claims no size and moves no focus.
     AgentTerminalTail {
@@ -353,6 +360,11 @@ pub enum UiEvent {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
         result: Box<Result<daedalus_proto::agent_plan::Board, String>>,
+    },
+    AgentTeam {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Box<Result<daedalus_proto::agent_team::Reply, String>>,
     },
     WorkbenchCapability(bool),
     Workbench {

@@ -373,7 +373,8 @@ mod label_cache_tests {
                 layout(&state, BOUNDS, 1.)
                     .items
                     .iter()
-                    .all(|item| item.appearance != Appearance::AttentionTitle)
+                    .all(|item| item.appearance != Appearance::AttentionTitle
+                        || item.label != goal)
             );
         }
 

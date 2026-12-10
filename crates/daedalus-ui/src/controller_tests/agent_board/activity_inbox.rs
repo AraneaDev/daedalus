@@ -8,9 +8,28 @@ fn conversation_distinguishes_loading_empty_and_failed_refreshes() {
     let mut w = Workbench::new();
     let ws = workspace("Activity states");
     let id = ws.id;
+    let pane = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
-    // The conversation loads with the board.
-    let timeline = open_board(&mut w, id, Board::default());
+    // The conversation loads with the board. An agent is on it, so the board shows its
+    // regions rather than the first-run panel.
+    let board = Board {
+        participants: vec![daedalus_proto::agent_bus::Participant {
+            name: "builder".into(),
+            pane,
+            online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
+        }],
+        ..Board::default()
+    };
+    let timeline = open_board(&mut w, id, board.clone());
     let has = |w: &Workbench, text: &str| {
         rendered_board(w)
             .items
@@ -62,7 +81,7 @@ fn conversation_distinguishes_loading_empty_and_failed_refreshes() {
             },
         },
     );
-    board_reply(&mut w, id, timeline, Ok(Board::default()));
+    board_reply(&mut w, id, timeline, Ok(board.clone()));
     assert!(has(&w, empty));
 
     w.app.activate_agent_board(Action::RefreshActivity);
@@ -341,9 +360,28 @@ fn an_undelivered_brief_offers_copy_brief_in_the_conversation() {
     let mut w = Workbench::new();
     let ws = workspace("Undelivered brief");
     let id = ws.id;
+    let pane = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
-    // The conversation loads with the board.
-    let timeline = open_board(&mut w, id, Board::default());
+    // The conversation loads with the board. An agent is on it, so the board shows its
+    // regions rather than the first-run panel.
+    let board = Board {
+        participants: vec![daedalus_proto::agent_bus::Participant {
+            name: "builder".into(),
+            pane,
+            online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
+        }],
+        ..Board::default()
+    };
+    let timeline = open_board(&mut w, id, board.clone());
     board_detail(
         &mut w,
         id,

@@ -464,6 +464,77 @@ pub fn worktree_detail(status: &WorktreeStatus) -> String {
     )
 }
 
+// The team dialog's labels, identical in the native app and the browser.
+pub const START_A_TEAM: &str = "Start a team";
+pub const ADD_AGENTS_TO_THE_TEAM: &str = "Add agents to the team";
+pub const ADD_AN_AGENT: &str = "Add an agent";
+pub const STOP_TEAM: &str = "Stop team";
+pub const STOP_TEAM_TITLE: &str = "Stop team?";
+pub const NEW_GOAL: &str = "New goal";
+pub const FIELD_SHAPE: &str = "Shape";
+pub const FIELD_ROLE: &str = "Role";
+pub const FIELD_CLIENT: &str = "Client";
+pub const FIELD_MODEL: &str = "Model";
+/// Opens the client's model names under the Model field.
+pub const MODEL_SUGGESTIONS: &str = "Model suggestions";
+pub const FIELD_COUNT: &str = "Count";
+pub const FIELD_WHERE: &str = "Where";
+pub const FIELD_PERMISSIONS: &str = "Permissions";
+pub const FIELD_LEAD: &str = "Lead";
+pub const FIELD_NAME: &str = "Name";
+pub const FIELD_GOAL: &str = "Goal";
+pub const FIELD_EXTRA_AGENTS: &str = "Extra agents the lead may request";
+/// The name a shape is saved under.
+pub const FIELD_SHAPE_NAME: &str = "Shape name";
+pub const ADD_ROLE: &str = "Add role";
+pub const REMOVE_ROLE: &str = "Remove role";
+pub const SAVE_AS_SHAPE: &str = "Save as shape";
+pub const DELETE_SHAPE: &str = "Delete shape";
+pub const START: &str = "Start";
+pub const RETRY_FAILED: &str = "Retry failed";
+pub const CLOSE: &str = "Close";
+pub const CANCEL: &str = "Cancel";
+/// Shown when a team action never left the app, for example while disconnected.
+pub const TEAM_ACTION_NOT_SENT: &str = "The team action could not be sent.";
+
+impl Place {
+    pub const ALL: [Self; 2] = [Self::Shared, Self::Worktree];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shared => "Shared checkout",
+            Self::Worktree => "Own worktree",
+        }
+    }
+}
+
+impl Permissions {
+    pub const ALL: [Self; 2] = [Self::ClientDefault, Self::AutoApprove];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ClientDefault => "Client default",
+            Self::AutoApprove => "Auto-approve",
+        }
+    }
+}
+
+/// One agent's outcome after a start. `started` says whether it is running: on the board
+/// or in the team. A started agent may still carry a reason, such as not becoming the lead.
+pub fn outcome_line(outcome: &AgentOutcome, started: bool) -> String {
+    let name = &outcome.spec.name;
+    let state = if started { "Started" } else { "Failed" };
+    match &outcome.error {
+        Some(reason) => format!("{name} · {state} · {reason}"),
+        None => format!("{name} · {state}"),
+    }
+}
+
+/// Why the lead did not get the goal it was started with.
+pub fn goal_not_sent(error: &str) -> String {
+    format!("The goal was not sent · {error}")
+}
+
 /// The confirmation shown before a team is stopped.
 pub fn stop_confirmation(team: &Team, plan_active: bool) -> String {
     let names = match team.members.as_slice() {
@@ -540,6 +611,62 @@ mod tests {
                     .map(|agent| agent.name)
                     .collect::<Vec<_>>(),
                 names
+            );
+        }
+    }
+
+    #[test]
+    fn the_dialog_copy_fixture_matches() {
+        let fixture = fixture();
+        let labels = &fixture["dialog_labels"];
+        for (key, value) in [
+            ("start_a_team", START_A_TEAM),
+            ("add_agents_to_the_team", ADD_AGENTS_TO_THE_TEAM),
+            ("add_an_agent", ADD_AN_AGENT),
+            ("stop_team", STOP_TEAM),
+            ("stop_team_title", STOP_TEAM_TITLE),
+            ("new_goal", NEW_GOAL),
+            ("shape", FIELD_SHAPE),
+            ("role", FIELD_ROLE),
+            ("client", FIELD_CLIENT),
+            ("model", FIELD_MODEL),
+            ("model_suggestions", MODEL_SUGGESTIONS),
+            ("count", FIELD_COUNT),
+            ("where", FIELD_WHERE),
+            ("shared_checkout", Place::Shared.label()),
+            ("own_worktree", Place::Worktree.label()),
+            ("permissions", FIELD_PERMISSIONS),
+            ("client_default", Permissions::ClientDefault.label()),
+            ("auto_approve", Permissions::AutoApprove.label()),
+            ("lead", FIELD_LEAD),
+            ("name", FIELD_NAME),
+            ("goal", FIELD_GOAL),
+            ("extra_agents", FIELD_EXTRA_AGENTS),
+            ("shape_name", FIELD_SHAPE_NAME),
+            ("add_role", ADD_ROLE),
+            ("remove_role", REMOVE_ROLE),
+            ("save_as_shape", SAVE_AS_SHAPE),
+            ("delete_shape", DELETE_SHAPE),
+            ("start", START),
+            ("retry_failed", RETRY_FAILED),
+            ("close", CLOSE),
+            ("cancel", CANCEL),
+            ("not_sent", TEAM_ACTION_NOT_SENT),
+        ] {
+            assert_eq!(labels[key].as_str(), Some(value), "{key}");
+        }
+        for case in fixture["outcome_line"].as_array().unwrap() {
+            let outcome: AgentOutcome = serde_json::from_value(case["outcome"].clone()).unwrap();
+            let started = case["started"].as_bool().unwrap();
+            assert_eq!(
+                outcome_line(&outcome, started),
+                case["text"].as_str().unwrap()
+            );
+        }
+        for case in fixture["goal_not_sent"].as_array().unwrap() {
+            assert_eq!(
+                goal_not_sent(case["error"].as_str().unwrap()),
+                case["text"].as_str().unwrap()
             );
         }
     }

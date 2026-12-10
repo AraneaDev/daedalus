@@ -92,6 +92,82 @@ impl Transport<'_> {
     }
 }
 
+impl Transport<'_> {
+    pub(super) fn team(
+        &self,
+        workspace_id: WorkspaceId,
+        ticket: Uuid,
+        request: ActionRequest,
+        scope: WorkspaceScope,
+    ) -> TeamOperation {
+        TeamOperation {
+            workspace_id,
+            ticket,
+            supported: self.connection.supports(request.id()),
+            mutates: request.mutates(),
+            request: self
+                .connection
+                .action_message_with_id(request, Some(ticket)),
+            endpoint: self.endpoint.to_owned(),
+            token: self.token.map(str::to_owned),
+            scope,
+        }
+    }
+}
+
+/// A team action, modelled on `ManagedOperation`: one typed request whose reply is a team
+/// reply. Starting agents opens terminals and may create worktrees, so it gets longer.
+pub(super) struct TeamOperation {
+    workspace_id: WorkspaceId,
+    ticket: Uuid,
+    supported: bool,
+    mutates: bool,
+    request: ClientMessage,
+    endpoint: PathBuf,
+    token: Option<String>,
+    scope: WorkspaceScope,
+}
+
+impl TeamOperation {
+    pub(super) fn failure(&self) -> LaneFailure {
+        LaneFailure::AgentTeam {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+        }
+    }
+
+    pub(super) async fn run(self) -> Option<UiEvent> {
+        let budget = Duration::from_secs(if self.mutates { 60 } else { 10 });
+        let operation = async {
+            if !self.supported {
+                return Err("Update the daemon to start agent teams.".into());
+            }
+            match background_rpc::request_if(
+                &self.endpoint,
+                self.token.as_deref(),
+                "agent teams",
+                self.request,
+                || self.scope.is_current(),
+            )
+            .await?
+            {
+                ResponsePayload::AgentTeam(reply) => Ok(reply),
+                _ => Err("Unexpected agent team reply.".into()),
+            }
+        };
+        let result = tokio::time::timeout(budget, operation)
+            .await
+            .unwrap_or_else(|_| {
+                Err("The team action timed out. Refresh the board to see what changed.".into())
+            });
+        Some(UiEvent::AgentTeam {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+            result: Box::new(result),
+        })
+    }
+}
+
 pub(super) struct ManagedOperation {
     workspace_id: WorkspaceId,
     ticket: Uuid,

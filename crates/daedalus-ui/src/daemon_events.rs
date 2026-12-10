@@ -116,6 +116,11 @@ impl DaedalusApp {
             } => {
                 self.receive_agent_plan(workspace_id, ticket, *result);
             }
+            UiEvent::AgentTeam {
+                workspace_id,
+                ticket,
+                result,
+            } => self.receive_agent_team(workspace_id, ticket, *result),
             UiEvent::WorkbenchCapability(supported) => {
                 self.state.daemon_features.workbench = supported
             }

@@ -16,6 +16,7 @@ mod mission;
 mod participants;
 mod task_inspector;
 mod team_and_work;
+mod teams;
 
 fn board_request(w: &Workbench, id: WorkspaceId, expected: Request) -> uuid::Uuid {
     let UiCommand::AgentBoard {

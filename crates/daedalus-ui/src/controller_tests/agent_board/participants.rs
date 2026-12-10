@@ -352,7 +352,7 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
         )
     };
     // Under 1200 px the header keeps its first two actions, here Propose task and New
-    // goal, and moves Refresh board into "More actions".
+    // goal, and moves the rest, Refresh board among them, into "More actions".
     let lead = w.app.state.workspaces[0].panes[0];
     let lead = daedalus_proto::agent_bus::Participant {
         name: "lead".into(),
@@ -393,7 +393,13 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
             .any(|item| item.action == Some(Action::CheckBoard))
     );
     w.app.activate_agent_board(more_actions.clone());
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
+    // The menu opens on its first item, Start a team.
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Team(daedalus_ui::agent_board::TeamAction::Open(
+            daedalus_ui::agent_board::DraftMode::Team
+        )))
+    );
     let menu = short(&w);
     let popover = menu.popover.expect("the menu is drawn");
     let refresh = menu

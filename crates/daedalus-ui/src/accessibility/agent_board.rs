@@ -8,7 +8,7 @@ use daedalus_proto::{WorkspaceId, agent_bus::Request, board_copy};
 use daedalus_ui::{
     agent_board::{
         self, Action, Appearance, BoardLayout, BoardScroll, ComposeBox, EditorKind, Item,
-        PlanAction, Region,
+        PlanAction, Region, TeamAction,
     },
     layout::{Rect, WorkspaceControl, WorkspaceLayout},
     state::{AppState, ConnectionState},
@@ -259,6 +259,19 @@ fn describe_action(
                 child.set_expanded(editor.open_participant_picker == Some(*field));
             }
         }
+        Action::Team(TeamAction::Picker(which)) => {
+            if let Some((caption, value)) = item.label.split_once(" · ") {
+                child.set_label(caption);
+                child.set_value(value);
+            }
+            child.set_has_popup(HasPopup::Listbox);
+            let expanded = state
+                .agent_board
+                .team_draft
+                .as_ref()
+                .is_some_and(|draft| draft.picker == Some(*which));
+            set_disclosure(child, expanded);
+        }
         Action::OpenDrawer(agent_board::Drawer::Agent(name)) => {
             child.set_description(name.clone());
         }
@@ -272,10 +285,17 @@ fn describe_action(
         }
         Action::Popover(Some(popover)) => {
             child.set_has_popup(match popover {
-                agent_board::Popover::Policy => HasPopup::Dialog,
+                agent_board::Popover::Policy | agent_board::Popover::StopTeam => HasPopup::Dialog,
                 agent_board::Popover::MoreActions => HasPopup::Menu,
             });
             set_disclosure(child, state.agent_board.popover == Some(*popover));
+        }
+        Action::Team(TeamAction::ConfirmStop(true)) => {
+            child.set_has_popup(HasPopup::Dialog);
+            set_disclosure(
+                child,
+                state.agent_board.popover == Some(agent_board::Popover::StopTeam),
+            );
         }
         Action::Lead(name)
         | Action::SetNudges { name, .. }
@@ -589,14 +609,17 @@ pub(super) fn append(
                 let (name, value, placeholder) = match which {
                     ComposeBox::Conversation => (
                         board_copy::COMPOSE_LABEL,
-                        &panel.conversation_draft,
+                        panel.conversation_draft.as_str(),
                         board_copy::COMPOSE_PLACEHOLDER,
                     ),
                     ComposeBox::Thread => (
                         item.label.as_str(),
-                        &panel.thread_draft,
+                        panel.thread_draft.as_str(),
                         item.label.as_str(),
                     ),
+                    ComposeBox::Team(field) => {
+                        (field.label(), panel.compose_value(which), field.label())
+                    }
                 };
                 let mut child =
                     editable_field(name, value, run, panel.compose_selection(which), nodes);
@@ -846,6 +869,23 @@ pub(super) fn action(
         (Some(Action::ThreadField), AccessAction::SetValue, Some(ActionData::Value(text))) => {
             Some(Action::SetThread(text.to_string()))
         }
+        (
+            Some(Action::Team(TeamAction::Field(field))),
+            AccessAction::SetValue,
+            Some(ActionData::Value(text)),
+        ) => Some(Action::Team(TeamAction::SetText(*field, text.to_string()))),
+        (
+            Some(action @ Action::Team(TeamAction::Picker(which))),
+            desired @ (AccessAction::Expand | AccessAction::Collapse),
+            _,
+        ) => state
+            .agent_board
+            .team_draft
+            .as_ref()
+            .is_some_and(|draft| {
+                (draft.picker == Some(*which)) == (desired == AccessAction::Collapse)
+            })
+            .then(|| action.clone()),
         (
             Some(Action::ConversationAgentPicker),
             desired @ (AccessAction::Expand | AccessAction::Collapse),

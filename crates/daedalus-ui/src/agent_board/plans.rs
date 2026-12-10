@@ -625,7 +625,10 @@ pub(super) fn plan_editor_rows(
         return list.finish(editor.kind.title(), Some(Action::CancelEdit));
     }
     let board = panel.plans.board.as_ref();
-    if let Some(error) = editor.error.as_ref().or(panel.plans.error.as_ref()) {
+    let error = editor.error.as_ref().or(panel.plans.error.as_ref());
+    // New goal says what stopped it right above Create goal, which sits under its fields.
+    let error_at_submit = editor.kind == EditorKind::NewGoal;
+    if let Some(error) = error.filter(|_| !error_at_submit) {
         list.text(error, Appearance::SectionStatus { failed: true });
     }
     for field in editor.fields() {
@@ -678,6 +681,9 @@ pub(super) fn plan_editor_rows(
             }
         }
         _ => unreachable!("standalone editor in plan layout"),
+    }
+    if let Some(error) = error.filter(|_| error_at_submit) {
+        list.text(error, Appearance::SectionStatus { failed: true });
     }
     if let Some(label) = submit {
         list.control(label, Action::Submit, Appearance::Primary);

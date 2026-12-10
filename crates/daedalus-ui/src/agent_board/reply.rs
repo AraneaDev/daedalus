@@ -176,6 +176,10 @@ pub fn repair_focus_after_snapshot(panel: &mut AgentBoard, board: &Board) {
             orchestrator_online
         }
         Some(Action::Edit(EditorKind::Dispatch)) => !orchestrator_online,
+        // "Add an open terminal" goes once its terminal is on the board.
+        Some(Action::Edit(EditorKind::Join(pane))) if panel.editor.is_none() => {
+            board.participants.iter().any(|member| member.pane == pane)
+        }
         _ => false,
     };
     if missing_action {

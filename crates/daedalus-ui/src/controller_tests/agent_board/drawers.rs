@@ -4,7 +4,9 @@ use super::*;
 use daedalus_proto::agent_bus::{PERSON, Participant};
 use daedalus_proto::agent_plan::{self, PlanStatus, TaskSpec, TaskStatus};
 use daedalus_proto::board_copy;
-use daedalus_ui::agent_board::{BoardLayout, GoalView, Item, PlanAction, PlanView};
+use daedalus_ui::agent_board::{
+    BoardLayout, DraftMode, GoalView, Item, PlanAction, PlanView, TeamAction,
+};
 use winit::keyboard::{Key, NamedKey};
 
 fn member(name: &str, pane: daedalus_proto::PaneId, online: bool) -> Participant {
@@ -879,25 +881,34 @@ fn a_narrow_header_keeps_its_first_two_actions_and_moves_the_rest() {
         .any(|item| item.action == Some(action.clone()))
     };
     let menu = Action::Popover(Some(Popover::MoreActions));
-    // No orchestrator and no goals: Refresh board and Back to terminals are the first two.
+    let start = Action::Team(TeamAction::Open(DraftMode::Team));
+    let add = Action::Team(TeamAction::Open(DraftMode::AddAgent));
+    // No orchestrator and no goals: Start a team and Add an agent are the first two, and
+    // Refresh board and Back to terminals move to the menu.
     show_board(&mut w, id, Board::default());
-    assert!(shows(&w, Action::CheckBoard));
-    assert!(shows(&w, Action::Toggle));
-    assert!(!shows(&w, menu.clone()), "nothing to move");
-    // With Propose task first, Refresh board is second and Back to terminals moves.
+    assert!(shows(&w, start.clone()));
+    assert!(shows(&w, add.clone()));
+    assert!(!shows(&w, Action::CheckBoard));
+    assert!(!shows(&w, Action::Toggle));
+    assert!(shows(&w, menu.clone()));
+    w.app.activate_agent_board(menu.clone());
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
+    assert!(
+        shows(&w, Action::Toggle),
+        "the menu holds Back to terminals"
+    );
+    w.app.activate_agent_board(menu.clone());
+    // With Propose task first, Start a team is second and Add an agent moves too.
     let board = team(&w, true);
     w.app.state.agent_board.snapshot = Some(board);
     assert!(shows(
         &w,
         Action::Edit(daedalus_ui::agent_board::EditorKind::Dispatch)
     ));
-    assert!(shows(&w, Action::CheckBoard));
-    assert!(!shows(&w, Action::Toggle));
-    assert!(shows(&w, menu.clone()));
+    assert!(shows(&w, start));
+    assert!(!shows(&w, add.clone()));
+    assert!(!shows(&w, Action::CheckBoard));
     w.app.activate_agent_board(menu);
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::Toggle));
-    assert!(
-        shows(&w, Action::Toggle),
-        "the menu holds Back to terminals"
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(add.clone()));
+    assert!(shows(&w, add), "the menu holds Add an agent");
 }

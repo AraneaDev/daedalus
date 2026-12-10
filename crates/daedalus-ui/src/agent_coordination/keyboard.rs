@@ -1,7 +1,7 @@
 use super::{BoardScrollRegion, DaedalusApp, close_goal_lead_picker_unless};
 use daedalus_proto::agent_bus::Outcome;
 use daedalus_ui::agent_board::plans::back_action;
-use daedalus_ui::agent_board::{self, Action, BoardLayout, ComposeBox, PlanAction};
+use daedalus_ui::agent_board::{self, Action, BoardLayout, ComposeBox, PlanAction, TeamAction};
 use daedalus_ui::input::SearchMove;
 use winit::keyboard::{Key, NamedKey};
 
@@ -189,12 +189,7 @@ impl DaedalusApp {
                     match self.write_clipboard_text(selected) {
                         Ok(()) if cut => self.state.agent_board.compose_delete(which),
                         Ok(()) => {}
-                        Err(error) => match which {
-                            ComposeBox::Conversation => {
-                                self.state.agent_board.conversation_error = Some(error)
-                            }
-                            ComposeBox::Thread => self.state.agent_board.thread_error = Some(error),
-                        },
+                        Err(error) => self.state.agent_board.set_compose_error(which, error),
                     }
                 }
             }
@@ -218,6 +213,7 @@ impl DaedalusApp {
             Key::Named(NamedKey::Enter) => self.activate_agent_board(match which {
                 ComposeBox::Conversation => Action::SendConversation,
                 ComposeBox::Thread => Action::SendThread,
+                ComposeBox::Team(_) => Action::Team(TeamAction::Submit),
             }),
             Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 self.move_agent_board_focus(
