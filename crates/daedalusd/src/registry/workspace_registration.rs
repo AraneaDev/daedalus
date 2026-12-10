@@ -19,7 +19,7 @@ impl Registry {
         }
     }
 
-    fn worktrees_base_dir(&self) -> PathBuf {
+    pub(super) fn worktrees_base_dir(&self) -> PathBuf {
         if let Ok(guard) = self.worktrees_dir.read()
             && let Some(dir) = guard.as_ref()
         {

@@ -210,6 +210,9 @@ pub struct Registry {
     event_tx: crate::event_broadcast::EventPublisher,
     state_store: Option<StateStore>,
     agent_bus: crate::agent_bus::Store,
+    /// Saved team shapes and the worktrees teams left behind.
+    #[allow(dead_code)] // Task 5 starts teams through this store.
+    team_store: crate::agent_teams::store::TeamsStore,
     /// What the nudger still has to type into agent panes.
     agent_nudges: std::sync::Mutex<crate::agent_nudge::Nudges>,
     workbench_store: WorkbenchStore,
@@ -248,6 +251,7 @@ impl Registry {
     ) -> Self {
         let state_directory = state_store.as_ref().and_then(|store| store.path().parent());
         let workbench_directory = state_directory.map(|parent| parent.join("workbench"));
+        let teams_path = state_directory.map(|parent| parent.join("agent-teams.json"));
         let agent_bus =
             crate::agent_bus::Store::new(state_directory.map(|parent| parent.join("agent-bus")));
         Self {
@@ -260,6 +264,7 @@ impl Registry {
             event_tx: crate::event_broadcast::EventPublisher::new(event_tx),
             state_store,
             agent_bus,
+            team_store: crate::agent_teams::store::TeamsStore::new(teams_path),
             agent_nudges: Default::default(),
             workbench_store: WorkbenchStore::new(workbench_directory),
             runner_completions: Default::default(),

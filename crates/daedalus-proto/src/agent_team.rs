@@ -17,8 +17,6 @@ const MAX_ROLE_CHARS: usize = 32;
 const MAX_MODEL_CHARS: usize = 64;
 const MAX_NAME_CHARS: usize = 64;
 const MAX_ROW_COUNT: u8 = 8;
-/// Porcelain paths a `WorktreeStatus` lists before it stops.
-pub const MAX_LISTED_CHANGES: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -141,7 +139,7 @@ pub struct WorktreeStatus {
     pub agent: String,
     pub agent_on_board: bool,
     pub uncommitted: u32,
-    /// At most [`MAX_LISTED_CHANGES`] porcelain paths.
+    /// Every changed path, uncapped, so a removal can compare the full set.
     pub changes: Vec<String>,
     pub ahead: u32,
     pub merged: bool,
