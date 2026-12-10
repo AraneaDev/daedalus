@@ -155,7 +155,7 @@ function agentBoardReply(board, workspace, request) {
     }
     case "agent.send":
       if (from !== "the person") requireOnline(from);
-      requireParticipant(to);
+      if (to !== "the team") requireParticipant(to);
       record("message", { from, to, text: request.text });
       return updated();
     case "agent.inbox":

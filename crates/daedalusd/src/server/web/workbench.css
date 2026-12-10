@@ -2597,7 +2597,7 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .split-pane header button:hover:not(:disabled) { background: var(--chrome-highlight); color: var(--text); }
 .split-pane pre { flex: 1; min-height: 0; margin: 0; padding: var(--space-2); overflow: auto; background: var(--well); color: var(--terminal-text); font-family: var(--mono); line-height: 1.35; }
 .terminal-viewport, .split-pane pre, #terminal-measure { font-size: var(--terminal-font-size, 14px); }
-#board-approval, #journal-list, #board-timeline-list { overflow-wrap: anywhere; }
+#board-approval, #journal-list, #board-feed { overflow-wrap: anywhere; }
 #workspace-journal { max-width: min(700px, calc(100vw - 24px)); }
 #workspace-journal[open] { display: flex; flex-direction: column; overflow: hidden; }
 #workspace-journal > :is(header, #journal-status) { flex: none; }

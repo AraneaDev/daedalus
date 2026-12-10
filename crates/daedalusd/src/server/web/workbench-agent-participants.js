@@ -1,18 +1,17 @@
-import { boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard, writeBoard } from "./workbench-agent-board.js";
-import { member, onlineMembers, policyLabel, requireBoard } from "./workbench-agent-model.js";
+import { boardStatus, currentBoardView, isCurrentBoard, writeBoard } from "./workbench-agent-board.js";
+import { member, policyLabel, requireBoard } from "./workbench-agent-model.js";
 import { eligibleAgentPanes } from "./workbench-agent-picker.js";
 import { renderTeamColumn } from "./workbench-agent-team-column.js";
 import { renderWork } from "./workbench-agent-work.js";
-import { readBrowserPreference, writeBrowserPreference } from "./workbench-browser-preferences.js";
 import { byId, on } from "./workbench-ui.js";
 
-// The approval policy, the agents' registration checks and the inbox that follows the roster.
-let activityActions;
+// The approval policy, the agents' registration checks and the conversation that follows the roster.
+let conversationActions;
 let actionRpc;
 let session;
 
-function startAgentParticipants(activity, workbench) {
-  activityActions = activity;
+function startAgentParticipants(conversation, workbench) {
+  conversationActions = conversation;
   ({ actionRpc, session } = workbench);
 }
 
@@ -21,35 +20,10 @@ function availableAgentPanes(view, workspace = session.activeWorkspace) {
   return eligibleAgentPanes(workspace).filter(({ id }) => !bound.has(id));
 }
 function renderMembers(view, actions) {
-  const { participants } = view.state;
   renderApprovalPolicy(view);
   renderTeamColumn(view, actions);
   renderWork(view, actions);
-  const compose = byId("send-agent-message");
-  const focusedCompose = document.activeElement === compose;
-  compose.disabled = !onlineMembers(view).length;
-  compose.hidden = compose.disabled;
-  const previousInbox = view.inboxSelection;
-  const chooser = byId("inbox-chooser");
-  const picker = byId("inbox-recipient");
-  const focusedChoice = chooser.contains(document.activeElement);
-  const focusedThread = byId("inbox-thread").contains(document.activeElement) || document.activeElement === picker;
-  if (!member(view, previousInbox)) {
-    const preference = "inbox." + view.workspace;
-    if (previousInbox && readBrowserPreference(preference, "") === previousInbox) {
-      writeBrowserPreference(preference, "");
-    }
-    view.inbox.delete(previousInbox);
-    view.inboxSelection = participants[0]?.name ?? "";
-    view.inboxRequest = null;
-  }
-  activityActions.renderInboxChooser(view, actions);
-  if (previousInbox !== view.inboxSelection) void activityActions.readInbox(view);
-  if ((focusedCompose && compose.hidden) || (focusedChoice && document.activeElement === chooser) ||
-      (focusedThread && !view.inboxSelection)) {
-    const currentChoice = picker.getClientRects().length ? picker : chooser.querySelector('[aria-current="true"]');
-    (currentChoice ?? boardRegionFocus()).focus();
-  }
+  conversationActions.renderConversation(view);
 }
 const boardPolicyOptions = [...document.querySelectorAll("[data-board-policy]")];
 function renderApprovalPolicy(view) {

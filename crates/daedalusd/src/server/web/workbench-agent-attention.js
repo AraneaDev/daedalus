@@ -13,10 +13,12 @@ import { button, byId, element, stableList, storageGet, storageSet } from "./wor
 // waiting on the person, in the native board's order.
 let planActions;
 let operationActions;
+let conversationActions;
 
-function startAgentAttention(plans, operations) {
+function startAgentAttention(plans, operations, conversation) {
   planActions = plans;
   operationActions = operations;
+  conversationActions = conversation;
 }
 
 // Questions dismissed in this browser, per workspace, newest last and at most 200 each.
@@ -98,7 +100,7 @@ function attentionItems(view) {
     if (answered) return;
     asks.push(item("asks", [event.sequence], asksTitle(event.from), asksDetail(event.text, event.at_ms ?? 0, nowMs), DISMISS, {
       sequence: event.sequence, participant: event.from,
-      more: [[REPLY, () => operationActions.openReply(view, event.from), "agent.send"]],
+      more: [[REPLY, () => conversationActions.replyTo(view, event.from), "agent.send"]],
     }));
   });
 

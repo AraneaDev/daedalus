@@ -3,7 +3,7 @@
 // scripts/tests/fixtures/agent-board-copy.json.
 //
 // One signature differs from the Rust side: `foldLine` takes a fifth argument, `describe`,
-// the event describer (`describeAgentEvent` from workbench-agent-activity.js). Rust calls
+// the event describer (`describeAgentEvent` from workbench-agent-conversation.js). Rust calls
 // `EventKind::describe` directly; passing it in keeps this module free of DOM code, so node
 // tests can import it. The fixture test passes the real describer.
 
@@ -367,15 +367,93 @@ function recoveryDetail(interrupted, goal, writerHold) {
 // The detail of an offline agent that still holds work: "Offline · 2 active assignments".
 const reconnectDetail = (assignments) => "Offline · " + plural(assignments, "active assignment", "active assignments");
 
+// The conversation's filters and the picker that narrows it to one agent.
+const FILTER_ALL = "All";
+const FILTER_MESSAGES = "Messages";
+const FILTER_RESULTS = "Results";
+const AGENT_PICKER = "Agent";
+const EVERYONE = "Everyone";
+// The conversation box and its button.
+const COMPOSE_PLACEHOLDER = "Message the team or @agent…";
+const SEND_MESSAGE = "Send message";
+// A result card's buttons; "Follow-up task" is FOLLOW_UP_TASK.
+const DETAILS = "Details";
+const COPY_BRIEF = "Copy brief";
+// The conversation's refresh, which reads new events.
+const CHECK_FOR_NEW_EVENTS = "Check for new events";
+const CONVERSATION_EMPTY = "No messages or results yet. Agents' messages to each other appear here.";
+const CONVERSATION_LOADING = "Loading activity…";
+const CONVERSATION_GAP = "Earlier events have expired. Showing retained activity.";
+const CONVERSATION_NO_MATCH = "No events match these filters.";
+const CONVERSATION_SHOW_EVERYTHING = "Choose All and Everyone to see every event.";
+// What the conversation box reads as to assistive technology; its placeholder says what to write.
+const COMPOSE_LABEL = "Message";
+// The conversation labels, keyed as in the fixture's `conversation_labels`.
+const conversationLabels = {
+  filter_all: FILTER_ALL, filter_messages: FILTER_MESSAGES, filter_results: FILTER_RESULTS, agent_picker: AGENT_PICKER,
+  everyone: EVERYONE, compose_placeholder: COMPOSE_PLACEHOLDER, send_message: SEND_MESSAGE, details: DETAILS,
+  follow_up_task: FOLLOW_UP_TASK, copy_brief: COPY_BRIEF, check_for_new_events: CHECK_FOR_NEW_EVENTS,
+  empty: CONVERSATION_EMPTY, loading: CONVERSATION_LOADING, gap: CONVERSATION_GAP, no_match: CONVERSATION_NO_MATCH,
+  show_everything: CONVERSATION_SHOW_EVERYTHING, compose_label: COMPOSE_LABEL,
+};
+
+// A quiet event line in the conversation: "20:34 · Agent left · docs"; without a time, the event alone.
+function eventLine(atMs, text, utcOffsetMinutes = localOffset()) {
+  const time = clock(atMs, utcOffsetMinutes);
+  return time === null ? text : time + " · " + text;
+}
+
+// The toggle beside a folded run: "Show 2 more events" while folded, "Hide 2 events" once open.
+function foldToggle(more, open) {
+  const events = more === 1 ? "event" : "events";
+  return open ? "Hide " + more + " " + events : "Show " + more + " more " + events;
+}
+
+// Who a message typed in the conversation box goes to, and what it says: `{ to, text }`, or
+// null when there is nothing to send. A leading "@name" addresses that agent; anything else
+// goes to the whole team.
+function composeAddress(draft) {
+  const trimmed = draft.trim();
+  let to = TEAM;
+  let text = trimmed;
+  const named = /^@(\S+)(.*)$/su.exec(trimmed);
+  if (named) {
+    to = named[1];
+    text = named[2].trim();
+  }
+  return text ? { to, text } : null;
+}
+
+// Refuses a message to a name the board does not have.
+const unknownAgent = (name) => "No agent named " + name + " is on the board.";
+
+// The Agent picker as it shows: "Agent · Everyone", or "Agent · builder-1".
+const agentPickerLabel = (agent) => AGENT_PICKER + " · " + (agent ?? EVERYONE);
+
+// A result's outcome as it reads; an unknown outcome reads as `completed`.
+const outcomeLabels = { completed: "Completed", blocked: "Blocked" };
+const outcomeLabel = (outcome) =>
+  Object.hasOwn(outcomeLabels, outcome) ? outcomeLabels[outcome] : outcomeLabels.completed;
+
+// Whose result a card's buttons act on: "Completed · builder-1".
+const resultOwner = (outcome, name) => outcomeLabel(outcome) + " · " + name;
+
+// A result card's name: "Completed · builder-1 · Write the patch".
+const resultCardLabel = (outcome, name, goal) => resultOwner(outcome, name) + " · " + goal;
+
 export {
-  ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, APPROVE_TASK, BLOCKED_PILL, CLAIM_NEXT, CONFIRM_TERMINAL_STOPPED, DISMISS,
-  FOLLOW_UP_TASK, GOAL_PILL, INTERRUPTED_PILL, NO_AGENTS, NOTHING_NEEDS_YOU, OPEN_TERMINAL, PERSON, RECONNECT,
-  RECONNECT_PARTICIPANT, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, REPLY, REVIEW,
-  REVIEW_RECOVERY, REVIEW_TASK, SETUP_STEPS, SHOW_ALL, SHOW_ALL_IN_CONVERSATION, START_AN_AGENT_TERMINAL, TEAM_REFRESHED,
-  TEAM_REFRESHING, WAITS_FOR_WRITER,
-  activeAgo, afterTask, age, approveRevision, asksDetail, asksTitle, blockedDetail, blockedTitle, cardLabel, cardState,
-  clientLabels, clientMark, clock, columnEmpty, columnHeading, doneMeta, foldLine, goalLine, identity, isBlocked,
-  isRoutine, liveLine, messageHeader, needsHeading, party, pills, proposalDetail, reconnectDetail, recoveryDetail,
-  requestReason, revisionChanges, revisionTitle, roleLine, screenLine, showAllNeeds, showTasksFor, showingTasksFor,
-  taskMeta, teamAndWorkLabels, teamHeading, teamRefreshFailed, waitingTitle, workMeta,
+  ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_PICKER, APPROVE_TASK, BLOCKED_PILL, CHECK_FOR_NEW_EVENTS, CLAIM_NEXT,
+  COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONFIRM_TERMINAL_STOPPED, CONVERSATION_EMPTY, CONVERSATION_GAP,
+  CONVERSATION_LOADING, CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, DISMISS, EVERYONE, FILTER_ALL,
+  FILTER_MESSAGES, FILTER_RESULTS, FOLLOW_UP_TASK, GOAL_PILL, INTERRUPTED_PILL, NO_AGENTS, NOTHING_NEEDS_YOU,
+  OPEN_TERMINAL, PERSON, RECONNECT, RECONNECT_PARTICIPANT, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU,
+  REGION_TEAM, REGION_WORK, REPLY, REVIEW, REVIEW_RECOVERY, REVIEW_TASK, SEND_MESSAGE, SETUP_STEPS, SHOW_ALL,
+  SHOW_ALL_IN_CONVERSATION, START_AN_AGENT_TERMINAL, TEAM, TEAM_REFRESHED, TEAM_REFRESHING, WAITS_FOR_WRITER,
+  activeAgo, afterTask, age, agentPickerLabel, approveRevision, asksDetail, asksTitle, blockedDetail, blockedTitle,
+  cardLabel, cardState, clientLabels, clientMark, clock, columnEmpty, columnHeading, composeAddress, conversationLabels,
+  doneMeta, eventLine, foldLine, foldToggle, goalLine, identity, isBlocked, isRoutine, liveLine, messageHeader,
+  needsHeading, outcomeLabel, outcomeLabels, party, pills, proposalDetail, reconnectDetail, recoveryDetail,
+  requestReason, resultCardLabel, resultOwner, revisionChanges, revisionTitle, roleLine, screenLine, showAllNeeds,
+  showTasksFor, showingTasksFor, taskMeta, teamAndWorkLabels, teamHeading, teamRefreshFailed, unknownAgent,
+  waitingTitle, workMeta,
 };

@@ -483,7 +483,9 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await report.waitFor({ state: "hidden" });
   assert(!(await readBoard()).tasks.some((task) => task.id === claimed.id));
   await control("Results").click();
-  await control(`Completed · browser-worker · ${claimed.goal}`).click();
+  // The result is a card in the conversation; its Details opens the result drawer.
+  await control("Details", board.getByRole("log")
+    .getByRole("article", { name: `Completed · browser-worker · ${claimed.goal}`, exact: true })).click();
   const resultDetails = board.getByRole("region", { name: "Result details" });
   await resultDetails.getByText("Terminal output verified", { exact: true }).waitFor();
   await control("Create follow-up", resultDetails).click();

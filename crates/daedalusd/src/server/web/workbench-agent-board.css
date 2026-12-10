@@ -96,7 +96,7 @@
   }
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:focus-visible::after { border-block-end-color: Highlight; }
 }
-.board-header, .board-region, #board-conversation > section { display: grid; gap: var(--space-2); }
+.board-header, .board-region { display: grid; gap: var(--space-2); }
 .board-heading-row { display: flex; align-items: center; gap: 8px; min-height: var(--button-height); }
 .board-heading-row > h2 { flex: 1; margin: 0; }
 #agent-board #board-draft-controls {
@@ -171,7 +171,7 @@
   color: var(--danger); border-inline-start-color: var(--danger);
 }
 #board-operation-submit[aria-disabled="true"] { opacity: .7; cursor: default; }
-:is(#inbox-status, #timeline-status, #board-team-status)[data-error] { color: var(--danger); }
+:is(#board-conversation-status, #board-compose-error, #board-team-status)[data-error] { color: var(--danger); }
 /* Mission control: Needs you, Team, Work and Conversation on one screen. The breakpoints and
    widths are the native board's (`agent_board::mission`), measured on the board's width. */
 #board-content {
@@ -541,40 +541,21 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
   #board-operation[data-registration] #board-operation-fields > :is(input, select) { min-width: 0; }
   #board-operation[data-registration] .board-operation-footer { margin-block-start: auto; }
 }
-.board-policy, #inbox-chooser {
+.board-policy {
   display: grid; gap: var(--space-1);
 }
 .board-policy {
   max-width: 100%; padding-block: var(--space-1);
   border-radius: var(--radius); box-shadow: inset 0 0 0 1px var(--line); background: var(--board-panel);
 }
-#board-inbox-thread-pane, #inbox-recipient-control { min-width: 0; }
-#board-inbox-toolbar {
-  position: sticky; inset-block-start: 0; z-index: 1; background: var(--well);
-  display: flex; align-items: start; gap: var(--space-1);
-}
-#board-inbox-toolbar:has(> :not([hidden])) { padding-block-end: var(--space-1); }
-#inbox-recipient-control { flex: 1 1 184px; }
-#agent-board #inbox-recipient { inline-size: 100%; min-block-size: 34px; }
-#inbox-chooser { display: none; }
-#inbox-thread { scroll-margin-block-start: 48px; }
-@media (pointer: coarse) {
-  #agent-board #inbox-recipient { min-block-size: 44px; }
-}
-.board-policy h4, .board-thread-heading h4 { padding-inline: 9px; }
+.board-policy h4 { padding-inline: 9px; }
 #board-policy-draft { margin: 0; padding-inline: 9px; color: var(--muted); font-size: 12px; }
-.board-policy-choices, #inbox-chooser li, .board-thread-heading {
+.board-policy-choices {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-1);
 }
 /* Label-sized choices; in a narrow Team column they stack. */
 .board-policy-choices { grid-template-columns: repeat(auto-fit, 136px); max-inline-size: 100%; }
 #agent-board :is(.board-policy-choices button, #save-approval-mode) { white-space: nowrap; padding-inline: var(--space-1); }
-#inbox-chooser li { grid-template-columns: minmax(0, 1fr) min(144px, 50%); }
-#inbox-chooser { row-gap: 3px; }
-.board-thread-heading { grid-template-columns: minmax(0, 1fr) min(128px, 50%); }
-.board-thread-heading h4 { overflow-wrap: anywhere; }
-#send-agent-message { inline-size: min(152px, 100%); }
-#board-inbox button { justify-content: center; }
 #save-approval-mode { justify-self: start; justify-content: center; inline-size: min(160px, 100%); }
 .participant-removal-reason { margin: 0; padding-inline: 9px; }
 .participant-admin-group:empty { display: none; }
@@ -590,15 +571,6 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 .board-section-heading > h3 { margin: 0; }
 #agent-board .board-agent-card .participant-admin { color: var(--muted); }
-#inbox-chooser, #inbox-list, #inbox-tasks { margin: 0; padding: 0; list-style: none; }
-#inbox-chooser li > span, #inbox-list li, #inbox-tasks li, #inbox-status {
-  padding-inline: 9px; overflow-wrap: anywhere;
-}
-#inbox-list li { padding-block-start: var(--space-1); }
-#inbox-tasks li { padding-block: var(--space-1); }
-#inbox-status, #inbox-tasks li, .inbox-message-author { color: var(--muted); font-size: 12px; line-height: 16px; }
-#inbox-tasks li { white-space: pre-wrap; }
-.inbox-message-body { margin: var(--space-1) 0 0; white-space: pre-wrap; font: 13px/18px var(--mono); }
 #board-operation-fields textarea { width: 100%; min-width: 0; resize: vertical; }
 @media (forced-colors: none) {
   #agent-board :is(input, textarea)::selection {
@@ -638,24 +610,43 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 .board-brief > dd { margin-inline-start: 0; white-space: pre-wrap; }
 .board-brief ul { margin-block: 0; padding-inline-start: var(--space-6); }
 .board-result { white-space: pre-wrap; }
-#board-activity { grid-template-columns: minmax(0, 1fr); }
-#board-activity-filters, #board-activity-filters > [role="group"] {
-  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+/* The conversation: filters pinned above the feed, the box pinned under it. */
+#board-conversation-filters, #board-compose {
+  position: sticky; z-index: 1; background: var(--base); min-inline-size: 0;
 }
-#board-activity-filters { min-inline-size: 0; padding-inline-end: 48px; }
-#board-activity-participant { min-inline-size: 0; max-inline-size: 100%; }
-#board-activity-filters button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
-#board-activity-filters[hidden] { display: none; }
-#board-timeline-list { min-inline-size: 0; margin: 0; padding: 0; list-style: none; }
-#board-timeline-list > li:not(.board-timeline-result) {
-  padding-inline: 9px; color: var(--muted); font-size: 12px; line-height: 24px; white-space: pre-wrap;
+#board-conversation-filters {
+  inset-block-start: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1);
+  padding-block: var(--space-1);
 }
-.board-timeline-result { margin-block-end: var(--space-2); padding-block: var(--space-1); }
-.board-timeline-result button { width: 100%; justify-content: flex-start; text-align: start; }
-.board-timeline-result button > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.board-timeline-result p {
-  padding: 4px 9px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+.board-conversation-kinds { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+#board-conversation-filters button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
+#board-conversation-agent { max-inline-size: 100%; }
+#board-conversation-agents { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: var(--space-1); }
+#board-conversation-agents[hidden] { display: none; }
+#board-feed { display: grid; gap: var(--space-2); min-inline-size: 0; margin: 0; padding: 0; list-style: none; }
+.board-message > p { margin: 0; padding-inline: 9px; white-space: pre-wrap; }
+.board-message-meta { color: var(--muted); font-size: 12px; line-height: 16px; }
+.board-message-body { margin-block-start: 2px; line-height: 18px; }
+.board-event-row, .board-fold {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-1);
+  padding-inline: 9px; color: var(--muted); font-size: 12px; line-height: 24px;
 }
+.board-event, .board-fold-line { flex: 1 1 12rem; min-inline-size: 0; white-space: pre-wrap; }
+.board-result-card {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-1); min-inline-size: 0;
+  padding: var(--space-1); background: var(--header); border: 1px solid var(--control-line); border-radius: var(--radius);
+}
+.board-result-card > p { margin: 0; padding-inline: var(--space-1); }
+.board-result-goal, .board-result-line { flex: 1 1 100%; min-inline-size: 0; }
+.board-result-goal { font-weight: 500; }
+.board-result-line { white-space: pre-wrap; font: 12px/16px var(--mono); }
+.board-result-card > .controls { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: var(--space-1); }
+#board-compose { inset-block-end: 0; display: grid; gap: var(--space-1); padding-block: var(--space-1); }
+#board-compose-error { margin: 0; padding-inline: 9px; }
+#board-compose-error[hidden] { display: none; }
+.board-compose-row { display: flex; gap: var(--space-1); min-inline-size: 0; }
+#agent-board #board-compose-text { flex: 1 1 auto; min-inline-size: 0; }
+#board-compose-send { flex: none; white-space: nowrap; }
 #board-content[data-panel="editor"] #board-operation { border-inline-start: 0; }
 @media (min-width: 781px) {
   #agent-board { flex: 1 0 0; min-block-size: min(100%, 22rem); }

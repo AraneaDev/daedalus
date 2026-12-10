@@ -249,48 +249,34 @@
               </div>
             </section>
             <section id="board-conversation" class="board-region" aria-labelledby="board-conversation-heading">
-              <h3 id="board-conversation-heading" class="board-region-heading"></h3>
-              <section id="board-activity" aria-label="Activity">
-                <header class="board-section-heading">
-                  <h3 id="board-events-heading">Events</h3>
-                  <button id="refresh-timeline" class="dialog-icon board-refresh" data-icon="refresh" type="button"
-                    aria-label="Check for new events" title="Check for new events" data-agent-action="agent.timeline">
-                    <span class="board-refresh-tooltip" aria-hidden="true">Check for new events</span>
-                  </button>
-                </header>
-                <div id="board-activity-filters" hidden>
-                  <div role="group" aria-label="Activity type">
-                    <button type="button" data-activity-type="all" aria-pressed="true">All</button>
-                    <button type="button" data-activity-type="results" aria-pressed="false">Results</button>
-                    <button type="button" data-activity-type="messages" aria-pressed="false">Messages</button>
-                  </div>
-                  <label for="board-activity-participant">Activity participant</label>
-                  <select id="board-activity-participant"></select>
+              <header class="board-section-heading">
+                <h3 id="board-conversation-heading" class="board-region-heading"></h3>
+                <button id="refresh-timeline" class="dialog-icon board-refresh" data-icon="refresh" type="button"
+                  data-agent-action="agent.timeline">
+                  <span class="board-refresh-tooltip" aria-hidden="true"></span>
+                </button>
+              </header>
+              <div id="board-conversation-filters">
+                <div class="board-conversation-kinds">
+                  <button type="button" data-conversation-kind="all" aria-pressed="true"></button>
+                  <button type="button" data-conversation-kind="messages" aria-pressed="false"></button>
+                  <button type="button" data-conversation-kind="results" aria-pressed="false"></button>
                 </div>
-                <p id="timeline-status" role="status"></p>
-                <p id="timeline-next" class="board-meta" hidden></p>
-                <ol id="board-timeline-list"></ol>
-              </section>
-              <section id="board-inbox" aria-label="Inbox">
-                <div id="board-inbox-thread-pane">
-                  <div id="board-inbox-toolbar">
-                    <div id="inbox-recipient-control" hidden>
-                      <label class="sr-only" for="inbox-recipient">Inbox recipient</label>
-                      <select id="inbox-recipient"></select>
-                    </div>
-                    <button id="send-agent-message" class="dialog-icon" data-icon="forward" type="button" data-agent-action="agent.send" hidden>Send a message</button>
-                  </div>
-                  <div id="inbox-thread" class="board-thread-heading" hidden>
-                    <h4 id="inbox-thread-heading" tabindex="-1"></h4>
-                    <button id="refresh-inbox" class="dialog-icon" data-icon="refresh" type="button" data-agent-action="agent.inbox">Refresh inbox</button>
-                  </div>
-                  <p id="inbox-status" class="board-meta" role="status"></p>
-                  <p id="inbox-next" class="board-meta" hidden></p>
-                  <ul id="inbox-tasks" aria-label="Inbox tasks"></ul>
-                  <ol id="inbox-list" aria-label="Inbox messages"></ol>
+                <button id="board-conversation-agent" type="button" aria-expanded="false"
+                  aria-controls="board-conversation-agents"></button>
+                <div id="board-conversation-agents" hidden></div>
+              </div>
+              <p id="board-conversation-status" role="status"></p>
+              <p id="board-conversation-next" class="board-meta" hidden></p>
+              <ol id="board-feed" role="log" aria-labelledby="board-conversation-heading"></ol>
+              <form id="board-compose" novalidate>
+                <p id="board-compose-error" role="status" data-error hidden></p>
+                <div class="board-compose-row">
+                  <input id="board-compose-text" type="text" maxlength="4096" autocomplete="off">
+                  <button id="board-compose-send" class="primary dialog-icon" data-icon="forward" type="submit"
+                    data-agent-action="agent.send"></button>
                 </div>
-                <ul id="inbox-chooser" aria-label="Inbox participants"></ul>
-              </section>
+              </form>
             </section>
           </div>
           <div id="board-drawer" role="dialog" hidden>

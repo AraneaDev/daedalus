@@ -1,20 +1,18 @@
 // The Team column: one card per agent, orchestrator first, and the button that adds an open
 // terminal. The browser mirror of the native `agent_board::rows::team`.
 import {
-  ADD_AN_OPEN_TERMINAL, NO_AGENTS, OPEN_TERMINAL, RECONNECT, START_AN_AGENT_TERMINAL, activeAgo, cardLabel, cardState,
-  clientMark, identity, liveLine, pills, roleLine, showTasksFor, teamHeading,
+  ADD_AN_OPEN_TERMINAL, DETAILS, NO_AGENTS, OPEN_TERMINAL, RECONNECT, START_AN_AGENT_TERMINAL, activeAgo, cardLabel,
+  cardState, clientMark, identity, liveLine, pills, roleLine, showTasksFor, teamHeading,
 } from "./workbench-agent-board-copy.js";
 import { boardEvents, member, requireBoard } from "./workbench-agent-model.js";
 import { button, byId, element, stableList } from "./workbench-ui.js";
 
 let operationActions;
-let activityActions;
 let participantActions;
 let addTerminalActions;
 
-function startTeamColumn(operations, activity, participants, addTerminal) {
+function startTeamColumn(operations, participants, addTerminal) {
   operationActions = operations;
-  activityActions = activity;
   participantActions = participants;
   addTerminalActions = addTerminal;
 }
@@ -130,7 +128,12 @@ function cardActions(view, entry, actions) {
     : button(RECONNECT, () => operationActions.openReconnect(view, entry), "agent.join", "refresh");
   primary.dataset.focusKey = "primary";
   primary.setAttribute("aria-label", primary.textContent + " · " + name);
-  routine.append(primary, activityActions.inboxOpener(view, name, actions));
+  // Until the agent drawer exists, Details shows the agent's thread: the conversation narrowed
+  // to its messages both ways and its results.
+  const details = button(DETAILS, () => actions.showAgentConversation(view, name), "agent.inbox", "chevron-right");
+  details.dataset.focusKey = "details";
+  details.setAttribute("aria-label", DETAILS + " · " + name);
+  routine.append(primary, details);
   const admin = element("div");
   admin.className = "controls participant-admin-group";
   if (online && orchestrator !== name) {

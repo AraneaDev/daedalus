@@ -1,4 +1,4 @@
-import { closeResultDetails } from "./workbench-agent-activity.js";
+import { closeResultDetails } from "./workbench-agent-conversation.js";
 import {
   CONFIRM_TERMINAL_STOPPED, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, approveRevision, recoveryDetail, revisionTitle,
 } from "./workbench-agent-board-copy.js";

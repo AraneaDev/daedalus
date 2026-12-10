@@ -13,7 +13,7 @@ import * as tasks from "./workbench-agent-tasks.js";
 import * as attention from "./workbench-agent-attention.js";
 import * as participants from "./workbench-agent-participants.js";
 import * as operations from "./workbench-agent-operations.js";
-import * as activity from "./workbench-agent-activity.js";
+import * as conversation from "./workbench-agent-conversation.js";
 import * as plans from "./workbench-agent-plans.js";
 import * as team from "./workbench-agent-team-column.js";
 import * as work from "./workbench-agent-work.js";
@@ -42,12 +42,12 @@ settings.startSettings({
   resetStatusEditor,
   showAgentBoard,
 }, workspaceSurfaces, templateLibrary);
-startAgentBoard(plans, operations, activity, participants, tasks, attention, team, work, addTerminal);
+startAgentBoard(plans, operations, conversation, participants, tasks, attention, team, work, addTerminal);
 tasks.startAgentTasks(operations, { paneSummary });
-attention.startAgentAttention(plans, operations);
-participants.startAgentParticipants(activity, { actionRpc, session });
-team.startTeamColumn(operations, activity, participants, addTerminal);
-operations.startAgentOperations(plans, activity);
+attention.startAgentAttention(plans, operations, conversation);
+participants.startAgentParticipants(conversation, { actionRpc, session });
+team.startTeamColumn(operations, participants, addTerminal);
+operations.startAgentOperations(plans, conversation);
 clipboard.startLocalClient();
 startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings,
   setup: { ...setup, askWorkspace } });

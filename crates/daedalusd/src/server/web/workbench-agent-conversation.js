@@ -1,0 +1,592 @@
+// The Conversation column: one feed of messages, results and the board's other events, newest
+// at the bottom, with the box the person writes in under it. The filters stay pinned above the
+// feed and the box under it. The browser mirror of the native `agent_board::rows::conversation`.
+import {
+  CHECK_FOR_NEW_EVENTS, COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONVERSATION_EMPTY, CONVERSATION_GAP, CONVERSATION_LOADING,
+  CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, EVERYONE, FILTER_ALL, FILTER_MESSAGES,
+  FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_MESSAGE, TEAM, agentPickerLabel, clock, composeAddress, eventLine,
+  foldLine, foldToggle, isRoutine, messageHeader, outcomeLabel, resultCardLabel, resultOwner, unknownAgent,
+} from "./workbench-agent-board-copy.js";
+import {
+  agentRead, boardRegionFocus, boardStatus, clearBoardStatus, currentBoardView, isCurrentBoard, openDrawer,
+  renderBoardRegions, writeBoard,
+} from "./workbench-agent-board.js";
+import { agentClientLabel, boardEvents, boardParticipants, member, policyLabel } from "./workbench-agent-model.js";
+import { openDispatch } from "./workbench-agent-operations.js";
+import { boardBrief, updateBoardPanel } from "./workbench-agent-tasks.js";
+import { outcomeOf, outcomeTones, pill } from "./workbench-agent-work.js";
+import { localClipboardWrite } from "./workbench-client-local.js";
+import { button, byId, element, on, stableList } from "./workbench-ui.js";
+
+// The result lines a card shows before Details.
+const RESULT_LINES = 3;
+// The filter buttons, in the native board's order.
+const kindLabels = { all: FILTER_ALL, messages: FILTER_MESSAGES, results: FILTER_RESULTS };
+const kindEvents = { messages: "message", results: "task_finished" };
+
+for (const control of byId("board-conversation-filters").querySelectorAll("[data-conversation-kind]")) {
+  control.textContent = kindLabels[control.dataset.conversationKind];
+}
+const refresh = byId("refresh-timeline");
+refresh.setAttribute("aria-label", CHECK_FOR_NEW_EVENTS);
+refresh.title = CHECK_FOR_NEW_EVENTS;
+refresh.querySelector(".board-refresh-tooltip").textContent = CHECK_FOR_NEW_EVENTS;
+byId("board-compose-text").setAttribute("aria-label", COMPOSE_LABEL);
+byId("board-compose-text").placeholder = COMPOSE_PLACEHOLDER;
+byId("board-compose-send").textContent = SEND_MESSAGE;
+
+function appendEventPage(prior, page) {
+  return {
+    cursor: page.cursor,
+    events: [...(page.gap ? [] : prior.events), ...page.events].slice(-512),
+    gap: prior.gap || page.gap,
+  };
+}
+function describeAgentEvent(event) {
+  switch (event.kind) {
+    case "joined": return "Agent joined · " + event.name;
+    case "participant_left": return "Agent left · " + event.name;
+    case "orchestrator_selected": return "Orchestrator selected · " + event.name;
+    case "approval_mode_changed": return "Approval policy · " + policyLabel(event.mode);
+    case "task_proposed": return "Task proposed · " + event.task.goal + " → " + event.task.to;
+    case "task_dispatched": return "Task queued · " + event.task.goal + " → " + event.task.to;
+    case "task_claimed": return "Task claimed · " + event.name + " · " + event.task.slice(0, 8);
+    case "task_rejected": return "Proposal rejected · " + event.to;
+    case "task_cancelled": return "Task cancelled · " + event.by + " → " + event.to;
+    case "message": return event.from + " → " + event.to + " · " + event.text;
+    case "task_finished": return resultLabel(event) + " · " + event.result;
+    case "plan_task_ready": return "Plan task ready · " + event.task_id + " → " + event.assignee;
+    case "plan_sent_back": return "Plan sent back · " + event.lead;
+    case "plan_task_reported": return "Plan task " + outcomeLabel(event.outcome) + " · " + event.assignee + " · " + event.task_id;
+    case "brief_undelivered": return "Brief not delivered · " + event.name;
+    case "agent_requested": return "Agent requested · " + event.request.from + " · " + agentClientLabel(event.request.client) + " as " + event.request.role;
+    case "agent_request_started": return "Agent request started · " + event.name;
+    case "agent_request_declined": return "Agent request declined · " + event.role;
+    default: return "Agent Board updated";
+  }
+}
+function resultLabel(event) {
+  return outcomeLabel(event.outcome) + " · " + event.name;
+}
+
+// The names an event involves, for the Agent filter.
+function eventParticipants(event) {
+  switch (event.kind) {
+    case "task_proposed":
+    case "task_dispatched": return [event.task.from, event.task.to];
+    case "task_cancelled": return [event.by, event.to];
+    case "message": return [event.from, event.to];
+    case "task_rejected": return [event.to];
+    case "joined":
+    case "participant_left":
+    case "orchestrator_selected":
+    case "task_claimed":
+    case "task_finished":
+    case "brief_undelivered":
+    case "agent_request_started": return [event.name];
+    case "plan_task_ready": return [event.assignee];
+    case "plan_sent_back": return [event.lead];
+    case "plan_task_reported": return [event.assignee, event.lead];
+    case "agent_requested": return [event.request.from];
+    default: return [];
+  }
+}
+// The kinds the feed shows; an event of a kind this page does not know stays out, as natively.
+const knownKinds = new Set([
+  "joined", "participant_left", "orchestrator_selected", "approval_mode_changed", "task_proposed", "task_dispatched",
+  "task_claimed", "task_rejected", "task_cancelled", "message", "task_finished", "plan_task_ready", "plan_sent_back",
+  "plan_task_reported", "brief_undelivered", "agent_requested", "agent_request_started", "agent_request_declined",
+]);
+
+// A task's goal from the brief the timeline kept, or its id.
+function taskLabel(task, briefs) {
+  return briefs.get(task)?.goal || "Task " + task;
+}
+// An event as a quiet line names it; a claim names its task's goal when the brief is kept.
+function eventText(event, briefs) {
+  if (event.kind === "task_claimed") return "Task claimed · " + event.name + " · " + taskLabel(event.task, briefs);
+  return describeAgentEvent(event);
+}
+
+// The agents the picker offers: everyone on the board and everyone the feed names.
+function pickerNames(view, events) {
+  const names = new Set(boardParticipants(view).map(({ name }) => name));
+  for (const event of events) for (const name of eventParticipants(event)) names.add(name);
+  for (const name of [PERSON, TEAM, "", undefined]) names.delete(name);
+  return [...names].sort();
+}
+
+// Groups consecutive routine events into runs; a lone routine event stays on its own.
+function entries(events) {
+  const grouped = [];
+  let run = [];
+  const flush = () => {
+    if (run.length === 1) grouped.push({ event: run[0] });
+    else if (run.length) grouped.push({ run });
+    run = [];
+  };
+  for (const event of events) {
+    if (isRoutine(event)) run.push(event);
+    else {
+      flush();
+      grouped.push({ event });
+    }
+  }
+  flush();
+  return grouped;
+}
+
+// The conversation's view state: which filter, which agent, which runs are open, the box's
+// refusal and whether a message from the person is on its way.
+function conversationState(view) {
+  view.conversation ??= {
+    kind: "all", agent: "", pickerOpen: false, open: new Set(), error: "", sending: false, pinned: true,
+  };
+  return view.conversation;
+}
+
+function renderFilters(view, names, selected) {
+  const state = conversationState(view);
+  const filters = byId("board-conversation-filters");
+  for (const control of filters.querySelectorAll("[data-conversation-kind]")) {
+    control.setAttribute("aria-pressed", String(control.dataset.conversationKind === state.kind));
+  }
+  const picker = byId("board-conversation-agent");
+  picker.textContent = agentPickerLabel(selected);
+  picker.setAttribute("aria-expanded", String(state.pickerOpen));
+  const list = byId("board-conversation-agents");
+  list.hidden = !state.pickerOpen;
+  const choices = [[null, EVERYONE], ...names.map((name) => [name, name])];
+  stableList(list, JSON.stringify([choices, selected]), () => choices.map(([name, label]) => {
+    const choice = button(label, () => chooseAgent(view, name));
+    choice.setAttribute("aria-pressed", String(name === selected));
+    return choice;
+  }));
+}
+
+function chooseAgent(view, name) {
+  if (!isCurrentBoard(view)) return;
+  selectConversation(view, { agent: name ?? "" });
+  byId("board-conversation-agent").focus();
+}
+
+// Applies a conversation filter. The feed opens on its newest entry again, and an open picker
+// closes.
+function selectConversation(view, { kind = conversationState(view).kind, agent = conversationState(view).agent }) {
+  const state = conversationState(view);
+  if (state.kind !== kind || state.agent !== agent) state.pinned = true;
+  state.kind = kind;
+  state.agent = agent;
+  state.pickerOpen = false;
+  closeResultDetails(view, false);
+  renderConversation(view);
+}
+
+// A result as a card: the outcome pill, the time, the task's goal, the first lines of the
+// result, and Details and Follow-up task. Its buttons say whose result they act on.
+function resultCard(view, event, briefs) {
+  const outcome = outcomeOf(event.outcome);
+  const goal = taskLabel(event.task, briefs);
+  const card = element("article");
+  card.className = "board-result-card";
+  card.setAttribute("aria-label", resultCardLabel(outcome, event.name, goal));
+  card.append(pill(outcomeLabel(outcome), outcomeTones[outcome]));
+  const time = clock(event.at_ms ?? 0);
+  if (time !== null) card.append(Object.assign(element("p", time), { className: "board-meta" }));
+  card.append(Object.assign(element("p", goal), { className: "board-result-goal" }));
+  const lines = event.result.split(/\r?\n/);
+  const first = lines.findIndex((line) => line.trim());
+  for (const line of first < 0 ? [] : lines.slice(first, first + RESULT_LINES)) {
+    card.append(Object.assign(element("p", line.trimEnd()), { className: "board-result-line" }));
+  }
+  const details = button(DETAILS, () => openResultDetails(view, event.sequence), null, "chevron-right");
+  details.dataset.resultSequence = event.sequence;
+  details.dataset.focusKey = "details";
+  const followUp = button(FOLLOW_UP_TASK, () => {
+    const selected = view.timelineResults.get(event.sequence);
+    if (isCurrentBoard(view) && !view.operation && selected) openDispatch(view, selected.brief, selected.event.result);
+  }, "agent.dispatch", "forward");
+  followUp.dataset.focusKey = "follow-up";
+  const owner = resultOwner(outcome, event.name);
+  for (const control of [details, followUp]) control.setAttribute("aria-description", owner);
+  const controls = element("div");
+  controls.className = "controls";
+  controls.append(details, followUp);
+  card.append(controls);
+  return card;
+}
+
+// The daemon could not type the brief into the pane, so the reader can copy it to the agent by hand.
+function copyBrief(brief) {
+  const copy = button(COPY_BRIEF, async () => {
+    const view = currentBoardView();
+    try {
+      await localClipboardWrite(brief);
+      if (view) boardStatus("Brief copied.");
+    } catch {
+      if (view) boardStatus("Could not copy the brief.", true);
+    }
+  });
+  copy.dataset.focusKey = "copy-brief";
+  return copy;
+}
+
+const quiet = (text) => Object.assign(element("span", text), { className: "board-event" });
+function eventRow(...content) {
+  const item = element("li");
+  item.className = "board-event-row";
+  item.append(...content);
+  return item;
+}
+const line = (event, briefs) => eventLine(event.at_ms ?? 0, eventText(event, briefs));
+
+// The feed's entries as [key, signature, render] triples, oldest first.
+function feedItems(view, visible, briefs) {
+  const state = conversationState(view);
+  return entries(visible).flatMap((entry) => {
+    if (entry.run) {
+      const [first, ...rest] = entry.run;
+      const open = state.open.has(first.sequence);
+      const key = "run-" + first.sequence;
+      const texts = entry.run.map((event) => line(event, briefs));
+      const render = () => {
+        const item = element("li");
+        item.className = "board-fold";
+        item.dataset.focusGroup = key;
+        const summary = open ? texts[0] : foldLine(first.at_ms ?? 0, first, rest.length, undefined, describeAgentEvent);
+        const toggle = button(foldToggle(rest.length, open), () => {
+          if (open) state.open.delete(first.sequence);
+          else state.open.add(first.sequence);
+          renderConversation(view);
+        });
+        toggle.dataset.focusKey = "fold";
+        toggle.setAttribute("aria-expanded", String(open));
+        item.append(Object.assign(element("span", summary), { className: "board-fold-line" }), toggle);
+        return item;
+      };
+      const items = [[key, JSON.stringify([open, texts[0], rest.length]), render]];
+      if (open) {
+        rest.forEach((event, index) => items.push(["run-" + first.sequence + "-" + event.sequence,
+          JSON.stringify(texts[index + 1]), () => eventRow(quiet(texts[index + 1]))]));
+      }
+      return items;
+    }
+    const { event } = entry;
+    const key = "event-" + event.sequence;
+    if (event.kind === "message") {
+      const header = messageHeader(event.at_ms ?? 0, event.from, event.to);
+      return [[key, JSON.stringify([header, event.text]), () => {
+        const item = element("li");
+        item.className = "board-message";
+        item.append(Object.assign(element("p", header), { className: "board-message-meta" }),
+          Object.assign(element("p", event.text), { className: "board-message-body" }));
+        return item;
+      }]];
+    }
+    if (event.kind === "task_finished") {
+      return [[key, JSON.stringify([event, taskLabel(event.task, briefs), clock(event.at_ms ?? 0)]), () => {
+        const item = element("li");
+        item.dataset.focusGroup = "result-" + event.sequence;
+        item.append(resultCard(view, event, briefs));
+        return item;
+      }]];
+    }
+    const text = line(event, briefs);
+    if (event.kind === "brief_undelivered") {
+      return [[key, JSON.stringify([text, event.brief]), () => {
+        const item = eventRow(quiet(text), copyBrief(event.brief));
+        item.dataset.focusGroup = key;
+        return item;
+      }]];
+    }
+    return [[key, JSON.stringify(text), () => eventRow(quiet(text))]];
+  });
+}
+
+// Brings the feed up to date. New entries after the ones already shown are appended, so the
+// log announces only them; any other change draws the feed again and keeps focus on the
+// control it was on.
+function renderFeed(feed, items) {
+  const current = [...feed.children];
+  const appendOnly = current.length <= items.length && current.every((node, index) =>
+    node.dataset.entryKey === items[index][0] && node.dataset.entrySignature === items[index][1]);
+  const build = ([key, signature, render]) => {
+    const node = render();
+    node.dataset.entryKey = key;
+    node.dataset.entrySignature = signature;
+    return node;
+  };
+  if (appendOnly) {
+    feed.append(...items.slice(current.length).map(build));
+    return;
+  }
+  const active = document.activeElement;
+  const focusKey = feed.contains(active) && active.matches("button")
+    ? [active.closest("[data-focus-group]")?.dataset.focusGroup, active.dataset.focusKey] : null;
+  feed.replaceChildren(...items.map(build));
+  if (focusKey) {
+    const replacement = [...feed.querySelectorAll("button")].find((control) =>
+      control.closest("[data-focus-group]")?.dataset.focusGroup === focusKey[0] &&
+      control.dataset.focusKey === focusKey[1]);
+    (replacement ?? boardRegionFocus()).focus({ preventScroll: true });
+  }
+}
+
+// The conversation column scrolls on its own on wide boards; there it follows its newest entry
+// while the person reads at the bottom, and again after a filter changes. Scrolling up stops
+// following; scrolling back to the bottom resumes it.
+function conversationScroller() {
+  const region = byId("board-conversation");
+  return /auto|scroll/.test(getComputedStyle(region).overflowY) ? region : null;
+}
+const atBottom = (scroller) => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 2;
+on("board-conversation", "scroll", () => {
+  const view = currentBoardView();
+  const scroller = conversationScroller();
+  if (view && scroller) conversationState(view).pinned = atBottom(scroller);
+});
+// The column shrinks and grows with the board's status lines and the window; it stays on its
+// newest entry while following.
+new ResizeObserver(() => {
+  const view = currentBoardView();
+  const scroller = conversationScroller();
+  if (view && isCurrentBoard(view) && scroller && conversationState(view).pinned) {
+    scroller.scrollTop = scroller.scrollHeight;
+  }
+}).observe(byId("board-conversation"));
+
+function renderConversation(view) {
+  if (!isCurrentBoard(view)) return;
+  const state = conversationState(view);
+  const events = boardEvents(view).filter(({ kind }) => knownKinds.has(kind));
+  const briefs = new Map();
+  for (const event of events) {
+    if (event.kind === "task_proposed" || event.kind === "task_dispatched") briefs.set(event.task.id, event.task);
+  }
+  view.timelineResults = new Map(events.filter(({ kind }) => kind === "task_finished")
+    .map((event) => [event.sequence, { event, brief: briefs.get(event.task) }]));
+  const names = pickerNames(view, events);
+  const selected = names.includes(state.agent) ? state.agent : null;
+  renderFilters(view, names, selected);
+  const visible = events.filter((event) => (!kindEvents[state.kind] || event.kind === kindEvents[state.kind]) &&
+    (!selected || eventParticipants(event).includes(selected)));
+  const scroller = conversationScroller();
+  renderFeed(byId("board-feed"), feedItems(view, visible, briefs));
+  // A background read keeps the settled status; only a first or asked-for read announces loading.
+  const announcing = Boolean(view.timelineRead && view.timelineAnnounce);
+  const filteredOut = !visible.length && events.length > 0;
+  const status = announcing ? CONVERSATION_LOADING : view.timelineError ||
+    (view.timeline.gap ? CONVERSATION_GAP : !events.length && view.timelineLoaded ? CONVERSATION_EMPTY :
+      filteredOut ? CONVERSATION_NO_MATCH : "");
+  const notice = byId("board-conversation-status");
+  notice.toggleAttribute("data-error", Boolean(!announcing && view.timelineError));
+  if (notice.textContent !== status) notice.textContent = status;
+  const next = byId("board-conversation-next");
+  const nextText = !announcing && !view.timelineError && filteredOut ? CONVERSATION_SHOW_EVERYTHING : "";
+  next.hidden = !nextText;
+  if (next.textContent !== nextText) next.textContent = nextText;
+  renderCompose(view);
+  // Last, once everything above and below the feed has its height.
+  if (scroller && state.pinned) scroller.scrollTop = scroller.scrollHeight;
+}
+
+function renderCompose(view) {
+  const error = byId("board-compose-error");
+  const text = conversationState(view).error;
+  error.hidden = !text;
+  if (error.textContent !== text) error.textContent = text;
+}
+
+// The feed, the result drawer and the regions that read the board's events.
+function renderTimeline(view) {
+  renderConversation(view);
+  renderResultDetails(view);
+  // The cards' state, the Needs you rows and Done follow the events.
+  renderBoardRegions(view);
+}
+
+function openResultDetails(view, sequence) {
+  if (!isCurrentBoard(view) || view.operation || !view.timelineResults.has(sequence)) return;
+  // Closing returns to the Done card when that is where the result was opened.
+  view.resultFromWork = byId("board-columns").contains(document.activeElement);
+  openDrawer(view, "result");
+  view.resultDetail = sequence;
+  renderResultDetails(view);
+  byId("board-drawer").scrollTop = 0;
+  byId("board-result-heading").focus();
+}
+
+function closeResultDetails(view, focus = true) {
+  if (view.resultDetail === null) return;
+  const sequence = view.resultDetail;
+  view.resultDetail = null;
+  renderResultDetails(view);
+  if (focus) {
+    const card = view.resultFromWork &&
+      byId("board-columns").querySelector(`[data-focus-group="result-${sequence}"] button`);
+    const result = [...byId("board-feed").querySelectorAll("[data-result-sequence]")]
+      .find((button) => button.dataset.resultSequence === String(sequence));
+    (card || result || boardRegionFocus())?.focus();
+  }
+}
+
+// "Show all in Conversation" under Done: the conversation's results, for one agent or everyone.
+function showResults(view, name) {
+  if (!isCurrentBoard(view)) return;
+  selectConversation(view, { kind: "results", agent: name });
+  byId("board-conversation-filters").querySelector('[data-conversation-kind="results"]').focus();
+}
+
+// An agent card's Details: until the agent drawer exists, the conversation narrowed to that
+// agent's messages both ways and its results.
+function showAgent(view, name) {
+  if (!isCurrentBoard(view)) return;
+  selectConversation(view, { agent: name });
+  byId("board-conversation").scrollIntoView({ block: "nearest" });
+}
+
+// Reply in Needs you: the box names the agent that asked, and takes focus.
+function replyTo(view, name) {
+  if (!isCurrentBoard(view)) return;
+  const field = byId("board-compose-text");
+  field.value = "@" + name + " ";
+  conversationState(view).error = "";
+  renderCompose(view);
+  field.focus();
+  field.setSelectionRange(field.value.length, field.value.length);
+}
+on("board-result-back", "click", () => closeResultDetails(currentBoardView()));
+
+function markSelectedResult(view) {
+  for (const control of byId("board-feed").querySelectorAll("[data-result-sequence]")) {
+    if (control.dataset.resultSequence === String(view.resultDetail)) control.setAttribute("aria-current", "true");
+    else control.removeAttribute("aria-current");
+  }
+}
+
+function renderResultDetails(view) {
+  const panel = byId("board-result-detail");
+  panel.hidden = view.resultDetail === null || Boolean(view.operation);
+  if (!panel.hidden) {
+    const result = view.timelineResults.get(view.resultDetail);
+    const body = byId("board-result-content");
+    const hadFocus = body.contains(document.activeElement);
+    stableList(body, JSON.stringify([view.resultDetail, result]), () => {
+      if (!result) return [element("p", "This result is no longer available.")];
+      const { event, brief } = result;
+      const text = element("p", event.result);
+      text.className = "board-result";
+      const followup = button("Create follow-up", () => {
+        const selected = view.timelineResults.get(event.sequence);
+        if (isCurrentBoard(view) && !view.operation &&
+            view.resultDetail === event.sequence && selected) {
+          openDispatch(view, selected.brief, selected.event.result);
+        }
+      }, "agent.dispatch", "forward");
+      return [
+        element("h3", resultLabel(event)),
+        brief ? boardBrief(brief, { includeGoal: true, inspector: true }) : element("p", "Task " + event.task),
+        text, followup,
+      ];
+    });
+    if (hadFocus && !body.contains(document.activeElement)) byId("board-result-heading").focus();
+  }
+  markSelectedResult(view);
+  updateBoardPanel();
+}
+
+// Sends what the box holds: to the agent it names first, or to the whole team, from the
+// person. One message at a time: a second Enter or click while one is on its way sends nothing.
+function sendConversation(view) {
+  if (!isCurrentBoard(view) || !view.state) return;
+  const state = conversationState(view);
+  if (state.sending || view.writing) return;
+  const field = byId("board-compose-text");
+  const address = composeAddress(field.value);
+  if (!address) return;
+  const { to, text } = address;
+  if (to !== TEAM && !member(view, to)) {
+    state.error = unknownAgent(to);
+    renderCompose(view);
+    return;
+  }
+  state.error = "";
+  renderCompose(view);
+  state.sending = true;
+  void writeBoard(view, "agent.send", () => ({ from: PERSON, to, text }), () => {
+    // A sent message leaves the box empty, unless the person already wrote something else.
+    const now = composeAddress(field.value);
+    if (isCurrentBoard(view) && now?.to === to && now.text === text) field.value = "";
+    return "Message sent to " + to + ".";
+  }).finally(() => { state.sending = false; });
+}
+on("board-compose", "submit", (event) => {
+  event.preventDefault();
+  sendConversation(currentBoardView());
+});
+
+function readTimeline(view, { explicit = false } = {}) {
+  if (!isCurrentBoard(view) || !view.state) return Promise.resolve(false);
+  if (view.timelineRead) {
+    if (explicit && !view.timelineAnnounce) {
+      view.timelineAnnounce = true;
+      renderTimeline(view);
+    }
+    return view.timelineRead;
+  }
+  view.timelineAnnounce = explicit || !view.timelineLoaded;
+  view.timelineRead = fetchTimeline(view).then((updated) => {
+    if (updated) {
+      view.timelineLoaded = true;
+      view.timelineError = "";
+      if (isCurrentBoard(view)) clearBoardStatus("timeline-read");
+    }
+    return updated;
+  }, (error) => {
+    view.timelineError = error.message;
+    return false;
+  }).finally(() => {
+    view.timelineRead = null;
+    if (isCurrentBoard(view)) renderTimeline(view);
+  });
+  renderTimeline(view);
+  return view.timelineRead;
+}
+
+async function fetchTimeline(view) {
+  const latest = view.state.recent.at(-1)?.sequence ?? 0;
+  for (;;) {
+    const previous = view.timeline.cursor;
+    const { page } = await agentRead(view, "agent.timeline", { after: previous });
+    if (!isCurrentBoard(view)) return false;
+    view.timeline = appendEventPage(view.timeline, page);
+    if (page.cursor >= latest || page.cursor <= previous) return true;
+  }
+}
+on("board-conversation-filters", "click", (event) => {
+  const view = currentBoardView();
+  if (!isCurrentBoard(view)) return;
+  const kind = event.target.closest("[data-conversation-kind]");
+  if (kind) selectConversation(view, { kind: kind.dataset.conversationKind });
+  else if (event.target.closest("#board-conversation-agent")) {
+    const state = conversationState(view);
+    state.pickerOpen = !state.pickerOpen;
+    renderConversation(view);
+  }
+});
+// Escape closes the open picker and returns to it, before it would close the board.
+on("board-conversation-filters", "keydown", (event) => {
+  const view = currentBoardView();
+  if (event.key !== "Escape" || !isCurrentBoard(view) || !conversationState(view).pickerOpen) return;
+  event.preventDefault();
+  event.stopPropagation();
+  conversationState(view).pickerOpen = false;
+  renderConversation(view);
+  byId("board-conversation-agent").focus();
+});
+on("refresh-timeline", "click", () => void readTimeline(currentBoardView(), { explicit: true }));
+
+export {
+  closeResultDetails, describeAgentEvent, openResultDetails, readTimeline, renderConversation, renderResultDetails,
+  replyTo, showAgent, showResults,
+};

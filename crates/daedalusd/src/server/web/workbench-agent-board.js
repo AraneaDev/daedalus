@@ -6,7 +6,6 @@ import {
   boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, policyStatus, proposalById,
   requireBoard, taskById,
 } from "./workbench-agent-model.js";
-import { readBrowserPreference } from "./workbench-browser-preferences.js";
 import { syncWidgetActionProgress } from "./workbench-settings.js";
 import { currentSplitValues, drawSplitValues, stopSplitDrag } from "./workbench-split-layout.js";
 import { byId, on, scrollViewportWithKey } from "./workbench-ui.js";
@@ -29,7 +28,7 @@ byId("board-drawer").setAttribute("aria-label", REGION_DRAWER);
 let boardView;
 let planActions;
 let operationActions;
-let activityActions;
+let conversationActions;
 let participantActions;
 let taskActions;
 let attentionActions;
@@ -37,10 +36,10 @@ let teamActions;
 let workActions;
 let addTerminalActions;
 
-function startAgentBoard(plans, operations, activity, participants, tasks, attention, team, work, addTerminal) {
+function startAgentBoard(plans, operations, conversation, participants, tasks, attention, team, work, addTerminal) {
   planActions = plans;
   operationActions = operations;
-  activityActions = activity;
+  conversationActions = conversation;
   participantActions = participants;
   taskActions = tasks;
   attentionActions = attention;
@@ -177,8 +176,7 @@ function showAgentBoard(focus = true) {
   const view = boardView = {
     terminalReturn,
     workspace: session.workspaceId, generation: session.workspaceGeneration, state: null,
-    inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + session.workspaceId, ""),
-    timeline: emptyEventPage(), timelineResults: new Map(), activityType: "all", activityParticipant: "",
+    timeline: emptyEventPage(), timelineResults: new Map(), conversation: null,
     filter: terminalReturn?.filter ?? "", details: null, resultDetail: null, operation: null,
     plans: null, planError: "", planOverview: false, planSelection: planActions.planSelection(session.workspaceId),
   };
@@ -189,17 +187,14 @@ function showAgentBoard(focus = true) {
   syncWidgetActionProgress();
   byId("board-lead").textContent = "";
   byId("board-policy-chip").textContent = "";
-  byId("inbox-recipient-control").hidden = true;
   renderDispatchEntry(view);
-  for (const id of ["send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
-  byId("send-agent-message").hidden = true;
   for (const id of ["board-team-empty", "board-team-next", "board-add-terminal", "board-work-filter"]) byId(id).hidden = true;
   byId("board-team-heading").textContent = REGION_TEAM;
   byId("reload-board").removeAttribute("aria-disabled");
   teamStatus("");
   const lists = [
-    "board-attention-list", "board-agent-cards", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list",
-    "board-timeline-list", "board-detail-content", "board-result-content",
+    "board-attention-list", "board-agent-cards", "board-claim-controls", "board-conversation-agents", "board-feed",
+    "board-detail-content", "board-result-content",
   ].map(byId);
   for (const list of [...lists, ...byId("board-columns").querySelectorAll(".board-column-cards")]) {
     list.replaceChildren();
@@ -207,10 +202,10 @@ function showAgentBoard(focus = true) {
   }
   for (const heading of byId("board-columns").querySelectorAll("h4")) heading.textContent = "";
   participantActions.renderApprovalPolicy(view);
-  byId("inbox-thread").hidden = true;
-  byId("inbox-status").textContent = "";
-  byId("board-activity-filters").hidden = true;
-  byId("timeline-status").textContent = "";
+  // Each workspace's conversation starts empty: no draft, no refusal, no status.
+  byId("board-compose-text").value = "";
+  for (const id of ["board-compose-error", "board-conversation-next"]) byId(id).hidden = true;
+  byId("board-conversation-status").textContent = "";
   byId("board-detail").hidden = true;
   byId("board-result-detail").hidden = true;
   byId("board-operation").hidden = true;
@@ -273,7 +268,7 @@ function renderGoalLine(view) {
 function openDrawer(view, drawer, opener = null) {
   if (!isCurrentBoard(view)) return;
   if (drawer !== "task") taskActions.closeTaskDetails(view, false);
-  if (drawer !== "result") activityActions.closeResultDetails(view, false);
+  if (drawer !== "result") conversationActions.closeResultDetails(view, false);
   if (drawer !== "goal" && view.planOverview) planActions.setPlanOverview(view, false, false);
   if (drawer === "goal") {
     view.drawerOpener = opener;
@@ -298,7 +293,7 @@ function closeDrawer(view) {
     planActions.setPlanOverview(view, false, false);
     (opener?.isConnected && opener.getClientRects().length ? opener : boardRegionFocus()).focus();
   } else if (view.operation) operationActions.backBoardOperation(view);
-  else if (view.resultDetail !== null) activityActions.closeResultDetails(view);
+  else if (view.resultDetail !== null) conversationActions.closeResultDetails(view);
   else if (view.details) taskActions.closeTaskDetails(view);
 }
 
@@ -379,10 +374,10 @@ const boardActions = {
   boardRegionFocus, filterWork, leaveAgentBoard, writeBoard,
   closeTaskDetails: (view, focus) => taskActions.closeTaskDetails(view, focus),
   openAttention: (view, key, origin) => attentionActions.openAttention(view, key, origin),
-  openInbox: (view, name, options) => activityActions.openInbox(view, name, options),
   openPlanTask: (view, plan, task, opener) => planActions.openPlanTask(view, plan, task, opener),
-  openResultDetails: (view, sequence) => activityActions.openResultDetails(view, sequence),
-  showConversationResults: (view, name) => activityActions.showResults(view, name),
+  openResultDetails: (view, sequence) => conversationActions.openResultDetails(view, sequence),
+  showAgentConversation: (view, name) => conversationActions.showAgent(view, name),
+  showConversationResults: (view, name) => conversationActions.showResults(view, name),
   showTaskDetails: (view, id, attentionOrigin) => taskActions.showTaskDetails(view, id, attentionOrigin),
 };
 
@@ -421,8 +416,8 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
       }
     }
     if (!isCurrentBoard(view) || view.writing) return;
-    // The conversation is always on screen, so its timeline and inbox refresh with the board.
-    const timeline = activityActions.readTimeline(view, { explicit: fromButton });
+    // The conversation is always on screen, so its timeline refreshes with the board.
+    const timeline = conversationActions.readTimeline(view, { explicit: fromButton });
     if (fromButton) {
       const updated = await timeline;
       if (!isCurrentBoard(view) || view.writing) return;
@@ -441,7 +436,6 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
       }
     }
     if (explicit) void readAgentList(view);
-    void activityActions.readInbox(view, { explicit: fromButton });
   } catch (error) {
     if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
       boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true, "board-read");
@@ -573,8 +567,7 @@ async function refreshAfterWrite(view, action, reply, message, sameSelection) {
   if (action === "agent.claim" && reply.task && !view.planOverview && sameSelection()) {
     taskActions.showTaskDetails(view, reply.task.id);
   }
-  void activityActions.readInbox(view);
-  void activityActions.readTimeline(view);
+  void conversationActions.readTimeline(view);
 }
 
 function restoreWriteControls(view, operation, progress, showBoardProgress) {

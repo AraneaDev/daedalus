@@ -200,4 +200,4 @@ function renderWork(view, actions) {
   }
 }
 
-export { renderWork };
+export { outcomeOf, outcomeTones, pill, renderWork };

@@ -1,11 +1,10 @@
-import { PERSON, party } from "./workbench-agent-board-copy.js";
 import {
-  boardActions, boardRegionFocus, currentBoardView, isCurrentBoard, renderDispatchEntry, writeBoard,
+  boardActions, boardRegionFocus, currentBoardView, renderDispatchEntry, writeBoard,
 } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
 import { focusAttention } from "./workbench-agent-attention.js";
 import {
-  activeTask, boardParticipants, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
+  activeTask, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
   proposalById, requireBoard, taskById,
 } from "./workbench-agent-model.js";
 import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-participants.js";
@@ -16,11 +15,11 @@ import {
 import { argumentLines, byId, element, labeledArea, on, valueOf } from "./workbench-ui.js";
 
 let planActions;
-let activityActions;
+let conversationActions;
 
-function startAgentOperations(plans, activity) {
+function startAgentOperations(plans, conversation) {
   planActions = plans;
-  activityActions = activity;
+  conversationActions = conversation;
 }
 
 const boardOperationIcons = {
@@ -28,7 +27,6 @@ const boardOperationIcons = {
   "agent.finish": ["output", "save"],
   "agent.cancel": [null, "close"],
   "agent.join": ["refresh", "refresh"],
-  "agent.send": ["forward", "forward"],
 };
 
 function setBoardOperationIcon(control, icon) {
@@ -83,7 +81,7 @@ function closeBoardOperation(view, focus = true) {
   renderDispatchEntry(view);
   planActions.renderGoalEntry(view);
   if (view.state) renderTaskDetails(view, boardActions);
-  activityActions.renderResultDetails(view);
+  conversationActions.renderResultDetails(view);
   if (focus && operation.attentionOrigin && !view.planOverview) focusAttention(view, operation.attentionOrigin);
   else if (focus) {
     const origin = operation.returnFocus?.() ?? operation.origin;
@@ -230,33 +228,6 @@ function openReconnect(view, entry) {
   }, () => "Participant reconnected.", () =>
     updateRequiredOptions("reconnect-terminal", paneOptions(availableAgentPanes(view)), "Choose a replacement terminal"));
 }
-// A reply from the person offers the person as the sender, named the way the conversation names them.
-function openSendMessage(view, reply = null) {
-  const senders = () => [...(reply ? [[PERSON, party(PERSON)]] : []), ...participantOptions(onlineMembers(view))];
-  openBoardOperation(view, "Send a message", "Send message", "agent.send", (fields) => {
-    const lead = onlineMembers(view).find(({ name }) => name === view.state.orchestrator) ?? onlineMembers(view)[0];
-    requiredSelect(fields, "message-from", "From", senders(), reply ? PERSON : lead?.name);
-    requiredSelect(fields, "message-recipient", "Recipient", participantOptions(boardParticipants(view)),
-      reply ?? view.inboxSelection);
-    requiredText(fields, "message-text", "Message", 4096);
-  }, () => {
-    const from = valueOf("message-from");
-    const to = valueOf("message-recipient");
-    requireBoard((from === PERSON ? Boolean(reply) : member(view, from)?.online) && member(view, to),
-      "Choose an online sender and a registered recipient.");
-    return { from, to, text: readNonEmpty("message-text", "Enter a message.") };
-  }, () => "Message sent.", () => {
-    updateRequiredOptions("message-from", senders(), "Choose a sender");
-    updateRequiredOptions("message-recipient", participantOptions(boardParticipants(view)), "Choose a recipient");
-  });
-  if (reply) byId("message-text").focus();
-}
-// Answers a question in Needs you: a message from the person to the agent that asked.
-function openReply(view, name) {
-  if (!isCurrentBoard(view) || view.operation || !member(view, name)) return;
-  openSendMessage(view, name);
-}
-on("send-agent-message", "click", () => openSendMessage(currentBoardView()));
 function backBoardOperation(view) {
   if (view.operation?.back) view.operation.back();
   else closeBoardOperation(view);
@@ -273,6 +244,5 @@ on("board-operation-form", "submit", (event) => {
 
 export {
   backBoardOperation, closeBoardOperation, openBoardOperation, openCancelTask, openDispatch, openFinishTask, openReconnect,
-  openReply,
   startAgentOperations, updateBoardOperationOptions,
 };

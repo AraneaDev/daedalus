@@ -66,7 +66,7 @@ function updateBoardPanel() {
         : boardView?.planOverview ? "goal" : "";
   if (drawer === "operation") {
     const action = boardView.operation.action;
-    content.dataset.panel = ["agent.dispatch", "agent.finish", "agent.join", "agent.send"].includes(action) ? "editor" : "inspector";
+    content.dataset.panel = ["agent.dispatch", "agent.finish", "agent.join"].includes(action) ? "editor" : "inspector";
   } else if (drawer === "task" || drawer === "result") {
     content.dataset.panel = "inspector";
   } else {

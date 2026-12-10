@@ -156,7 +156,8 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   await finish.getByRole("button", { name: "Save task outcome" }).click();
   await board.getByText("Task finished.").waitFor();
   assert(calls.some(({ request }) => request.action === "agent.finish" && request.outcome === "completed"));
-  const outcome = board.getByRole("button", { name: "Completed · worker · Run the fixture", exact: true });
+  const outcome = board.getByRole("log").getByRole("article", { name: "Completed · worker · Run the fixture", exact: true })
+    .getByRole("button", { name: "Details", exact: true });
   await outcome.click();
   const retained = board.getByRole("region", { name: "Result details", exact: true });
   assert(await retained.getByText("test-report.txt", { exact: true }).isVisible());
@@ -344,23 +345,22 @@ test("Agent Board restores approval focus only when the inspector still owns it"
   }
 });
 
-test("Agent Board Inbox keeps keyboard focus when the last sender disconnects", async (t) => {
+test("Agent Board conversation keeps keyboard focus in the box when the last agent disconnects", async (t) => {
   const { page, state } = await start(t);
   const lead = { name: "lead", pane: fixture.pane, online: true };
   state.board.orchestrator = lead.name;
   state.board.participants = [lead, { name: "worker", pane: secondPane, online: false }];
   await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const compose = board.getByRole("button", { name: "Send a message", exact: true });
-  await compose.waitFor();
-  await compose.focus();
-  const currentInbox = board.getByRole("combobox", { name: "Inbox recipient", exact: true });
-  assert.equal(await currentInbox.inputValue(), "lead");
+  const compose = board.getByRole("textbox", { name: "Message", exact: true });
+  await compose.fill("@lead Are you there?");
   lead.online = false;
   await refreshAttentionFixture(page);
-  await compose.waitFor({ state: "hidden" });
-  assert(await currentInbox.evaluate((node) => node === document.activeElement));
-  assert(await board.getByRole("button", { name: "Refresh inbox", exact: true }).isEnabled());
+  await board.locator('[data-agent-card][data-focus-group="lead"]').getByRole("button", { name: "Reconnect · lead" })
+    .waitFor();
+  assert(await compose.evaluate((node) => node === document.activeElement));
+  assert.equal(await compose.inputValue(), "@lead Are you there?");
+  assert(await board.getByRole("button", { name: "Send message", exact: true }).isEnabled());
 });
 
 test("Agent Board explains managed claim blockers and keeps standalone work queued", async (t) => {
@@ -1059,18 +1059,17 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   await poll(() => calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === secondPane));
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   await board.getByRole("region", { name: "Goal details", exact: true }).waitFor();
-  const inbox = board.getByRole("region", { name: "Inbox", exact: true });
-  await inbox.getByRole("combobox", { name: "Inbox recipient", exact: true }).selectOption("builder");
-  await inbox.getByRole("heading", { name: "Inbox for builder", exact: true }).waitFor();
-  await board.getByRole("button", { name: "Send a message", exact: true }).click();
-  const message = board.getByRole("region", { name: "Send a message", exact: true });
-  await message.getByLabel("From", { exact: true }).selectOption("builder");
-  await message.getByLabel("Recipient", { exact: true }).selectOption("builder");
-  await message.getByLabel("Message", { exact: true }).fill("The approved revision is ready");
-  await message.getByRole("button", { name: "Send message", exact: true }).click();
-  await inbox.getByText("The approved revision is ready", { exact: true }).waitFor();
+  // The goal drawer covers the conversation; closed, the box sends from the person.
+  await board.locator("#board-goal-line").click();
+  await board.getByRole("region", { name: "Goal details", exact: true }).waitFor({ state: "hidden" });
+  await board.locator("#board-drawer").getByRole("button", { name: "Close", exact: true }).click();
+  await board.locator("#board-drawer").waitFor({ state: "hidden" });
+  const conversation = board.getByRole("region", { name: "Conversation", exact: true });
+  await conversation.getByRole("textbox", { name: "Message", exact: true }).fill("@builder The approved revision is ready");
+  await conversation.getByRole("button", { name: "Send message", exact: true }).click();
+  await conversation.getByRole("log").getByText("The approved revision is ready", { exact: true }).waitFor();
   assert.deepEqual(calls.find(({ request }) => request.action === "agent.send").request, {
-    action: "agent.send", workspace_id: fixture.workspace, from: "builder", to: "builder",
+    action: "agent.send", workspace_id: fixture.workspace, from: "the person", to: "builder",
     text: "The approved revision is ready",
   });
 });

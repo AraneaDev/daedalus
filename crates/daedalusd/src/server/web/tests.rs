@@ -2078,7 +2078,7 @@ fn browser_agent_event_text_matches_the_desktop() {
         }
     }
 
-    let module = "/workbench-agent-activity.js";
+    let module = "/workbench-agent-conversation.js";
     let (_, bytes) = super::assets::find(module).unwrap();
     let source = std::str::from_utf8(bytes).unwrap();
     let body = &source[source.find("function describeAgentEvent(event) {").unwrap()..];
@@ -2104,7 +2104,10 @@ fn browser_agent_event_text_matches_the_desktop() {
             "policyLabel",
             browser_label_table("/workbench-agent-model.js", "policyLabels"),
         ),
-        ("outcomeLabel", browser_label_table(module, "outcomeLabels")),
+        (
+            "outcomeLabel",
+            browser_label_table("/workbench-agent-board-copy.js", "outcomeLabels"),
+        ),
         (
             "agentClientLabel",
             browser_label_table("/workbench-agent-board-copy.js", "clientLabels"),
