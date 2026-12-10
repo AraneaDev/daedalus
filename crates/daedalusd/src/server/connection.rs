@@ -299,9 +299,11 @@ async fn dispatch_connection_message(
         && !matches!(payload, ClientMessage::Authenticate { .. })
         && !agent_scope_allows(&payload, workspace)
     {
-        return Err(ProtoError::Unauthorized(
-            "This agent token only reaches agent and plan actions in its own workspace.".into(),
-        ));
+        return Err(ProtoError::Unauthorized(if sends_as_person(&payload) {
+            "Only the person can send as the person.".into()
+        } else {
+            "This agent token only reaches agent and plan actions in its own workspace.".into()
+        }));
     }
     match payload {
         ClientMessage::Authenticate { token } => state.credentials.grant_ipc(&token).map(|grant| {
@@ -342,7 +344,7 @@ async fn dispatch_connection_message(
 /// on a task: approving, rejecting and the approval mode stay with the person.
 pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId) -> bool {
     use daedalus_proto::actions_v2::ActionRequest as Action;
-    use daedalus_proto::agent_bus::{PERSON, Request as Bus};
+    use daedalus_proto::agent_bus::Request as Bus;
     match payload {
         ClientMessage::Ping => true,
         ClientMessage::AgentBus {
@@ -354,11 +356,11 @@ pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId
                     request,
                     Bus::Approve { .. } | Bus::Reject { .. } | Bus::SetApprovalMode { .. }
                 )
-                && !matches!(request, Bus::Send { from, .. } if from == PERSON)
+                && !sends_as_person(payload)
         }
         ClientMessage::ExecuteActionV2(call) => match &call.request {
             // An agent speaks under its own name, never as the person.
-            Action::AgentSend { from, .. } if from == PERSON => false,
+            Action::AgentSend { .. } if sends_as_person(payload) => false,
             Action::AgentJoin { workspace_id, .. }
             | Action::AgentLeave { workspace_id, .. }
             | Action::AgentSelectOrchestrator { workspace_id, .. }
@@ -379,6 +381,22 @@ pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId
             | Action::AgentTimeline { workspace_id, .. } => *workspace_id == workspace,
             _ => false,
         },
+        _ => false,
+    }
+}
+
+/// Whether `payload` sends a message as the person, on the agent bus or as `agent.send`.
+fn sends_as_person(payload: &ClientMessage) -> bool {
+    use daedalus_proto::actions_v2::ActionRequest as Action;
+    use daedalus_proto::agent_bus::{PERSON, Request as Bus};
+    match payload {
+        ClientMessage::AgentBus {
+            request: Bus::Send { from, .. },
+            ..
+        } => from == PERSON,
+        ClientMessage::ExecuteActionV2(call) => {
+            matches!(&call.request, Action::AgentSend { from, .. } if from == PERSON)
+        }
         _ => false,
     }
 }

@@ -337,6 +337,9 @@ pub fn validate_agents(
                 agent.name
             ));
         }
+        if crate::agent_bus::is_reserved_name(&agent.name) {
+            return Err(crate::agent_bus::reserved_name_error(&agent.name));
+        }
         if agent.place == Place::Worktree && !valid_branch_name(&agent.name) {
             return Err(format!(
                 "The name \"{}\" cannot be used as a worktree branch.",
@@ -362,13 +365,15 @@ pub fn validate_agents(
 }
 
 /// Turns rows into named agents. `taken` says whether a name is on the board
-/// or `team/<name>` is held by a kept worktree.
+/// or `team/<name>` is held by a kept worktree. Reserved names are never given.
 pub fn derive_names(rows: &[RoleRow], taken: &dyn Fn(&str) -> bool) -> Vec<AgentSpec> {
     let mut agents: Vec<AgentSpec> = Vec::new();
     for row in rows {
         let base = row.role.to_lowercase().replace(' ', "-");
         let free = |name: &str, agents: &[AgentSpec]| {
-            !taken(name) && !agents.iter().any(|agent| agent.name == name)
+            !taken(name)
+                && !crate::agent_bus::is_reserved_name(name)
+                && !agents.iter().any(|agent| agent.name == name)
         };
         let mut made = 0;
         if row.count == 1 && free(&base, &agents) {
@@ -613,6 +618,14 @@ mod tests {
         second.orchestrator = true;
         assert!(validate_agents(&[lead, second], 0, None).is_err());
         assert!(validate_agents(&[], 0, None).is_err());
+        // A typed name that would read as the person or the team is refused before a launch.
+        for name in ["person", "Team"] {
+            assert_eq!(
+                validate_agents(&[agent(name)], 0, None).unwrap_err(),
+                format!("{name} is reserved. Choose another name.")
+            );
+        }
+        assert!(validate_agents(&[agent("teammate")], 0, None).is_ok());
         // A worktree name has to be a branch name git accepts.
         let mut dotted = agent("a..b");
         assert!(validate_agents(&[dotted.clone()], 0, None).is_ok());

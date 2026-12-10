@@ -6,8 +6,8 @@ pub(crate) use team::{TeamOp, TeamOpReply};
 use super::brief::brief;
 use super::{Feed, PaneAvailability};
 use daedalus_proto::agent_bus::{
-    ApprovalMode, Board, Event, EventKind, EventPage, PERSON, Participant, RESERVED_NAMES, Reply,
-    Request, TEAM, Task, agent_client_label,
+    ApprovalMode, Board, Event, EventKind, EventPage, PERSON, Participant, Reply, Request, TEAM,
+    Task, agent_client_label, is_reserved_name, reserved_name_error,
 };
 use daedalus_proto::agent_team::{AgentRequest, Team};
 use daedalus_proto::{PaneId, ProtoError};
@@ -314,6 +314,8 @@ impl State {
                 // is not known here.
                 if from != PERSON {
                     self.require_online(&from, online)?;
+                } else if to == PERSON {
+                    return Err(invalid("The person cannot send a message to the person."));
                 }
                 if to != PERSON && to != TEAM {
                     self.participant(&to)?;
@@ -370,11 +372,8 @@ impl State {
                 "Participant names must use 1–64 letters, digits, dots, underscores, or hyphens",
             ));
         }
-        if RESERVED_NAMES
-            .iter()
-            .any(|reserved| reserved.eq_ignore_ascii_case(&name))
-        {
-            return Err(invalid(format!("{name} is reserved. Choose another name.")));
+        if is_reserved_name(&name) {
+            return Err(invalid(reserved_name_error(&name)));
         }
         if !panes.online.contains(&pane) {
             return Err(invalid("Choose an open agent pane in this workspace"));

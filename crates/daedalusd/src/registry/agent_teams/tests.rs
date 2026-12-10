@@ -1297,6 +1297,65 @@ async fn a_close_that_would_be_refused_leaves_the_team_running() {
 }
 
 #[tokio::test]
+async fn roles_named_team_or_person_start_under_names_that_are_not_reserved() {
+    use daedalus_proto::agent_team::{RoleRow, derive_names};
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    // A name the person typed is refused before anything launches.
+    let typed = AgentSpec {
+        orchestrator: true,
+        ..agent("team", AgentClient::Claude, Place::Shared)
+    };
+    assert_eq!(
+        fixture
+            .registry
+            .team_start(fixture.workspace, "Crew".into(), vec![typed], None, 2, SIZE)
+            .await,
+        Err(ProtoError::InvalidRequest(
+            "team is reserved. Choose another name.".into()
+        ))
+    );
+    assert!(fixture.agent_panes().await.is_empty());
+
+    let rows = [RoleRow {
+        role: "Team".into(),
+        client: AgentClient::Claude,
+        model: None,
+        count: 1,
+        place: Place::Shared,
+        permissions: Permissions::ClientDefault,
+        orchestrator: true,
+    }];
+    let agents = derive_names(&rows, &|_| false);
+    crew(&fixture, agents).await;
+    fixture
+        .registry
+        .agent_bus(
+            fixture.workspace,
+            Request::RequestAgent {
+                from: "team-1".into(),
+                role: "Person".into(),
+                client: AgentClient::Claude,
+                model: None,
+                reason: "More hands.".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let asked = fixture.board().await.agent_requests.last().unwrap().id;
+    let reply = fixture
+        .registry
+        .agent_request_start(fixture.workspace, asked, None, SIZE)
+        .await
+        .unwrap();
+    assert_eq!(errors(started(&reply).1), [None]);
+    let board = fixture.board().await;
+    let mut names: Vec<_> = board.participants.iter().map(|p| p.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["person-1", "team-1"]);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn a_request_edited_to_a_bad_model_is_refused_when_started_unchanged() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     crew(&fixture, vec![lead()]).await;

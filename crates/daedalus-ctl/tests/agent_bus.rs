@@ -1046,6 +1046,27 @@ async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
             .args(args);
         command
     };
+    // The lead's token reaches the person under its own name, never as the person.
+    let impersonated = as_lead(&["send", "person", "lead", "Approved"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!impersonated.status.success());
+    assert!(
+        String::from_utf8_lossy(&impersonated.stderr)
+            .contains("Only the person can send as the person."),
+        "{}",
+        String::from_utf8_lossy(&impersonated.stderr)
+    );
+    assert_eq!(
+        stdout(
+            as_lead(&["ask", "person", "Which branch?"])
+                .output()
+                .await
+                .unwrap()
+        ),
+        "Sent to the person."
+    );
     let asked = stdout(
         as_lead(&[
             "request-agent",

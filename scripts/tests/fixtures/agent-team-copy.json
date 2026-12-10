@@ -75,6 +75,28 @@
         "builder",
         "builder-1"
       ]
+    },
+    {
+      "rows": [
+        {
+          "role": "Team",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": true
+        },
+        {
+          "role": "Person",
+          "client": "codex",
+          "count": 2,
+          "orchestrator": false
+        }
+      ],
+      "taken": [],
+      "names": [
+        "team-1",
+        "person-1",
+        "person-2"
+      ]
     }
   ],
   "start_summary": [

@@ -10,6 +10,18 @@ pub const TEAM: &str = "the team";
 /// Names an agent may not join under, so they never read as the person or the team.
 pub const RESERVED_NAMES: [&str; 2] = ["person", "team"];
 
+/// Whether `name` is one of `RESERVED_NAMES`, in any case.
+pub fn is_reserved_name(name: &str) -> bool {
+    RESERVED_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+}
+
+/// The refusal for a reserved name, wherever one is given.
+pub fn reserved_name_error(name: &str) -> String {
+    format!("{name} is reserved. Choose another name.")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {

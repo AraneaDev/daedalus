@@ -1183,6 +1183,12 @@ mod tests {
         send(PERSON, "builder", "from the person").unwrap();
         send("lead", TEAM, "to the team").unwrap();
         send("docs", PERSON, "to the person").unwrap();
+        assert_eq!(
+            send(PERSON, PERSON, "to myself"),
+            Err(ProtoError::InvalidRequest(
+                "The person cannot send a message to the person.".into()
+            ))
+        );
         // The team is somewhere to send to, never someone sending.
         assert!(matches!(
             send(TEAM, "builder", "as the team"),
