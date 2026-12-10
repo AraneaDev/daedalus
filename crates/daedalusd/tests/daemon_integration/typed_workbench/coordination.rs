@@ -63,7 +63,7 @@ fn settled(mut board: Board) -> Board {
 async fn output_after(
     daemon: &mut TypedFixture,
     workspace_id: WorkspaceId,
-    pane: PaneId,
+    pane: daedalus_proto::PaneId,
     before: &Board,
 ) {
     let last_output = |board: &Board| {
