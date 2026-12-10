@@ -30,7 +30,7 @@ pub(crate) struct Caller {
     pub agent_token: bool,
 }
 
-/// True when argv[0] names `dae` (`dae.exe` on Windows counts too).
+/// True when `argv[0]` names `dae` (`dae.exe` on Windows counts too).
 pub(crate) fn invoked_as_dae(argv0: &OsStr) -> bool {
     // `Path` does not split on backslashes on Unix, so do it by hand for `C:\bin\dae.exe`.
     let name = argv0.to_string_lossy();
