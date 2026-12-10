@@ -843,6 +843,9 @@ pub(super) fn action(
         (Some(Action::ComposeField), AccessAction::SetValue, Some(ActionData::Value(text))) => {
             Some(Action::SetCompose(text.to_string()))
         }
+        (Some(Action::ThreadField), AccessAction::SetValue, Some(ActionData::Value(text))) => {
+            Some(Action::SetThread(text.to_string()))
+        }
         (
             Some(Action::ConversationAgentPicker),
             desired @ (AccessAction::Expand | AccessAction::Collapse),

@@ -183,34 +183,29 @@ fn task_rows(
 
 /// The decisions a task's stage allows, the primary one last: a proposal is cancelled,
 /// redispatched, rejected or approved; a queued task is cancelled, redispatched or
-/// claimed; a claimed one is cancelled or its result reported.
+/// claimed; a claimed one is cancelled or its result reported. Claim next and Report
+/// result need the agent online.
 fn task_footer(board: &Board, task: &Task, stage: Stage) -> Vec<Cell> {
     let id = task.id;
     let online = board.participant_online(&task.to);
-    let mut footer = Vec::new();
-    if board
-        .orchestrator
-        .as_ref()
-        .is_some_and(|name| board.participant_online(name))
-    {
+    // The spec's footer by stage: a proposal or a queued task can be cancelled or
+    // redispatched, a claimed one cancelled. When cancelling cannot go ahead, the
+    // confirmation step says why.
+    let mut footer = vec![button(
+        board_copy::CANCEL_TASK,
+        Action::ConfirmCancel {
+            task: id,
+            redispatch: false,
+        },
+    )];
+    if stage != Stage::Claimed {
         footer.push(button(
-            board_copy::CANCEL_TASK,
+            board_copy::REDISPATCH,
             Action::ConfirmCancel {
                 task: id,
-                redispatch: false,
+                redispatch: true,
             },
         ));
-        // Redispatching hands the task to someone else, which only makes sense while its
-        // agent is away.
-        if !online && stage != Stage::Claimed {
-            footer.push(button(
-                board_copy::REDISPATCH,
-                Action::ConfirmCancel {
-                    task: id,
-                    redispatch: true,
-                },
-            ));
-        }
     }
     match stage {
         Stage::Proposal => {

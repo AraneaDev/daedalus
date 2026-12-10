@@ -24,6 +24,9 @@ impl DaedalusApp {
             self.activate_setup_step(visible, workspace);
             return;
         }
+        // The header's "More actions" starts on Refresh board when it holds it.
+        let menu_refresh =
+            agent_board::header_menu(&self.state, true).is_some_and(|menu| menu.refresh);
         let panel = &mut self.state.agent_board;
         let choosing_workspace =
             matches!(action, Action::WorkspacePicker | Action::ChooseWorkspace(_));
@@ -66,7 +69,7 @@ impl DaedalusApp {
                 }
             }
             Action::Popover(popover) => {
-                if !toggle_popover(panel, visible, popover) {
+                if !toggle_popover(panel, visible, popover, menu_refresh) {
                     return;
                 }
             }
@@ -755,7 +758,12 @@ fn toggle_workspace_picker(panel: &mut AgentBoard) {
 
 /// Opens or closes a header popover. Closing the policy popover without saving drops the
 /// choice it held; focus returns to the control that opened it.
-fn toggle_popover(panel: &mut AgentBoard, visible: bool, popover: Option<Popover>) -> bool {
+fn toggle_popover(
+    panel: &mut AgentBoard,
+    visible: bool,
+    popover: Option<Popover>,
+    menu_refresh: bool,
+) -> bool {
     // The control that opened a popover closes it again.
     let popover = popover.filter(|open| panel.popover != Some(*open));
     if !visible || panel.popover == popover {
@@ -776,7 +784,7 @@ fn toggle_popover(panel: &mut AgentBoard, visible: bool, popover: Option<Popover
                 panel.approval_draft.map_or(mode, |draft| draft.mode),
             ))
         }
-        Some(Popover::MoreActions) => Some(if panel.supported || panel.plans_supported {
+        Some(Popover::MoreActions) => Some(if menu_refresh {
             Action::CheckBoard
         } else {
             Action::Toggle

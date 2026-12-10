@@ -99,7 +99,8 @@ impl DaedalusApp {
     }
 
     /// Reads the open agent drawer's terminal when its refresh is due: every two seconds
-    /// while the agent is online, one read at a time. A read changes nothing on the board.
+    /// while the drawer is open, when its agent is online, one read at a time. A read
+    /// changes nothing on the board.
     pub(super) fn poll_agent_tail(&mut self, now: Instant) {
         let panel = &self.state.agent_board;
         if self.state.connection != ConnectionState::Connected
@@ -120,7 +121,8 @@ impl DaedalusApp {
                 .find(|member| member.name == *name && member.online)
                 .map(|member| member.pane)
         }) else {
-            self.state.agent_board.tail_refresh_at = None;
+            // Offline: look again later, so the drawer catches the agent coming back.
+            self.state.agent_board.tail_refresh_at = Some(now + TAIL_REFRESH);
             return;
         };
         let ticket = Uuid::new_v4();

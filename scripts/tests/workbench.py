@@ -1092,7 +1092,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.window.configure(x=0, y=0, width=wide["width"], height=wide["height"])
     ui.screen.sync()
     ui.shortcut("g")
-    # Under 1200 px the header keeps Refresh board and Back to terminals in "More actions".
+    # Under 1200 px the header's actions after its first two move into "More actions".
     ui.wait_focus("More actions")
     ui.wait_control("Workspaces")
     ui.wait_control("Workspace views")

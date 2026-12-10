@@ -780,6 +780,24 @@ fn label_span(text: &str, scale: f32, limit: f32) -> f32 {
     (natural.ceil() + (2. * BOARD_TEXT_INSET + 3. * BOARD_ITEM_GAP) * scale).min(limit)
 }
 
+/// The widths of a drawer's decisions, one list per footer row from the bottom up. The
+/// bottom row ends with the last (primary) decision; each row keeps the decisions' order
+/// and fits in `available`.
+fn decision_lines(cells: &[Cell], scale: f32, available: f32) -> Vec<Vec<f32>> {
+    let mut lines: Vec<Vec<f32>> = Vec::new();
+    let mut used = f32::INFINITY;
+    for cell in cells.iter().rev() {
+        let width = label_span(&cell.0, scale, available);
+        if used + width > available {
+            lines.push(Vec::new());
+            used = 0.;
+        }
+        used += width;
+        lines.last_mut().expect("a line").insert(0, width);
+    }
+    lines
+}
+
 /// Where the workspace picker sits: after the title and Refresh on a desktop board, on the
 /// action row of a compact one. `title_end` is how far the title and Refresh reach.
 fn picker_slot(
@@ -880,7 +898,7 @@ fn layout_header(
             current_workspace.is_some(),
         );
     }
-    // A narrow board keeps Refresh board and Back to terminals in "More actions".
+    // A narrow board keeps the header's actions after the first two in "More actions".
     let back = if menu {
         let open = panel.popover == Some(Popover::MoreActions);
         control(
@@ -1380,16 +1398,28 @@ fn layout_drawer(
         b.push(header, rect.y, header_height, rect.x, rect.width, None);
     }
     let inset = 4. * scale;
+    // Decisions wrap onto more footer rows when one row cannot hold them all.
+    let decision_lines = match &footer {
+        Some((cells, FooterStyle::Decisions)) => {
+            decision_lines(cells, scale, (rect.width - 2. * inset).max(0.))
+        }
+        _ => Vec::new(),
+    };
+    let footer_lines = decision_lines.len().max(1) as f32;
     let footer = footer.and_then(|(cells, style)| {
         // The footer stays pinned while any of the scroll above it is left.
-        if rect.height > 2. * row + 8. * scale {
+        if rect.height > (1. + footer_lines) * row + 8. * scale {
             Some((cells, style))
         } else {
             rows.push(cells);
             None
         }
     });
-    let footer_height = if footer.is_some() { row } else { 0. };
+    let footer_height = if footer.is_some() {
+        footer_lines * row
+    } else {
+        0.
+    };
     let view = Rect::new(
         rect.x,
         rect.y + header_height + inset,
@@ -1416,15 +1446,17 @@ fn layout_drawer(
         let gap = BOARD_ITEM_GAP * scale;
         match style {
             FooterStyle::Decisions => {
-                // Label-sized, at the end of the row, the primary decision last.
-                let mut right = rect.right() - 4. * scale;
-                let widths: Vec<f32> = cells
-                    .iter()
-                    .map(|cell| label_span(&cell.0, scale, rect.width / 2.))
-                    .collect();
-                for (cell, width) in cells.into_iter().zip(widths).rev() {
-                    right -= width;
-                    b.push(vec![cell], footer.y, row, right, width, None);
+                // Label-sized, at the end of the row, the primary decision last on the
+                // bottom row; earlier ones wrap upward.
+                let mut cells = cells.into_iter();
+                for (line, widths) in decision_lines.iter().enumerate().rev() {
+                    let y = footer.bottom() - (line + 1) as f32 * row;
+                    let mut x = rect.right() - inset - widths.iter().sum::<f32>();
+                    let line_cells: Vec<Cell> = cells.by_ref().take(widths.len()).collect();
+                    for (cell, width) in line_cells.into_iter().zip(widths) {
+                        b.push(vec![cell], y, row, x, *width, None);
+                        x += width;
+                    }
                 }
             }
             FooterStyle::Submit => {
@@ -1456,10 +1488,52 @@ fn layout_drawer(
     (scroll, footer_rect)
 }
 
+/// Which of the header's later actions a narrow board moves into "More actions".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderMenu {
+    /// Refresh board moved too; Back to terminals always does.
+    pub refresh: bool,
+}
+
+/// The header's actions run "Propose task" or "Dispatch task", "New goal", "Refresh board",
+/// "Back to terminals". On a `narrow` board the first two that show stay and the rest move
+/// into "More actions"; `None` when nothing moves.
+pub fn header_menu(state: &AppState, narrow: bool) -> Option<HeaderMenu> {
+    let panel = &state.agent_board;
+    let workspace_picker = state.workspaces.len() > 1 && panel.workspace_picker_return.is_some();
+    let current = panel.workspace == state.active_workspace_id;
+    let refreshable = !workspace_picker && current && (panel.supported || panel.plans_supported);
+    let primaries = header_primaries(state);
+    // Back to terminals is last, so it moves whenever anything does.
+    (narrow && primaries + usize::from(refreshable) >= 2).then_some(HeaderMenu {
+        refresh: refreshable && primaries >= 2,
+    })
+}
+
+/// How many of "Propose task" or "Dispatch task" and "New goal" the header shows.
+fn header_primaries(state: &AppState) -> usize {
+    let panel = &state.agent_board;
+    let Some(snapshot) = panel.snapshot.as_ref() else {
+        return 0;
+    };
+    let editing = |kind: EditorKind| {
+        panel
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.kind == kind)
+    };
+    let lead_online = snapshot
+        .orchestrator
+        .as_deref()
+        .is_some_and(|name| snapshot.participant_online(name));
+    usize::from(lead_online && !editing(EditorKind::Dispatch))
+        + usize::from(!editing(EditorKind::NewGoal) && plans::can_create(state))
+}
+
 /// The open header popover, under the control that opened it: the policy popover's title,
 /// choices and buttons, or the "More actions" menu. The items it covers go, so only the
 /// popover reads and takes input there.
-fn layout_popover(b: &mut LayoutBuilder, state: &AppState, refreshable: bool) -> Option<Rect> {
+fn layout_popover(b: &mut LayoutBuilder, state: &AppState, refresh_in_menu: bool) -> Option<Rect> {
     let panel = &state.agent_board;
     let popover = panel.popover?;
     let opener = Action::Popover(Some(popover));
@@ -1503,7 +1577,7 @@ fn layout_popover(b: &mut LayoutBuilder, state: &AppState, refreshable: bool) ->
             ]);
         }
         Popover::MoreActions => {
-            if refreshable {
+            if refresh_in_menu {
                 rows.push(vec![control(
                     board_copy::REFRESH_BOARD,
                     Action::CheckBoard,
@@ -1609,7 +1683,7 @@ pub fn layout(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let mut layout = layout_board(state, bounds, scale);
     // A control scrolled out of view hands focus to the header's way out: Back to
     // terminals, or the "More actions" menu that holds it on a narrow board.
-    if bounds.width < HEADER_MENU_FROM * scale {
+    if header_menu(state, bounds.width < HEADER_MENU_FROM * scale).is_some() {
         for scroll in [
             &mut layout.needs_you_scroll,
             &mut layout.team_scroll,
@@ -1634,8 +1708,10 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     let workspace_picker = state.workspaces.len() > 1 && panel.workspace_picker_return.is_some();
     let refreshable = !workspace_picker && current && (panel.supported || panel.plans_supported);
     // Under this width the header's actions after the first two move into "More actions".
-    let menu = bounds.width < HEADER_MENU_FROM * scale;
-    let show_refresh = refreshable && !menu;
+    let moved = header_menu(state, bounds.width < HEADER_MENU_FROM * scale);
+    let menu = moved.is_some();
+    let refresh_in_menu = refreshable && moved.is_some_and(|moved| moved.refresh);
+    let show_refresh = refreshable && !refresh_in_menu;
     let goal_editor = panel
         .editor
         .as_ref()
@@ -1784,7 +1860,7 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             feedback_row,
             gutter_outside,
         );
-        layout.popover = layout_popover(&mut b, state, refreshable);
+        layout.popover = layout_popover(&mut b, state, refresh_in_menu);
         finish_layout();
         layout.items = b.items;
         return layout;
@@ -1948,7 +2024,7 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         layout.drawer_scroll = scroll;
         layout.editor_footer = footer;
     }
-    layout.popover = layout_popover(&mut b, state, refreshable);
+    layout.popover = layout_popover(&mut b, state, refresh_in_menu);
     finish_layout();
     layout.items = b.items;
     layout

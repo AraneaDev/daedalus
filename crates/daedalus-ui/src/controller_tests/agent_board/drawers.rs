@@ -168,17 +168,23 @@ fn the_task_drawer_footer_follows_the_task_stage() {
             .map(|item| item.label.clone())
             .collect::<Vec<_>>()
     };
+    // The spec's footer by stage, whether or not the agent is online.
     assert_eq!(
         footer(&mut w, proposal.id),
         [
             board_copy::CANCEL_TASK,
+            board_copy::REDISPATCH,
             board_copy::REJECT_TASK,
             board_copy::APPROVE_TASK
         ]
     );
     assert_eq!(
         footer(&mut w, queued.id),
-        [board_copy::CANCEL_TASK, board_copy::CLAIM_NEXT]
+        [
+            board_copy::CANCEL_TASK,
+            board_copy::REDISPATCH,
+            board_copy::CLAIM_NEXT
+        ]
     );
     assert_eq!(
         footer(&mut w, claimed.id),
@@ -652,7 +658,15 @@ fn a_narrow_header_hands_focus_on_its_hidden_actions_to_more_actions() {
     let ws = workspace("Narrow header");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
-    show_board(&mut w, id, Board::default());
+    // Propose task and New goal come first, so Refresh board and Back to terminals move.
+    let board = team(&w, true);
+    show_board(&mut w, id, board.clone());
+    let panel = &mut w.app.state.agent_board;
+    panel.plans_supported = true;
+    panel.plans.board = Some(daedalus_proto::agent_plan::Board {
+        participants: board.participants,
+        ..Default::default()
+    });
     let menu = Action::Popover(Some(Popover::MoreActions));
     let at = |w: &Workbench, width: f32| {
         daedalus_ui::agent_board::layout(
@@ -676,4 +690,214 @@ fn a_narrow_header_hands_focus_on_its_hidden_actions_to_more_actions() {
     w.app.activate_agent_board(menu);
     assert_eq!(at(&w, 1100.).header_focus(Some(&Action::CheckBoard)), None);
     assert_eq!(at(&w, 1100.).header_focus(Some(&Action::Toggle)), None);
+}
+
+#[test]
+fn cancel_task_stays_in_the_footer_while_the_orchestrator_is_offline() {
+    let mut w = Workbench::new();
+    let ws = workspace("Offline orchestrator");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let proposal = task("builder", "Proposed work", false);
+    let mut board = team(&w, true);
+    board.participants[0].online = false;
+    board.proposals = vec![proposal.clone()];
+    show_board(&mut w, id, board);
+    w.app
+        .activate_agent_board(Action::OpenDrawer(Drawer::Task(proposal.id)));
+    let layout = rendered_board(&w);
+    let footer = layout.editor_footer.expect("a footer");
+    let labels: Vec<&str> = labels_in(&layout, footer)
+        .into_iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    assert!(labels.contains(&board_copy::CANCEL_TASK), "{labels:?}");
+    assert!(labels.contains(&board_copy::REDISPATCH), "{labels:?}");
+}
+
+#[test]
+fn a_compact_task_drawer_keeps_four_decisions_inside_it() {
+    let mut w = Workbench::new();
+    let ws = workspace("Compact decisions");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let mut proposal = task("builder", "Proposed work", false);
+    proposal.done_when = "Check each note against the release log. ".repeat(20);
+    let mut board = team(&w, false);
+    board.proposals = vec![proposal.clone()];
+    show_board(&mut w, id, board);
+    w.app
+        .activate_agent_board(Action::OpenDrawer(Drawer::Task(proposal.id)));
+    for (width, scale) in [(376., 1.), (320., 1.), (480., 1.5)] {
+        let at = |w: &Workbench| {
+            daedalus_ui::agent_board::layout(
+                &w.app.state,
+                daedalus_ui::layout::Rect::new(0., 0., width, 480.),
+                scale,
+            )
+        };
+        w.app.state.agent_board.drawer_offset = 0.;
+        let layout = at(&w);
+        let drawer = layout.drawer().expect("the drawer");
+        let footer = layout.editor_footer.expect("a footer");
+        let decisions: Vec<_> = layout
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.action,
+                    Some(Action::ConfirmCancel { .. } | Action::Reject(_) | Action::Approve(_))
+                )
+            })
+            .collect();
+        assert_eq!(decisions.len(), 4, "four decisions at {width}");
+        for item in &decisions {
+            let rect = item.rect;
+            assert!(
+                rect.x >= drawer.x && rect.right() <= drawer.right(),
+                "{} inside the drawer at {width}: {rect:?} in {drawer:?}",
+                item.label
+            );
+            assert!(
+                rect.y >= footer.y && rect.bottom() <= footer.bottom(),
+                "{} inside the footer at {width}",
+                item.label
+            );
+            assert!(rect.width > 0.);
+        }
+        let scroll = layout.drawer_scroll.as_ref().expect("the body scrolls");
+        w.app.state.agent_board.drawer_offset = scroll.max_offset;
+        assert_eq!(at(&w).editor_footer, Some(footer), "the footer stays put");
+    }
+}
+
+#[test]
+fn the_tail_rearms_when_the_agent_comes_back_online() {
+    let mut w = Workbench::new();
+    let ws = workspace("Agent returns");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let offline = team(&w, false);
+    show_board(&mut w, id, offline.clone());
+    open_agent_drawer(&mut w, id, "builder", offline);
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    w.app.poll_agent_board(later);
+    assert!(
+        !w.commands
+            .try_iter()
+            .any(|command| matches!(command, UiCommand::AgentTerminalTail { .. })),
+        "an offline agent has no terminal to read"
+    );
+    // The agent reconnects while its drawer is open.
+    let panel = &mut w.app.state.agent_board;
+    panel.snapshot.as_mut().unwrap().participants[1].online = true;
+    w.app
+        .poll_agent_board(later + std::time::Duration::from_secs(5));
+    tail_read(&w);
+}
+
+#[test]
+fn a_disconnect_does_not_block_the_next_terminal_read() {
+    let mut w = Workbench::new();
+    let ws = workspace("Read across a reconnect");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let board = team(&w, true);
+    show_board(&mut w, id, board.clone());
+    w.app
+        .activate_agent_board(Action::OpenDrawer(Drawer::Agent("builder".into())));
+    tail_read(&w);
+    // The read is lost with the connection.
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    w.app.handle_daemon_event(UiEvent::Connected);
+    w.commands.try_iter().for_each(drop);
+    w.app.state.agent_board.snapshot = Some(board);
+    w.app
+        .poll_agent_board(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    tail_read(&w);
+}
+
+#[test]
+fn assistive_tech_fills_the_thread_box() {
+    use accesskit::{Action as AccessAction, ActionData, ActionRequest, TreeId};
+
+    let mut w = Workbench::new();
+    let ws = workspace("Thread by assistive tech");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let board = team(&w, true);
+    show_board(&mut w, id, board.clone());
+    open_agent_drawer(&mut w, id, "builder", board);
+    let metrics = ViewportMetrics {
+        size: (1600, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let tree = accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1600.,
+        900.,
+        1.,
+        &mut accessibility::TerminalControls::default(),
+        None,
+        Some(&layout),
+    );
+    let label = board_copy::thread_placeholder("builder");
+    let (field, _) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some(label.as_str()))
+        .expect("the thread box is in the tree");
+    let request = ActionRequest {
+        action: AccessAction::SetValue,
+        data: Some(ActionData::Value("Rerun the suite".into())),
+        target_tree: TreeId::ROOT,
+        target_node: *field,
+    };
+    let action = accessibility::agent_board_action(&w.app.state, &layout, &request)
+        .expect("the thread box takes a value");
+    w.app.activate_agent_board(action);
+    assert_eq!(w.app.state.agent_board.thread_draft, "Rerun the suite");
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::ThreadField));
+}
+
+#[test]
+fn a_narrow_header_keeps_its_first_two_actions_and_moves_the_rest() {
+    let mut w = Workbench::new();
+    let ws = workspace("Header actions");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let shows = |w: &Workbench, action: Action| {
+        daedalus_ui::agent_board::layout(
+            &w.app.state,
+            daedalus_ui::layout::Rect::new(0., 0., 1100., 700.),
+            1.,
+        )
+        .items
+        .iter()
+        .any(|item| item.action == Some(action.clone()))
+    };
+    let menu = Action::Popover(Some(Popover::MoreActions));
+    // No orchestrator and no goals: Refresh board and Back to terminals are the first two.
+    show_board(&mut w, id, Board::default());
+    assert!(shows(&w, Action::CheckBoard));
+    assert!(shows(&w, Action::Toggle));
+    assert!(!shows(&w, menu.clone()), "nothing to move");
+    // With Propose task first, Refresh board is second and Back to terminals moves.
+    let board = team(&w, true);
+    w.app.state.agent_board.snapshot = Some(board);
+    assert!(shows(
+        &w,
+        Action::Edit(daedalus_ui::agent_board::EditorKind::Dispatch)
+    ));
+    assert!(shows(&w, Action::CheckBoard));
+    assert!(!shows(&w, Action::Toggle));
+    assert!(shows(&w, menu.clone()));
+    w.app.activate_agent_board(menu);
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::Toggle));
+    assert!(
+        shows(&w, Action::Toggle),
+        "the menu holds Back to terminals"
+    );
 }

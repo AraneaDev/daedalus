@@ -351,7 +351,34 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
             1.,
         )
     };
-    // Under 1200 px the header keeps Refresh board in "More actions".
+    // Under 1200 px the header keeps its first two actions, here Propose task and New
+    // goal, and moves Refresh board into "More actions".
+    let lead = w.app.state.workspaces[0].panes[0];
+    let lead = daedalus_proto::agent_bus::Participant {
+        name: "lead".into(),
+        pane: lead,
+        online: true,
+        client: None,
+        model: None,
+        nudges: true,
+        last_output_at: None,
+        role: None,
+        auto_approve: false,
+        branch: None,
+        agent_state: None,
+        last_line: None,
+    };
+    let panel = &mut w.app.state.agent_board;
+    panel.snapshot = Some(Board {
+        orchestrator: Some("lead".into()),
+        participants: vec![lead.clone()],
+        ..Board::default()
+    });
+    panel.plans_supported = true;
+    panel.plans.board = Some(daedalus_proto::agent_plan::Board {
+        participants: vec![lead],
+        ..Default::default()
+    });
     let narrow = short(&w);
     assert!(
         narrow
@@ -380,6 +407,10 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
     w.app.activate_agent_board(more_actions.clone());
     assert_eq!(w.app.state.agent_board.popover, None);
     assert_eq!(w.app.state.agent_board.focused, Some(more_actions));
+    let panel = &mut w.app.state.agent_board;
+    panel.snapshot = Some(Board::default());
+    panel.plans_supported = false;
+    panel.plans.board = None;
     let wide = daedalus_ui::agent_board::layout(
         &w.app.state,
         daedalus_ui::layout::Rect::new(0., 0., 1280., 600.),

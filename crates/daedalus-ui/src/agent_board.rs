@@ -26,7 +26,8 @@ mod tests;
 pub use attention::AttentionTarget;
 pub use editor::{Editor, EditorKind, Field};
 pub use geometry::{
-    BoardLayout, BoardScroll, Item, layout, needs_you_first_hidden, needs_you_neighbour,
+    BoardLayout, BoardScroll, HeaderMenu, Item, header_menu, layout, needs_you_first_hidden,
+    needs_you_neighbour,
 };
 pub use mission::{FrameMode, Region, Regions, regions};
 pub use model::{
