@@ -143,6 +143,9 @@ pub struct WorktreeStatus {
     pub changes: Vec<String>,
     pub ahead: u32,
     pub merged: bool,
+    /// Why git could not read this worktree. The counts are then zero and mean nothing.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,6 +426,9 @@ pub fn worktree_detail(status: &WorktreeStatus) -> String {
     } else {
         status.agent.clone()
     };
+    if let Some(error) = &status.error {
+        return format!("{} · {agent} · {error}", status.branch);
+    }
     let changes = match status.uncommitted {
         0 => "no uncommitted changes".to_string(),
         count => plural(count as usize, "uncommitted change", "uncommitted changes"),

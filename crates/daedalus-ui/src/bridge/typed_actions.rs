@@ -36,6 +36,8 @@ pub(super) fn action_for(message: &ClientMessage) -> Option<ActionRequest> {
             compose_down: *compose_down,
             remove_worktree: *remove_worktree,
             force_remove_worktree: *force_remove_worktree,
+            // The native close dialog offers team worktrees with the team UI.
+            remove_clean_team_worktrees: false,
         },
         ClientMessage::DiscoverWorktrees { repo_dir } => ActionRequest::DiscoverWorktrees {
             repo_dir: repo_dir.clone(),

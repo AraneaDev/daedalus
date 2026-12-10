@@ -99,7 +99,7 @@ All successful replies include an event cursor.
 | `widget.template.update` | Write | `revision`, `templates` | `WidgetLibrary` or `WidgetLibraryConflict` |
 | `widget.update` | Write | `revision`, `widget`, `workspace_id` | `Workbench` or `WorkbenchConflict` |
 | `workspace.activity` | Read | `after` (optional), `workspace_id` | `Activity` |
-| `workspace.close` | Write | `compose_down`, `force_remove_worktree`, `remove_worktree`, `workspace_id` | `Ok` |
+| `workspace.close` | Write | `compose_down`, `force_remove_worktree`, `remove_clean_team_worktrees`, `remove_worktree`, `workspace_id` | `Ok` |
 | `workspace.create` | Write | `env`, `name`, `root_dir` | `WorkspaceCreated` |
 | `workspace.create_and_provision` | Write | `env` (optional), `name`, `options`, `root_dir` | `provisioned` |
 | `workspace.create_manual` | Write | `name`, `root_dir` | `WorkspaceCreated` |

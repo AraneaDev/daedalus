@@ -1021,11 +1021,25 @@ mod tests {
                     compose_down,
                     remove_worktree,
                     force_remove_worktree: false,
+                    remove_clean_team_worktrees: false,
                 },
             }));
             assert_eq!(must_finish_during_shutdown(&legacy), drain);
             assert_eq!(must_finish_during_shutdown(&typed), drain);
         }
+        // Removing the team's clean worktrees is cleanup too.
+        let typed = ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+            request_id: None,
+            session_id: None,
+            request: ActionRequest::CloseWorkspace {
+                workspace_id: id,
+                compose_down: false,
+                remove_worktree: false,
+                force_remove_worktree: false,
+                remove_clean_team_worktrees: true,
+            },
+        }));
+        assert!(must_finish_during_shutdown(&typed));
     }
 
     #[cfg(unix)]

@@ -145,6 +145,7 @@ impl Registry {
 
         self.finish_close(workspace_id, persist, *committed).await?;
         *committed = true;
+        self.forget_team_lock(workspace_id);
         Ok(())
     }
 

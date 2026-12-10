@@ -219,6 +219,7 @@ mod tests {
                 compose_down: false,
                 remove_worktree: false,
                 force_remove_worktree: false,
+                remove_clean_team_worktrees: false,
             },
         }
     }
@@ -516,6 +517,7 @@ mod tests {
                 compose_down: false,
                 remove_worktree: false,
                 force_remove_worktree: false,
+                remove_clean_team_worktrees: false,
             },
         };
         let executions = AtomicUsize::new(0);

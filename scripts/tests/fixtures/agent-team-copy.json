@@ -233,6 +233,21 @@
         "merged": false
       },
       "text": "team/builder-2 \u00b7 builder-2 \u00b7 no uncommitted changes \u00b7 0 commits ahead of master"
+    },
+    {
+      "status": {
+        "path": "/w/builder-3",
+        "branch": "team/builder-3",
+        "base_branch": "master",
+        "agent": "builder-3",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": false,
+        "error": "git rev-list failed: fatal: bad revision 'master..HEAD'"
+      },
+      "text": "team/builder-3 \u00b7 builder-3 \u00b7 git rev-list failed: fatal: bad revision 'master..HEAD'"
     }
   ]
 }

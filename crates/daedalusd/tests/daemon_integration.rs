@@ -629,6 +629,7 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         })
         .await,
         ActionValue::from(ResponsePayload::Ok)

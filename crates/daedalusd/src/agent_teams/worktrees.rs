@@ -51,7 +51,6 @@ pub(crate) fn create_team_worktree(
 }
 
 /// What a team worktree holds now. `None` when git no longer lists it.
-#[allow(dead_code, reason = "the worktree and shape actions use this next")]
 pub(crate) fn status(
     record: &TeamWorktree,
     on_board: bool,
@@ -81,7 +80,11 @@ pub(crate) fn status(
     if !ahead.status.success() {
         return Err(format!("git rev-list failed: {}", ahead.stderr.trim()));
     }
-    let ahead = ahead.stdout.trim().parse().unwrap_or(0);
+    let ahead = ahead
+        .stdout
+        .trim()
+        .parse()
+        .map_err(|_| format!("git rev-list gave no commit count: {}", ahead.stdout.trim()))?;
 
     let ancestor = git(
         path,
@@ -110,12 +113,12 @@ pub(crate) fn status(
         changes,
         ahead,
         merged,
+        error: None,
     }))
 }
 
 /// Paths from `git status --porcelain -z`. A rename or copy entry is followed by
 /// its source path, which is not a separate change.
-#[allow(dead_code, reason = "the worktree and shape actions use this next")]
 fn changed_paths(porcelain: &str) -> Vec<String> {
     let mut fields = porcelain.split('\0').filter(|field| !field.is_empty());
     let mut paths = Vec::new();
@@ -130,7 +133,6 @@ fn changed_paths(porcelain: &str) -> Vec<String> {
 }
 
 /// `git branch -d`, or `-D` when `force` is set.
-#[allow(dead_code, reason = "the worktree and shape actions use this next")]
 pub(crate) fn delete_branch(repo: &Path, branch: &str, force: bool) -> Result<(), String> {
     let flag = if force { "-D" } else { "-d" };
     let out = git(repo, &["branch", flag, "--", branch])?;

@@ -43,14 +43,18 @@ pub(super) async fn execute(
                 compose_down,
                 remove_worktree,
                 force_remove_worktree,
+                remove_clean_team_worktrees,
             } = &call.request
             {
                 return close_workspace(
                     registry,
                     *workspace_id,
-                    *compose_down,
-                    *remove_worktree,
-                    *force_remove_worktree,
+                    CloseFlags {
+                        compose_down: *compose_down,
+                        remove_worktree: *remove_worktree,
+                        force_remove_worktree: *force_remove_worktree,
+                        remove_clean_team_worktrees: *remove_clean_team_worktrees,
+                    },
                     origin,
                 )
                 .await;
@@ -106,17 +110,30 @@ async fn revalidate_claim(
     Ok(())
 }
 
+/// What a close asks for besides closing.
+pub(super) struct CloseFlags {
+    pub(super) compose_down: bool,
+    pub(super) remove_worktree: bool,
+    pub(super) force_remove_worktree: bool,
+    pub(super) remove_clean_team_worktrees: bool,
+}
+
+/// Every close, typed or legacy, comes through here, so a running team is always stopped
+/// before the workspace goes.
 pub(super) async fn close_workspace(
     registry: &Registry,
     workspace_id: WorkspaceId,
-    compose_down: bool,
-    remove_worktree: bool,
-    force_remove_worktree: bool,
+    flags: CloseFlags,
     origin: ActionOrigin,
 ) -> Result<ActionReply, ProtoError> {
-    let worktree = WorktreeRemoval::from_flags(remove_worktree, force_remove_worktree)?;
+    let worktree = WorktreeRemoval::from_flags(flags.remove_worktree, flags.force_remove_worktree)?;
     let (result, committed) = registry
-        .close_workspace_tracked(workspace_id, compose_down, worktree)
+        .close_workspace_with_team(
+            workspace_id,
+            flags.compose_down,
+            worktree,
+            flags.remove_clean_team_worktrees,
+        )
         .await;
     let cursor = if committed {
         registry
@@ -311,15 +328,55 @@ async fn execute_domain(
             let reply = registry.team_stop(workspace_id).await?;
             Ok(team_reply(reply, workspace_id))
         }
-        // Until the worktree and shape actions exist, they are refused the same way.
-        ActionRequest::TeamWorktrees { .. }
-        | ActionRequest::TeamWorktreeRemove { .. }
-        | ActionRequest::TeamWorktreeRemoveClean { .. }
-        | ActionRequest::TeamShapes {}
-        | ActionRequest::TeamShapeSave { .. }
-        | ActionRequest::TeamShapeDelete { .. } => Err(ProtoError::InvalidRequest(
-            "Teams are not available yet.".into(),
+        ActionRequest::TeamWorktrees { workspace_id } => {
+            let reply = registry.team_worktrees(workspace_id).await?;
+            Ok((
+                ResponsePayload::AgentTeam(reply).into(),
+                Some(workspace_id),
+                false,
+            ))
+        }
+        ActionRequest::TeamWorktreeRemove {
+            workspace_id,
+            path,
+            confirmed_changes,
+            close_agent,
+            delete_branch,
+            confirm_unmerged,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .team_worktree_remove(
+                    workspace_id,
+                    path,
+                    confirmed_changes,
+                    close_agent,
+                    delete_branch,
+                    confirm_unmerged,
+                )
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::TeamWorktreeRemoveClean { workspace_id } => {
+            require_person(origin)?;
+            let reply = registry.team_worktree_remove_clean(workspace_id).await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::TeamShapes {} => Ok((
+            ResponsePayload::AgentTeam(registry.team_shapes()).into(),
+            None,
+            false,
         )),
+        ActionRequest::TeamShapeSave { shape } => {
+            require_person(origin)?;
+            let reply = registry.team_shape_save(shape)?;
+            Ok((ResponsePayload::AgentTeam(reply).into(), None, true))
+        }
+        ActionRequest::TeamShapeDelete { name } => {
+            require_person(origin)?;
+            let reply = registry.team_shape_delete(&name)?;
+            Ok((ResponsePayload::AgentTeam(reply).into(), None, true))
+        }
         request
             if matches!(
                 request.id().split_once('.').map(|(domain, _)| domain),
@@ -390,9 +447,12 @@ mod tests {
             close_workspace(
                 &registry,
                 workspace.id,
-                false,
-                false,
-                true,
+                CloseFlags {
+                    compose_down: false,
+                    remove_worktree: false,
+                    force_remove_worktree: true,
+                    remove_clean_team_worktrees: false,
+                },
                 ActionOrigin::HumanAuthenticated
             )
             .await,

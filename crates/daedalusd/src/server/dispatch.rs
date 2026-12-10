@@ -143,15 +143,14 @@ async fn dispatch(
             remove_worktree,
             force_remove_worktree,
         } => {
-            actions::close_workspace(
-                registry,
-                id,
+            // The legacy message has no way to ask for team worktrees to go.
+            let flags = actions::CloseFlags {
                 compose_down,
                 remove_worktree,
                 force_remove_worktree,
-                origin,
-            )
-            .await?;
+                remove_clean_team_worktrees: false,
+            };
+            actions::close_workspace(registry, id, flags, origin).await?;
             Ok(ResponsePayload::Ok)
         }
         ClientMessage::SetAgentState {

@@ -117,6 +117,8 @@ export function createWorkspaceClose({
           !byId("compose-option").hidden && byId("compose-down").checked,
         remove_worktree: byId("remove-worktree").checked,
         force_remove_worktree: !byId("force-worktree-option").hidden && byId("force-worktree").checked,
+        // The close dialog offers the team's clean worktrees once the team UI exists.
+        remove_clean_team_worktrees: false,
       };
       const options = byId("workspace-close-options");
       options.disabled = true;

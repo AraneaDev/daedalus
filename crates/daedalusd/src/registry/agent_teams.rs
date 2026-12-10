@@ -291,6 +291,11 @@ impl Registry {
     /// a task still needs stays on the board, offline, and its outcome says why.
     pub(crate) async fn team_stop(&self, id: WorkspaceId) -> Result<agent_team::Reply, ProtoError> {
         let _team = self.team_lock(id).await;
+        self.stop_team_locked(id).await
+    }
+
+    /// [`Self::team_stop`] for a caller that holds the team lock already.
+    async fn stop_team_locked(&self, id: WorkspaceId) -> Result<agent_team::Reply, ProtoError> {
         let board = self.agent_board(id).await?;
         let Some(team) = board.team else {
             return Err(ProtoError::InvalidRequest(
@@ -684,6 +689,8 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
+
+mod worktrees;
 
 #[cfg(all(test, unix))]
 mod tests;
