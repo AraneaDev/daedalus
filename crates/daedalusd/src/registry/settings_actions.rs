@@ -753,6 +753,9 @@ mod tests {
             workspace_id,
             name: name.into(),
             pane,
+            model: None,
+            client: None,
+            deliver_brief: None,
         };
         assert!(
             registry

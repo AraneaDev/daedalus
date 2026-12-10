@@ -55,6 +55,10 @@ that pane and workspace.
   expired.
   **Create follow-up** opens an editable draft seeded from the recovered brief if available and
   shows the prior result as context.
+  Goal plans add timeline events: **Plan task ready** when a task becomes ready for its assignee,
+  **Plan sent back** when a revision is sent back to the lead, and **Plan task** with the outcome
+  when a teammate reports. An older client shows an event kind it does not know as
+  **Unknown event** instead of failing the read.
 - Revision review shows each proposed task's assignee, terminal availability, access, and
   dependencies. Open task details to inspect the completion condition and expected outputs.
   **Approve revision** and **Send back** stay within reach while the proposed tasks scroll.
@@ -66,7 +70,8 @@ that pane and workspace.
   row's end. **Remove** asks before writing: the row shows what removal does, offers **Remove
   participant** in the danger style and **Keep participant**, and focuses Keep. The reason remains
   available when removal is blocked. Change the workspace approval policy in its own section.
-  Refresh controls sit at the end of the **Participants** and **Events** headings.
+  Refresh controls sit at the end of the **Participants** and **Events** headings. The detail
+  line and the nudge switch are described under [Participant identity](#participant-identity).
 - Inbox shows the selected thread immediately. On compact views, use **Inbox recipient** to
   switch threads. Wide views keep the roster beside the thread. **Send a message** uses the
   selected recipient and stays available while reading when an online sender is available.
@@ -86,6 +91,55 @@ that pane and workspace.
   recoverable submission errors. A confirmed active goal offers **Open lead terminal** and
   **Copy lead brief** with its workspace ID,
   plan ID, and workspace-scoped `agent plan status` command.
+
+## Participant identity
+
+Each participant carries a client, a model, a nudge switch and the time its terminal last
+produced output. The detail line in **Participants** reads:
+
+```text
+Name · Client · model · role · Online/Offline[ · Nudges off][ · active 12s ago][ · workload]
+```
+
+For a participant with a client, the model shows as **model unknown** until one is known. A
+participant with no client leaves out the client and model. A workload segment can end the line. The
+role is **Orchestrator** or **Participant**. **Nudges off** appears only while the switch is off.
+The activity part is left out when the terminal has not produced output yet.
+
+The client is detected from the terminal's command, or set with `dae join --client`. The model
+is self-reported: the agent passes it with `dae join --model`, as free text trimmed to 64
+characters, and the daemon does not verify it.
+
+**Pause nudges** and **Resume nudges** sit in the participant admin group, beside **Set
+orchestrator** and **Remove**. The label names what a click does. They send `agent.set_nudges`,
+which an agent token may call within its own workspace. `dae nudges on|off` switches only the
+caller's own participant, and `daedalus-ctl agent nudges on|off NAME` is the form for a person.
+
+## Nudges and briefs
+
+The daemon types a nudge into an agent's terminal as one coalesced line, a bracketed paste
+followed by Enter, ending in `Run: dae next`, `Run: dae inbox` or `Run: dae team`. It does so
+only when the pane is online, its detected state is Idle, no client has sent it input for 10
+seconds and the participant's nudges are on. It sends at most one per participant every 30
+seconds. After a nudge it waits until the agent's detected state leaves Idle, or 5 minutes pass.
+The echo of the nudge does not count as the agent starting work. A nudge or a brief never
+counts as input, so it does not restart the 10-second quiet window.
+
+Triggers are a new task, a ready plan task, a message from another participant and, for the
+lead, a plan sent back, a teammate's report and a finished direct task. A participant that leaves
+loses its pending triggers, and a terminal that now belongs to someone else receives nothing.
+Reading the inbox clears pending message triggers and claiming clears pending task triggers.
+
+Joining or reconnecting a terminal from the desktop app or the browser board queues a brief for that
+terminal under the same quiet rules. A delivered brief starts the 30-second window and the wait for
+the agent to start working (or 5 minutes), like a nudge. A brief does not wait for the nudge switch.
+`dae join` and `daedalus-ctl agent join` do not queue one: they print the brief in the terminal
+where it runs. After 2 minutes without a quiet moment the daemon drops the brief and records
+**Brief not delivered** on the timeline, with the text. The row offers **Copy brief**.
+
+Nudges and typed briefs go only to a terminal whose launch preset is Claude, Codex or Agy. For a
+terminal started as a shell, the brief is recorded as **Brief not delivered** at once, with **Copy
+brief**, and its nudge triggers are dropped.
 
 ## Refresh and writes
 

@@ -1,10 +1,11 @@
 import {
-  agentRead, boardDestination, clearBoardStatus, currentBoardView, isCurrentBoard, selectBoardSection,
+  agentRead, boardDestination, boardStatus, clearBoardStatus, currentBoardView, isCurrentBoard, selectBoardSection,
 } from "./workbench-agent-board.js";
 import { boardParticipants, emptyEventPage, member, policyLabel } from "./workbench-agent-model.js";
 import { openDispatch } from "./workbench-agent-operations.js";
 import { fillSelect } from "./workbench-agent-picker.js";
 import { boardBrief, updateBoardPanel } from "./workbench-agent-tasks.js";
+import { localClipboardWrite } from "./workbench-client-local.js";
 import { writeBrowserPreference } from "./workbench-browser-preferences.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
 
@@ -28,6 +29,10 @@ function describeAgentEvent(event) {
     case "task_cancelled": return "Task cancelled · " + event.by + " → " + event.to;
     case "message": return event.from + " → " + event.to + " · " + event.text;
     case "task_finished": return resultLabel(event) + " · " + event.result;
+    case "plan_task_ready": return "Plan task ready · " + event.task_id + " → " + event.assignee;
+    case "plan_sent_back": return "Plan sent back · " + event.lead;
+    case "plan_task_reported": return "Plan task " + outcomeLabel(event.outcome) + " · " + event.assignee + " · " + event.task_id;
+    case "brief_undelivered": return "Brief not delivered · " + event.name;
     default: return "Agent Board updated";
   }
 }
@@ -252,6 +257,22 @@ function renderActivityParticipant(view, events) {
   }
 }
 
+// The daemon could not type the brief into the pane, so the reader can copy it to the agent by hand.
+function undeliveredBrief(event) {
+  const item = element("li");
+  const copy = button("Copy brief", async () => {
+    const view = currentBoardView();
+    try {
+      await localClipboardWrite(event.brief);
+      if (view) boardStatus("Brief copied.");
+    } catch {
+      if (view) boardStatus("Could not copy the brief.", true);
+    }
+  });
+  copy.dataset.focusKey = "copy-brief";
+  item.append(element("span", describeAgentEvent(event)), copy);
+  return item;
+}
 function renderTimeline(view) {
   const unique = new Map(view.timeline.events.map((event) => [event.sequence, event]));
   for (const event of view.state?.recent ?? []) unique.set(event.sequence, event);
@@ -273,6 +294,7 @@ function renderTimeline(view) {
     if (event.kind === "task_claimed") {
       return element("li", "Task claimed · " + event.name + " · " + activityTaskLabel(event.task, brief));
     }
+    if (event.kind === "brief_undelivered") return undeliveredBrief(event);
     if (event.kind !== "task_finished") return element("li", describeAgentEvent(event));
     const item = element("li");
     item.className = "board-timeline-result";

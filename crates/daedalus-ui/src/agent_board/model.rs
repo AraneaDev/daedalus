@@ -41,6 +41,13 @@ pub enum Action {
     Tab(Tab),
     Focus(PaneId),
     Lead(String),
+    /// Turns idle nudges on or off for a participant.
+    SetNudges {
+        name: String,
+        enabled: bool,
+    },
+    /// Copies the brief the daemon could not type into a pane.
+    CopyBrief(String),
     Approve(Uuid),
     Reject(Uuid),
     Mode(ApprovalMode),

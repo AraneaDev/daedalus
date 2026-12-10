@@ -210,6 +210,8 @@ pub struct Registry {
     event_tx: crate::event_broadcast::EventPublisher,
     state_store: Option<StateStore>,
     agent_bus: crate::agent_bus::Store,
+    /// What the nudger still has to type into agent panes.
+    agent_nudges: std::sync::Mutex<crate::agent_nudge::Nudges>,
     workbench_store: WorkbenchStore,
     runner_completions: Arc<crate::pane_actor::RunnerCompletions>,
     persist_lock: Arc<Mutex<persistence::PersistenceWriteState>>,
@@ -258,6 +260,7 @@ impl Registry {
             event_tx: crate::event_broadcast::EventPublisher::new(event_tx),
             state_store,
             agent_bus,
+            agent_nudges: Default::default(),
             workbench_store: WorkbenchStore::new(workbench_directory),
             runner_completions: Default::default(),
             persist_lock: Arc::new(Mutex::new(persistence::PersistenceWriteState::Unchecked)),

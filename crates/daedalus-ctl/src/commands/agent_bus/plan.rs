@@ -2,7 +2,8 @@ use super::{POLL_INTERVAL, REQUEST_TIMEOUT, Target, TaskOutcome};
 use crate::client::{ClientError, DaemonClient};
 use clap::{Args, Subcommand};
 use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
-use daedalus_proto::agent_plan::{Command, Reply, TaskStatus};
+use daedalus_proto::agent_bus::Outcome;
+use daedalus_proto::agent_plan::{Board, Claim, Command, Reply, TaskResult, TaskStatus};
 use daedalus_proto::{ClientMessage, PaneId, ResponsePayload, WorkspaceId};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -241,7 +242,7 @@ impl Plan {
     }
 }
 
-async fn call(
+pub(super) async fn call(
     client: &mut DaemonClient,
     request: ActionRequest,
     budget: Duration,
@@ -328,7 +329,69 @@ async fn claim(
     }
 }
 
-fn print(reply: &Reply) -> Result<(), ClientError> {
+pub(super) fn print(reply: &Reply) -> Result<(), ClientError> {
     println!("{}", serde_json::to_string_pretty(reply)?);
     Ok(())
+}
+
+pub(super) async fn board(
+    client: &mut DaemonClient,
+    workspace_id: WorkspaceId,
+) -> Result<Board, ClientError> {
+    let request = ActionRequest::AgentPlanGet { workspace_id };
+    Ok(call(client, request, REQUEST_TIMEOUT).await?.board)
+}
+
+/// Claims the active plan's next task for `name`, if the plan has one ready or running.
+pub(super) async fn try_claim(
+    client: &mut DaemonClient,
+    workspace_id: WorkspaceId,
+    name: &str,
+) -> Result<Option<Claim>, ClientError> {
+    let board = board(client, workspace_id).await?;
+    let Some(plan) = board.active else {
+        return Ok(None);
+    };
+    let claimable = plan.tasks.iter().any(|task| {
+        task.spec.assignee == name && matches!(task.status, TaskStatus::Ready | TaskStatus::Running)
+    });
+    if !claimable {
+        return Ok(None);
+    }
+    let request = ActionRequest::AgentPlanApply {
+        workspace_id,
+        command: Command::Claim {
+            plan_id: plan.id,
+            assignee: name.to_owned(),
+        },
+    };
+    Ok(call(client, request, REQUEST_TIMEOUT).await?.claim)
+}
+
+pub(super) async fn report(
+    client: &mut DaemonClient,
+    workspace_id: WorkspaceId,
+    command: ReportTarget<'_>,
+    outcome: Outcome,
+    result: TaskResult,
+) -> Result<Reply, ClientError> {
+    let request = ActionRequest::AgentPlanApply {
+        workspace_id,
+        command: Command::Report {
+            plan_id: command.plan_id,
+            task_id: command.task_id.to_owned(),
+            attempt_id: command.attempt_id,
+            assignee: command.assignee.to_owned(),
+            outcome,
+            result,
+        },
+    };
+    call(client, request, REQUEST_TIMEOUT).await
+}
+
+pub(super) struct ReportTarget<'a> {
+    pub plan_id: Uuid,
+    pub task_id: &'a str,
+    pub attempt_id: Uuid,
+    pub assignee: &'a str,
 }

@@ -4,7 +4,7 @@ use super::validation::{validate_graph, validate_result};
 use crate::agent_bus::PaneAvailability;
 use daedalus_proto::ProtoError;
 use daedalus_proto::actions::ActionOrigin;
-use daedalus_proto::agent_bus::Outcome;
+use daedalus_proto::agent_bus::{EventKind, Outcome};
 use daedalus_proto::agent_plan::{
     Approval, Attempt, Claim, Command, Handoff, Plan, PlanStatus, Recovery, Task, TaskAccess,
     TaskResult, TaskSpec, TaskStatus,
@@ -100,6 +100,11 @@ impl State {
                 }
                 plan.status = PlanStatus::WaitingForPlan;
                 plan.feedback = Some(note);
+                let lead = plan.lead.clone();
+                self.record(EventKind::PlanSentBack {
+                    plan: plan_id,
+                    lead,
+                })?;
                 Ok(Transition::applied(revision))
             }
             Command::Claim { plan_id, assignee } => self.plan_claim(plan_id, &assignee, panes),
@@ -288,14 +293,22 @@ impl State {
             Outcome::Completed => TaskStatus::Done,
             Outcome::Blocked => TaskStatus::Blocked,
         };
-        if plan
+        let lead = plan.lead.clone();
+        let finished = plan
             .tasks
             .iter()
-            .all(|task| task.status == TaskStatus::Done)
-        {
+            .all(|task| task.status == TaskStatus::Done);
+        if finished {
             plan.status = PlanStatus::Completed;
             self.plans.close();
         }
+        self.record(EventKind::PlanTaskReported {
+            plan: plan_id,
+            task_id,
+            assignee,
+            lead,
+            outcome,
+        })?;
         Ok(Transition::applied(revision))
     }
 

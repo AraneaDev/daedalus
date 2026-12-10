@@ -1505,6 +1505,9 @@ async fn exited_agent_root_cannot_release_writer_while_a_descendant_is_live() {
                 Request::Join {
                     name: name.into(),
                     pane,
+                    model: None,
+                    client: None,
+                    deliver_brief: false,
                 },
             )
             .await
@@ -2944,6 +2947,9 @@ async fn agent_bus_snapshot_follows_the_durable_workspace_registration() {
             Request::Join {
                 name: "worker".into(),
                 pane: pane.id,
+                model: None,
+                client: None,
+                deliver_brief: false,
             },
         )
         .await

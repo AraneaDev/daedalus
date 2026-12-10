@@ -84,6 +84,9 @@ function agentBoardReply(board, workspace, request) {
         record("approval_mode_changed", { mode: request.mode });
       }
       return updated();
+    case "agent.set_nudges":
+      requireParticipant(name).nudges = request.enabled;
+      return updated();
     case "agent.leave":
       requireParticipant(name);
       if ([...board.tasks, ...board.proposals].some((task) => task.to === name)) {

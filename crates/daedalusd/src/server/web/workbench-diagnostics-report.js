@@ -23,7 +23,7 @@ const actionLabels = {
   "agent.select_orchestrator": "Selected orchestrator", "agent.set_approval_mode": "Updated approval mode",
   "agent.dispatch": "Requested task", "agent.dispatch_checked": "Requested task",
   "agent.approve": "Approved task", "agent.reject": "Rejected task",
-  "agent.claim": "Claimed task", "agent.finish": "Finished task", "agent.cancel": "Canceled task", "agent.send": "Sent agent message",
+  "agent.claim": "Claimed task", "agent.finish": "Finished task", "agent.cancel": "Canceled task", "agent.send": "Sent agent message", "agent.set_nudges": "Changed agent nudges",
   "agent.plan.apply": "Updated goal plan",
   "status.publish": "Published external status", "status.clear": "Cleared external status", "status.set_agent": "Updated agent state",
 };

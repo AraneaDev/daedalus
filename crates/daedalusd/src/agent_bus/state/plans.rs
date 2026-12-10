@@ -4,6 +4,7 @@ mod validation;
 use super::{State, invalid};
 use crate::agent_bus::PaneAvailability;
 use daedalus_proto::actions::ActionOrigin;
+use daedalus_proto::agent_bus::EventKind;
 use daedalus_proto::agent_plan::{
     Board, Claim, Command, Plan, PlanStatus, Reply, Task, TaskAccess, TaskStatus, WriteHold,
 };
@@ -48,6 +49,31 @@ impl Plans {
                         .is_some_and(|attempt| attempt.assignee == name)
             })
         })
+    }
+
+    /// The lead of the open plan, if there is one.
+    pub(super) fn lead(&self) -> Option<&str> {
+        self.active.as_ref().map(|plan| plan.lead.as_str())
+    }
+
+    /// Tasks claimable by their assignee as far as the plan goes: the plan is
+    /// running, every prerequisite is done, and nobody has taken the task yet.
+    fn ready_tasks(&self) -> BTreeSet<(Uuid, String, String)> {
+        self.active
+            .iter()
+            .filter(|plan| plan.status == PlanStatus::Running)
+            .flat_map(|plan| {
+                plan.tasks
+                    .iter()
+                    .filter(|task| {
+                        matches!(
+                            task.status,
+                            TaskStatus::Ready | TaskStatus::WaitingOnPrerequisites
+                        ) && dependencies_done(plan, task)
+                    })
+                    .map(|task| (plan.id, task.spec.id.clone(), task.spec.assignee.clone()))
+            })
+            .collect()
     }
 
     pub(super) fn uses_participant(&self, name: &str) -> bool {
@@ -202,11 +228,13 @@ impl State {
                 ))
             };
         }
+        let ready_before = self.plans.ready_tasks();
         let transitions::Transition {
             revision,
             claim,
             changed,
         } = self.plan_transition(command, origin, panes)?;
+        self.record_newly_ready(&ready_before)?;
         if changed {
             self.plans.prune_stopped(panes);
         }
@@ -227,6 +255,21 @@ impl State {
             });
         }
         Ok((reply, changed))
+    }
+
+    /// Tell the assignees of tasks that became claimable since `before`.
+    fn record_newly_ready(
+        &mut self,
+        before: &BTreeSet<(Uuid, String, String)>,
+    ) -> Result<(), ProtoError> {
+        for (plan, task_id, assignee) in self.plans.ready_tasks().difference(before).cloned() {
+            self.record(EventKind::PlanTaskReady {
+                plan,
+                task_id,
+                assignee,
+            })?;
+        }
+        Ok(())
     }
 
     fn plan_reply(
@@ -253,7 +296,7 @@ impl State {
             claim,
             board: Board {
                 lead: self.orchestrator.clone(),
-                participants: self.participants(&panes.online),
+                participants: self.participants(panes),
                 active,
                 history: self.plans.history.iter().cloned().collect(),
                 write_holds: holds

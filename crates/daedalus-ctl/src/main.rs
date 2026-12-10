@@ -403,8 +403,40 @@ fn expect_ok(payload: ResponsePayload) -> Result<(), Box<dyn std::error::Error>>
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+async fn main() -> std::process::ExitCode {
+    let mut args: Vec<_> = std::env::args_os().collect();
+    let dae = args
+        .first()
+        .is_some_and(|program| commands::agent_bus::invoked_as_dae(program));
+    if dae {
+        args = commands::agent_bus::dae_args(args);
+    }
+    let cli = Cli::parse_from(args);
+    match run(cli, dae).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        // `dae` is typed by agents, so it prints the message alone, not a Debug dump.
+        Err(error) if dae => {
+            eprintln!("{error}");
+            std::process::ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("Error: {error:?}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if dae {
+        commands::agent_bus::pane_from_env()?;
+    }
+    let caller = commands::agent_bus::Caller {
+        dae,
+        agent_token: cli
+            .auth_token
+            .as_deref()
+            .is_some_and(|token| token.starts_with("dagent.")),
+    };
     let socket = cli.socket.unwrap_or_else(default_socket_path);
 
     if let Commands::Service { action } = cli.command {
@@ -452,7 +484,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Commands::Workspace { action } => commands::workspace::execute(&mut client, action).await?,
         Commands::Widget { action } => action.run(&mut client).await?,
-        Commands::Agent(agent) => agent.run(&mut client).await?,
+        Commands::Agent(agent) => agent.run(&mut client, caller).await?,
         Commands::Worktree { action } => commands::worktree::execute(&mut client, action).await?,
         Commands::Status { action } => commands::status::execute(&mut client, action).await?,
         Commands::Pane { action } => commands::pane::execute(&mut client, action).await?,

@@ -1,0 +1,109 @@
+use super::*;
+#[cfg(unix)]
+use crate::shell_integration::ShellLaunchSpec;
+#[cfg(unix)]
+use crate::supervisor::{IsolationMode, Supervisor};
+#[cfg(unix)]
+use std::collections::HashMap;
+
+/// A real PTY running `cat`, which echoes whatever it is given back as output.
+#[cfg(unix)]
+fn cat_pane() -> (PaneHandle, tempfile::TempDir) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (workspace, pane) = (WorkspaceId::new(), PaneId::new());
+    let spawned = Supervisor::with_mode(IsolationMode::PgidFallback)
+        .spawn_pty(
+            workspace,
+            pane,
+            PaneRole::Agent,
+            dir.path(),
+            80,
+            24,
+            &ShellLaunchSpec {
+                direct: true,
+                program: "/bin/cat".into(),
+                args: vec![],
+                extra_env: HashMap::new(),
+            },
+            &HashMap::new(),
+        )
+        .unwrap();
+    let (events, _) = broadcast::channel(16);
+    let handle = PaneHandle::spawn(workspace, pane, PaneRole::Agent, 80, 24, spawned, events);
+    (handle, dir)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn client_input_moves_last_input_but_an_unattended_paste_does_not() {
+    let (pane, _dir) = cat_pane();
+    assert_eq!(pane.activity().await.unwrap().last_input, None);
+
+    pane.send_input(b"x".to_vec()).await.unwrap();
+    let after_input = pane.activity().await.unwrap().last_input;
+    assert!(after_input.is_some());
+
+    pane.paste_unattended(b"nudge".to_vec()).await.unwrap();
+    assert_eq!(pane.activity().await.unwrap().last_input, after_input);
+
+    pane.paste(b"typed".to_vec()).await.unwrap();
+    let after_paste = pane.activity().await.unwrap().last_input;
+    assert!(after_paste > after_input);
+
+    pane.paste_and_submit(b"action".to_vec()).await.unwrap();
+    assert!(pane.activity().await.unwrap().last_input > after_paste);
+    pane.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unattended_paste_still_reaches_the_pane_as_output() {
+    let (pane, _dir) = cat_pane();
+    assert_eq!(pane.activity().await.unwrap().last_output, None);
+    pane.paste_unattended(b"nudge".to_vec()).await.unwrap();
+    let mut activity = pane.activity().await.unwrap();
+    for _ in 0..200 {
+        if activity.last_output.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        activity = pane.activity().await.unwrap();
+    }
+    assert!(activity.last_output.is_some());
+    assert!(activity.last_output_wall_ms.is_some());
+    assert_eq!(activity.last_input, None);
+    pane.close().await;
+}
+
+#[test]
+fn output_moves_last_output_and_the_wall_clock_at_most_every_five_seconds() {
+    let mut output = PaneOutput::new(
+        WorkspaceId::new(),
+        PaneId::new(),
+        PaneRole::Agent,
+        80,
+        24,
+        EventPublisher::new(broadcast::channel(1).0),
+        Default::default(),
+    );
+    let start = Instant::now();
+    let wall = 1_700_000_000_000;
+    assert_eq!(
+        (output.last_output, output.last_output_wall_ms),
+        (None, None)
+    );
+
+    output.note_output(start, wall);
+    assert_eq!(output.last_output_wall_ms, Some(wall));
+
+    // Within the throttle window the Instant follows every chunk, the wall clock does not.
+    let later = start + Duration::from_millis(4_999);
+    output.note_output(later, wall + 4_999);
+    assert_eq!(output.last_output, Some(later));
+    assert_eq!(output.last_output_wall_ms, Some(wall));
+
+    let later = start + Duration::from_millis(5_000);
+    output.note_output(later, wall + 5_000);
+    assert_eq!(output.last_output, Some(later));
+    assert_eq!(output.last_output_wall_ms, Some(wall + 5_000));
+}

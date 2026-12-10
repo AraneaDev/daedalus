@@ -167,9 +167,11 @@ impl DaedalusApp {
                 }
             }
             Action::Focus(pane) => self.focus_pane(pane),
+            Action::CopyBrief(brief) => self.copy_board_text(brief, "Brief copied."),
             request => {
                 let request = match request {
                     Action::Lead(name) => Request::SelectOrchestrator { name },
+                    Action::SetNudges { name, enabled } => Request::SetNudges { name, enabled },
                     Action::Approve(task) => Request::Approve { task },
                     Action::Reject(task) => Request::Reject { task },
                     Action::Request(request) => request,

@@ -2,7 +2,7 @@ use super::*;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::agent_bus::{Reply as BusReply, Request};
 use daedalus_proto::agent_plan::{Claim, Command, Reply, TaskAccess, TaskSpec, TaskStatus};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -11,6 +11,8 @@ struct PaneProbe {
     stopped: AtomicBool,
     summaries: AtomicUsize,
     stop_checks: AtomicUsize,
+    /// Unix ms of the pane's last output, 0 while it has written nothing.
+    last_output_ms: AtomicU64,
 }
 
 struct AvailabilityFixture {
@@ -36,6 +38,14 @@ impl AvailabilityFixture {
     }
 
     async fn pane(&self, exited: bool) -> (PaneId, Arc<PaneProbe>) {
+        self.pane_launched_as(exited, None).await
+    }
+
+    async fn pane_launched_as(
+        &self,
+        exited: bool,
+        launch_preset: Option<&str>,
+    ) -> (PaneId, Arc<PaneProbe>) {
         let pane = PaneId::new();
         let probe = Arc::new(PaneProbe {
             exited: AtomicBool::new(exited),
@@ -43,6 +53,7 @@ impl AvailabilityFixture {
         });
         let read = probe.clone();
         let verify = probe.clone();
+        let output = probe.clone();
         let handle = PaneHandle::availability_fixture(
             PaneSummary {
                 id: pane,
@@ -56,7 +67,7 @@ impl AvailabilityFixture {
                 has_failure_trace: false,
                 agent_state: None,
                 tab_activity: None,
-                launch_preset: None,
+                launch_preset: launch_preset.map(str::to_owned),
                 session_name: None,
                 default_shell_fallback: None,
             },
@@ -71,6 +82,10 @@ impl AvailabilityFixture {
             move || {
                 verify.stop_checks.fetch_add(1, Relaxed);
                 verify.stopped.load(Relaxed)
+            },
+            move || crate::pane_actor::PaneActivity {
+                last_output_wall_ms: Some(output.last_output_ms.load(Relaxed)).filter(|ms| *ms > 0),
+                ..Default::default()
             },
         );
         self.registry.panes.write().await.insert(pane, handle);
@@ -103,6 +118,9 @@ impl AvailabilityFixture {
         self.bus(Request::Join {
             name: "lead".into(),
             pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
         })
         .await
         .unwrap();
@@ -156,6 +174,9 @@ async fn inbox_and_timeline_do_not_query_pane_summaries() {
         .bus(Request::Join {
             name: "reader".into(),
             pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
         })
         .await
         .unwrap();
@@ -176,6 +197,62 @@ async fn inbox_and_timeline_do_not_query_pane_summaries() {
         BusReply::Timeline { .. }
     ));
     assert_eq!(probe.summaries.load(Relaxed), 0);
+}
+
+#[tokio::test]
+async fn joins_take_the_client_from_the_pane_launch_preset() {
+    let fixture = AvailabilityFixture::new().await;
+    let (claude, _) = fixture.pane_launched_as(false, Some("Claude")).await;
+    let (shell, _) = fixture.pane_launched_as(false, Some("shell")).await;
+    for pane in [claude, shell] {
+        fixture
+            .bus(Request::Join {
+                name: String::new(),
+                pane,
+                model: None,
+                client: None,
+                deliver_brief: false,
+            })
+            .await
+            .unwrap();
+    }
+    let BusReply::Members { participants, .. } = fixture.bus(Request::List).await.unwrap() else {
+        panic!("expected members");
+    };
+    let joined: Vec<_> = participants
+        .iter()
+        .map(|member| (member.name.as_str(), member.pane, member.client.as_deref()))
+        .collect();
+    assert_eq!(
+        joined,
+        [("agent", shell, None), ("claude", claude, Some("claude"))]
+    );
+}
+
+#[tokio::test]
+async fn participants_carry_the_wall_clock_time_of_their_panes_last_output() {
+    let fixture = AvailabilityFixture::new().await;
+    let (pane, probe) = fixture.pane(false).await;
+    fixture
+        .bus(Request::Join {
+            name: "lead".into(),
+            pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
+        })
+        .await
+        .unwrap();
+    async fn last_output(fixture: &AvailabilityFixture) -> Option<u64> {
+        let BusReply::Members { participants, .. } = fixture.bus(Request::List).await.unwrap()
+        else {
+            panic!("expected members");
+        };
+        participants[0].last_output_at
+    }
+    assert_eq!(last_output(&fixture).await, None);
+    probe.last_output_ms.store(1_700_000_000_000, Relaxed);
+    assert_eq!(last_output(&fixture).await, Some(1_700_000_000_000));
 }
 
 #[tokio::test]
@@ -280,4 +357,75 @@ async fn plan_keeps_probing_retained_cancelled_writer_without_an_active_plan() {
             .is_empty()
     );
     assert_eq!(writer.stop_checks.load(Relaxed), 2);
+}
+
+#[tokio::test]
+async fn bus_writes_feed_the_nudger() {
+    let fixture = AvailabilityFixture::new().await;
+    let (lead, _) = fixture.pane(false).await;
+    let (builder, _) = fixture.pane(false).await;
+    let join = |name: &str, pane, deliver_brief| Request::Join {
+        name: name.into(),
+        pane,
+        model: None,
+        client: None,
+        deliver_brief,
+    };
+    let waiting = || {
+        fixture.registry.with_nudges(|nudges| {
+            let mut names: Vec<_> = nudges
+                .waiting(std::time::Instant::now())
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
+            names.sort();
+            names
+        })
+    };
+    fixture.bus(join("lead", lead, false)).await.unwrap();
+    assert!(waiting().is_empty());
+    fixture.bus(join("builder", builder, true)).await.unwrap();
+    assert_eq!(waiting(), ["builder"]);
+
+    fixture
+        .bus(Request::Send {
+            from: "builder".into(),
+            to: "lead".into(),
+            text: "ready".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(waiting(), ["builder", "lead"]);
+    fixture
+        .bus(Request::ReadInbox {
+            name: "lead".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(waiting(), ["builder"]);
+
+    let (pane, view) = fixture
+        .registry
+        .agent_nudge_target(fixture.workspace, "builder")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((pane.id(), view.pane), (builder, builder));
+    // No detected agent state is not Idle.
+    assert!(!view.idle);
+
+    fixture
+        .registry
+        .agent_brief_undelivered(fixture.workspace, "builder".into(), "the brief".into())
+        .await
+        .unwrap();
+    let BusReply::Timeline { page } = fixture.bus(Request::Timeline { after: 0 }).await.unwrap()
+    else {
+        panic!("expected a timeline");
+    };
+    assert!(page.events.iter().any(|event| matches!(
+        &event.kind,
+        daedalus_proto::agent_bus::EventKind::BriefUndelivered { name, brief }
+            if name == "builder" && brief.starts_with("the brief")
+    )));
 }

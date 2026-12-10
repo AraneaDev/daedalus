@@ -1,6 +1,6 @@
 use super::output::PaneOutput;
 use super::{
-    PaneCmd, ScrollbackAt, ScrollbackPage, WriteRequest, agent_state_target_is_live,
+    PaneActivity, PaneCmd, ScrollbackAt, ScrollbackPage, WriteRequest, agent_state_target_is_live,
     native_terminal_grid_dimensions,
 };
 use crate::agent_detector::AgentStateDetector;
@@ -22,6 +22,7 @@ pub(super) struct PaneCommands {
     resize_owner: Option<Uuid>,
     monitor_root: Option<MonitorRoot>,
     verified_stopped: bool,
+    pub(super) last_input: Option<Instant>,
 }
 
 impl PaneCommands {
@@ -40,6 +41,7 @@ impl PaneCommands {
             resize_owner: None,
             monitor_root,
             verified_stopped: false,
+            last_input: None,
         }
     }
 
@@ -97,12 +99,19 @@ impl PaneCommands {
         observed_exit: bool,
     ) -> Option<oneshot::Sender<bool>> {
         match command {
-            PaneCmd::SendInput { data, reply } => self.queue_input(data, reply),
+            PaneCmd::SendInput { data, reply } => {
+                self.last_input = Some(Instant::now());
+                self.queue_input(data, reply);
+            }
             PaneCmd::Paste {
                 data,
                 submit,
+                attended,
                 reply,
             } => {
+                if attended {
+                    self.last_input = Some(Instant::now());
+                }
                 let mut data = if output.tracker.engine().terminal_modes().bracketed_paste {
                     wrap_bracketed_paste(&data)
                 } else {
@@ -199,6 +208,14 @@ impl PaneCommands {
                     default_shell_fallback: None,
                     agent_state,
                     tab_activity,
+                });
+            }
+            PaneCmd::GetActivity { reply } => {
+                let _ = reply.send(PaneActivity {
+                    last_input: self.last_input,
+                    last_output: output.last_output,
+                    last_output_wall_ms: output.last_output_wall_ms,
+                    agent_state: output.detector.as_ref().map(AgentStateDetector::state),
                 });
             }
             PaneCmd::SetAgentState {

@@ -234,7 +234,21 @@ MaxSessions 0
             print(f"Installed CLI reported: {expected}")
 
 
+def check_dae():
+    # dae is the short agent command: --help under that name is the agent help.
+    result = subprocess.run(
+        ["/usr/bin/dae", "--help"], capture_output=True, text=True, timeout=10
+    )
+    help_text = result.stdout
+    agent_help = "Usage: dae agent" in help_text and "inbox" in help_text
+    if result.returncode != 0 or not agent_help:
+        raise RuntimeError(
+            f"/usr/bin/dae --help is not the agent help: {help_text} {result.stderr}"
+        )
+
+
 def main(version):
+    check_dae()
     # Keep the socket path short and make the fixture's readable config accessible
     # to the temporary user while its keys and runtime stay in its private home.
     with tempfile.TemporaryDirectory(prefix="dd-pkg-ssh-", dir="/tmp") as directory:

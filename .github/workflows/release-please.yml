@@ -163,6 +163,7 @@ jobs:
           rm -rf dist
           mkdir -p "${STAGE_DIR}"
           cp target/release/daedalusd target/release/daedalus-ui target/release/daedalus-ctl "${STAGE_DIR}/"
+          cp target/release/daedalus-ctl "${STAGE_DIR}/dae"
           cp README.md LICENSE "${STAGE_DIR}/"
           if [ -f CHANGELOG.md ]; then
             cp CHANGELOG.md "${STAGE_DIR}/"
@@ -191,6 +192,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           Copy-Item target/release/daedalusd.exe, target/release/daedalus-ui.exe, target/release/daedalus-ctl.exe -Destination $stageDir
+          Copy-Item target/release/daedalus-ctl.exe (Join-Path $stageDir dae.exe)
           Copy-Item README.md, LICENSE -Destination $stageDir
           if (Test-Path CHANGELOG.md) {
             Copy-Item CHANGELOG.md -Destination $stageDir

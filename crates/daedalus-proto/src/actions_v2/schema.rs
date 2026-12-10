@@ -355,6 +355,8 @@ fn description(kind: ActionKind) -> &'static str {
         AgentSend => "Send a message to a participant",
         AgentInbox => "Read a participant's tasks and messages",
         AgentTimeline => "Read board events from a sequence cursor",
+        AgentSetNudges => "Turn idle nudges on or off for a participant",
+        AgentReadInbox => "Read and clear a participant's unread messages",
         PublishStatus => "Publish a workspace status",
         ClearStatus => "Clear a workspace status",
         SetAgentStatus => "Set an Agent terminal's status",
@@ -545,7 +547,7 @@ fn output(kind: ActionKind) -> Value {
         AgentDispatch | AgentDispatchChecked => agent_bus(ReplyShape::DispatchDecision),
         AgentApprove => agent_bus(ReplyShape::Dispatched),
         AgentClaim => agent_bus(ReplyShape::Claimed),
-        AgentInbox => agent_bus(ReplyShape::Inbox),
+        AgentInbox | AgentReadInbox => agent_bus(ReplyShape::Inbox),
         AgentTimeline => agent_bus(ReplyShape::Timeline),
         AgentJoin
         | AgentLeave
@@ -554,7 +556,8 @@ fn output(kind: ActionKind) -> Value {
         | AgentReject
         | AgentFinish
         | AgentCancel
-        | AgentSend => agent_bus(ReplyShape::Updated),
+        | AgentSend
+        | AgentSetNudges => agent_bus(ReplyShape::Updated),
         CloseWorkspace | StopWorkspace | SetProjectOrder | RunWorkspaceAction | ClosePane
         | TerminalInput | TerminalBytes | TerminalPaste | TerminalResize | PublishStatus
         | ClearStatus | SetAgentStatus => result("rpc", json!({"const": "Ok"})),

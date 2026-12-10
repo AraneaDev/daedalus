@@ -16,15 +16,17 @@ All successful replies include an event cursor.
 | `agent.dispatch_checked` | Write | `artifacts`, `done_when`, `expected_mode`, `from`, `goal`, `to`, `workspace_id` | `AgentBus` |
 | `agent.finish` | Write | `name`, `outcome`, `result`, `task`, `workspace_id` | `AgentBus` |
 | `agent.inbox` | Read | `after`, `name`, `workspace_id` | `AgentBus` |
-| `agent.join` | Write | `name`, `pane`, `workspace_id` | `AgentBus` |
+| `agent.join` | Write | `client` (optional), `deliver_brief` (optional), `model` (optional), `name`, `pane`, `workspace_id` | `AgentBus` |
 | `agent.leave` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.list` | Read | `workspace_id` | `AgentBus` |
 | `agent.plan.apply` | Write | `command`, `workspace_id` | `AgentPlan` |
 | `agent.plan.get` | Read | `workspace_id` | `AgentPlan` |
+| `agent.read_inbox` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.reject` | Write | `task`, `workspace_id` | `AgentBus` |
 | `agent.select_orchestrator` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.send` | Write | `from`, `text`, `to`, `workspace_id` | `AgentBus` |
 | `agent.set_approval_mode` | Write | `mode`, `workspace_id` | `AgentBus` |
+| `agent.set_nudges` | Write | `enabled`, `name`, `workspace_id` | `AgentBus` |
 | `agent.timeline` | Read | `after`, `workspace_id` | `AgentBus` |
 | `app.open_editor` | Write | `column` (optional), `line` (optional), `path` | `client_receipt` |
 | `app.open_url` | Write | `url` | `client_receipt` |

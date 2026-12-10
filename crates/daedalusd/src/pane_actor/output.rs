@@ -17,6 +17,8 @@ use uuid::Uuid;
 const MAX_UPDATE_FRAMES: usize = 32;
 const MAX_UPDATE_CELLS: usize = 64 * 1024;
 const MAX_DIRECT_TRACE_ROWS: u64 = 200;
+/// The wall-clock output time is refreshed at most this often, so busy panes do not churn it.
+const OUTPUT_WALL_THROTTLE_MS: u64 = 5_000;
 const RUNNER_EXIT_DEDUP: Duration = Duration::from_millis(250);
 
 pub(super) struct DirectRunner {
@@ -43,6 +45,8 @@ pub(super) struct PaneOutput {
     pub(super) runner_metadata_dirty: bool,
     pub(super) runner_completions: Option<Arc<RunnerCompletions>>,
     last_runner_command: Option<Instant>,
+    pub(super) last_output: Option<Instant>,
+    pub(super) last_output_wall_ms: Option<u64>,
     events: EventPublisher,
 }
 
@@ -104,6 +108,8 @@ impl PaneOutput {
             runner_metadata_dirty: false,
             runner_completions: None,
             last_runner_command: None,
+            last_output: None,
+            last_output_wall_ms: None,
             events,
         }
     }
@@ -139,7 +145,24 @@ impl PaneOutput {
         completions.record(self.workspace_id);
     }
 
+    /// Records an output chunk. The wall-clock time only moves when the previous value is old enough.
+    pub(super) fn note_output(&mut self, now: Instant, wall_ms: u64) {
+        self.last_output = Some(now);
+        if self
+            .last_output_wall_ms
+            .is_none_or(|last| wall_ms.saturating_sub(last) >= OUTPUT_WALL_THROTTLE_MS)
+        {
+            self.last_output_wall_ms = Some(wall_ms);
+        }
+    }
+
     pub(super) fn feed(&mut self, bytes: &[u8], writer: &mpsc::Sender<WriteRequest>) {
+        if !bytes.is_empty() {
+            let wall_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_millis() as u64);
+            self.note_output(Instant::now(), wall_ms);
+        }
         let outcome = self.tracker.feed(bytes);
         if !outcome.terminal_replies.is_empty() {
             let (reply, _) = oneshot::channel();

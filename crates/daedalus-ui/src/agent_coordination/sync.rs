@@ -199,7 +199,9 @@ impl DaedalusApp {
                 self.complete_agent_board(workspace, ticket, Ok(snapshot));
                 return;
             }
-            Reply::Inbox { tasks, messages } => {
+            Reply::Inbox {
+                tasks, messages, ..
+            } => {
                 if let Some(Request::Inbox { name, .. }) = &panel.active_request {
                     panel.inbox_receipt = Some(if panel.inbox_member.as_ref() == Some(name) {
                         let inbox = panel.inboxes.entry(name.clone()).or_default();

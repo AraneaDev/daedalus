@@ -8,10 +8,10 @@ license=('MIT')
 depends=('glibc' 'gcc-libs' 'libxkbcommon' 'libxkbcommon-x11' 'libx11' 'libxcb' 'wayland' 'git')
 optdepends=('zenity: native file dialogs when a desktop portal is unavailable')
 options=('!strip' '!debug')
-source=('daedalus-ui' 'daedalus-ctl' 'daedalusd' 'daedalus.desktop' 'daedalus.png' 'LICENSE')
+source=('daedalus-ui' 'daedalus-ctl' 'dae' 'daedalusd' 'daedalus.desktop' 'daedalus.png' 'LICENSE')
 
 package() {
-    for program in daedalus-ui daedalus-ctl daedalusd; do
+    for program in daedalus-ui daedalus-ctl dae daedalusd; do
         install -Dm755 "$srcdir/$program" "$pkgdir/usr/bin/$program"
     done
     install -Dm644 "$srcdir/daedalus.desktop" "$pkgdir/usr/share/applications/daedalus.desktop"

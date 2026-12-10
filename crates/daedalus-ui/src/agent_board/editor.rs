@@ -465,11 +465,17 @@ impl Editor {
             EditorKind::Join(pane) => Request::Join {
                 name: self.required(Field::Name)?,
                 pane: *pane,
+                model: None,
+                client: None,
+                deliver_brief: true,
             },
             EditorKind::Reconnect(_) => return Err("Choose a replacement terminal.".into()),
             EditorKind::Rebind { name, pane } => Request::Join {
                 name: name.clone(),
                 pane: *pane,
+                model: None,
+                client: None,
+                deliver_brief: true,
             },
             EditorKind::Dispatch => Request::Dispatch {
                 from: self.required(Field::From)?,
@@ -592,6 +598,10 @@ mod tests {
                 name: "maker".into(),
                 pane: PaneId::new(),
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Default::default()
         };
@@ -637,6 +647,10 @@ mod tests {
                 name: "maker".into(),
                 pane: PaneId::new(),
                 online: true,
+                client: None,
+                model: None,
+                nudges: true,
+                last_output_at: None,
             }],
             ..Default::default()
         };

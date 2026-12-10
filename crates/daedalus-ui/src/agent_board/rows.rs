@@ -11,6 +11,8 @@ pub(super) use activity::{activity_rows, event_participants};
 pub(super) use details::{details_header, details_rows};
 pub(super) use editor::editor_rows;
 pub(super) use inbox::{inbox_compose, inbox_header, inbox_openers, inbox_rows};
+#[cfg(test)]
+pub(super) use participants::last_activity_label;
 pub(super) use participants::{
     participant_action_width, participant_heading, participant_refresh_rows, participants_rows,
 };

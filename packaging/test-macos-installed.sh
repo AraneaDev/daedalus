@@ -8,6 +8,10 @@ fi
 ui=$1
 daemon=$2
 cli=$3
+# dae is the short agent command, installed beside the CLI.
+dae_help=$("$(dirname "$cli")/dae" --help)
+grep -q "Usage: dae agent" <<<"$dae_help"
+grep -q inbox <<<"$dae_help"
 timeout=${DAEDALUS_SMOKE_TIMEOUT_SECONDS:-25}
 if [[ ! "$timeout" =~ ^[1-9][0-9]*$ ]]; then
     echo "DAEDALUS_SMOKE_TIMEOUT_SECONDS must be a positive integer" >&2

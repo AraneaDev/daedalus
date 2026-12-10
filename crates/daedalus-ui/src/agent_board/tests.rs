@@ -108,6 +108,10 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
             name: "worker".into(),
             pane: PaneId::new(),
             online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
         }],
         ..Board::default()
     };
@@ -217,4 +221,24 @@ fn escape_without_an_editor_backs_out_of_plans_then_details_then_the_board() {
     assert_eq!(panel.escape_action(false), Action::CloseDetails);
     panel.details = None;
     assert_eq!(panel.escape_action(false), Action::Toggle);
+}
+
+#[test]
+fn last_activity_reads_seconds_minutes_then_hours() {
+    use rows::last_activity_label as label;
+    let now = 10_000_000;
+    assert_eq!(label(None, now), None);
+    for (ago, text) in [
+        (12_000, "active 12s ago"),
+        (59_999, "active 59s ago"),
+        (60_000, "active 1m ago"),
+        (3_599_000, "active 59m ago"),
+        (3_600_000, "active 1h ago"),
+    ] {
+        assert_eq!(label(Some(now - ago), now).as_deref(), Some(text));
+    }
+    assert_eq!(
+        label(Some(now + 5_000), now).as_deref(),
+        Some("active 0s ago")
+    );
 }
