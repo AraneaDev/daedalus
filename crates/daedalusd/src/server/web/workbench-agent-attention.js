@@ -60,8 +60,17 @@ function sizeAttentionBand(list) {
     return;
   }
   const last = rows[ATTENTION_VISIBLE - 1].getBoundingClientRect();
-  list.style.maxBlockSize = Math.ceil(last.bottom - rows[0].getBoundingClientRect().top) + "px";
+  const size = Math.ceil(last.bottom - rows[0].getBoundingClientRect().top) + "px";
+  if (list.style.maxBlockSize !== size) list.style.maxBlockSize = size;
 }
+// Rows rewrap when the band changes width, so the three-row height follows the band's width.
+let attentionWidth = 0;
+new ResizeObserver(([entry]) => {
+  const width = entry.contentRect.width;
+  if (width === attentionWidth) return;
+  attentionWidth = width;
+  sizeAttentionBand(entry.target);
+}).observe(byId("board-attention-list"));
 
 function renderAttention(view, actions) {
   const list = byId("board-attention-list");

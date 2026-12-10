@@ -401,7 +401,7 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
     }
     if (!isCurrentBoard(view) || view.writing) return;
     // The conversation is always on screen, so its timeline and inbox refresh with the board.
-    const timeline = activityActions.readTimeline(view);
+    const timeline = activityActions.readTimeline(view, { explicit: fromButton });
     if (fromButton) {
       const updated = await timeline;
       if (!isCurrentBoard(view) || view.writing) return;
@@ -420,7 +420,7 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
       }
     }
     if (explicit) void readAgentList(view);
-    void activityActions.readInbox(view);
+    void activityActions.readInbox(view, { explicit: fromButton });
   } catch (error) {
     if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
       boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true, "board-read");

@@ -4,7 +4,7 @@ const { test } = require("node:test");
 const { captureScreenshot, screenshotPath } = require("../docs-screenshot.cjs");
 const { afterBrowserReply, emptyAgentBoard, fixture, installerPane, poll, replacementPane, secondPane, spawnedPane, start, userWorkspace } = require("./fixture.cjs");
 const { suppressBackgroundWorkspacePoll } = require("./interactions.cjs");
-const { assertResponsiveBoardFields, refreshAttentionFixture, reviewTask, setupAttentionFixture } = require("./board-fixture.cjs");
+const { assertResponsiveBoardFields, goalLineButton, refreshAttentionFixture, reviewTask, setupAttentionFixture } = require("./board-fixture.cjs");
 
 test("Agent Board lists participants and removes them after rejection or cancellation", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
@@ -94,9 +94,12 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await leadTask.click();
   const details = board.getByRole("region", { name: "Task details", exact: true });
   await details.getByRole("heading", { name: "Lead review", exact: true }).waitFor();
+  // The drawer covers the work, so its filter leaves the tab order until the drawer closes.
+  assert(await filter.evaluate((node) => Boolean(node.closest("[inert]"))));
+  await page.keyboard.press("Escape");
+  await details.waitFor({ state: "hidden" });
   await filter.focus();
   await filter.selectOption("worker");
-  await details.waitFor({ state: "hidden" });
   assert(await filter.evaluate((node) => node === document.activeElement));
   assert.equal(await leadTask.count(), 0);
   const screenshot = screenshotPath("browser-agent-board-task-filter.png");
@@ -148,7 +151,7 @@ test("Agent Board lists participants and removes them after rejection or cancell
   await refreshFromEvents();
   await board.getByText(reason, { exact: true }).first().waitFor();
   // The disabled Remove gives focus to the goal line, the board's region focus.
-  assert(await board.locator("#board-goal-line").evaluate((node) => node === document.activeElement));
+  assert(await goalLineButton(board, activeGoal.goal).evaluate((node) => node === document.activeElement));
   const removalScreenshot = screenshotPath("browser-agent-participant-removal-focus.png");
   if (removalScreenshot) await captureScreenshot(page, board, { path: removalScreenshot });
   state.plans.active = null;
@@ -431,7 +434,7 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
   await page.setViewportSize({ width: 320, height: 780 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const plans = board.locator("#board-goal-line");
+  const plans = goalLineButton(board);
   const filter = board.getByLabel("Standalone tasks for");
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   const goal = board.getByRole("button", { name: "New goal", exact: true });
@@ -704,7 +707,7 @@ test("Agent Board goal drafts show the selection while editing in place", async 
 
   await page.setViewportSize({ width: 1200, height: 600 });
   // The goal drawer comes to the front of the draft and keeps it; closing it shows the draft again.
-  const goalLine = board.locator("#board-goal-line");
+  const goalLine = goalLineButton(board);
   await goalLine.click();
   const plansBack = board.locator("#board-plan-overview");
   assert(await plansBack.isVisible());
@@ -753,12 +756,14 @@ test("Agent Board scrolls the work independently of its drawer", async (t) => {
   await inspector.getByRole("button", { name: "Approve task", exact: true }).scrollIntoViewIfNeeded();
   assert(await drawer.evaluate((node) => node.scrollTop > 0));
   assert.equal(await list.evaluate((node) => node.scrollTop), before);
-  const inspectorOffset = await drawer.evaluate((node) => node.scrollTop);
-  await last.press("Home");
-  assert.equal(await list.evaluate((node) => node.scrollTop), 0);
-  assert.equal(await drawer.evaluate((node) => node.scrollTop), inspectorOffset);
+  // Home from the drawer scrolls the drawer; the decisions it covers keep their offset.
+  await inspector.getByRole("button", { name: "Close", exact: true }).press("Home");
+  assert.equal(await drawer.evaluate((node) => node.scrollTop), 0);
+  assert.equal(await list.evaluate((node) => node.scrollTop), before);
   await inspector.getByRole("button", { name: "Close", exact: true }).click();
   assert(await last.evaluate((node) => node === document.activeElement));
+  await last.press("Home");
+  assert.equal(await list.evaluate((node) => node.scrollTop), 0);
 });
 
 test("Agent Board keeps Back visible while reading a long task brief", async (t) => {
@@ -1209,7 +1214,7 @@ test("Agent Board Tasks refresh reports whether its goal plans were refreshed", 
   const { page, state } = await start(t);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const plans = board.locator("#board-goal-line");
+  const plans = goalLineButton(board);
   await plans.waitFor();
   const refresh = board.getByRole("button", { name: "Refresh board", exact: true });
   const feedback = board.locator("#board-status");
@@ -1450,8 +1455,10 @@ test("Agent Board Activity distinguishes loading, failure, and an empty result",
   await refreshActivity.locator(".board-refresh-tooltip").waitFor();
   assert(await refreshActivity.evaluate((node) => node === document.activeElement));
   await page.setViewportSize({ width: 1120, height: 720 });
-  assert.equal(await status.textContent(), "Loading activity…");
+  // A background read keeps the settled status; the asked-for refresh announces loading.
+  assert.equal(await status.textContent(), "The Agent Board has no recorded activity.");
   await refresh.press("Enter");
+  await status.getByText("Loading activity…", { exact: true }).waitFor();
   await board.getByText("Refreshing board…", { exact: true }).waitFor();
   assert.equal(await refresh.getAttribute("aria-disabled"), "true");
   assert(!await board.getByText("Board refreshed.", { exact: true }).count());
@@ -2229,7 +2236,8 @@ test("Agent Board shows cancellation progress and the resulting Activity entry",
   release();
   await board.getByText("Task canceled.", { exact: true }).waitFor();
   assert.deepEqual(await refresh.boundingBox(), pendingTarget);
-  if (await board.locator("#board-drawer").isVisible()) await page.keyboard.press("Escape");
+  // The canceled task leaves the board, so its details close and Activity is in view again.
+  assert.equal(await board.getByRole("region", { name: "Task details", exact: true }).count(), 0);
   await activity.getByText("Task cancelled · lead → reviewer", { exact: true }).waitFor();
   if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-cancel-activity.png") });
 });

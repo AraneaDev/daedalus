@@ -43,8 +43,8 @@
   --board-active: color-mix(in srgb, var(--accent) 8%, var(--well));
   --board-panel: var(--header);
 }
-#agent-board :is(h1, h2, h3) { font-weight: 400; }
-#agent-board h2, #agent-board h3 { font-size: 14px; }
+#agent-board :is(h1, h2, h3, h4) { font-weight: 400; }
+#agent-board :is(h2, h3, h4) { font-size: 14px; }
 #agent-board #board-heading { font-size: 22px; font-weight: 600; }
 #agent-board button, #agent-board select { font-weight: 400; }
 #agent-board select {
@@ -520,7 +520,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 @media (pointer: coarse) {
   #agent-board #inbox-recipient { min-block-size: 44px; }
 }
-.board-policy h2, .board-participant header, .board-thread-heading h2 { padding-inline: 9px; }
+.board-policy h4, .board-participant header, .board-thread-heading h4 { padding-inline: 9px; }
 #board-policy-draft { margin: 0; padding-inline: 9px; color: var(--muted); font-size: 12px; }
 .board-policy-choices, #inbox-chooser li, #board-registration li, .board-thread-heading {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-1);
@@ -533,7 +533,7 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 #board-registration li { grid-template-columns: minmax(0, 1fr) min(168px, 65%); }
 #board-registration button { justify-content: center; }
 .board-thread-heading { grid-template-columns: minmax(0, 1fr) min(128px, 50%); }
-.board-thread-heading h2 { overflow-wrap: anywhere; }
+.board-thread-heading h4 { overflow-wrap: anywhere; }
 #send-agent-message { inline-size: min(152px, 100%); }
 #board-inbox button { justify-content: center; }
 #save-approval-mode { justify-self: start; justify-content: center; inline-size: min(160px, 100%); }

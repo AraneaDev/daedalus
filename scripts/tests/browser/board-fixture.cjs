@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { fixture, secondPane } = require("./fixture.cjs");
+const { board_mission_regions: mission } = require("../fixtures/workbench-ux-scenarios.json");
 
 async function assertResponsiveBoardFields(page, form, names, fullRows = []) {
   const settleLayout = () => page.evaluate(() => new Promise((resolve) =>
@@ -83,4 +84,13 @@ async function refreshAttentionFixture(page) {
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
 }
 
-module.exports = { assertResponsiveBoardFields, refreshAttentionFixture, reviewTask, setupAttentionFixture };
+// The header's goal line by its accessible name: the shared empty text, or the active goal's
+// line ("Goal · <goal> · n of m tasks done") from the board copy fixture's shape.
+function goalLineButton(board, goal) {
+  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return board.getByRole("button", goal === undefined
+    ? { name: mission.goalLineEmpty, exact: true }
+    : { name: new RegExp("^Goal · " + escape(goal) + " · \\d+ of \\d+ tasks? done$") });
+}
+
+module.exports = { assertResponsiveBoardFields, goalLineButton, refreshAttentionFixture, reviewTask, setupAttentionFixture };

@@ -1,6 +1,11 @@
 // Display text for the Agent Board: the browser mirror of `daedalus_proto::board_copy`.
 // Every function is pure and takes its times as arguments; both sides are checked against
 // scripts/tests/fixtures/agent-board-copy.json.
+//
+// One signature differs from the Rust side: `foldLine` takes a fifth argument, `describe`,
+// the event describer (`describeAgentEvent` from workbench-agent-activity.js). Rust calls
+// `EventKind::describe` directly; passing it in keeps this module free of DOM code, so node
+// tests can import it. The fixture test passes the real describer.
 
 const PERSON = "the person";
 const TEAM = "the team";

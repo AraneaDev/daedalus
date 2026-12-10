@@ -85,9 +85,9 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
       copy.foldLine(entry.at_ms, entry.first, entry.more, entry.utc_offset_minutes, describeAgentEvent), entry.text));
     each("is_routine", (entry, name) => check(name, copy.isRoutine(entry.event), entry.routine));
     check("regions", [copy.REGION_NEEDS_YOU, copy.REGION_TEAM, copy.REGION_WORK, copy.REGION_CONVERSATION], regions);
-    // `clock` reads the browser's own offset when none is given.
+    // `clock` reads the browser's offset now when none is given, whatever the season of `at`.
     const at = 1765053060000;
-    check("clock offset", copy.clock(at), copy.clock(at, -new Date(at).getTimezoneOffset()));
+    check("clock offset", copy.clock(at), copy.clock(at, -new Date().getTimezoneOffset()));
     return failures;
   }, { cases: copyFixture, regions: mission.regions });
   assert.deepEqual(failures, []);
@@ -96,9 +96,11 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
 test("Agent Board shows team, work and conversation side by side at 1440 and 2560", async (t) => {
   const { page, board, calls } = await openMissionBoard(t, mission.viewport.wide);
   assert.equal(await board.locator('[role="tab"], [role="tablist"]').count(), 0);
-  // The conversation loads with the board, without a refresh.
+  // The team and the conversation load with the board, without a refresh.
   await page.waitForFunction(() => document.querySelector("#timeline-status")?.textContent !== "Loading activity…");
-  assert(calls.some(({ request }) => request.action === "agent.timeline"));
+  for (const action of ["agent.board", "agent.list", "agent.timeline", "agent.inbox"]) {
+    assert(calls.some(({ request }) => request.action === action), "opening the board reads " + action);
+  }
   for (const viewport of [mission.viewport.wide, mission.viewport.large]) {
     await page.setViewportSize(viewport);
     const frame = await board.boundingBox();
@@ -155,10 +157,81 @@ test("Agent Board goal line opens the goal drawer and Escape returns focus to it
     board.getByRole("region", { name: "Work", exact: true }).boundingBox()]);
   assert(Math.abs(box.width - (frame.width - 48) * .58) <= 1, "the drawer covers 58% of the board");
   assert(box.x < work.x + work.width && box.x > work.x, "the drawer slides over Work");
+  // What the drawer covers leaves the tab order: Shift+Tab from Close stays out from under it.
+  const covered = "#board-needs, #board-flow";
+  assert.deepEqual(await page.evaluate((selector) => [...document.querySelectorAll(selector)].map((node) => node.inert),
+    covered), [true, true]);
+  await drawer.getByRole("button", { name: "Close", exact: true }).focus();
+  await page.keyboard.press("Shift+Tab");
+  assert(await page.evaluate((selector) => document.activeElement !== document.body &&
+    !document.activeElement.closest(selector), covered), "Shift+Tab from Close lands outside the covered regions");
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
   assert(await goalLine.evaluate((node) => node === document.activeElement));
   assert(await board.isVisible(), "Escape closes the drawer before it leaves the board");
+  assert.deepEqual(await page.evaluate((selector) => [...document.querySelectorAll(selector)].map((node) => node.inert),
+    covered), [false, false]);
+});
+
+test("Agent Board background refreshes leave the conversation's status text alone", async (t) => {
+  const { page, board, calls, state } = await openMissionBoard(t, mission.viewport.wide);
+  const [lead, worker] = mission.seed.participants;
+  state.board.recent = [{ sequence: 1, kind: "message", from: worker, to: lead, text: "Status check" }];
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  const statuses = board.locator("#timeline-status, #inbox-status");
+  await board.getByRole("region", { name: "Inbox", exact: true }).getByText("Status check", { exact: true }).waitFor();
+  await page.waitForFunction(() => !["Loading activity…", "Loading inbox…"].some((text) =>
+    [document.getElementById("timeline-status").textContent, document.getElementById("inbox-status").textContent].includes(text)));
+  const settled = await statuses.allTextContents();
+  // Record every text either status shows while background refreshes run.
+  await page.evaluate(() => {
+    window.statusTexts = [];
+    const observer = new MutationObserver(() => window.statusTexts.push(
+      document.getElementById("timeline-status").textContent, document.getElementById("inbox-status").textContent));
+    for (const id of ["timeline-status", "inbox-status"]) {
+      observer.observe(document.getElementById(id), { childList: true, characterData: true, subtree: true });
+    }
+  });
+  const reads = (action) => calls.filter(({ request }) => request.action === action).length;
+  const [timelineReads, inboxReads] = [reads("agent.timeline"), reads("agent.inbox")];
+  for (let round = 0; round < 2; round++) {
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+    await page.waitForFunction(() => !boardView.timelineRead && !boardView.inboxRequest);
+  }
+  assert(reads("agent.timeline") > timelineReads && reads("agent.inbox") > inboxReads, "the refreshes read both");
+  assert.deepEqual(await page.evaluate(() => window.statusTexts.filter((text) => text.startsWith("Loading"))), []);
+  assert.deepEqual(await statuses.allTextContents(), settled);
+});
+
+test("Agent Board Needs you shows exactly three decisions and keeps that size across widths", async (t) => {
+  const { page, board, state } = await openMissionBoard(t, mission.viewport.wide);
+  const [lead, worker] = mission.seed.participants;
+  state.board.proposals = Array.from({ length: 5 }, (_, index) => ({
+    id: "40400000-0000-4000-8000-00000000001" + index, from: lead, to: worker,
+    goal: "Decision " + (index + 1) + " " + "with a longer goal ".repeat(index % 2 ? 6 : 1),
+    done_when: "Every region shows", artifacts: [], claimed: false,
+  }));
+  await board.getByRole("button", { name: "Refresh board", exact: true }).click();
+  const list = board.locator("#board-attention-list");
+  await list.locator("article").nth(4).waitFor({ state: "attached" });
+  const visibleRows = () => list.evaluate((node) => {
+    const rows = [...node.children];
+    const top = rows[0].getBoundingClientRect().top;
+    // The band is as tall as the first three rows, so the fourth starts at its bottom edge.
+    return { height: Math.round(node.clientHeight), three: Math.round(rows[2].getBoundingClientRect().bottom - top),
+      scrolls: node.scrollHeight > node.clientHeight };
+  });
+  for (const viewport of [mission.viewport.wide, { width: 1300, height: 900 }, mission.viewport.compact, mission.viewport.large]) {
+    await page.setViewportSize(viewport);
+    await page.waitForFunction(() => {
+      const node = document.getElementById("board-attention-list");
+      const rows = [...node.children];
+      return Math.abs(node.clientHeight - (rows[2].getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top)) <= 1;
+    }, undefined, { timeout: 2000 }).catch(() => {});
+    const rows = await visibleRows();
+    assert(Math.abs(rows.height - rows.three) <= 1, "three rows at " + viewport.width + ": " + JSON.stringify(rows));
+    assert(rows.scrolls, "the rest scroll at " + viewport.width);
+  }
 });
 
 test("Agent Board regions are named landmarks in keyboard order", async (t) => {

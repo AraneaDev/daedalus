@@ -105,7 +105,8 @@ function renderInbox(view) {
   stableList(byId("inbox-tasks"), JSON.stringify(tasks), () => tasks.map(({ goal, claimed }) =>
     element("li", (claimed ? "In progress" : "Queued") + " · " + goal)));
   const status = byId("inbox-status");
-  const loading = view.inboxRequest?.name === view.inboxSelection;
+  // A background read of a thread already on screen stays quiet; only a first or asked-for read announces.
+  const loading = view.inboxRequest?.name === view.inboxSelection && view.inboxRequest.announce;
   const error = !loading && inbox?.error;
   const message = !view.inboxSelection ? "No participants are registered." :
     loading ? "Loading inbox…" :
@@ -124,16 +125,24 @@ function showNextStep(id, text) {
   next.hidden = !text;
   if (next.textContent !== text) next.textContent = text;
 }
-async function readInbox(view) {
+async function readInbox(view, { explicit = false } = {}) {
   const name = view.inboxSelection;
-  if (!isCurrentBoard(view) || view.inboxRequest?.name === name) return;
+  if (!isCurrentBoard(view)) return;
+  if (view.inboxRequest?.name === name) {
+    // An asked-for refresh joins the read in flight and announces it.
+    if (explicit && !view.inboxRequest.announce) {
+      view.inboxRequest.announce = true;
+      renderInbox(view);
+    }
+    return;
+  }
   if (!member(view, name)) {
     if (view.state) renderInbox(view);
     return;
   }
-  const request = view.inboxRequest = { name };
-  const current = () => isCurrentBoard(view) && view.inboxRequest === request && view.inboxSelection === name;
   const existing = view.inbox.get(name);
+  const request = view.inboxRequest = { name, announce: explicit || !existing };
+  const current = () => isCurrentBoard(view) && view.inboxRequest === request && view.inboxSelection === name;
   const latest = view.state?.recent.at(-1)?.sequence ?? 0;
   let page = existing?.page ?? emptyEventPage();
   let tasks = existing?.tasks ?? [];
@@ -157,7 +166,7 @@ async function readInbox(view) {
     }
   }
 }
-on("refresh-inbox", "click", () => void readInbox(currentBoardView()));
+on("refresh-inbox", "click", () => void readInbox(currentBoardView(), { explicit: true }));
 
 // An unknown outcome reads as `completed`.
 const outcomeLabels = { completed: "Completed", blocked: "Blocked" };
@@ -314,22 +323,30 @@ function renderTimeline(view) {
     return item;
   }), "button");
   renderResultDetails(view);
-  const status = view.timelineRead ? "Loading activity…" : view.timelineError ||
+  // A background read keeps the settled status; only a first or asked-for read announces loading.
+  const status = view.timelineRead && view.timelineAnnounce ? "Loading activity…" : view.timelineError ||
     (view.timeline.gap ? "Earlier events have expired. Showing retained activity." :
       !events.length && view.timelineLoaded ? "The Agent Board has no recorded activity." :
       !visible.length && events.length ? "No events match these filters." : "");
   const notice = byId("timeline-status");
-  notice.toggleAttribute("data-error", Boolean(!view.timelineRead && view.timelineError));
+  notice.toggleAttribute("data-error", Boolean(!(view.timelineRead && view.timelineAnnounce) && view.timelineError));
   if (notice.textContent !== status) notice.textContent = status;
-  const settled = !view.timelineRead && !view.timelineError;
+  const settled = !(view.timelineRead && view.timelineAnnounce) && !view.timelineError;
   showNextStep("timeline-next", !settled ? "" :
     !events.length && view.timelineLoaded ? "Events appear here as participants register, propose tasks and report results." :
       !visible.length && events.length ? "Choose All and Everyone to see every event." : "");
 }
 
-function readTimeline(view) {
+function readTimeline(view, { explicit = false } = {}) {
   if (!isCurrentBoard(view) || !view.state) return Promise.resolve(false);
-  if (view.timelineRead) return view.timelineRead;
+  if (view.timelineRead) {
+    if (explicit && !view.timelineAnnounce) {
+      view.timelineAnnounce = true;
+      renderTimeline(view);
+    }
+    return view.timelineRead;
+  }
+  view.timelineAnnounce = explicit || !view.timelineLoaded;
   view.timelineRead = fetchTimeline(view).then((updated) => {
     if (updated) {
       view.timelineLoaded = true;
@@ -371,7 +388,7 @@ on("board-activity-participant", "change", (event) => {
   closeResultDetails(currentBoardView(), false);
   renderTimeline(currentBoardView());
 });
-on("refresh-timeline", "click", () => void readTimeline(currentBoardView()));
+on("refresh-timeline", "click", () => void readTimeline(currentBoardView(), { explicit: true }));
 
 export {
   closeResultDetails, describeAgentEvent, inboxOpener, openInbox, readInbox, readTimeline, renderInboxChooser, renderResultDetails,

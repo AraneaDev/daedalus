@@ -167,6 +167,9 @@ function updateBoardPanel() {
   const goalInFront = Boolean(boardView?.planOverview) && (boardView.drawerFront === "goal" || !boardView.operation);
   content.toggleAttribute("data-goal-front", goalInFront);
   byId("board-drawer").hidden = !drawer;
+  // The drawer covers Needs you, the work and the conversation, as on the native board; what it
+  // covers leaves the tab order so focus never lands behind it. Team stays beside it.
+  for (const id of ["board-needs", "board-flow"]) byId(id).inert = Boolean(drawer);
   byId("board-draft-controls").hidden = content.dataset.panel !== "editor" || Boolean(boardView.operation?.goalDraft);
   const overview = Boolean(boardView?.planOverview) && !boardView.operation;
   byId("agent-board").toggleAttribute("data-plan-overview", overview);
