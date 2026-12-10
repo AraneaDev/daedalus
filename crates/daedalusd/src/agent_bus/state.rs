@@ -141,6 +141,11 @@ impl State {
         self.participants.keys().map(String::as_str)
     }
 
+    /// The open plan's goal, if there is one.
+    pub(super) fn goal(&self) -> Option<&str> {
+        self.plans.goal()
+    }
+
     /// The active plan's lead while a plan is open, otherwise the orchestrator.
     pub(super) fn lead(&self) -> Option<String> {
         self.plans

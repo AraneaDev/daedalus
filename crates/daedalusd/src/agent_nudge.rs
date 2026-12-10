@@ -212,7 +212,7 @@ pub(crate) fn shell_quotable(text: &str) -> String {
 }
 
 /// One line of at most `GOAL_LIMIT` characters, in double quotes, with [`shell_quotable`] text.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let safe = shell_quotable(text);
     let flat = safe.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("\"{}\"", cut(&flat, GOAL_LIMIT))

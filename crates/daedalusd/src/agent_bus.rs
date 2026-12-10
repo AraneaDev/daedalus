@@ -1,4 +1,4 @@
-mod brief;
+pub(crate) mod brief;
 mod state;
 
 use crate::persistence::write_json_atomic;

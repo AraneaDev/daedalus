@@ -56,6 +56,11 @@ impl Plans {
         self.active.as_ref().map(|plan| plan.lead.as_str())
     }
 
+    /// The goal of the open plan, if there is one.
+    pub(super) fn goal(&self) -> Option<&str> {
+        self.active.as_ref().map(|plan| plan.goal.as_str())
+    }
+
     /// Tasks claimable by their assignee as far as the plan goes: the plan is
     /// running, every prerequisite is done, and nobody has taken the task yet.
     fn ready_tasks(&self) -> BTreeSet<(Uuid, String, String)> {
