@@ -237,6 +237,15 @@ The model is whatever the agent reports with `dae join --model`, up to 64 charac
 it as the agent's own claim. Until it reports one, the board says **model unknown**. The board
 also shows when the terminal last produced output, for example **active 12s ago**.
 
+### Start a team from the command line
+
+`daedalus-ctl agent team start --shape "Lead + 2 builders" --goal "TEXT"` opens one terminal per
+agent, joins them to the board and hands the lead your goal. When the lead needs more hands, it
+runs `dae request-agent`, and you answer with `agent team start-request` or `decline-request`.
+The [CLI reference](../reference/cli.md#agent-teams) lists every subcommand, and the
+[Agent Board contract](../reference/agent-board.md#agent-teams) explains the allowance for extra
+agents, team worktrees and Stop team.
+
 ## Run an approved plan
 
 Choose **New goal** in the Board header. **View goals** in **Tasks** opens the goals overview, and

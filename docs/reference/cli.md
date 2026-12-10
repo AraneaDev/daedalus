@@ -31,6 +31,95 @@ jq -cn --arg root_dir "$PWD" \
 For a direct TCP connection, pass an absolute path on the daemon host to commands that select
 a workspace by directory. Commands that accept a workspace ID can use it without a local path.
 
+## Agent teams
+
+`daedalus-ctl agent team` starts, grows and stops a team of agents in one workspace. The
+[Agent Board contract](agent-board.md#agent-teams) describes the rules behind these commands.
+Only you can start, stop or change a team: an agent token gets `Only the person can start, stop or
+change agent teams.` and may only list requests. Every subcommand takes `--workspace ID` or
+`--dir PATH`, and `--json` prints the daemon's reply instead of short text. Inside an agent
+terminal, the workspace is the terminal's own.
+
+```bash
+# See the shapes, then start a team with a goal for its lead
+daedalus-ctl agent team shapes
+daedalus-ctl agent team start --shape "Build + review" --goal "Add a readiness check" --extra 2
+
+# Start more agents next to the running team
+daedalus-ctl agent team add --role Docs --client claude --model sonnet --worktree
+
+# Answer the lead's requests for more agents
+daedalus-ctl agent team requests
+daedalus-ctl agent team start-request REQUEST_UUID
+daedalus-ctl agent team decline-request REQUEST_UUID --reason "Use the builders first"
+
+# Stop the team, then tidy the worktrees it left behind
+daedalus-ctl agent team stop
+daedalus-ctl agent team worktrees
+daedalus-ctl agent team remove-clean
+```
+
+| Subcommand | What it does |
+| --- | --- |
+| `start --shape NAME \| --file PATH [--goal TEXT] [--extra N]` | Start a team from a built-in or saved shape, or from a JSON shape file. `--goal` hands a goal to the lead and needs a lead role. `--extra` is how many extra agents the lead may request, 0–4, default 2. Refused while a team is running. |
+| `add --role ROLE --client C [--model M] [--count N] [--worktree] [--auto-approve]` | Start more agents next to the running team. `--client` is `claude`, `codex` or `agy`, `--count` is 1–8 (default 1), `--worktree` gives each agent its own `team/NAME` branch and `--auto-approve` starts the agents with their client's approval prompts off. These agents never count against the lead's allowance. |
+| `stop [--yes]` | Close every member's terminal and take it off the board. Worktrees are kept. It asks `Stop team?` first unless you pass `--yes`. |
+| `requests` | List the requests waiting for you, each with its ID, the headline and the reason. Agents may run this too. |
+| `start-request ID` | Start the agent a request asks for. |
+| `decline-request ID [--reason TEXT]` | Decline a request. The lead gets a message with your reason. |
+| `worktrees` | List the worktrees the team left behind, with branch, agent, uncommitted changes and commits ahead of the base branch. |
+| `remove-worktree PATH [--confirm-changes] [--close-agent] [--delete-branch] [--confirm-unmerged]` | Remove one team worktree. See the [removal rules](agent-board.md#team-worktrees). |
+| `remove-clean` | Remove every team worktree with no uncommitted changes and no commits beyond its base. Branches stay. |
+| `shapes` | List the built-in shapes (`Solo`, `Lead + 2 builders`, `Build + review`) and your saved ones. |
+| `save-shape --file PATH` | Save a shape from a JSON file. |
+| `delete-shape NAME` | Delete a saved shape. |
+
+A shape file has a `name` and `rows`. Each row has a `role`, a `client`, a `count` (1–8) and
+optionally a `model`, a `place` (`shared` or `worktree`), `permissions` (`client_default` or
+`auto_approve`) and `orchestrator`. At most one row is the lead, and it holds one agent.
+
+```json
+{
+  "name": "Crew",
+  "rows": [
+    { "role": "Lead", "client": "claude", "count": 1, "orchestrator": true },
+    { "role": "Builder", "client": "codex", "model": "gpt-6.2-sol", "count": 2, "place": "worktree" }
+  ]
+}
+```
+
+Agent names come from the role in lowercase with dashes: `lead`, `builder-1`, `builder-2`.
+A name already on the board, or one whose `team/NAME` branch a kept worktree holds, is skipped.
+`start` and `add` print one line per agent, `NAME  started` or `NAME  failed  REASON`, and
+`The goal was not sent  REASON` when the lead could not receive the goal.
+
+### Request an agent
+
+The lead asks you for another agent with `dae request-agent`, the short form of
+`daedalus-ctl agent request-agent`.
+
+```sh
+dae request-agent --role Docs --client claude --model sonnet --reason "The API changed"
+```
+
+`--role`, `--client` (`claude`, `codex` or `agy`) and `--reason` are required, `--model` is
+optional. The request is always made as the participant on this terminal, and the command has no
+flag to name someone else. It prints `Asked the person for Docs (Claude · sonnet). You will get a
+message when they answer.` The daemon refuses it when no team is running, when the caller is not
+the lead, or when the [allowance](agent-board.md#agent-requests) is used up.
+
+### See the team
+
+`dae team` lists the board, one line per participant: name, client and model, `online` or
+`offline`, `active 12s ago` and `nudges on` or `nudges off`. A participant started by a team
+adds `role NAME`, `branch team/NAME` when it works in a worktree, and `auto-approve` when its
+approval prompts are off.
+
+```text
+lead       Claude · opus  online  active 4s ago   nudges on  role Lead
+builder-1  Codex · gpt-6.2-sol  online  active 12s ago  nudges on  role Builder  branch team/builder-1  auto-approve
+```
+
 ## Typed workbench actions
 
 Use `daedalus-ctl rpc list --version 2` to see the action catalog and its JSON schemas.

@@ -169,6 +169,120 @@ goal ID in the active goal or recent history in the same workspace. Open the con
 without submitting Create again. Show the lead handoff for an active goal. Keep the draft open if
 the read has no matching goal.
 
+## Agent teams
+
+A team is a set of agents started together in one workspace: you pick a shape (see
+[the CLI reference](cli.md#agent-teams)), the daemon opens one terminal per agent, joins each to
+the board and hands the lead the goal. One team runs per workspace, and starting a second is
+refused until you stop the first.
+
+### Team record
+
+The board carries the running team: its name, its members, how many extra agents the lead may
+request (`extra_agents`), how many of those are started (`extra_used`) and when it began. Each
+member has a role, an optional `team/NAME` branch and an auto-approve marker, which `dae team`
+shows as `role`, `branch` and `auto-approve`. A member that leaves the board drops off the team.
+Agents added with `agent team add` join the running team and never use up its allowance.
+
+### Agent requests
+
+The lead can ask you for another agent with `dae request-agent`. The request waits on the board
+until you start it or decline it, and each step is an event on the timeline:
+
+| Event | Timeline label |
+| --- | --- |
+| The lead asks | **Agent requested · LEAD · Client as Role** |
+| You start it | **Agent request started · NAME** |
+| You decline it | **Agent request declined · Role** |
+
+Starting or declining sends the lead a message from `the person`: `Started NAME for your
+request.` or `Your request for Role was declined.` with your reason when you gave one. A request
+that fails to start stays waiting. Pending requests are cleared when a team begins or stops.
+
+The daemon accepts a request only under these rules:
+
+- A team is running and has a lead. Only the lead can request agents.
+- The client is `claude`, `codex` or `agy`. The role takes 1–32 letters, digits, spaces, dots,
+  dashes and underscores. The model is at most 64 characters and the reason at most 512.
+- The team allows extra agents, 0–4 (default 2), and the started extra agents plus the waiting
+  requests are fewer than that. Otherwise the reply says `This team may request N extra agents
+  and M are started or waiting. Ask the person instead.`, or `This team has no allowance for
+  extra agents. Ask the person instead.` for a team set to 0.
+
+The daemon starts a requested agent in the shared folder with the client's default permissions,
+named after its role. Use `agent team add` for a worktree or auto-approve agent.
+
+### Launch commands
+
+Each agent starts as its client, with the model and permission flags below. If the workspace's
+own agent command names the same client, that command is the base. Otherwise the bare client
+name runs, so a Codex row in a Claude workspace still starts `codex`.
+
+| Client | Command |
+| --- | --- |
+| Claude | `claude --model M [--permission-mode auto] BRIEF` |
+| Codex | `codex --model M [--approve-for-me] BRIEF` |
+| Agy | `agy --model M [--mode auto]`, with the brief typed into its terminal |
+
+`--model` is left out when the agent has no model, and the bracketed flag is added for an
+auto-approve agent. The brief names the whole planned team and the goal, so agents that start
+first still know about the ones after them.
+
+Claude and Codex take the brief as the last argument on the command line. Agy does not: the
+daemon types its brief into the terminal once the client is quiet, under the same rules as a
+nudge. On Windows, a client that resolves to a `.cmd` or `.bat` file gets its brief typed too,
+because `cmd.exe` re-parses command-line arguments and the brief cannot travel as one argument.
+
+### Team worktrees
+
+An agent started with a worktree works on its own branch, `team/NAME`, created from the branch
+the workspace's folder has checked out. If the folder is on a detached HEAD, the start is
+refused with `The project is on a detached HEAD. Check out a branch before starting a team that
+works in worktrees.` A branch that another worktree already has checked out is refused too.
+
+The daemon records each worktree under the workspace's folder, so the list survives the
+workspace and a new workspace on the same folder sees it. A record git no longer lists is
+forgotten. `agent team worktrees` shows each one as `BRANCH · AGENT · N uncommitted changes · N
+commits ahead of BASE`.
+
+Removing one worktree follows these rules:
+
+- If its agent is still on the board, the removal is refused until you confirm closing the
+  agent's terminal (`--close-agent`).
+- Uncommitted changes are removed only when you confirm them by name. The CLI lists them and
+  sends the list back. If the set has grown since you looked, for instance because the agent
+  wrote more before its terminal closed, the removal is refused and names the unconfirmed paths.
+- Commits on a detached HEAD are on no branch, so removing the worktree loses them. That needs
+  `--confirm-unmerged`.
+- The branch is kept unless you pass `--delete-branch`. It is deleted only when it is merged
+  into its base branch, or when you also pass `--confirm-unmerged`.
+
+Remove all clean (`remove-clean`) is stricter. It removes only worktrees whose agent is off
+the board and that have no uncommitted changes and no commits beyond the base branch, and it
+keeps their branches. Every other worktree stays, with the reason.
+
+### Stop team
+
+Stop team (`agent team stop`) closes the terminal of every member and takes it off the board,
+then clears the
+team record and its waiting requests. Worktrees are kept. A member the active goal plan or a
+task still needs stays on the board, offline, and its outcome says why (`NAME  kept on the
+board  REASON`). A member whose terminal would not close also stays, with the error. The
+confirmation names the members and, with an active plan, says `Agents on the active goal plan
+stay on the board, offline, until you cancel the plan.`
+
+Closing a workspace stops its team first, but only once the close is allowed: a close the daemon
+would refuse leaves the team running. A close can also remove the clean worktrees of the folder
+once the workspace is gone.
+
+### Trust
+
+The daemon trusts the `from` name an agent sends on its own workspace's bus. Any agent holding
+that workspace's agent token can therefore speak as another participant there, including as the
+lead when it requests an agent. `dae request-agent` always sends the caller's own name, but
+that is the CLI's behavior, not a check the daemon can make. Treat everyone with the token of a
+workspace as equally trusted.
+
 ## Shared scenarios
 
 - Register two Agent terminals, select an orchestrator, propose two tasks, approve them in reverse
