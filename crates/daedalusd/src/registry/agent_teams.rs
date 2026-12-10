@@ -26,6 +26,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
+/// An agent that started: its terminal, and the worktree made for it, if any.
+pub(crate) struct StartedAgent {
+    pane: PaneId,
+    worktree: Option<CreatedWorktree>,
+}
+
 /// What starting an agent needs to know about its workspace.
 struct TeamWorkspace {
     root: PathBuf,
@@ -99,7 +105,18 @@ impl Registry {
             extra_used: 0,
             started_at_ms: now_ms(),
         };
-        self.agent_team_op(id, TeamOp::Begin(team.clone())).await?;
+        // The agents run already, so a failure from here on is reported, never returned.
+        if let Err(error) = self.agent_team_op(id, TeamOp::Begin(team.clone())).await {
+            tracing::warn!(workspace = %id, %error, "Could not record a started team");
+            return Ok(agent_team::Reply::Started {
+                team: None,
+                outcomes,
+                goal_error: Some(format!(
+                    "The agents started, but the team was not recorded: {}",
+                    message(error)
+                )),
+            });
+        }
         let lead = lead.filter(|lead| started.contains(lead));
         let mut goal_error = None;
         if let Some(lead) = &lead
@@ -177,7 +194,7 @@ impl Registry {
             outcomes.push(AgentOutcome { spec, error });
         }
         Ok(agent_team::Reply::Started {
-            team: self.agent_board(id).await?.team,
+            team: self.running_team(id).await,
             outcomes,
             goal_error: None,
         })
@@ -229,19 +246,30 @@ impl Registry {
             }
         };
         let roster = self.current_roster(id, std::slice::from_ref(&spec)).await?;
-        let error = self.start_one(id, &spec, &roster, size).await.err();
-        if error.is_none() {
-            self.agent_team_op(
-                id,
-                TeamOp::RequestStarted {
-                    request,
-                    name: spec.name.clone(),
-                },
-            )
-            .await?;
-        }
+        let error = match self.start_one(id, &spec, &roster, size).await {
+            Err(error) => Some(error),
+            Ok(started) => {
+                let name = spec.name.clone();
+                match self
+                    .agent_team_op(id, TeamOp::RequestStarted { request, name })
+                    .await
+                {
+                    Ok(_) => None,
+                    // A request still waiting must not have an agent running for it, or the
+                    // allowance could be passed: the agent goes again and the request waits.
+                    Err(error) => {
+                        let reason = format!(
+                            "{} was not kept because the request could not be marked as started: {}",
+                            spec.name,
+                            message(error)
+                        );
+                        Some(self.undo_joined(id, &spec.name, started, reason).await)
+                    }
+                }
+            }
+        };
         Ok(agent_team::Reply::Started {
-            team: self.agent_board(id).await?.team,
+            team: self.running_team(id).await,
             outcomes: vec![AgentOutcome { spec, error }],
             goal_error: None,
         })
@@ -280,8 +308,17 @@ impl Registry {
             };
             match self.close_pane(member.pane).await {
                 Ok(()) | Err(ProtoError::PaneNotFound(_)) => {}
+                // A member whose terminal still runs stays on the board, where it can be seen.
                 Err(error) => {
                     tracing::warn!(workspace = %id, pane = %member.pane, %error, "Could not close a team member's pane");
+                    outcomes.push(StopOutcome {
+                        name,
+                        kept_on_board: Some(format!(
+                            "Its terminal did not close: {}",
+                            message(error)
+                        )),
+                    });
+                    continue;
                 }
             }
             let kept_on_board = self
@@ -306,7 +343,7 @@ impl Registry {
         spec: &AgentSpec,
         roster: &Roster,
         size: (u16, u16),
-    ) -> Result<PaneId, String> {
+    ) -> Result<StartedAgent, String> {
         let workspace = self.team_workspace(id).await.map_err(message)?;
         let name = &spec.name;
         let mut worktree = None;
@@ -388,21 +425,41 @@ impl Registry {
             )
             .await;
         if let Err(error) = recorded {
-            if let Err(left) = self
-                .agent_bus(id, Request::Leave { name: name.clone() })
-                .await
-            {
-                tracing::warn!(workspace = %id, %name, error = %left, "Could not take a failed agent off the board");
-            }
             let reason = format!("{name} could not join the team: {}", message(error));
-            return Err(self
-                .undo_start(&workspace, Some(pane), worktree, reason)
-                .await);
+            let started = StartedAgent { pane, worktree };
+            return Err(self.undo_joined(id, name, started, reason).await);
         }
         if let Some(text) = plan.typed_brief {
             self.with_nudges(|nudges| nudges.queue_brief(id, name, pane, text));
         }
-        Ok(pane)
+        Ok(StartedAgent { pane, worktree })
+    }
+
+    /// Takes an agent that joined back off the board, then undoes the rest of its start.
+    async fn undo_joined(
+        &self,
+        id: WorkspaceId,
+        name: &str,
+        started: StartedAgent,
+        reason: String,
+    ) -> String {
+        if let Err(left) = self
+            .agent_bus(
+                id,
+                Request::Leave {
+                    name: name.to_owned(),
+                },
+            )
+            .await
+        {
+            tracing::warn!(workspace = %id, %name, error = %left, "Could not take a failed agent off the board");
+        }
+        let workspace = match self.team_workspace(id).await {
+            Ok(workspace) => workspace,
+            Err(error) => return format!("{reason}. {}", message(error)),
+        };
+        self.undo_start(&workspace, Some(started.pane), started.worktree, reason)
+            .await
     }
 
     async fn create_worktree(
@@ -518,6 +575,15 @@ impl Registry {
             goal: active.map(|plan| plan.goal),
             extra_agents,
         })
+    }
+
+    /// The running team for a reply sent after agents started, when reading it must not fail.
+    async fn running_team(&self, id: WorkspaceId) -> Option<Team> {
+        self.agent_board(id)
+            .await
+            .inspect_err(|error| tracing::warn!(workspace = %id, %error, "Could not read the team"))
+            .ok()
+            .and_then(|board| board.team)
     }
 
     async fn agent_board(&self, id: WorkspaceId) -> Result<Board, ProtoError> {
