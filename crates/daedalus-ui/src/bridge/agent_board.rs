@@ -449,6 +449,8 @@ mod tests {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             managed_busy: vec!["worker".into()],
             ..Board::default()
@@ -479,6 +481,8 @@ mod tests {
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
                 Participant {
                     name: "other".into(),
@@ -491,6 +495,8 @@ mod tests {
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
             ],
             ..Default::default()
@@ -532,6 +538,8 @@ mod tests {
             done_when: "Passed".into(),
             artifacts: vec![],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         };
         let request = Request::Approve { task: task.id };
         let operation = tokio::spawn(

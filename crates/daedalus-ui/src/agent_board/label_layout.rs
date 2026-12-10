@@ -348,6 +348,8 @@ mod label_cache_tests {
                 done_when: String::new(),
                 artifacts: Vec::new(),
                 claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
             });
 
             let board = layout(&state, BOUNDS, 1.);
@@ -401,6 +403,7 @@ mod label_cache_tests {
                     outcome: Outcome::Completed,
                     result: format!("Run {sequence} finished\n{}", "Build log ".repeat(20)),
                 },
+                at_ms: 0,
             });
         }
         for sequence in [1, 2, 3, 4, 1] {
@@ -451,6 +454,8 @@ mod label_cache_tests {
                 done_when: String::new(),
                 artifacts: Vec::new(),
                 claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
             });
         let board = layout(&state, BOUNDS, 1.);
 

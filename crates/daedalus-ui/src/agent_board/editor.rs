@@ -605,6 +605,8 @@ mod tests {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
         };
@@ -631,6 +633,8 @@ mod tests {
             done_when: "Checks pass".into(),
             artifacts: vec![" reports/a,b.txt ".into(), "verbatim\r\npath".into()],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         };
         let mut editor = Editor::follow_up(&Board::default(), Some(&task), None);
         let original_text = editor.value(Field::Artifacts).to_owned();
@@ -657,6 +661,8 @@ mod tests {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
         };

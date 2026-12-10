@@ -124,6 +124,7 @@ fn managed_plan(
             attempts: Vec::new(),
             recoveries: Vec::new(),
         }],
+        previous_tasks: Vec::new(),
     }
 }
 

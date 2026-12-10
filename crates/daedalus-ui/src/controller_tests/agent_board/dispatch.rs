@@ -20,6 +20,8 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         tasks: vec![Task {
             id: uuid::Uuid::new_v4(),
@@ -29,6 +31,8 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
             done_when: "Record checks".into(),
             artifacts: vec![],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         }],
         managed_busy: vec!["builder".into()],
         ..Board::default()
@@ -109,6 +113,8 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
             done_when: "Result recorded".into(),
             artifacts: Vec::new(),
             claimed: true,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         }],
         participants: vec![Participant {
             name: "builder".into(),
@@ -121,6 +127,8 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         ..Board::default()
     };
@@ -265,6 +273,8 @@ fn stale_painted_agent_board_controls_cannot_apply_to_a_new_draft_or_removed_pro
         done_when: "Review recorded".into(),
         artifacts: Vec::new(),
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let metrics = ViewportMetrics {
         size: (1450, 840).into(),
@@ -429,6 +439,8 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
         done_when: "Checks pass".into(),
         artifacts: vec!["report".into()],
         claimed: true,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     w.app
         .state
@@ -594,6 +606,8 @@ fn submitted_standalone_board_editor_pauses_edits_until_failure() {
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         ..Default::default()
     };
@@ -715,6 +729,8 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 })
                 .collect(),
             ..Default::default()
@@ -1000,6 +1016,8 @@ fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
         };
@@ -1269,6 +1287,8 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Board::default()
         }),
@@ -1324,6 +1344,8 @@ fn compact_accessible_dispatch_shows_its_validation_error() {
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 })
                 .collect(),
             ..Default::default()

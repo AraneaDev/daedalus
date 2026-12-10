@@ -739,6 +739,7 @@ mod tests {
             agent_requests: vec![request.clone()],
             recent: vec![Event {
                 sequence: 1,
+                at_ms: 0,
                 kind: EventKind::AgentRequested { request },
             }],
             ..Board::default()

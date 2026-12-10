@@ -90,6 +90,8 @@ fn participant(name: &str, pane: PaneId, online: bool) -> Participant {
         role: None,
         auto_approve: false,
         branch: None,
+        agent_state: None,
+        last_line: None,
     }
 }
 
@@ -261,6 +263,7 @@ fn cancellation_preserves_history_and_stopped_writer_requires_explicit_confirmat
         pane,
         outcome: None,
         result: None,
+        started_at_ms: 0,
     });
     let mut board = agent_plan::Board {
         active: Some(plan.clone()),
@@ -352,6 +355,7 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
             pane: builder_pane,
             outcome: None,
             result: None,
+            started_at_ms: 0,
         },
         Attempt {
             id: uuid::Uuid::new_v4(),
@@ -371,6 +375,7 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
                     },
                 ],
             }),
+            started_at_ms: 0,
         },
     ];
     plan.tasks[0].recoveries = vec![Recovery {
@@ -397,6 +402,7 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
             summary: "Manual check needed".into(),
             artifacts: vec![],
         }),
+        started_at_ms: 0,
     }];
     let mut format_task = plan.tasks[0].clone();
     format_task.spec.id = "format".into();
@@ -697,6 +703,8 @@ fn opening_plans_keeps_a_late_standalone_claim_out_of_the_plan_view() {
         done_when: "Send the result".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let mut standalone = Board {
         participants: vec![worker.clone()],
@@ -802,6 +810,8 @@ fn board_decision_queue_keeps_approvals_above_the_standalone_recipient_filter() 
         done_when: "Check for missing steps".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let queued = Task {
         id: uuid::Uuid::new_v4(),
@@ -875,6 +885,8 @@ fn attention_items_route_and_deduplicate() {
         done_when: "Post a summary".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let queued = Task {
         id: uuid::Uuid::new_v4(),
@@ -991,6 +1003,7 @@ fn attention_items_route_and_deduplicate() {
         pane: writer,
         outcome: None,
         result: None,
+        started_at_ms: 0,
     };
     plan.tasks[0].attempts.push(attempt.clone());
     let mut waiting = plan.tasks[0].clone();
@@ -1826,6 +1839,8 @@ fn wide_new_goal_keeps_tasks_beside_an_independently_scrollable_draft() {
             done_when: "Checks pass".into(),
             artifacts: Vec::new(),
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         })
         .collect();
     let task = Action::TaskDetails(tasks[0].id);
@@ -2052,6 +2067,8 @@ fn goal_errors_read_as_failures_and_empty_tasks_name_the_next_step() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             orchestrator: Some("lead".into()),
             ..Board::default()

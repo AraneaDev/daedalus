@@ -16,6 +16,8 @@ fn a_confirmed_offline_cancellation_keeps_the_redispatch_draft_after_a_failed_re
         done_when: "Checks pass".into(),
         artifacts: vec!["report".into()],
         claimed: true,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let board = Board {
         tasks: vec![task.clone()],
@@ -31,6 +33,8 @@ fn a_confirmed_offline_cancellation_keeps_the_redispatch_draft_after_a_failed_re
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             },
             Participant {
                 name: "builder".into(),
@@ -43,6 +47,8 @@ fn a_confirmed_offline_cancellation_keeps_the_redispatch_draft_after_a_failed_re
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             },
         ],
         orchestrator: Some("lead".into()),
@@ -120,6 +126,8 @@ fn agent_board_keeps_the_selected_task_beside_its_inspector_on_wide_windows() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     w.app.state.set_workspaces(vec![ws]);
     show_board(
@@ -195,6 +203,8 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
         done_when: "Check each deployment note in the release log. ".repeat(35),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     w.app.state.set_workspaces(vec![ws]);
     show_board(
@@ -213,6 +223,8 @@ fn compact_task_inspector_keeps_board_controls_and_can_switch_sections() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             proposals: vec![task.clone()],
             ..Default::default()
@@ -346,6 +358,8 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_inspector(
             done_when: "Check each deployment note in the release log. ".repeat(35),
             artifacts: vec!["tests/report.txt".into()],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         })
         .collect();
     let first = proposals[0].id;
@@ -469,6 +483,8 @@ fn task_inspector_scrolls_long_briefs_and_keeps_back_visible() {
         done_when: "Check each deployment note in the release log. ".repeat(35),
         artifacts: vec!["tests/report.txt".into()],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     w.app.state.set_workspaces(vec![ws]);
     show_board(
@@ -617,6 +633,8 @@ fn task_rows_expose_descriptions_for_identical_goals() {
         done_when: format!("Check {to} notes"),
         artifacts: Vec::new(),
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     });
     w.app.state.set_workspaces(vec![ws]);
     show_board(
@@ -695,6 +713,8 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         })
         .collect();
     let board = Board {
@@ -707,6 +727,8 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
             done_when: "Output is recorded".into(),
             artifacts: vec![],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         }],
         ..Default::default()
     };
@@ -788,6 +810,8 @@ fn task_filter_keeps_the_roster_collapsed_and_supports_keyboard_selection() {
         done_when: "The next control is usable".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     });
     w.app.activate_agent_board(Action::CheckBoard);
     let ticket = board_request(&w, id, Request::Board);
@@ -828,6 +852,8 @@ fn agent_board_list_moves_on_a_subrow_trackpad_delta() {
             done_when: "Checks pass".into(),
             artifacts: vec![],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         })
         .collect();
     show_board(
@@ -916,6 +942,8 @@ fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let mut board = Board {
         tasks: vec![task.clone()],
@@ -931,6 +959,8 @@ fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             },
             Participant {
                 name: "builder".into(),
@@ -943,6 +973,8 @@ fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             },
         ],
         orchestrator: Some("lead".into()),
@@ -1010,6 +1042,7 @@ fn cancellation_keeps_the_activity_tab_at_the_same_pointer_target() {
             to: "builder".into(),
             task: task.id,
         },
+        at_ms: 0,
     });
     board_reply(&mut w, id, job, Ok(board));
 
@@ -1045,6 +1078,8 @@ fn agent_board_keeps_a_scrolled_task_visible_through_inspection_and_cancel_revie
             done_when: "Checks pass".into(),
             artifacts: vec![],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         })
         .collect();
     let target = tasks.last().unwrap().id;
@@ -1117,6 +1152,8 @@ fn offline_task_inspector_explains_reconnect_and_retires_stale_redispatch() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: true,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let mut snapshot = Board {
         orchestrator: Some("lead".into()),
@@ -1132,6 +1169,8 @@ fn offline_task_inspector_explains_reconnect_and_retires_stale_redispatch() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             },
             Participant {
                 name: "builder".into(),
@@ -1144,6 +1183,8 @@ fn offline_task_inspector_explains_reconnect_and_retires_stale_redispatch() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             },
         ],
         tasks: vec![task.clone()],
@@ -1212,6 +1253,8 @@ fn agent_board_list_scrolls_and_keyboard_focus_reveals_offscreen_tasks() {
             done_when: "Checks pass".into(),
             artifacts: vec![],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         })
         .collect();
     show_board(
@@ -1288,6 +1331,8 @@ fn the_wide_board_uses_the_screen_with_even_margins_and_shared_edges() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     w.app.state.set_workspaces(vec![ws]);
     show_board(
@@ -1354,6 +1399,8 @@ fn the_board_spaces_sections_and_drops_empty_task_stages() {
         done_when: "Notes reviewed".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     show_board(
         &mut w,
@@ -1370,6 +1417,8 @@ fn the_board_spaces_sections_and_drops_empty_task_stages() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             orchestrator: Some("lead".into()),
             tasks: vec![queued.clone()],

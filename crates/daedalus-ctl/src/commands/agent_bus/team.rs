@@ -620,6 +620,8 @@ mod tests {
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         }
     }
 

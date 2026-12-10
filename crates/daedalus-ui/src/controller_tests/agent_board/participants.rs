@@ -51,6 +51,8 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             },
             Participant {
                 name: "lead".into(),
@@ -63,6 +65,8 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             },
         ],
         tasks: [
@@ -78,6 +82,8 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
             done_when: "Review recorded".into(),
             artifacts: Vec::new(),
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         })
         .collect(),
         ..Default::default()
@@ -158,6 +164,8 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 done_when: "Build reviewed".into(),
                 artifacts: Vec::new(),
                 claimed: true,
+                claimed_at_ms: None,
+                created_at_ms: 0,
             }],
             messages: EventPage {
                 events: vec![Event {
@@ -167,6 +175,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                         to: "builder".into(),
                         text: format!("Build is ready\n\n  Read the log\n{}", "W".repeat(66)),
                     },
+                    at_ms: 0,
                 }],
                 cursor: 12,
                 gap: true,
@@ -492,6 +501,8 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
         },
     );
@@ -538,6 +549,8 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
         },
@@ -658,6 +671,8 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
                 Participant {
                     name: name.into(),
@@ -670,6 +685,8 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
             ],
             orchestrator: Some("lead".into()),
@@ -727,6 +744,8 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Board::default()
         },
@@ -827,6 +846,8 @@ fn removing_a_participant_asks_first_and_keeping_restores_focus() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Board::default()
         },
@@ -938,6 +959,8 @@ fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
         };
@@ -984,6 +1007,8 @@ fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
                     done_when: "Review recorded".into(),
                     artifacts: Vec::new(),
                     claimed: false,
+                    claimed_at_ms: None,
+                    created_at_ms: 0,
                 });
             } else {
                 roster.participants.clear();
@@ -1039,6 +1064,8 @@ fn message_pickers_offer_online_senders_and_registered_recipients() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             })
             .collect(),
             ..Default::default()
@@ -1225,6 +1252,8 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             orchestrator: Some(name.into()),
             ..Default::default()
@@ -1289,6 +1318,8 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             orchestrator: Some("lead".into()),
             ..Default::default()
@@ -1307,6 +1338,8 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         ..Default::default()
     });
@@ -1378,6 +1411,8 @@ fn participant_rows_show_client_model_and_last_activity() {
         role: None,
         auto_approve: false,
         branch: None,
+        agent_state: None,
+        last_line: None,
     };
     show_board(
         &mut w,
@@ -1425,6 +1460,8 @@ fn the_nudge_switch_sends_set_nudges_and_shows_nudges_off() {
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         ..Board::default()
     };

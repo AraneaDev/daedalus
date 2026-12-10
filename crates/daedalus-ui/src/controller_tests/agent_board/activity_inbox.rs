@@ -83,6 +83,7 @@ fn activity_distinguishes_loading_empty_and_failed_refreshes() {
                         to: "builder".into(),
                         text: "Checks recorded".into(),
                     },
+                    at_ms: 0,
                 }],
             },
         },
@@ -148,6 +149,8 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             })
             .collect(),
         ..Default::default()
@@ -222,6 +225,8 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
         }),
@@ -278,6 +283,8 @@ fn compact_inbox_keeps_the_thread_and_recipient_picker_reachable() {
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 })
                 .collect(),
             ..Board::default()
@@ -344,6 +351,8 @@ fn failed_inbox_stops_loading_and_can_be_retried() {
                 role: None,
                 auto_approve: false,
                 branch: None,
+                agent_state: None,
+                last_line: None,
             })
             .collect(),
         ..Board::default()
@@ -387,6 +396,7 @@ fn failed_inbox_stops_loading_and_can_be_retried() {
                     to: "builder".into(),
                     text: text.into(),
                 },
+                at_ms: 0,
             }],
             cursor: sequence,
             gap: false,
@@ -500,6 +510,8 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         },
         daedalus_proto::agent_bus::Participant {
             name: builder.into(),
@@ -512,6 +524,8 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         },
     ];
     for index in 1..=seed["rosterSize"].as_u64().unwrap() - 3 {
@@ -528,6 +542,8 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         });
         ws.panes.push(pane);
     }
@@ -542,6 +558,8 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
         role: None,
         auto_approve: false,
         branch: None,
+        agent_state: None,
+        last_line: None,
     });
     ws.panes.push(reviewer);
     w.app.state.set_workspaces(vec![ws, other]);
@@ -560,6 +578,8 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             done_when: "Check the output".into(),
             artifacts: vec![],
             claimed,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         })
         .to_vec(),
         ..Board::default()
@@ -660,6 +680,7 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
                     .unwrap()
                     .into(),
                 },
+                at_ms: 0,
             }],
             cursor,
             gap,
@@ -806,6 +827,7 @@ fn activity_polling_resumes_from_its_cursor_and_replaces_truncated_history() {
                             to: "builder".into(),
                             text: format!("Activity {sequence}"),
                         },
+                        at_ms: 0,
                     })
                     .collect(),
             },
@@ -894,6 +916,7 @@ fn an_undelivered_brief_offers_copy_brief_in_activity() {
                         name: "builder".into(),
                         brief: "[daedalus] You are builder.".into(),
                     },
+                    at_ms: 0,
                 }],
             },
         },

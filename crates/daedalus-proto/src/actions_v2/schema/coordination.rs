@@ -15,11 +15,16 @@ record!(Participant {
 } optional {
     role: Option<String>,
     auto_approve: bool,
-    branch: Option<String>
+    branch: Option<String>,
+    agent_state: Option<AgentState>,
+    last_line: Option<String>
 });
 record!(Task {
     id: Uuid, from: String, to: String, goal: String, done_when: String,
     artifacts: Vec<String>, claimed: bool,
+} defaulted {
+    created_at_ms: u64,
+    claimed_at_ms: Option<u64>
 });
 record!(EventPage { cursor: u64, gap: bool, events: Vec<Event> });
 record!(ActivityPage { workspace_id: WorkspaceId, cursor: ActivityCursor, gap: bool, entries: Vec<ActivityEntry> });
@@ -39,6 +44,7 @@ pub(super) fn tagged(kind: &str, fields: Value) -> Value {
 shape!(Event, {
     let event = |kind, mut properties: Value| {
         properties["sequence"] = u64::shape();
+        properties["at_ms"] = u64::shape();
         tagged(kind, properties)
     };
     json!({"anyOf": [

@@ -37,6 +37,8 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
         role: None,
         auto_approve: false,
         branch: None,
+        agent_state: None,
+        last_line: None,
     };
     w.app.handle_daemon_event(UiEvent::AgentPlan {
         workspace_id: id,
@@ -134,6 +136,7 @@ fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
                 outcome: Outcome::Blocked,
                 result: result.into(),
             },
+            at_ms: 0,
         }],
         ..Default::default()
     };
@@ -224,6 +227,7 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                 value: "src/lib.rs".into(),
             }],
         }),
+        started_at_ms: 0,
     });
     let id = start_managed_board(
         &mut w,
@@ -242,6 +246,8 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
                 Participant {
                     name: "reviewer".into(),
@@ -254,6 +260,8 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
                 Participant {
                     name: "unselected".into(),
@@ -266,6 +274,8 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
             ],
             write_holds: vec![WriteHold {

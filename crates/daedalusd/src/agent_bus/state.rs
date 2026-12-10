@@ -148,6 +148,8 @@ impl State {
                 branch: self
                     .profile(name)
                     .and_then(|profile| profile.branch.clone()),
+                agent_state: None,
+                last_line: None,
             })
             .collect()
     }
@@ -278,6 +280,8 @@ impl State {
                     done_when,
                     artifacts,
                     claimed: false,
+                    created_at_ms: 0,
+                    claimed_at_ms: None,
                 };
                 self.dispatch(task)
             }
@@ -632,6 +636,7 @@ impl State {
         }
         self.events.push_back(Event {
             sequence: self.sequence,
+            at_ms: 0,
             kind,
         });
         Ok(())

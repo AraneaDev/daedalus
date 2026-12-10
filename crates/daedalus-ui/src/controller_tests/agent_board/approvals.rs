@@ -65,6 +65,8 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let mut proposals = (0..20)
         .map(|index| Task {
@@ -192,6 +194,8 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     workbench.app.receive_agent_board(
         id,
@@ -442,6 +446,8 @@ fn late_approval_keeps_a_new_task_detail_open() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let second = Task {
         id: uuid::Uuid::new_v4(),
@@ -503,6 +509,8 @@ fn keyboard_focus_recovers_when_the_last_approval_disappears() {
                 done_when: "Checks pass".into(),
                 artifacts: vec![],
                 claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
             }],
             ..Default::default()
         },

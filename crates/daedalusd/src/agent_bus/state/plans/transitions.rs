@@ -190,6 +190,7 @@ impl State {
             feedback: None,
             cancellation_reason: None,
             tasks: Vec::new(),
+            previous_tasks: Vec::new(),
         });
         Ok(Transition::applied(0))
     }
@@ -444,6 +445,7 @@ impl State {
             pane,
             outcome: None,
             result: None,
+            started_at_ms: 0,
         };
         let claim = make_claim(plan, &plan.tasks[index], &attempt);
         let task = &mut plan.tasks[index];

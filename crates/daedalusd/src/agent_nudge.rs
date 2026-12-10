@@ -524,6 +524,8 @@ mod tests {
                     role: None,
                     auto_approve: false,
                     branch: None,
+                    agent_state: None,
+                    last_line: None,
                 })
                 .collect(),
             ..Board::default()
@@ -536,6 +538,7 @@ mod tests {
             .enumerate()
             .map(|(index, kind)| Event {
                 sequence: index as u64 + 1,
+                at_ms: 0,
                 kind,
             })
             .collect()
@@ -550,6 +553,8 @@ mod tests {
             done_when: "done".into(),
             artifacts: Vec::new(),
             claimed: false,
+            created_at_ms: 0,
+            claimed_at_ms: None,
         }
     }
 
@@ -915,6 +920,8 @@ mod tests {
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         });
         bench.note(vec![EventKind::Joined {
             name: "reviewer-2".into(),

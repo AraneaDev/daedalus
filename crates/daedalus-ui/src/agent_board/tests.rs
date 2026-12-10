@@ -61,6 +61,7 @@ fn board_activity_filters_keep_retained_results_and_resolve_captured_task_titles
             outcome: Outcome::Blocked,
             result: "Older blocked result".into(),
         },
+        at_ms: 0,
     });
     let board = Board::default();
     let rows = activity_rows(&panel, &board, 900., 1.);
@@ -115,6 +116,8 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
             role: None,
             auto_approve: false,
             branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         ..Board::default()
     };
@@ -132,6 +135,7 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
                     to: "worker".into(),
                     text: "Verify this longer message.\r\n\nLast line\n".into(),
                 },
+                at_ms: 0,
             }],
             ..Inbox::default()
         },

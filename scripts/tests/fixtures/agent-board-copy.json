@@ -1,0 +1,1811 @@
+{
+ "now_ms": 1765000000000,
+ "utc_offset_minutes": 0,
+ "age": [
+  {
+   "at_ms": 0,
+   "text": null
+  },
+  {
+   "at_ms": 1764999988000,
+   "text": "12s"
+  },
+  {
+   "at_ms": 1764999160000,
+   "text": "14m"
+  },
+  {
+   "at_ms": 1764992800000,
+   "text": "2h"
+  },
+  {
+   "at_ms": 1764740800000,
+   "text": "3d"
+  },
+  {
+   "at_ms": 1765000000000,
+   "text": "0s"
+  },
+  {
+   "at_ms": 1765000005000,
+   "text": "0s"
+  },
+  {
+   "at_ms": 1764999940001,
+   "text": "59s"
+  },
+  {
+   "at_ms": 1764999940000,
+   "text": "1m"
+  }
+ ],
+ "active_ago": [
+  {
+   "last_output_at": null,
+   "text": null
+  },
+  {
+   "last_output_at": 0,
+   "text": null
+  },
+  {
+   "last_output_at": 1764999988000,
+   "text": "active 12s ago"
+  },
+  {
+   "last_output_at": 1764999760000,
+   "text": "active 4m ago"
+  }
+ ],
+ "clock": [
+  {
+   "at_ms": 0,
+   "utc_offset_minutes": 0,
+   "text": null
+  },
+  {
+   "at_ms": 1765053060000,
+   "utc_offset_minutes": 0,
+   "text": "20:31"
+  },
+  {
+   "at_ms": 1764997620000,
+   "utc_offset_minutes": 0,
+   "text": "05:07"
+  },
+  {
+   "at_ms": 1765053060000,
+   "utc_offset_minutes": 120,
+   "text": "22:31"
+  },
+  {
+   "at_ms": 1765063800000,
+   "utc_offset_minutes": 90,
+   "text": "01:00"
+  },
+  {
+   "at_ms": 1764979800000,
+   "utc_offset_minutes": -60,
+   "text": "23:10"
+  }
+ ],
+ "client_mark": [
+  {
+   "client": "claude",
+   "mark": "C",
+   "label": "Claude"
+  },
+  {
+   "client": "codex",
+   "mark": "X",
+   "label": "Codex"
+  },
+  {
+   "client": "agy",
+   "mark": "A",
+   "label": "Agy"
+  },
+  {
+   "client": "mystery",
+   "mark": "?",
+   "label": "Client unknown"
+  },
+  {
+   "client": null,
+   "mark": "?",
+   "label": "Client unknown"
+  }
+ ],
+ "identity": [
+  {
+   "participant": {
+    "name": "lead",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "client": "claude",
+    "model": "Opus 5.5"
+   },
+   "text": "Claude · Opus 5.5"
+  },
+  {
+   "participant": {
+    "name": "builder",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "client": "codex",
+    "role": "Builder"
+   },
+   "text": "Codex · default model"
+  },
+  {
+   "participant": {
+    "name": "scout",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "client": "agy"
+   },
+   "text": "Agy · model unknown"
+  },
+  {
+   "participant": {
+    "name": "scout",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true
+   },
+   "text": "Client unknown"
+  },
+  {
+   "participant": {
+    "name": "scout",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "client": "mystery",
+    "model": "x"
+   },
+   "text": "Client unknown"
+  },
+  {
+   "participant": {
+    "name": "builder",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "client": "codex",
+    "role": "Builder",
+    "model": "gpt-5"
+   },
+   "text": "Codex · gpt-5"
+  }
+ ],
+ "pills": [
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true
+   },
+   "pills": []
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "nudges": false
+   },
+   "pills": [
+    "Nudges off"
+   ]
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "auto_approve": true
+   },
+   "pills": [
+    "Auto-approve"
+   ]
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "nudges": false,
+    "auto_approve": true
+   },
+   "pills": [
+    "Nudges off",
+    "Auto-approve"
+   ]
+  }
+ ],
+ "party": [
+  {
+   "name": "the person",
+   "text": "you"
+  },
+  {
+   "name": "the team",
+   "text": "team"
+  },
+  {
+   "name": "lead",
+   "text": "lead"
+  }
+ ],
+ "message_header": [
+  {
+   "at_ms": 1765053060000,
+   "from": "reviewer",
+   "to": "lead",
+   "utc_offset_minutes": 0,
+   "text": "20:31 · reviewer → lead"
+  },
+  {
+   "at_ms": 1765053600000,
+   "from": "the person",
+   "to": "the team",
+   "utc_offset_minutes": 0,
+   "text": "20:40 · you → team"
+  },
+  {
+   "at_ms": 0,
+   "from": "reviewer",
+   "to": "lead",
+   "utc_offset_minutes": 0,
+   "text": "reviewer → lead"
+  }
+ ],
+ "column_heading": [
+  {
+   "column": "queued",
+   "count": 2,
+   "text": "Queued · 2"
+  },
+  {
+   "column": "in_progress",
+   "count": 2,
+   "text": "In progress · 2"
+  },
+  {
+   "column": "done",
+   "count": 3,
+   "text": "Done · 3"
+  },
+  {
+   "column": "queued",
+   "count": 0,
+   "text": "Queued · 0"
+  }
+ ],
+ "column_empty": [
+  {
+   "column": "queued",
+   "dispatch_label": "Propose task",
+   "text": "Nothing queued. Use Propose task to add work."
+  },
+  {
+   "column": "queued",
+   "dispatch_label": "Dispatch task",
+   "text": "Nothing queued. Use Dispatch task to add work."
+  },
+  {
+   "column": "in_progress",
+   "dispatch_label": "Propose task",
+   "text": "Nothing in progress. Queued tasks start when an agent takes them."
+  },
+  {
+   "column": "done",
+   "dispatch_label": "Propose task",
+   "text": "Nothing done yet."
+  }
+ ],
+ "revision_changes": [
+  {
+   "previous": [
+    {
+     "id": "1",
+     "assignee": "builder",
+     "goal": "Goal 1",
+     "done_when": "Done 1",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "2",
+     "assignee": "builder",
+     "goal": "Goal 2",
+     "done_when": "Done 2",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "3",
+     "assignee": "builder",
+     "goal": "Goal 3",
+     "done_when": "Done 3",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    }
+   ],
+   "current": [
+    {
+     "id": "1",
+     "assignee": "builder",
+     "goal": "Goal 1 changed",
+     "done_when": "Done 1",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "2",
+     "assignee": "builder",
+     "goal": "Goal 2",
+     "done_when": "Done 2",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "3",
+     "assignee": "builder",
+     "goal": "Goal 3",
+     "done_when": "Done 3",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "4",
+     "assignee": "builder",
+     "goal": "Goal 4",
+     "done_when": "Done 4",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    }
+   ],
+   "previous_revision": 1,
+   "marks": [
+    "changed",
+    "none",
+    "none",
+    "new"
+   ],
+   "summary": "Changed since revision 1: task 1 changed, task 4 added."
+  },
+  {
+   "previous": [
+    {
+     "id": "1",
+     "assignee": "builder",
+     "goal": "Goal 1",
+     "done_when": "Done 1",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "2",
+     "assignee": "builder",
+     "goal": "Goal 2",
+     "done_when": "Done 2",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "3",
+     "assignee": "builder",
+     "goal": "Goal 3",
+     "done_when": "Done 3",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    }
+   ],
+   "current": [
+    {
+     "id": "1",
+     "assignee": "builder",
+     "goal": "Goal 1",
+     "done_when": "Done 1",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "2",
+     "assignee": "builder",
+     "goal": "Goal 2",
+     "done_when": "Done 2",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "3",
+     "assignee": "builder",
+     "goal": "Goal 3",
+     "done_when": "Done 3",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    }
+   ],
+   "previous_revision": 1,
+   "marks": [
+    "none",
+    "none",
+    "none"
+   ],
+   "summary": null
+  },
+  {
+   "previous": [],
+   "current": [
+    {
+     "id": "1",
+     "assignee": "builder",
+     "goal": "Goal 1",
+     "done_when": "Done 1",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "2",
+     "assignee": "builder",
+     "goal": "Goal 2",
+     "done_when": "Done 2",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    }
+   ],
+   "previous_revision": 0,
+   "marks": [
+    "none",
+    "none"
+   ],
+   "summary": null
+  },
+  {
+   "previous": [
+    {
+     "id": "1",
+     "assignee": "builder",
+     "goal": "Goal 1",
+     "done_when": "Done 1",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "2",
+     "assignee": "builder",
+     "goal": "Goal 2",
+     "done_when": "Done 2",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "3",
+     "assignee": "builder",
+     "goal": "Goal 3",
+     "done_when": "Done 3",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    }
+   ],
+   "current": [
+    {
+     "id": "1",
+     "assignee": "builder",
+     "goal": "Goal 1",
+     "done_when": "Done 1",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "2",
+     "assignee": "builder",
+     "goal": "Goal 2",
+     "done_when": "Done 2",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    }
+   ],
+   "previous_revision": 3,
+   "marks": [
+    "none",
+    "none"
+   ],
+   "summary": "Changed since revision 3: task 3 removed."
+  },
+  {
+   "previous": [
+    {
+     "id": "1",
+     "assignee": "builder",
+     "goal": "Goal 1",
+     "done_when": "Done 1",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "2",
+     "assignee": "builder",
+     "goal": "Goal 2",
+     "done_when": "Done 2",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    }
+   ],
+   "current": [
+    {
+     "id": "1",
+     "assignee": "builder",
+     "goal": "Goal 1",
+     "done_when": "Done 1",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "2",
+     "assignee": "reviewer",
+     "goal": "Goal 2",
+     "done_when": "Done 2",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    },
+    {
+     "id": "3",
+     "assignee": "builder",
+     "goal": "Goal 3",
+     "done_when": "Done 3",
+     "dependencies": [],
+     "access": "write",
+     "expected_outputs": []
+    }
+   ],
+   "previous_revision": 2,
+   "marks": [
+    "none",
+    "changed",
+    "new"
+   ],
+   "summary": "Changed since revision 2: task 2 changed, task 3 added."
+  }
+ ],
+ "revision_title": [
+  {
+   "revision": 2,
+   "tasks": 4,
+   "lead": "lead",
+   "text": "Plan revision 2 · 4 tasks from lead"
+  },
+  {
+   "revision": 1,
+   "tasks": 1,
+   "lead": "lead",
+   "text": "Plan revision 1 · 1 task from lead"
+  }
+ ],
+ "proposal_detail": [
+  {
+   "task": {
+    "id": "7f3a12bc-0000-0000-0000-000000000001",
+    "from": "lead",
+    "to": "reviewer",
+    "goal": "Review",
+    "done_when": "ok",
+    "artifacts": [],
+    "claimed": false,
+    "created_at_ms": 1764999880000,
+    "claimed_at_ms": null
+   },
+   "text": "From lead → reviewer · proposed 2m ago"
+  },
+  {
+   "task": {
+    "id": "7f3a12bc-0000-0000-0000-000000000001",
+    "from": "the person",
+    "to": "reviewer",
+    "goal": "Review",
+    "done_when": "ok",
+    "artifacts": [],
+    "claimed": false,
+    "created_at_ms": 1764999880000,
+    "claimed_at_ms": null
+   },
+   "text": "From you → reviewer · proposed 2m ago"
+  },
+  {
+   "task": {
+    "id": "7f3a12bc-0000-0000-0000-000000000001",
+    "from": "lead",
+    "to": "reviewer",
+    "goal": "Review",
+    "done_when": "ok",
+    "artifacts": [],
+    "claimed": false,
+    "created_at_ms": 0,
+    "claimed_at_ms": null
+   },
+   "text": "From lead → reviewer"
+  }
+ ],
+ "waiting_title": [
+  {
+   "name": "builder-2",
+   "text": "builder-2 is waiting for approval in its terminal"
+  }
+ ],
+ "blocked_title": [
+  {
+   "name": "reviewer",
+   "text": "reviewer is blocked"
+  }
+ ],
+ "asks_title": [
+  {
+   "name": "docs",
+   "text": "docs asks"
+  }
+ ],
+ "needs_heading": [
+  {
+   "count": 2,
+   "text": "Needs you · 2"
+  },
+  {
+   "count": 1,
+   "text": "Needs you · 1"
+  }
+ ],
+ "nothing_needs_you": "Nothing needs you right now.",
+ "request_reason": [
+  {
+   "reason": "Need a second reviewer",
+   "text": "Reason: Need a second reviewer"
+  },
+  {
+   "reason": "Safe\u202eevil\u202c text\u2066x\u2069",
+   "text": "Reason: Safeevil textx"
+  },
+  {
+   "reason": "zero\u200bwidth\u200c\u200d\u2060\ufeff joiner\u200e\u200f",
+   "text": "Reason: zerowidth joiner"
+  },
+  {
+   "reason": "",
+   "text": ""
+  }
+ ],
+ "goal_line": [
+  {
+   "plan": {
+    "goal": "Ship 0.0.49",
+    "lead": "lead",
+    "revision": 2,
+    "status": "running",
+    "tasks": [
+     {
+      "spec": {
+       "id": "1",
+       "assignee": "builder",
+       "goal": "Goal 1",
+       "done_when": "Done 1",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "done",
+      "attempts": [],
+      "recoveries": []
+     },
+     {
+      "spec": {
+       "id": "2",
+       "assignee": "builder",
+       "goal": "Goal 2",
+       "done_when": "Done 2",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "done",
+      "attempts": [],
+      "recoveries": []
+     },
+     {
+      "spec": {
+       "id": "3",
+       "assignee": "builder",
+       "goal": "Goal 3",
+       "done_when": "Done 3",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "done",
+      "attempts": [],
+      "recoveries": []
+     },
+     {
+      "spec": {
+       "id": "4",
+       "assignee": "builder",
+       "goal": "Goal 4",
+       "done_when": "Done 4",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "ready",
+      "attempts": [],
+      "recoveries": []
+     },
+     {
+      "spec": {
+       "id": "5",
+       "assignee": "builder",
+       "goal": "Goal 5",
+       "done_when": "Done 5",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "ready",
+      "attempts": [],
+      "recoveries": []
+     },
+     {
+      "spec": {
+       "id": "6",
+       "assignee": "builder",
+       "goal": "Goal 6",
+       "done_when": "Done 6",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "ready",
+      "attempts": [],
+      "recoveries": []
+     },
+     {
+      "spec": {
+       "id": "7",
+       "assignee": "builder",
+       "goal": "Goal 7",
+       "done_when": "Done 7",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "ready",
+      "attempts": [],
+      "recoveries": []
+     }
+    ]
+   },
+   "text": "Goal · Ship 0.0.49 · 3 of 7 tasks done"
+  },
+  {
+   "plan": {
+    "goal": "Tidy",
+    "lead": "lead",
+    "revision": 2,
+    "status": "running",
+    "tasks": [
+     {
+      "spec": {
+       "id": "1",
+       "assignee": "builder",
+       "goal": "Goal 1",
+       "done_when": "Done 1",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "done",
+      "attempts": [],
+      "recoveries": []
+     }
+    ]
+   },
+   "text": "Goal · Tidy · 1 of 1 task done"
+  },
+  {
+   "plan": null,
+   "text": "No active goal"
+  }
+ ],
+ "team_heading": [
+  {
+   "board": {
+    "participants": [
+     {
+      "name": "lead",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     },
+     {
+      "name": "builder",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     },
+     {
+      "name": "docs",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": [],
+    "team": {
+     "id": "00000000-0000-0000-0000-0000000000b1",
+     "name": "Release",
+     "members": [
+      "lead",
+      "builder"
+     ],
+     "extra_agents": 2,
+     "extra_used": 1,
+     "started_at_ms": 1764999999000
+    }
+   },
+   "text": "Team · Release · 3 agents · 1 of 2 extra used"
+  },
+  {
+   "board": {
+    "participants": [
+     {
+      "name": "lead",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     },
+     {
+      "name": "builder",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "text": "Agents · 2"
+  },
+  {
+   "board": {
+    "participants": [
+     {
+      "name": "lead",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "text": "Agents · 1"
+  }
+ ],
+ "task_meta": [
+  {
+   "task": {
+    "id": "7f3a12bc-0000-0000-0000-000000000001",
+    "from": "lead",
+    "to": "reviewer",
+    "goal": "Review",
+    "done_when": "ok",
+    "artifacts": [],
+    "claimed": false,
+    "created_at_ms": 1764999880000,
+    "claimed_at_ms": null
+   },
+   "stage": "proposal",
+   "text": "From lead → reviewer · proposed 2m ago · task 7f3a12bc"
+  },
+  {
+   "task": {
+    "id": "7f3a12bc-0000-0000-0000-000000000001",
+    "from": "lead",
+    "to": "reviewer",
+    "goal": "Review",
+    "done_when": "ok",
+    "artifacts": [],
+    "claimed": false,
+    "created_at_ms": 1764996400000,
+    "claimed_at_ms": null
+   },
+   "stage": "queued",
+   "text": "From lead → reviewer · queued 1h ago · task 7f3a12bc"
+  },
+  {
+   "task": {
+    "id": "7f3a12bc-0000-0000-0000-000000000001",
+    "from": "lead",
+    "to": "reviewer",
+    "goal": "Review",
+    "done_when": "ok",
+    "artifacts": [],
+    "claimed": true,
+    "created_at_ms": 1764996400000,
+    "claimed_at_ms": 1764999160000
+   },
+   "stage": "claimed",
+   "text": "From lead → reviewer · claimed 14m ago · task 7f3a12bc"
+  },
+  {
+   "task": {
+    "id": "7f3a12bc-0000-0000-0000-000000000001",
+    "from": "lead",
+    "to": "reviewer",
+    "goal": "Review",
+    "done_when": "ok",
+    "artifacts": [],
+    "claimed": false,
+    "created_at_ms": 0,
+    "claimed_at_ms": null
+   },
+   "stage": "queued",
+   "text": "From lead → reviewer · task 7f3a12bc"
+  }
+ ],
+ "fold_line": [
+  {
+   "at_ms": 1765053240000,
+   "first": {
+    "sequence": 1,
+    "at_ms": 1765053000000,
+    "kind": "task_claimed",
+    "name": "builder",
+    "task": "7f3a12bc-0000-0000-0000-000000000001"
+   },
+   "more": 2,
+   "utc_offset_minutes": 0,
+   "text": "20:34 · Task claimed · builder · 7f3a12bc · 2 more events"
+  },
+  {
+   "at_ms": 1765053240000,
+   "first": {
+    "sequence": 1,
+    "at_ms": 1765053000000,
+    "kind": "joined",
+    "name": "docs",
+    "pane": "00000000-0000-0000-0000-000000000001"
+   },
+   "more": 1,
+   "utc_offset_minutes": 0,
+   "text": "20:34 · Agent joined · docs · 1 more event"
+  },
+  {
+   "at_ms": 0,
+   "first": {
+    "sequence": 1,
+    "at_ms": 1765053000000,
+    "kind": "participant_left",
+    "name": "docs"
+   },
+   "more": 3,
+   "utc_offset_minutes": 0,
+   "text": "Agent left · docs · 3 more events"
+  }
+ ],
+ "is_routine": [
+  {
+   "event": {
+    "sequence": 1,
+    "at_ms": 1765053000000,
+    "kind": "joined",
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001"
+   },
+   "routine": true
+  },
+  {
+   "event": {
+    "sequence": 2,
+    "at_ms": 1765053000000,
+    "kind": "participant_left",
+    "name": "a"
+   },
+   "routine": true
+  },
+  {
+   "event": {
+    "sequence": 3,
+    "at_ms": 1765053000000,
+    "kind": "task_claimed",
+    "name": "a",
+    "task": "7f3a12bc-0000-0000-0000-000000000001"
+   },
+   "routine": true
+  },
+  {
+   "event": {
+    "sequence": 4,
+    "at_ms": 1765053000000,
+    "kind": "task_dispatched",
+    "task": {
+     "id": "7f3a12bc-0000-0000-0000-000000000001",
+     "from": "lead",
+     "to": "a",
+     "goal": "g",
+     "done_when": "ok",
+     "artifacts": [],
+     "claimed": false,
+     "created_at_ms": 0,
+     "claimed_at_ms": null
+    }
+   },
+   "routine": true
+  },
+  {
+   "event": {
+    "sequence": 5,
+    "at_ms": 1765053000000,
+    "kind": "orchestrator_selected",
+    "name": "a"
+   },
+   "routine": true
+  },
+  {
+   "event": {
+    "sequence": 6,
+    "at_ms": 1765053000000,
+    "kind": "approval_mode_changed",
+    "mode": "auto_start"
+   },
+   "routine": true
+  },
+  {
+   "event": {
+    "sequence": 7,
+    "at_ms": 1765053000000,
+    "kind": "plan_task_ready",
+    "plan": "7f3a12bc-0000-0000-0000-000000000001",
+    "task_id": "1",
+    "assignee": "a"
+   },
+   "routine": true
+  },
+  {
+   "event": {
+    "sequence": 8,
+    "at_ms": 1765053000000,
+    "kind": "task_finished",
+    "name": "a",
+    "task": "7f3a12bc-0000-0000-0000-000000000001",
+    "outcome": "completed",
+    "result": "ok"
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 9,
+    "at_ms": 1765053000000,
+    "kind": "plan_task_reported",
+    "plan": "7f3a12bc-0000-0000-0000-000000000001",
+    "task_id": "1",
+    "assignee": "a",
+    "lead": "lead",
+    "outcome": "blocked"
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 10,
+    "at_ms": 1765053000000,
+    "kind": "message",
+    "from": "a",
+    "to": "b",
+    "text": "hi"
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 11,
+    "at_ms": 1765053000000,
+    "kind": "brief_undelivered",
+    "name": "a",
+    "brief": "x"
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 12,
+    "at_ms": 1765053000000,
+    "kind": "agent_requested",
+    "request": {
+     "id": "7f3a12bc-0000-0000-0000-000000000001",
+     "from": "a",
+     "role": "Reviewer",
+     "client": "claude",
+     "model": null,
+     "reason": "r",
+     "requested_at_ms": 1
+    }
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 13,
+    "at_ms": 1765053000000,
+    "kind": "agent_request_started",
+    "request": "7f3a12bc-0000-0000-0000-000000000001",
+    "name": "a"
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 14,
+    "at_ms": 1765053000000,
+    "kind": "agent_request_declined",
+    "request": "7f3a12bc-0000-0000-0000-000000000001",
+    "role": "Reviewer"
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 15,
+    "at_ms": 1765053000000,
+    "kind": "task_proposed",
+    "task": {
+     "id": "7f3a12bc-0000-0000-0000-000000000001",
+     "from": "lead",
+     "to": "a",
+     "goal": "g",
+     "done_when": "ok",
+     "artifacts": [],
+     "claimed": false,
+     "created_at_ms": 0,
+     "claimed_at_ms": null
+    }
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 16,
+    "at_ms": 1765053000000,
+    "kind": "task_cancelled",
+    "by": "lead",
+    "task": "7f3a12bc-0000-0000-0000-000000000001",
+    "to": "a"
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 17,
+    "at_ms": 1765053000000,
+    "kind": "task_rejected",
+    "task": "7f3a12bc-0000-0000-0000-000000000001",
+    "to": "a"
+   },
+   "routine": false
+  },
+  {
+   "event": {
+    "sequence": 18,
+    "at_ms": 1765053000000,
+    "kind": "plan_sent_back",
+    "plan": "7f3a12bc-0000-0000-0000-000000000001",
+    "lead": "lead"
+   },
+   "routine": false
+  }
+ ],
+ "role_line": [
+  {
+   "participant": {
+    "name": "builder",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "role": "Builder"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "builder",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "role": "Builder"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [
+     {
+      "id": "7f3a12bc-0000-0000-0000-000000000001",
+      "from": "lead",
+      "to": "builder",
+      "goal": "Fix selection on resize",
+      "done_when": "ok",
+      "artifacts": [],
+      "claimed": true,
+      "created_at_ms": 1764996400000,
+      "claimed_at_ms": 1764999160000
+     }
+    ],
+    "recent": []
+   },
+   "plan": null,
+   "text": "Builder · Fix selection on resize · 14m"
+  },
+  {
+   "participant": {
+    "name": "reviewer",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "role": "Reviewer"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "reviewer",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "role": "Reviewer"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [
+     {
+      "id": "7f3a12bc-0000-0000-0000-000000000001",
+      "from": "lead",
+      "to": "reviewer",
+      "goal": "Review",
+      "done_when": "ok",
+      "artifacts": [],
+      "claimed": false,
+      "created_at_ms": 1764999999000,
+      "claimed_at_ms": null
+     }
+    ],
+    "recent": []
+   },
+   "plan": null,
+   "text": "Reviewer · 1 queued"
+  },
+  {
+   "participant": {
+    "name": "lead",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "role": "Lead"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "lead",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "role": "Lead"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": [],
+    "orchestrator": "lead"
+   },
+   "plan": null,
+   "text": "Lead"
+  },
+  {
+   "participant": {
+    "name": "lead",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "lead",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": [],
+    "orchestrator": "lead"
+   },
+   "plan": null,
+   "text": "Lead"
+  },
+  {
+   "participant": {
+    "name": "scout",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "scout",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "plan": null,
+   "text": ""
+  },
+  {
+   "participant": {
+    "name": "scout",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "scout",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [
+     {
+      "id": "7f3a12bc-0000-0000-0000-000000000001",
+      "from": "lead",
+      "to": "scout",
+      "goal": "Look around",
+      "done_when": "ok",
+      "artifacts": [],
+      "claimed": false,
+      "created_at_ms": 0,
+      "claimed_at_ms": null
+     }
+    ],
+    "recent": []
+   },
+   "plan": null,
+   "text": "1 queued"
+  },
+  {
+   "participant": {
+    "name": "builder",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "role": "Builder"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "builder",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "role": "Builder"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "plan": {
+    "goal": "Ship",
+    "lead": "lead",
+    "revision": 2,
+    "status": "running",
+    "tasks": [
+     {
+      "spec": {
+       "id": "1",
+       "assignee": "builder",
+       "goal": "Wire the board",
+       "done_when": "Done 1",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "running",
+      "attempts": [
+       {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "assignee": "builder",
+        "pane": "00000000-0000-0000-0000-000000000001",
+        "outcome": null,
+        "result": null,
+        "started_at_ms": 1764992800000
+       }
+      ],
+      "recoveries": []
+     },
+     {
+      "spec": {
+       "id": "2",
+       "assignee": "builder",
+       "goal": "Goal 2",
+       "done_when": "Done 2",
+       "dependencies": [],
+       "access": "write",
+       "expected_outputs": []
+      },
+      "status": "ready",
+      "attempts": [],
+      "recoveries": []
+     }
+    ]
+   },
+   "text": "Builder · Wire the board · 2h · 1 queued"
+  }
+ ],
+ "card_state": [
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": false,
+    "agent_state": "error"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": false,
+      "agent_state": "error"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [],
+   "label": "Offline",
+   "tone": "muted"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "agent_state": "waiting_for_approval"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "agent_state": "waiting_for_approval"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [
+    {
+     "sequence": 1,
+     "at_ms": 1765053000000,
+     "kind": "task_finished",
+     "name": "a",
+     "task": "7f3a12bc-0000-0000-0000-000000000001",
+     "outcome": "blocked",
+     "result": "r"
+    }
+   ],
+   "label": "Needs approval",
+   "tone": "waiting"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "agent_state": "error"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "agent_state": "error"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [
+    {
+     "sequence": 1,
+     "at_ms": 1765053000000,
+     "kind": "task_finished",
+     "name": "a",
+     "task": "7f3a12bc-0000-0000-0000-000000000001",
+     "outcome": "blocked",
+     "result": "r"
+    }
+   ],
+   "label": "Error",
+   "tone": "bad"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "agent_state": "thinking"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "agent_state": "thinking"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [
+    {
+     "sequence": 1,
+     "at_ms": 1765053000000,
+     "kind": "task_finished",
+     "name": "a",
+     "task": "7f3a12bc-0000-0000-0000-000000000001",
+     "outcome": "blocked",
+     "result": "r"
+    }
+   ],
+   "label": "Blocked",
+   "tone": "bad"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [
+    {
+     "sequence": 1,
+     "at_ms": 1765053000000,
+     "kind": "plan_task_reported",
+     "plan": "7f3a12bc-0000-0000-0000-000000000001",
+     "task_id": "1",
+     "assignee": "a",
+     "lead": "lead",
+     "outcome": "blocked"
+    }
+   ],
+   "label": "Blocked",
+   "tone": "bad"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "agent_state": "thinking"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "agent_state": "thinking"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [
+    {
+     "sequence": 1,
+     "at_ms": 1765053000000,
+     "kind": "task_finished",
+     "name": "a",
+     "task": "7f3a12bc-0000-0000-0000-000000000001",
+     "outcome": "blocked",
+     "result": "r"
+    },
+    {
+     "sequence": 2,
+     "at_ms": 1765053000000,
+     "kind": "task_claimed",
+     "name": "a",
+     "task": "9d4e55aa-0000-0000-0000-000000000002"
+    }
+   ],
+   "label": "Thinking",
+   "tone": "working"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "agent_state": "thinking"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "agent_state": "thinking"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [
+    {
+     "sequence": 1,
+     "at_ms": 1765053000000,
+     "kind": "task_finished",
+     "name": "a",
+     "task": "7f3a12bc-0000-0000-0000-000000000001",
+     "outcome": "blocked",
+     "result": "r"
+    },
+    {
+     "sequence": 2,
+     "at_ms": 1765053000000,
+     "kind": "task_finished",
+     "name": "a",
+     "task": "7f3a12bc-0000-0000-0000-000000000001",
+     "outcome": "completed",
+     "result": "r"
+    }
+   ],
+   "label": "Thinking",
+   "tone": "working"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "agent_state": "thinking"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "agent_state": "thinking"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [
+    {
+     "sequence": 1,
+     "at_ms": 1765053000000,
+     "kind": "task_finished",
+     "name": "b",
+     "task": "7f3a12bc-0000-0000-0000-000000000001",
+     "outcome": "blocked",
+     "result": "r"
+    }
+   ],
+   "label": "Thinking",
+   "tone": "working"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true,
+    "agent_state": "idle"
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true,
+      "agent_state": "idle"
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [],
+   "label": "Idle",
+   "tone": "muted"
+  },
+  {
+   "participant": {
+    "name": "a",
+    "pane": "00000000-0000-0000-0000-000000000001",
+    "online": true
+   },
+   "board": {
+    "participants": [
+     {
+      "name": "a",
+      "pane": "00000000-0000-0000-0000-000000000001",
+      "online": true
+     }
+    ],
+    "mode": "require_approval",
+    "proposals": [],
+    "tasks": [],
+    "recent": []
+   },
+   "timeline": [],
+   "label": "Idle",
+   "tone": "muted"
+  }
+ ]
+}

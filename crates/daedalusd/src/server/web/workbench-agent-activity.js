@@ -18,8 +18,8 @@ function appendEventPage(prior, page) {
 }
 function describeAgentEvent(event) {
   switch (event.kind) {
-    case "joined": return "Participant joined · " + event.name;
-    case "participant_left": return "Participant left · " + event.name;
+    case "joined": return "Agent joined · " + event.name;
+    case "participant_left": return "Agent left · " + event.name;
     case "orchestrator_selected": return "Orchestrator selected · " + event.name;
     case "approval_mode_changed": return "Approval policy · " + policyLabel(event.mode);
     case "task_proposed": return "Task proposed · " + event.task.goal + " → " + event.task.to;

@@ -1968,6 +1968,8 @@ fn browser_agent_event_text_matches_the_desktop() {
         done_when: "Tests pass".into(),
         artifacts: Vec::new(),
         claimed: false,
+        created_at_ms: 0,
+        claimed_at_ms: None,
     };
     let mut events = vec![
         EventKind::Joined {
