@@ -452,6 +452,9 @@ const REJECT_TASK = "Reject task";
 const REPORT_RESULT = "Report result";
 const CONFIRM_CANCELLATION = "Confirm cancellation";
 // A queued or claimed task whose agent went offline.
+// A task drawer whose task left the board, as native `task_drawer` shows it.
+const TASK_DETAILS = "Task details";
+const TASK_NO_LONGER_OPEN = "This task is no longer open.";
 const OFFLINE_ASSIGNMENT = "The recipient is offline. Reconnect them to keep the assignment.";
 const HISTORY = "History";
 const BACK_TO_PLAN = "Back to plan";
@@ -575,7 +578,7 @@ const policyDescription = (mode) => mode === "auto_start"
 export {
   AGENT_NO_TASKS, ARTIFACTS, BACK_TO_PLAN, BACK_TO_TERMINALS, CANCEL, CANCEL_TASK, CLOSE, CONFIRM_CANCELLATION,
   DONE_WHEN, GOAL_TABLE, HISTORY, KEEP, MAKE_ORCHESTRATOR, MORE_ACTIONS, NO_ARTIFACTS, OFFLINE_ASSIGNMENT, PAUSE_NUDGES,
-  POLICY_TITLE, REDISPATCH, REFRESH_BOARD, REJECT_TASK, REMOVE_BLOCKED_BY_GOAL, REMOVE_BLOCKED_BY_TASKS,
+  POLICY_TITLE, REDISPATCH, REFRESH_BOARD, REJECT_TASK, TASK_DETAILS, TASK_NO_LONGER_OPEN, REMOVE_BLOCKED_BY_GOAL, REMOVE_BLOCKED_BY_TASKS,
   REMOVE_FROM_BOARD, REPORT_RESULT, RESUME_NUDGES, SAVE_APPROVAL_MODE, SECTION_TERMINAL, SECTION_TASKS, SECTION_THREAD,
   SEND_BACK, TAIL_EMPTY, TAIL_LOADING, agentDrawerIdentity, drawerLabels, drawerTaskLine, goalPill, markLabel,
   offlineNote, policyChip, policyDescription, removeAgent, removeQuestion, tailFailed, tailOffline, taskDrawerMeta,

@@ -24,12 +24,13 @@ function managedClaimBlocker(view, name) {
   return view.state.managed_busy?.includes(name) ? name + " has a managed task to finish or recover." : "";
 }
 
-// Claims the agent's next queued task, from the work, a task drawer or an agent drawer.
+// Claims the agent's next queued task, from the work, a task drawer or an agent drawer. As
+// natively, the request goes out once offered: an agent that already holds a task gets that
+// task back from the daemon.
 function claimNext(view, name, actions) {
   void actions.writeBoard(view, "agent.claim", () => {
     const latestBlocker = managedClaimBlocker(view, name);
     requireBoard(!latestBlocker, latestBlocker);
-    requireBoard(hasStandaloneWorkToClaim(view, name), "The participant can no longer claim queued work.");
     return { name };
   }, ({ task }) => task ? "Claimed " + task.goal + "." : "No standalone task is ready to claim for " + name + ".");
 }

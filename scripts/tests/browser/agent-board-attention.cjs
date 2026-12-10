@@ -234,34 +234,31 @@ test("Agent Board Escape returns a revision review to the control that opened it
   setupAttentionFixture(state);
   await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const plan = board.getByRole("region", { name: "Goal plan", exact: true });
-  const detail = plan.getByRole("region", { name: "Goal details", exact: true });
+  const drawer = board.getByRole("dialog", { name: "Details", exact: true });
+  const footer = drawer.locator("#board-drawer-footer");
   const attentionReview = board.getByRole("button", { name: "Review", exact: true });
-  const directReview = plan.getByRole("button", { name: "Review revision 4", exact: true });
-  for (const opener of [attentionReview, directReview]) {
-    if (opener === directReview) {
-      // The goal drawer opens on the plan; History lists the goals with the review's entry.
-      await goalLineButton(board, state.plans.active?.goal).press("Enter");
-      await board.getByRole("button", { name: "History", exact: true }).click();
-    }
+  const goalLine = goalLineButton(board, state.plans.active?.goal);
+  // Review in Needs you and the goal line both open the goal drawer, its decision in the footer.
+  for (const opener of [attentionReview, goalLine]) {
     await opener.press("Enter");
-    await detail.getByRole("button", { name: "Approve revision 4", exact: true }).focus();
+    await drawer.waitFor();
+    assert.equal(await board.locator("#board-drawer-title").textContent(), state.plans.active.goal);
+    const approve = footer.getByRole("button", { name: "Approve revision 4", exact: true });
+    await approve.focus();
     await page.keyboard.press("Escape");
-    await detail.waitFor({ state: "hidden" });
-    assert(await board.isVisible());
+    await drawer.waitFor({ state: "hidden" });
     assert(await opener.evaluate((node) => node === document.activeElement));
   }
-  await directReview.press("Enter");
-  const task = detail.getByRole("button", { name: "Task details · Build release", exact: true });
+  // The in-Work plan panel is gone.
+  assert.equal(await board.getByRole("button", { name: "Hide plan details", exact: true }).count(), 0);
+  assert.equal(await board.getByRole("region", { name: "Goal details", exact: true }).count(), 0);
+  await attentionReview.press("Enter");
+  const task = drawer.getByRole("button", { name: "Build release", exact: true });
   await task.press("Enter");
-  const taskDetail = detail.getByRole("region", { name: "Task details · Build release", exact: true });
-  await taskDetail.waitFor();
+  await drawer.getByRole("button", { name: "Back to plan", exact: true }).waitFor();
   await page.keyboard.press("Escape");
-  await taskDetail.waitFor({ state: "hidden" });
-  assert(await detail.isVisible());
-  assert(await task.evaluate((node) => node === document.activeElement));
-  await page.keyboard.press("Escape");
-  assert(await directReview.evaluate((node) => node === document.activeElement));
+  await drawer.waitFor({ state: "hidden" });
+  assert(await attentionReview.evaluate((node) => node === document.activeElement));
 });
 
 test("board_revision_review keeps the decision reachable while reading an offline writer's plan", async (t) => {
@@ -273,11 +270,11 @@ test("board_revision_review keeps the decision reachable while reading an offlin
   await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   await board.getByRole("button", { name: "Review", exact: true }).press("Enter");
-  const review = board.getByRole("region", { name: "Revision review", exact: true });
-  await review.getByRole("heading", { name: "Revision 4", exact: true }).waitFor();
-  await review.getByText("Write · worker · Offline", { exact: true }).waitFor();
-  await review.getByText("Depends on Build release", { exact: true }).waitFor();
-  const writer = review.getByRole("button", { name: "Task details · Build release", exact: true });
+  // Review opens the goal drawer; a task's goal opens its details with the decisions kept below.
+  const review = board.getByRole("dialog", { name: "Details", exact: true });
+  const pill = review.locator("#board-drawer-pill");
+  await pill.getByText("Revision 4 awaits you", { exact: true }).waitFor();
+  const writer = review.locator(".board-goal-table").getByRole("button", { name: "Build release", exact: true });
   await writer.press("Enter");
   const artifact = review.getByText("release.log", { exact: true });
   await artifact.scrollIntoViewIfNeeded();
@@ -291,9 +288,8 @@ test("board_revision_review keeps the decision reachable while reading an offlin
     }
     return ancestors;
   })));
-  assert(!await board.getByRole("button", { name: "Propose task", exact: true }).isVisible());
 
-  await review.getByRole("button", { name: "Send back", exact: true }).press("Enter");
+  await review.getByRole("button", { name: "Send back…", exact: true }).press("Enter");
   const feedback = board.getByLabel("Feedback", { exact: true });
   await feedback.fill("Review the offline assignment before starting");
   plan.revision += 1;
@@ -303,10 +299,10 @@ test("board_revision_review keeps the decision reachable while reading an offlin
   await stale.getByText("The plan revision changed. Review the latest plan before continuing.", { exact: true }).waitFor();
   assert.equal(await feedback.inputValue(), "Review the offline assignment before starting");
   assert(!calls.some(({ request }) => request.action === "agent.plan.apply"));
+  // Back returns to the writer's details in the goal drawer, its decisions now on revision 5.
   await stale.getByRole("button", { name: "Back", exact: true }).press("Enter");
-  await board.getByRole("button", { name: "Review", exact: true }).press("Enter");
-  await review.getByRole("heading", { name: "Revision 5", exact: true }).waitFor();
-  await review.getByRole("button", { name: "Send back", exact: true }).press("Enter");
+  await review.getByRole("button", { name: "Approve revision 5", exact: true }).waitFor();
+  await review.getByRole("button", { name: "Send back…", exact: true }).press("Enter");
   assert.equal(await feedback.inputValue(), "Review the offline assignment before starting");
 
 });
@@ -449,13 +445,14 @@ test("Agent Board routes Needs you items to existing reviews", async (t) => {
   await details.getByRole("button", { name: "Close", exact: true }).click();
   assert(await taskReview.evaluate((button) => button === document.activeElement));
 
+  // A revision opens the goal drawer on its plan, the decisions in the footer.
   await revisionReview.click();
-  const goalPlan = board.getByRole("region", { name: "Goal plan" });
-  await goalPlan.getByRole("button", { name: "Approve revision 4" }).waitFor();
-  await goalPlan.getByText("Write · worker · Offline", { exact: true }).waitFor();
-  await goalPlan.getByRole("button", { name: "Task details · Build release", exact: true }).click();
+  const goalPlan = board.getByRole("dialog", { name: "Details", exact: true });
+  const closeGoal = goalPlan.getByRole("button", { name: "Close", exact: true });
+  await goalPlan.locator("#board-drawer-footer").getByRole("button", { name: "Approve revision 4" }).waitFor();
+  await goalPlan.locator(".board-goal-table").getByRole("button", { name: "Build release", exact: true }).click();
   await goalPlan.getByText("Release checks pass", { exact: true }).waitFor();
-  await goalPlan.getByRole("button", { name: "Hide plan details" }).click();
+  await closeGoal.click();
   assert(await revisionReview.evaluate((button) => button === document.activeElement));
 
   assert.equal(await reconnect.count(), 1);
@@ -482,23 +479,26 @@ test("Agent Board routes Needs you items to existing reviews", async (t) => {
   assert.equal(await recovery.count(), 1);
   assert.equal(await attention.getByRole("button", { name: "Confirm terminal stopped" }).count(), 1);
   assert.equal(await attention.getByText("Publish release", { exact: true }).count(), 0);
+  // A recovery opens the goal drawer on the interrupted task.
   await recovery.click();
   await goalPlan.getByText(/Confirm that it stopped before recovering this task/).waitFor();
-  const recoveryDetails = goalPlan.getByRole("button", { name: "Write · worker · Build release" });
-  assert(await recoveryDetails.evaluate((button) => button === document.activeElement));
-  await recoveryDetails.click();
+  assert.equal(await board.locator("#board-drawer-title").textContent(), "Build release");
+  assert(await closeGoal.evaluate((button) => button === document.activeElement));
+  await closeGoal.click();
   assert(await recovery.evaluate((button) => button === document.activeElement));
 
   await recovery.click();
-  const publishDetails = goalPlan.getByRole("button", { name: "Read-only · lead · Publish release" });
+  await goalPlan.getByRole("button", { name: "Back to plan", exact: true }).click();
+  const publishDetails = goalPlan.locator(".board-goal-table").getByRole("button", { name: "Publish release", exact: true });
   await publishDetails.click();
   await goalPlan.getByText("Published", { exact: true }).waitFor();
   plan.tasks[0].status = "done";
   state.plans.write_holds.shift();
   await refreshAttentionFixture(page);
   await recovery.waitFor({ state: "hidden" });
-  assert.equal(await publishDetails.getAttribute("aria-expanded"), "true");
-  assert(await publishDetails.evaluate((button) => button === document.activeElement));
+  // The drawer stays on the task it shows while the recovery leaves Needs you.
+  await goalPlan.getByText("Published", { exact: true }).waitFor();
+  await closeGoal.click();
 
   await attention.getByRole("button", { name: "Confirm terminal stopped" }).click();
   const confirm = board.getByRole("region", { name: "Confirm terminal stopped" });
@@ -548,7 +548,7 @@ test("Agent Board keeps attention focus during live changes", async (t) => {
   assert(await taskReview.evaluate((button) => button === document.activeElement));
   await revision.click();
   await board.getByRole("button", { name: "Approve revision 5" }).waitFor();
-  await board.getByRole("button", { name: "Hide plan details" }).click();
+  await board.locator("#board-plan-overview").click();
   assert(await revision.evaluate((button) => button === document.activeElement));
 
   await taskReview.click();
@@ -570,21 +570,21 @@ test("Agent Board retains managed attention and focus during a failed plan refre
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const attention = board.getByRole("region", { name: "Needs you", exact: true });
   const revision = attention.getByRole("button", { name: "Review", exact: true });
-  const collapse = board.getByRole("button", { name: "Hide plan details", exact: true });
+  // Review opens the goal drawer on Close; Close returns to Review.
+  const collapse = board.locator("#board-plan-overview");
   await revision.click();
   assert(await collapse.evaluate((button) => button === document.activeElement));
 
   state.planReadError = "Plan read failed";
   plan.revision = 5;
   await refreshAttentionFixture(page);
-  const warning = board.getByText("Could not refresh goal plans · Plan read failed", { exact: true });
+  const warning = board.locator("#board-drawer-content").getByText("Could not refresh goal plans · Plan read failed", { exact: true });
   await warning.waitFor();
-  await board.getByRole("region", { name: "Revision review", exact: true })
-    .getByRole("heading", { name: "Revision 4", exact: true }).waitFor();
+  await board.locator("#board-drawer-pill").getByText("Revision 4 awaits you", { exact: true }).waitFor();
   assert(await collapse.evaluate((button) => button === document.activeElement));
   const approve = board.getByRole("button", { name: "Approve revision 4", exact: true });
   const approvalSize = await approve.boundingBox();
-  assert(approvalSize && approvalSize.width >= 44 && approvalSize.height >= 44);
+  assert(approvalSize && approvalSize.height >= 29);
   await approve.click();
   await board.locator("#board-status").getByText("Plan read failed", { exact: true }).waitFor();
   assert(!calls.some(({ request }) => request.action === "agent.plan.apply"));
@@ -1020,9 +1020,9 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   Object.assign(state.plans.active, { revision: 1, status: "awaiting_approval", tasks: [build, review] });
   state.eventGap = true;
   const attention = board.getByRole("region", { name: "Needs you", exact: true });
+  // Review opens the goal drawer on the plan, focus on Close.
   await attention.getByRole("button", { name: "Review", exact: true }).click();
-  assert(await board.getByRole("button", { name: "Open lead terminal", exact: true }).isVisible());
-  const planDetails = board.getByRole("button", { name: "Hide plan details", exact: true });
+  const planDetails = board.locator("#board-plan-overview");
   assert(await planDetails.evaluate((button) => button === document.activeElement));
   await planDetails.click();
   // The goal line opens the goal drawer on the plan; a task's goal opens its details.

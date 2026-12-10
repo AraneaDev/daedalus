@@ -291,10 +291,14 @@ on("board-goal-line", "click", (event) => {
 function closeDrawer(view) {
   if (view.planOverview && (view.drawerFront === "goal" || !view.operation)) {
     const opener = view.drawerOpener;
+    const attention = view.drawerAttention;
     view.drawerOpener = null;
+    view.drawerAttention = null;
     view.drawerFront = view.operation ? "operation" : null;
     planActions.setPlanOverview(view, false, false);
-    (opener?.isConnected && opener.getClientRects().length ? opener : boardRegionFocus()).focus();
+    // A drawer opened from Needs you returns focus to that row, as native restore_attention_focus.
+    if (attention) attentionActions.focusAttention(view, attention);
+    else (opener?.isConnected && opener.getClientRects().length ? opener : boardRegionFocus()).focus();
   } else if (view.operation) operationActions.backBoardOperation(view);
   else if (view.resultDetail !== null) conversationActions.closeResultDetails(view);
   else if (view.details) taskActions.closeTaskDetails(view);
@@ -701,7 +705,6 @@ document.addEventListener("keydown", (event) => {
   if (!isCurrentBoard(view)) leaveAgentBoard();
   else if (drawerActions.dismissOverlay(view)) return;
   else if (view.operation || view.resultDetail !== null || view.details || view.agentDrawer) closeDrawer(view);
-  else if (view.attentionPlan) planActions.closeAttentionPlan(view);
   else if (view.planSelection.expandedPlan) planActions.closePlanDetail(view);
   else if (view.planOverview) closeDrawer(view);
   else leaveAgentBoard();

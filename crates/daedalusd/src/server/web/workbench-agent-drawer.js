@@ -168,10 +168,13 @@ function closeAgentDrawer(view, focus = true) {
 // included, so a reconnected agent's output appears without reopening. One read at a time:
 // the next is armed when the last settles, a read for a drawer since closed or reopened is
 // dropped, and the drawer redraws only when the lines change. Reads time out in the
-// transport, so a dropped connection cannot leave one pending.
+// transport, so a dropped connection cannot leave one pending. A drawer reopened while a read
+// is still out waits for it: the stale reply is dropped and the read for the drawer now open
+// starts as it settles.
 function pollTail(view, name) {
   clearTimeout(view.tailTimer);
   const ticket = view.tailTicket = (view.tailTicket ?? 0) + 1;
+  if (view.tailReading) return;
   const live = () => ticket === view.tailTicket && view.agentDrawer === name && isCurrentBoard(view);
   const again = () => {
     if (live()) view.tailTimer = setTimeout(() => pollTail(view, name), TAIL_REFRESH_MS);
@@ -181,11 +184,16 @@ function pollTail(view, name) {
     again();
     return;
   }
+  view.tailReading = true;
   actionRpc("terminal.snapshot", { pane_id: entry.pane }, "Snapshot").then((snapshot) => ({
     lines: terminalTail((snapshot.rows_data ?? []).map(({ cells }) =>
       cells.map(({ text }) => text).join("").trimEnd())),
   }), (error) => ({ error: error.message })).then((tail) => {
-    if (!live()) return;
+    view.tailReading = false;
+    if (!live()) {
+      if (ticket !== view.tailTicket && view.agentDrawer && isCurrentBoard(view)) pollTail(view, view.agentDrawer);
+      return;
+    }
     const next = { name, ...tail };
     if (JSON.stringify(next) !== JSON.stringify(view.tail)) {
       view.tail = next;

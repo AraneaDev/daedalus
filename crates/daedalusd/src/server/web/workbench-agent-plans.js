@@ -265,24 +265,16 @@ function openPlanTask(view, planId, taskId, opener) {
   openDrawer(view, "goal", opener, { kind: "task", planId, taskId });
 }
 
+// Review in Needs you opens the goal drawer, as natively: a revision on its plan with the
+// decisions in the footer, a recovery on the interrupted task. Closing it returns focus to the
+// Review that opened it.
 function openAttentionPlan(view, target, origin) {
+  if (!isCurrentBoard(view)) return;
   closeBoardOperation(view, false);
-  closeTaskDetails(view, false);
-  const taskKey = target.kind === "recovery" ? target.planId + "/" + target.taskId : null;
-  view.attentionPlan = { planId: target.planId, taskKey, origin };
-  view.planSelection.expandedPlan = target.planId;
-  view.planSelection.expandedTask = taskKey;
-  updatePlanBoard(view);
-  focusPlanControl(taskKey ?? target.planId, taskKey ? "task-details" : "plan-details");
-}
-
-function closeAttentionPlan(view, { focus = true, hidePlan = false } = {}) {
-  const { origin, taskKey } = view.attentionPlan;
-  view.attentionPlan = null;
-  if (taskKey) view.planSelection.expandedTask = null;
-  if (!taskKey || hidePlan) view.planSelection.expandedPlan = null;
-  updatePlanBoard(view);
-  if (focus) focusAttention(view, origin);
+  const goalView = target.kind === "recovery"
+    ? { kind: "task", planId: target.planId, taskId: target.taskId } : { kind: "plan", planId: target.planId };
+  openDrawer(view, "goal", null, goalView);
+  view.drawerAttention = origin;
 }
 
 function closePlanDetail(view, { hidePlan = false } = {}) {
@@ -503,7 +495,6 @@ function cancelPlanButton(view, plan) {
 }
 
 function clearPlanSelection(view) {
-  view.attentionPlan = null;
   view.planSelection.expandedPlan = null;
   view.planSelection.expandedTask = null;
 }
@@ -528,16 +519,12 @@ function setPlanOverview(view, open, focus = true) {
 }
 
 function toggleTaskDetails(view, key, open) {
-  if (open && view.attentionPlan?.taskKey === key) return closeAttentionPlan(view);
-  if (view.attentionPlan?.taskKey) view.attentionPlan = null;
   view.planSelection.expandedTask = open ? null : key;
   updatePlanBoard(view);
 }
 
 function togglePlanDetails(view, plan, open) {
-  if (open && view.attentionPlan?.planId === plan.id) return closeAttentionPlan(view, { focus: true, hidePlan: true });
   if (open) return closePlanDetail(view, { hidePlan: true });
-  view.attentionPlan = null;
   view.planSelection.expandedPlan = plan.id;
   view.planSelection.expandedTask = null;
   updatePlanBoard(view);
@@ -699,18 +686,37 @@ function goalDrawer(view) {
       actions: active ? backToPlan(active.id) : null };
   }
   const isActive = active?.id === plan.id;
+  const reviewing = isActive && plan.status === "awaiting_approval";
+  // The revision's decisions stay in the footer on the plan and on its tasks, as native
+  // `revision_decisions`.
+  const decisions = reviewing && view.writing !== "plan" ? {
+    signature: [plan.id, plan.revision],
+    render: () => {
+      const approve = button(approveRevision(plan.revision), () => approvePlanRevision(view, plan), "agent.plan.apply");
+      approve.classList.add("primary");
+      return [button(SEND_BACK, () => openSendBack(view, plan), "agent.plan.apply"), approve];
+    },
+  } : null;
+  // A failed read heads every view, as native `drawer_rows`.
+  const readError = () => {
+    if (!view.planError) return [];
+    const note = element("p", "Could not refresh goal plans · " + view.planError);
+    note.dataset.error = "";
+    return [note];
+  };
   if (goalView.kind === "task") {
     const task = plan.tasks.find(({ spec }) => spec.id === goalView.taskId);
     return {
-      label: "Goals", pill: null, title: task?.spec.goal ?? "Task details", footer: null,
+      label: "Goals", pill: null, title: task?.spec.goal ?? "Task details", footer: decisions,
       actions: backToPlan(plan.id),
       content: {
-        signature: [plan, goalView.taskId, view.state?.participants, session.activeWorkspace?.panes.map(({ id }) => id)],
-        render: () => task ? [planTaskDetails(view, plan, task, isActive)] : [element("p", "This task is no longer in the plan.")],
+        signature: [plan, goalView.taskId, view.state?.participants, session.activeWorkspace?.panes.map(({ id }) => id),
+          view.planError],
+        render: () => [...readError(),
+          ...(task ? [planTaskDetails(view, plan, task, isActive)] : [element("p", "This task is no longer in the plan.")])],
       },
     };
   }
-  const reviewing = isActive && plan.status === "awaiting_approval";
   return {
     label: "Goals",
     pill: { label: goalPill(plan), tone: goalTones[plan.status] ?? "muted" },
@@ -729,25 +735,18 @@ function goalDrawer(view) {
     },
     content: {
       signature: [plan, isActive, view.goalHandoff, view.state?.participants, plans.participants,
-        session.activeWorkspace?.panes.map(({ id }) => id), view.writing === "plan"],
+        session.activeWorkspace?.panes.map(({ id }) => id), view.writing === "plan", view.planError],
       render: () => {
         const status = element("p", planStatus[plan.status] + (plan.revision ? " · Revision " + plan.revision : ""));
         status.className = "plan-status";
-        const nodes = [status, ...planSummary(view, plan, isActive, true), ...planTable(view, plan)];
+        const nodes = [...readError(), status, ...planSummary(view, plan, isActive, true), ...planTable(view, plan)];
         if (!reviewing) nodes.push(Object.assign(element("h3", "Team"), { className: "board-drawer-section" }), planTerminalRows(view, plan));
         if (isActive) nodes.push(planCli(view, plan));
         if (isActive && view.writing !== "plan") nodes.push(cancelPlanButton(view, plan));
         return nodes;
       },
     },
-    footer: reviewing && view.writing !== "plan" ? {
-      signature: [plan.id, plan.revision],
-      render: () => {
-        const approve = button(approveRevision(plan.revision), () => approvePlanRevision(view, plan), "agent.plan.apply");
-        approve.classList.add("primary");
-        return [button(SEND_BACK, () => openSendBack(view, plan), "agent.plan.apply"), approve];
-      },
-    } : null,
+    footer: decisions,
   };
 }
 registerDrawer("goal", goalDrawer);
@@ -839,6 +838,6 @@ function openTaskRecovery(view, plan, task, attempt, alternatives, hold) {
 }
 
 export {
-  applyPlanWriteReply, closeAttentionPlan, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation,
+  applyPlanWriteReply, closePlanDetail, collapsePlanSelection, openAttentionPlan, openStopConfirmation,
   openPlanTask, planAttentionItems, planSelection, readPlanBoard, renderGoalEntry, setPlanOverview, updatePlanBoard,
 };

@@ -239,9 +239,6 @@ function renderAttention(view, actions) {
     focusAttention(view, origin);
   }
   if (hadMoreFocus && more.hidden) (list.querySelector("button:enabled") ?? boardRegionFocus()).focus();
-  if (view.attentionPlan && !items.some(({ key }) => key === view.attentionPlan.origin.keys[0])) {
-    planActions.closeAttentionPlan(view, { focus: byId("board-plan").contains(document.activeElement) });
-  }
 }
 
 byId("board-attention-more").addEventListener("click", () => {

@@ -40,9 +40,6 @@ test("Agent Board removes agents after rejection or cancellation", async (t) => 
   await page.setViewportSize({ width: 375, height: 800 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const goalPlan = board.getByRole("region", { name: "Goal plan", exact: true });
-  await board.getByRole("button", { name: "Review", exact: true }).click();
-  await goalPlan.getByRole("button", { name: "Hide plan details", exact: true }).waitFor();
   const workerActions = board.locator('[data-agent-card][data-focus-group="worker"] .controls button');
   await workerActions.first().waitFor();
   for (const width of [320, 1440]) {
@@ -979,7 +976,11 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   };
   await details.getByRole("button", { name: "Approve task", exact: true }).click();
   await board.getByText(/no pending task proposal/i).waitFor();
-  await details.getByText("This task is no longer active.").waitFor();
+  // As natively, a task that left the board says it is no longer open. No event holds its brief,
+  // so the title falls back to Task details (the cancelled-task test covers a retained goal).
+  await details.getByText("This task is no longer open.", { exact: true }).waitFor();
+  assert.equal(await board.locator("#board-drawer-title").textContent(), "Task details");
+  assert(await board.locator("#board-drawer-pill").isHidden());
   await page.keyboard.press("Escape");
   const other = reviewTask(page, board, "A new proposal");
   await other.click();
@@ -989,6 +990,34 @@ test("Agent Board keeps focus across changes and rejects stale approval and canc
   await board.getByText("The task changed. Review its current details before canceling.").waitFor();
   await board.getByText("Canceling task…", { exact: true }).waitFor({ state: "hidden" });
   assert(!calls.some(({ request }) => request.action === "agent.cancel"));
+});
+
+test("Agent Board task drawer marks a task cancelled while it is open", async (t) => {
+  const { page, state } = await start(t);
+  const task = {
+    id: "88888888-8888-4888-8888-888888888888", from: "lead", to: "reviewer",
+    goal: "Check the release notes", done_when: "Notes are checked", artifacts: [], claimed: false,
+  };
+  state.board.orchestrator = "lead";
+  state.board.participants = [
+    { name: "lead", pane: fixture.pane, online: true },
+    { name: "reviewer", pane: secondPane, online: true },
+  ];
+  state.board.tasks = [task];
+  state.board.recent = [{ sequence: 1, at_ms: Date.now(), kind: "task_dispatched", task }];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.getByRole("button", { name: task.goal, exact: true }).click();
+  const details = board.getByRole("region", { name: "Task details", exact: true });
+  await details.getByText("Notes are checked", { exact: true }).waitFor();
+  state.board.tasks = [];
+  state.board.recent.push({ sequence: 2, at_ms: Date.now(), kind: "task_cancelled", task: task.id, by: "lead", to: "reviewer" });
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await details.getByText("This task is no longer open.", { exact: true }).waitFor();
+  assert.equal(await board.locator("#board-drawer-title").textContent(), task.goal);
+  assert.equal(await board.locator("#board-drawer-pill").textContent(), "Cancelled");
+  assert.equal(await board.locator("#board-drawer-footer").count(), 1);
+  assert(await board.locator("#board-drawer-footer").isHidden());
 });
 
 test("Agent Board manual refresh preserves focus and coalesces repeated activation", async (t) => {

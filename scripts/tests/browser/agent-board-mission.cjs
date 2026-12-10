@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { captureScreenshot, screenshotPath } = require("../docs-screenshot.cjs");
-const { fixture, secondPane, clickRefresh, start, userWorkspace } = require("./fixture.cjs");
+const { fixture, poll, secondPane, clickRefresh, start, userWorkspace } = require("./fixture.cjs");
 const copyFixture = require("../fixtures/agent-board-copy.json");
 const { board_mission_regions: mission } = require("../fixtures/workbench-ux-scenarios.json");
 
@@ -1235,6 +1235,56 @@ test("Agent Board goal drawer marks new and changed tasks against the previous r
   await header.getByRole("button", { name: drawerLabels.close, exact: true }).click();
   await drawer.waitFor({ state: "hidden" });
   assert(await focused(goalLine));
+});
+
+test("Agent Board agent drawer keeps one terminal read outstanding when it reopens", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  let reads = 0;
+  const { board, team, page, state } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+    state.terminalTail = async (pane) => {
+      if (pane !== agentPanes[1]) return null;
+      reads += 1;
+      await held;
+      return ["stale line"];
+    };
+  });
+  const details = team.locator('[data-agent-card][data-focus-group="builder"]')
+    .getByRole("button", { name: copyFixture.conversation_labels.details + " · builder", exact: true });
+  await details.click();
+  const drawer = drawerOf(board);
+  await poll(() => reads === 1);
+  // Closed and reopened while the first read is pending: no second read starts.
+  await page.keyboard.press("Escape");
+  await details.click();
+  await drawer.locator("#board-drawer-header").getByRole("heading", { name: "builder", exact: true }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(reads, 1);
+  // The pending reply belongs to the closed drawer: it is dropped, and the reopened drawer reads again.
+  state.terminalTail = async () => ["fresh line"];
+  release();
+  await drawer.locator("[data-terminal-tail]").getByText("fresh line", { exact: true }).waitFor();
+  assert.equal(await drawer.getByText("stale line", { exact: true }).count(), 0);
+});
+
+test("Agent Board agent drawer claims next for an agent that already holds a task", async (t) => {
+  const busy = { id: "60700000-0000-4000-8000-0000000000c1", from: "lead", to: "builder", goal: "Finish the patch",
+    done_when: "", artifacts: [], claimed: true };
+  const queued = { ...busy, id: "60700000-0000-4000-8000-0000000000c2", goal: "Write the notes", claimed: false };
+  const { board, team, page, calls } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+    state.board.tasks = [busy, queued];
+  });
+  await team.locator('[data-agent-card][data-focus-group="builder"]')
+    .getByRole("button", { name: copyFixture.conversation_labels.details + " · builder", exact: true }).click();
+  const drawer = drawerOf(board);
+  // As natively, the drawer sends the claim; the daemon answers with the task already claimed.
+  await drawer.getByRole("button", { name: drawerLabels.claim_next, exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "agent.claim" && request.name === "builder"));
+  await board.getByText("Claimed Finish the patch.", { exact: true }).waitFor();
+  assert.equal(await page.getByText(/participant/i).count(), 0);
 });
 
 test("Agent Board agent drawer shows the terminal tail, the thread and the actions menu", async (t) => {

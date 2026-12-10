@@ -1,13 +1,13 @@
 import {
   APPROVE_TASK, ARTIFACTS, CANCEL_TASK, CLAIM_NEXT, DONE_WHEN, NO_ARTIFACTS, OFFLINE_ASSIGNMENT, OPEN_TERMINAL,
-  REDISPATCH, REJECT_TASK, REPORT_RESULT, offlineNote, taskDrawerMeta, taskPill,
+  REDISPATCH, REJECT_TASK, REPORT_RESULT, TASK_DETAILS, TASK_NO_LONGER_OPEN, offlineNote, taskDrawerMeta, taskPill,
 } from "./workbench-agent-board-copy.js";
 import {
   boardActions, boardListAnchor, boardRegionFocus, currentBoardView, isCurrentBoard, openDrawer, restoreBoardListAnchor,
 } from "./workbench-agent-board.js";
 import { focusAttention, renderAttention, syncSetupStep } from "./workbench-agent-attention.js";
 import { focusDrawerClose, paintDrawer, registerDrawer } from "./workbench-agent-drawer.js";
-import { member, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
+import { boardEvents, member, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
 import { claimNext, renderWork } from "./workbench-agent-work.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 
@@ -150,8 +150,15 @@ function taskDrawer(view) {
   const id = view.details;
   const task = taskById(view, id);
   if (!task) {
-    return { label: "Task details", pill: null, title: "Task details", actions: null, footer: null,
-      content: { signature: "gone", render: () => [element("p", "This task is no longer active.")] } };
+    // As native: the retained brief's goal as the title, and Cancelled when the board's events
+    // say so.
+    const events = boardEvents(view);
+    const retained = events.toReversed().find(({ kind, task }) =>
+      (kind === "task_proposed" || kind === "task_dispatched") && task?.id === id)?.task;
+    const cancelled = events.some(({ kind, task }) => kind === "task_cancelled" && task === id);
+    return { label: TASK_DETAILS, pill: cancelled ? taskPill.cancelled : null, title: retained?.goal ?? TASK_DETAILS,
+      actions: null, footer: null,
+      content: { signature: "gone", render: () => [Object.assign(element("p", TASK_NO_LONGER_OPEN), { className: "board-drawer-note" })] } };
   }
   const stage = proposalById(view, id) ? "proposal" : task.claimed ? "claimed" : "queued";
   const recipient = member(view, task.to);
@@ -161,7 +168,7 @@ function taskDrawer(view) {
   const nowMs = Date.now();
   const meta = taskDrawerMeta(task, nowMs);
   return {
-    label: "Task details",
+    label: TASK_DETAILS,
     pill: taskPill.forStage(stage),
     title: task.goal,
     actions: null,

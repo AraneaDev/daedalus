@@ -588,13 +588,15 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   assert.equal(proposed.board.active.status, "awaiting_approval");
   assert.equal(plan(["claim", pending.id, "browser-worker"]).claim, null);
   const attention = (panel) => panel.getByRole("region", { name: "Needs you", exact: true });
+  // Review opens the goal drawer on the plan; a task's goal opens its details, the decision kept below.
   await attention(board).getByRole("button", { name: "Review", exact: true }).click();
-  const reviewToggle = board.getByRole("button", { name: "Hide plan details", exact: true });
-  assert(await reviewToggle.evaluate((button) => button === document.activeElement));
-  await board.getByRole("button", { name: "Task details · Build patch", exact: true }).click();
-  await board.getByText("Commit and test summary", { exact: true }).waitFor();
-  await board.getByRole("button", { name: "Approve revision 1" }).click();
+  const goalDrawer = board.getByRole("dialog", { name: "Details", exact: true });
+  assert(await board.locator("#board-plan-overview").evaluate((button) => button === document.activeElement));
+  await goalDrawer.locator(".board-goal-table").getByRole("button", { name: "Build patch", exact: true }).click();
+  await goalDrawer.getByText("Commit and test summary", { exact: true }).waitFor();
+  await goalDrawer.getByRole("button", { name: "Approve revision 1" }).click();
   await board.getByText("Revision 1 approved.").waitFor();
+  await board.locator("#board-plan-overview").click();
   await attention(board).locator('[data-attention-kind="revision"]').waitFor({ state: "detached" });
   assert.equal(plan(["status"]).board.active.approval.origin, "http");
   assert.equal(plan(["claim", pending.id, "browser-reviewer"]).claim, null);
@@ -650,6 +652,7 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     await attention(second).getByRole("button", { name: "Review", exact: true }).click();
     await second.getByRole("button", { name: "Approve revision 1" }).click();
     await second.getByText("Revision 1 approved.").waitFor();
+    await second.locator("#board-plan-overview").click();
     const old = plan(["claim", interrupted.id, "browser-worker"]).claim;
     rpc({ action: "terminal.close", pane_id: old.pane });
     const recoveryDecision = attention(second).getByRole("button", { name: "Review recovery", exact: true });
@@ -658,8 +661,9 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     assert.equal(write.status, "interrupted");
     assert.equal(write.attempts.at(-1).id, old.attempt_id);
     assert.equal(plan(["claim", interrupted.id, "browser-reviewer"]).claim, null);
+    // Review recovery opens the goal drawer on the interrupted task.
     await recoveryDecision.click();
-    await second.getByRole("heading", { name: "Interrupted (1)", exact: true }).waitFor();
+    await second.locator("#board-drawer-title").getByText("Build patch", { exact: true }).waitFor();
     await second.getByRole("button", { name: "Reassign", exact: true }).click();
     const recovery = second.getByRole("region", { name: "Reassign task", exact: true });
     await recovery.getByLabel("New assignee").selectOption("browser-lead");
