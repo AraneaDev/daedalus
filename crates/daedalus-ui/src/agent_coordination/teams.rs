@@ -282,6 +282,10 @@ impl DaedalusApp {
         }) else {
             return;
         };
+        // A request being answered, from its row or a dialog, is not offered again.
+        if self.state.agent_board.answering_request(request) {
+            return;
+        }
         self.state.agent_board.team_draft = None;
         self.open_team_dialog(DraftMode::AddToTeam);
         let panel = &mut self.state.agent_board;
@@ -426,6 +430,12 @@ impl DaedalusApp {
         if panel.team_start.is_some() || !draft.outcomes.is_empty() {
             return;
         }
+        // A request answered, or being answered, from its row is not answered again.
+        if let Some(request) = draft.request
+            && (panel.answering_request(request) || !panel.request_waits(request))
+        {
+            return;
+        }
         let agents = draft.agents();
         let goal = Some(draft.goal.trim().to_string())
             .filter(|goal| draft.mode.starts_team() && !goal.is_empty());
@@ -474,6 +484,8 @@ impl DaedalusApp {
         let ticket = self.send_team(request);
         let panel = &mut self.state.agent_board;
         panel.team_start = ticket;
+        panel.team_start_request =
+            ticket.and(panel.team_draft.as_ref().and_then(|draft| draft.request));
         if let Some(draft) = panel.team_draft.as_mut() {
             draft.error = None;
         }
@@ -492,7 +504,13 @@ impl DaedalusApp {
         if agents.is_empty() {
             return;
         }
+        if let Some(request) = draft.request
+            && (panel.answering_request(request) || !panel.request_waits(request))
+        {
+            return;
+        }
         // A draft that answers a lead's request retries through that request.
+        let answers = draft.request;
         let request = match draft.request {
             Some(request) => ActionRequest::AgentRequestStart {
                 workspace_id,
@@ -510,6 +528,7 @@ impl DaedalusApp {
         };
         let ticket = self.send_team(request);
         self.state.agent_board.team_start = ticket;
+        self.state.agent_board.team_start_request = ticket.and(answers);
     }
 
     fn close_team_dialog(&mut self) {
@@ -618,6 +637,7 @@ impl DaedalusApp {
             }
         } else if panel.team_start == Some(ticket) {
             panel.team_start = None;
+            let answers = panel.team_start_request.take();
             match result {
                 Ok(Reply::Started {
                     team,
@@ -631,6 +651,9 @@ impl DaedalusApp {
                         .into_iter()
                         .chain(team_error)
                         .collect();
+                    // A request the start answered leaves the board at once.
+                    let answered =
+                        answers.filter(|_| outcomes.iter().all(|outcome| outcome.error.is_none()));
                     let started = StartResult {
                         team,
                         outcomes,
@@ -650,6 +673,9 @@ impl DaedalusApp {
                         && let Err(error) = self.preferences.save_last_team_shape(&shape)
                     {
                         tracing::warn!(%error, "could not keep the last team shape");
+                    }
+                    if let Some(request) = answered {
+                        self.forget_request(request);
                     }
                     self.refresh_after_team_change();
                 }

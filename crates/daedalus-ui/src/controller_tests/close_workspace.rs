@@ -99,6 +99,7 @@ fn closing_a_workspace_with_a_team_offers_to_remove_clean_worktrees() {
                 false
             ),
             ("Remove 2 clean worktrees".into(), true),
+            ("Ignored files in them are deleted too.".into(), false),
             (
                 "reviewer's worktree has 2 uncommitted changes and is kept.".into(),
                 false
@@ -152,6 +153,13 @@ fn closing_a_workspace_without_clean_team_worktrees_removes_none() {
     let modal = &w.app.state.close_modal;
     assert_eq!(modal.team_note(), None);
     assert_eq!(modal.team_worktrees_label(), None);
+    // Without the checkbox, nothing says ignored files go.
+    let dialog = close_dialog_rect(1440., 900., 1., modal);
+    assert!(
+        close_modal_team_rows(dialog, modal, 1.)
+            .iter()
+            .all(|(_, text, _)| !text.starts_with("Ignored files"))
+    );
     assert!(!CloseWorkspaceControl::TeamWorktrees.enabled(modal, true));
     // The checkbox is on, but there is nothing clean for it to remove.
     w.app.handle_ui_action(UiAction::CloseModalConfirm);
@@ -163,4 +171,30 @@ fn closing_a_workspace_without_clean_team_worktrees_removes_none() {
         unreachable!()
     };
     assert!(!remove_clean_team_worktrees);
+}
+
+#[test]
+fn one_clean_team_worktree_says_its_ignored_files_go_too() {
+    let mut w = Workbench::new();
+    let ws = workspace("One worktree");
+    let id = ws.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    while !w.idle() {}
+
+    let ticket = open_close_dialog(&mut w, id);
+    answer(&mut w, id, ticket, false, vec![status("builder-1", 0)]);
+    let modal = &w.app.state.close_modal;
+    let dialog = close_dialog_rect(1440., 900., 1., modal);
+    let rows: Vec<(String, bool)> = close_modal_team_rows(dialog, modal, 1.)
+        .into_iter()
+        .map(|(_, text, checkbox)| (text, checkbox))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Remove 1 clean worktree".into(), true),
+            ("Ignored files in it are deleted too.".into(), false),
+        ]
+    );
 }

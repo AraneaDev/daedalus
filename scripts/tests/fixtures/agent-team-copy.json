@@ -478,7 +478,7 @@
       "changes": [
         "src/a.rs"
       ],
-      "text": "It has 1 uncommitted change: src/a.rs. They will be lost."
+      "text": "It has 1 uncommitted change: src/a.rs. It will be lost."
     },
     {
       "changes": [

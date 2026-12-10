@@ -258,6 +258,165 @@ fn an_answered_or_vanished_request_is_not_sent_twice() {
     );
 }
 
+/// Opens Add an agent from `asked`'s "Change…", answering the shapes read it sends.
+fn change_request(w: &mut Workbench, id: WorkspaceId, asked: &AgentRequest) {
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::OpenFromRequest(asked.id)));
+    let (ticket, sent) = team_command(w);
+    assert_eq!(sent, ActionRequest::TeamShapes {});
+    team_reply(
+        w,
+        id,
+        ticket,
+        Reply::Shapes {
+            builtin: agent_team::builtin_shapes(),
+            saved: Vec::new(),
+        },
+    );
+    assert_eq!(
+        w.app.state.agent_board.team_draft.as_ref().unwrap().request,
+        Some(asked.id)
+    );
+}
+
+#[test]
+fn a_request_answered_from_the_dialog_cannot_be_answered_from_its_row() {
+    let asked = request("docs", "Docs lag");
+    let (mut w, id, _) = board_with_requests(std::slice::from_ref(&asked));
+    change_request(&mut w, id, &asked);
+    w.app.activate_agent_board(Action::Team(TeamAction::Submit));
+    let (ticket, sent) = team_command(&w);
+    assert!(
+        matches!(sent, ActionRequest::AgentRequestStart { request, .. } if request == asked.id)
+    );
+
+    // While the dialog's start is on its way, the row answers nothing.
+    let start = Action::AgentRequest(RequestAction::Start(asked.id));
+    w.app.activate_agent_board(start.clone());
+    w.app
+        .activate_agent_board(Action::AgentRequest(RequestAction::Decline(asked.id)));
+    w.app
+        .activate_agent_board(Action::AgentRequest(RequestAction::SendDecline));
+    no_team_command(&w);
+    assert_eq!(w.app.state.agent_board.decline_draft, None);
+
+    // Started: the request leaves the board at once, and the row answers nothing.
+    team_reply(&mut w, id, ticket, started(None));
+    assert!(!shown(&w, "Reason: Docs lag"), "{:?}", labels(&w));
+    w.app.activate_agent_board(start);
+    no_team_command(&w);
+}
+
+#[test]
+fn a_request_answered_from_its_row_cannot_be_answered_from_the_dialog() {
+    let asked = request("docs", "Docs lag");
+    let (mut w, id, _) = board_with_requests(std::slice::from_ref(&asked));
+    // The dialog is open on the request when the row's Start it goes.
+    change_request(&mut w, id, &asked);
+    w.app
+        .activate_agent_board(Action::AgentRequest(RequestAction::Start(asked.id)));
+    let (ticket, _) = team_command(&w);
+    w.app.activate_agent_board(Action::Team(TeamAction::Submit));
+    no_team_command(&w);
+
+    // Change… on a request being answered opens nothing.
+    w.app.activate_agent_board(Action::Team(TeamAction::Close));
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::OpenFromRequest(asked.id)));
+    no_team_command(&w);
+
+    // Answered: neither path sends it again.
+    team_reply(&mut w, id, ticket, started(None));
+    w.app
+        .activate_agent_board(Action::Team(TeamAction::OpenFromRequest(asked.id)));
+    w.app.activate_agent_board(Action::Team(TeamAction::Submit));
+    no_team_command(&w);
+}
+
+#[test]
+fn a_refresh_that_drops_a_request_being_declined_closes_its_reason_field() {
+    let first = request("docs", "Docs lag");
+    let second = request("reviewer", "Reviews");
+    let (mut w, id, board) = board_with_requests(&[first.clone(), second.clone()]);
+    w.app
+        .activate_agent_board(Action::AgentRequest(RequestAction::Decline(first.id)));
+    assert!(w.app.state.agent_board.decline_draft.is_some());
+
+    // The lead's first request went elsewhere: focus moves to the next row.
+    let mut later = board.clone();
+    later.agent_requests = vec![second.clone()];
+    refresh(&mut w, id, later.clone());
+    assert_eq!(w.app.state.agent_board.decline_draft, None);
+    assert!(!shown(&w, agent_team::DECLINE_REASON));
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(daedalus_ui::agent_board::needs_you_controls(&w.app.state)[0].clone())
+    );
+
+    // The last one goes too: focus returns to the region.
+    w.app
+        .activate_agent_board(Action::AgentRequest(RequestAction::Decline(second.id)));
+    let mut empty = later;
+    empty.agent_requests.clear();
+    refresh(&mut w, id, empty);
+    assert_eq!(w.app.state.agent_board.decline_draft, None);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(w.app.state.agent_board.region_focus())
+    );
+}
+
+#[test]
+fn a_failed_worktrees_read_is_shown_until_a_read_succeeds() {
+    let mut w = Workbench::new();
+    let ws = workspace("Worktrees");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let board = team_board(&w, &["lead", "builder-1"]);
+    show_board(&mut w, id, board.clone());
+    let failed = |w: &mut Workbench| {
+        let ticket = w
+            .commands
+            .try_iter()
+            .find_map(|command| match command {
+                UiCommand::AgentTeam {
+                    ticket,
+                    request: ActionRequest::TeamWorktrees { .. },
+                    ..
+                } => Some(ticket),
+                _ => None,
+            })
+            .expect("a worktrees read");
+        w.app.handle_daemon_event(UiEvent::AgentTeam {
+            workspace_id: id,
+            ticket,
+            result: Box::new(Err("The worktrees could not be read.".into())),
+        });
+    };
+    failed(&mut w);
+    assert!(shown(&w, agent_team::WORKTREES), "{:?}", labels(&w));
+    assert!(
+        shown(&w, "The worktrees could not be read."),
+        "{:?}",
+        labels(&w)
+    );
+
+    // A list read later replaces it; a failure after that says so above the list.
+    refresh(&mut w, id, board.clone());
+    answer_worktrees(&mut w, id, vec![status("builder-1", true, &["a.rs"], 0)]);
+    assert!(!shown(&w, "The worktrees could not be read."));
+    assert!(shown(&w, "/w/builder-1"));
+    refresh(&mut w, id, board.clone());
+    failed(&mut w);
+    assert!(shown(&w, "/w/builder-1"));
+    assert!(shown(&w, "The worktrees could not be read."));
+    // The same failure again changes nothing.
+    let before = labels(&w);
+    refresh(&mut w, id, board);
+    failed(&mut w);
+    assert_eq!(labels(&w), before);
+}
+
 #[test]
 fn the_worktrees_section_lists_branch_agent_changes_and_commits_ahead() {
     let (w, _) = board_with_worktrees(vec![

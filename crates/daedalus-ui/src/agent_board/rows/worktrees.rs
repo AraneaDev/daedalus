@@ -6,12 +6,9 @@ use crate::agent_board::{
 };
 use daedalus_proto::agent_team::{self, WorktreeStatus};
 
-/// The worktrees as last read; none when the read failed or found nothing.
+/// The worktrees as last read; none before a read succeeds.
 pub(in crate::agent_board) fn listed_worktrees(panel: &AgentBoard) -> &[WorktreeStatus] {
-    match panel.worktrees.as_ref() {
-        Some(Ok(worktrees)) => worktrees,
-        _ => &[],
-    }
+    panel.worktrees.as_deref().unwrap_or_default()
 }
 
 /// The worktrees Remove all clean removes: clean, and their agent off the board.
@@ -26,8 +23,15 @@ pub fn removable_worktrees(panel: &AgentBoard) -> usize {
 /// and buttons, and Remove all clean under the list. Nothing without worktrees.
 pub(in crate::agent_board) fn worktree_rows(panel: &AgentBoard) -> Rows {
     let worktrees = listed_worktrees(panel);
+    let error = panel.worktrees_error.as_deref();
     if worktrees.is_empty() {
-        return Vec::new();
+        // A read that failed with nothing listed still says so, under the section's name.
+        return error.map_or_else(Vec::new, |error| {
+            vec![
+                vec![label(agent_team::WORKTREES, Appearance::Section)],
+                vec![label(error, Appearance::SectionStatus { failed: true })],
+            ]
+        });
     }
     let mut rows: Rows = vec![vec![
         label("", Appearance::LabelSized),
@@ -37,6 +41,13 @@ pub(in crate::agent_board) fn worktree_rows(panel: &AgentBoard) -> Rows {
             Appearance::Button,
         ),
     ]];
+    // The list shown is the last one read; a failed read since says so above it.
+    if let Some(error) = error {
+        rows.push(vec![label(
+            error,
+            Appearance::SectionStatus { failed: true },
+        )]);
+    }
     if !panel.worktrees_open {
         return rows;
     }

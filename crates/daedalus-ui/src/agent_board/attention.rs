@@ -101,6 +101,20 @@ impl AgentBoard {
         )
     }
 
+    /// Whether an answer to `request`, from its row or from the Start dialog, is on its way.
+    pub fn answering_request(&self, request: uuid::Uuid) -> bool {
+        self.request_answer
+            .is_some_and(|(_, asked)| asked == request)
+            || self.team_start_request == Some(request)
+    }
+
+    /// Whether the board still lists `request` as waiting.
+    pub fn request_waits(&self, request: uuid::Uuid) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|board| board.agent_requests.iter().any(|asked| asked.id == request))
+    }
+
     /// Whether `action` is one of the controls on a request's row.
     pub fn on_request_row(&self, request: uuid::Uuid, action: &Action) -> bool {
         match action {

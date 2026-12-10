@@ -22,8 +22,12 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         match action {
             RequestAction::Start(id) => {
-                // One answer at a time, and only to a request the board still lists.
-                if panel.request_answer.is_some() || !waiting(panel, id) {
+                // One answer at a time from the rows, none to a request the Start dialog is
+                // answering, and only to a request the board still lists.
+                if panel.request_answer.is_some()
+                    || panel.answering_request(id)
+                    || !panel.request_waits(id)
+                {
                     return;
                 }
                 let Some(workspace_id) = panel.workspace else {
@@ -41,7 +45,7 @@ impl DaedalusApp {
                 );
             }
             RequestAction::Decline(id) => {
-                if !waiting(panel, id) {
+                if panel.answering_request(id) || !panel.request_waits(id) {
                     return;
                 }
                 panel.decline_draft = Some((id, String::new()));
@@ -65,10 +69,10 @@ impl DaedalusApp {
                 let Some((id, reason)) = panel.decline_draft.clone() else {
                     return;
                 };
-                if panel.request_answer.is_some() {
+                if panel.request_answer.is_some() || panel.answering_request(id) {
                     return;
                 }
-                if !waiting(panel, id) {
+                if !panel.request_waits(id) {
                     panel.decline_draft = None;
                     panel.focused = Some(panel.region_focus());
                     return;
@@ -237,10 +241,12 @@ impl DaedalusApp {
             match result {
                 Ok(Reply::Worktrees { worktrees }) => self.apply_worktrees(worktrees.clone()),
                 Ok(_) => {}
-                // A failed read keeps what was shown; with nothing shown, it stays quiet.
+                // A failed read keeps the list shown and says why; the same failure again
+                // changes nothing.
                 Err(error) => {
-                    if panel.worktrees.is_none() {
-                        panel.worktrees = Some(Err(error.clone()));
+                    if panel.worktrees_error.as_ref() != Some(error) {
+                        panel.worktrees_error = Some(error.clone());
+                        self.request_redraw();
                     }
                 }
             }
@@ -282,7 +288,7 @@ impl DaedalusApp {
 
     /// Takes an answered request off the board until the next read confirms it, moving
     /// focus that was on its row to the next row, else the one before, else the region.
-    fn forget_request(&mut self, request: Uuid) {
+    pub(super) fn forget_request(&mut self, request: Uuid) {
         let panel = &self.state.agent_board;
         let on_row = panel
             .focused
@@ -312,11 +318,12 @@ impl DaedalusApp {
     /// unchanged list changes nothing.
     fn apply_worktrees(&mut self, worktrees: Vec<WorktreeStatus>) {
         let panel = &mut self.state.agent_board;
-        let shown = match panel.worktrees.as_ref() {
-            Some(Ok(shown)) => Some(shown),
-            _ => None,
-        };
+        let recovered = panel.worktrees_error.take().is_some();
+        let shown = panel.worktrees.as_ref();
         if shown == Some(&worktrees) {
+            if recovered {
+                self.request_redraw();
+            }
             return;
         }
         let all_clean = |list: &[WorktreeStatus]| list.iter().all(agent_team::is_clean);
@@ -336,17 +343,9 @@ impl DaedalusApp {
         if worktrees.is_empty() {
             panel.confirm_remove_clean = false;
         }
-        panel.worktrees = Some(Ok(worktrees));
+        panel.worktrees = Some(worktrees);
         self.request_redraw();
     }
-}
-
-/// Whether the board still lists the request `id`.
-fn waiting(panel: &agent_board::AgentBoard, id: Uuid) -> bool {
-    panel
-        .snapshot
-        .as_ref()
-        .is_some_and(|board| board.agent_requests.iter().any(|asked| asked.id == id))
 }
 
 fn listed_at(panel: &agent_board::AgentBoard, path: &std::path::Path) -> Option<WorktreeStatus> {
@@ -357,10 +356,7 @@ fn listed_at(panel: &agent_board::AgentBoard, path: &std::path::Path) -> Option<
 }
 
 fn listed(panel: &agent_board::AgentBoard) -> &[WorktreeStatus] {
-    match panel.worktrees.as_ref() {
-        Some(Ok(worktrees)) => worktrees,
-        _ => &[],
-    }
+    panel.worktrees.as_deref().unwrap_or_default()
 }
 
 /// The removal the open confirmation asks about.

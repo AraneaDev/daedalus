@@ -290,14 +290,19 @@ pub struct AgentBoard {
     pub team_start: Option<Uuid>,
     /// A start that answered while the dialog was closed, shown when it opens again.
     pub team_result: Option<StartResult>,
-    /// The answer to a lead's request on its way: its ticket, then the request.
+    /// The answer to a lead's request on its way from its row: its ticket, then the request.
     pub request_answer: Option<(Uuid, Uuid)>,
+    /// The request the Start dialog's start or retry on its way answers. With
+    /// `request_answer` it keeps a request from being answered twice.
+    pub team_start_request: Option<Uuid>,
     /// The request whose Decline asks for a reason, and the reason so far.
     pub decline_draft: Option<(Uuid, String)>,
     pub decline_cursor: ComposeCursor,
     pub decline_error: Option<String>,
-    /// The team's worktrees as last read, or why they could not be read.
-    pub worktrees: Option<Result<Vec<WorktreeStatus>, String>>,
+    /// The team's worktrees as last read; none before the first read answers.
+    pub worktrees: Option<Vec<WorktreeStatus>>,
+    /// Why the last worktrees read failed, until one succeeds.
+    pub worktrees_error: Option<String>,
     /// The Worktrees section is open. It opens by itself when a worktree has changes.
     pub worktrees_open: bool,
     /// The worktrees read on its way, by ticket.

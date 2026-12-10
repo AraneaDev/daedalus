@@ -569,8 +569,9 @@ pub fn uncommitted_lost(changes: &[String]) -> String {
         paths.push_str(&format!(" and {} more", changes.len() - NAMED_CHANGES));
     }
     format!(
-        "It has {}: {paths}. They will be lost.",
-        plural(changes.len(), "uncommitted change", "uncommitted changes")
+        "It has {}: {paths}. {} will be lost.",
+        plural(changes.len(), "uncommitted change", "uncommitted changes"),
+        if changes.len() == 1 { "It" } else { "They" }
     )
 }
 

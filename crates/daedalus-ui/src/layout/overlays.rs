@@ -168,6 +168,11 @@ pub fn close_modal_team_rows(
         )
         .chain(
             close_state
+                .team_ignored_note()
+                .map(|note| (note.to_string(), false)),
+        )
+        .chain(
+            close_state
                 .kept_team_worktrees()
                 .into_iter()
                 .map(|line| (line, false)),

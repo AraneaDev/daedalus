@@ -218,6 +218,13 @@ impl CloseWorkspaceModalState {
         (clean > 0).then(|| agent_team::remove_clean_worktrees(clean))
     }
 
+    /// What the dialog says under the team checkbox: that ignored files go with the
+    /// worktrees it removes.
+    pub fn team_ignored_note(&self) -> Option<&'static str> {
+        let clean = self.clean_team_worktrees();
+        (clean > 0).then(|| agent_team::ignored_files_deleted(clean))
+    }
+
     /// What the dialog says above the team checkbox: that the team stops first.
     pub fn team_note(&self) -> Option<&'static str> {
         self.team_running.then_some(agent_team::CLOSE_STOPS_TEAM)
@@ -235,7 +242,7 @@ impl CloseWorkspaceModalState {
     /// How many rows the team part of the dialog takes.
     pub fn team_rows(&self) -> usize {
         usize::from(self.team_note().is_some())
-            + usize::from(self.clean_team_worktrees() > 0)
+            + 2 * usize::from(self.clean_team_worktrees() > 0)
             + self.kept_team_worktrees().len()
     }
 

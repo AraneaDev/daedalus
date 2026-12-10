@@ -75,8 +75,9 @@ pub(super) fn append_fields(
     // What closing does to the team: it stops first, and worktrees with changes stay.
     let team: Vec<String> = modal
         .team_note()
-        .map(str::to_string)
         .into_iter()
+        .chain(modal.team_ignored_note())
+        .map(str::to_string)
         .chain(modal.kept_team_worktrees())
         .collect();
     if !team.is_empty() {

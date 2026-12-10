@@ -329,6 +329,23 @@ impl DaedalusApp {
         {
             return;
         }
+        // A request whose Decline asks for a reason may have gone meanwhile: its field
+        // closes, and focus moves on as when it is answered.
+        let declined_elsewhere = match (&result, panel.decline_draft.as_ref()) {
+            (Ok(Some(board)), Some((request, _)))
+                if !board
+                    .agent_requests
+                    .iter()
+                    .any(|asked| asked.id == *request) =>
+            {
+                Some(*request)
+            }
+            _ => None,
+        };
+        if let Some(request) = declined_elsewhere {
+            self.forget_request(request);
+        }
+        let panel = &mut self.state.agent_board;
         let context = take_reply_context(panel, &result);
         let snapshot = matches!(result, Ok(Some(_)));
         match result {
