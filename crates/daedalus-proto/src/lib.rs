@@ -3,6 +3,7 @@ pub mod actions_v2;
 pub mod activity;
 pub mod agent_bus;
 pub mod agent_plan;
+pub mod agent_team;
 pub mod codec;
 mod launch_presets;
 mod paste;

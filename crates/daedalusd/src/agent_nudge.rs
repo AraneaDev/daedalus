@@ -508,6 +508,9 @@ mod tests {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
                 })
                 .collect(),
             ..Board::default()
@@ -896,6 +899,9 @@ mod tests {
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
         });
         bench.note(vec![EventKind::Joined {
             name: "reviewer-2".into(),

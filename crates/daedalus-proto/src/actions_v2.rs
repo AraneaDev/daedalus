@@ -14,6 +14,7 @@ use crate::{
     ActivityCursor, AgentState, StatusLevel,
     agent_bus::{ApprovalMode, Outcome},
     agent_plan,
+    agent_team::{AgentSpec, TeamShape},
     workbench::{
         ConflictChoice, WidgetDefinition, WidgetInstance, WidgetTemplate, WorkspaceCreationPreview,
         WorkspaceDocument, WorkspaceImportSource,
@@ -262,6 +263,18 @@ define_actions! {
     AgentTimeline { workspace_id: WorkspaceId, after: u64 } => "agent.timeline", false;
     AgentSetNudges { workspace_id: WorkspaceId, name: String, enabled: bool } => "agent.set_nudges", true;
     AgentReadInbox { workspace_id: WorkspaceId, name: String } => "agent.read_inbox", true;
+    TeamStart { workspace_id: WorkspaceId, name: String, agents: Vec<AgentSpec>, goal: Option<String>, extra_agents: u8, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "team.start", true;
+    TeamStop { workspace_id: WorkspaceId } => "team.stop", true;
+    AgentStart { workspace_id: WorkspaceId, agents: Vec<AgentSpec>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "agent.start", true;
+    AgentRequest { workspace_id: WorkspaceId, from: String, role: String, client: String, model: Option<String>, reason: String } => "agent.request", true;
+    AgentRequestStart { workspace_id: WorkspaceId, request: Uuid, agent: Option<AgentSpec>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "agent.request.start", true;
+    AgentRequestDecline { workspace_id: WorkspaceId, request: Uuid, reason: Option<String> } => "agent.request.decline", true;
+    TeamWorktrees { workspace_id: WorkspaceId } => "team.worktrees", false;
+    TeamWorktreeRemove { workspace_id: WorkspaceId, path: PathBuf, confirmed_changes: Vec<String>, close_agent: bool, delete_branch: bool, confirm_unmerged: bool } => "team.worktree.remove", true;
+    TeamWorktreeRemoveClean { workspace_id: WorkspaceId } => "team.worktree.remove_clean", true;
+    TeamShapes {} => "team.shapes", false;
+    TeamShapeSave { shape: TeamShape } => "team.shape.save", true;
+    TeamShapeDelete { name: String } => "team.shape.delete", true;
     PublishStatus { workspace_id: WorkspaceId, source: String, level: StatusLevel, label: String, detail: Option<String> } => "status.publish", true;
     ClearStatus { workspace_id: WorkspaceId, source: Option<String> } => "status.clear", true;
     SetAgentStatus { pane_id: PaneId, state: AgentState } => "status.set_agent", true;

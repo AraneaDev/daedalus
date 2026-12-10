@@ -1,4 +1,5 @@
 use crate::PaneId;
+use crate::agent_team::{AgentRequest, Team};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -72,6 +73,15 @@ pub enum Request {
     /// Returns the unread messages and advances the cursor, so it is a write.
     ReadInbox {
         name: String,
+    },
+    /// An agent asks the person for another agent. A write.
+    RequestAgent {
+        from: String,
+        role: String,
+        client: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        reason: String,
     },
 }
 
@@ -172,6 +182,15 @@ pub struct Participant {
     /// Unix milliseconds of the pane's last output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_output_at: Option<u64>,
+    /// The role the team gave this agent, when it was started as part of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Whether the agent was started with its client's approval prompts off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_approve: bool,
+    /// The `team/<name>` branch of the agent's own worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +214,12 @@ pub struct Board {
     /// Participants whose persisted managed attempt prevents a standalone claim.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub managed_busy: Vec<String>,
+    /// The team the person started in this workspace, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<Team>,
+    /// Requests for more agents that wait for the person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_requests: Vec<AgentRequest>,
     /// Recent workspace events in chronological order.
     pub recent: Vec<Event>,
 }
@@ -318,6 +343,17 @@ pub enum EventKind {
         name: String,
         brief: String,
     },
+    AgentRequested {
+        request: AgentRequest,
+    },
+    AgentRequestStarted {
+        request: Uuid,
+        name: String,
+    },
+    AgentRequestDeclined {
+        request: Uuid,
+        role: String,
+    },
     /// An event kind from a newer version, so an older client can still read the page.
     #[serde(other)]
     Unknown,
@@ -356,6 +392,14 @@ impl EventKind {
                 ..
             } => format!("Plan task {} · {assignee} · {task_id}", outcome.label()),
             Self::BriefUndelivered { name, .. } => format!("Brief not delivered · {name}"),
+            Self::AgentRequested { request } => format!(
+                "Agent requested · {} · {} as {}",
+                request.from,
+                request.client.label(),
+                request.role
+            ),
+            Self::AgentRequestStarted { name, .. } => format!("Agent request started · {name}"),
+            Self::AgentRequestDeclined { role, .. } => format!("Agent request declined · {role}"),
             Self::Unknown => "Unknown event".to_string(),
         }
     }
@@ -469,6 +513,9 @@ mod tests {
                 model: Some("opus".into()),
                 nudges: false,
                 last_output_at: Some(1_700_000_000_000),
+                role: Some("Lead".into()),
+                auto_approve: true,
+                branch: Some("team/lead".into()),
             }],
             ..Board::default()
         });

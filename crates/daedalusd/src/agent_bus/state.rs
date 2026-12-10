@@ -79,6 +79,8 @@ impl State {
                     .filter(|name| self.plans.occupies(name))
                     .cloned()
                     .collect(),
+                team: None,
+                agent_requests: Vec::new(),
                 recent: self
                     .events
                     .iter()
@@ -123,6 +125,9 @@ impl State {
                 model: self.profile(name).and_then(|profile| profile.model.clone()),
                 nudges: !self.profile(name).is_some_and(|profile| profile.nudges_off),
                 last_output_at: panes.last_output.get(&pane).copied(),
+                role: None,
+                auto_approve: false,
+                branch: None,
             })
             .collect()
     }
@@ -293,6 +298,8 @@ impl State {
                 Ok(self.updated())
             }
             Request::ReadInbox { name } => self.read_inbox(name),
+            // Task 4 gives requests a queue; until then the daemon refuses them.
+            Request::RequestAgent { .. } => Err(invalid("Agent requests are not available yet.")),
             Request::List | Request::Board | Request::Inbox { .. } | Request::Timeline { .. } => {
                 Err(ProtoError::Internal(
                     "Agent bus query cannot change state".into(),

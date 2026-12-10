@@ -602,6 +602,9 @@ mod tests {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             ..Default::default()
         };
@@ -651,6 +654,9 @@ mod tests {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             ..Default::default()
         };

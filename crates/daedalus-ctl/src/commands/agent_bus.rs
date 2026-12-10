@@ -818,6 +818,9 @@ mod tests {
             model: model.map(str::to_owned),
             nudges: true,
             last_output_at,
+            role: None,
+            auto_approve: false,
+            branch: None,
         }
     }
 

@@ -57,4 +57,5 @@ agent_bus_actions! {
     Timeline { after } => AgentTimeline,
     SetNudges { name, enabled } => AgentSetNudges,
     ReadInbox { name } => AgentReadInbox,
+    RequestAgent { from, role, client, model, reason } => AgentRequest,
 }

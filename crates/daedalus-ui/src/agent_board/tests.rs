@@ -112,6 +112,9 @@ fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
         }],
         ..Board::default()
     };

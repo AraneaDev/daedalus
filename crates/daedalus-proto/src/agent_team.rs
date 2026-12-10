@@ -1,0 +1,747 @@
+//! Agent teams: the shapes a person starts, the requests agents raise for more
+//! help, the worktrees a team leaves behind, and the copy that describes them.
+
+use crate::agent_bus::agent_client_label;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+/// Branch prefix of a team member's worktree: `team/<name>`.
+pub const BRANCH_PREFIX: &str = "team/";
+/// The most extra agents a team may request on top of its starting roster.
+pub const MAX_EXTRA_AGENTS: u8 = 4;
+/// How many extra agents a new team may request unless the person says otherwise.
+pub const DEFAULT_EXTRA_AGENTS: u8 = 2;
+
+const MAX_ROLE_CHARS: usize = 32;
+const MAX_MODEL_CHARS: usize = 64;
+const MAX_NAME_CHARS: usize = 64;
+const MAX_ROW_COUNT: u8 = 8;
+/// Porcelain paths a `WorktreeStatus` lists before it stops.
+pub const MAX_LISTED_CHANGES: usize = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentClient {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl AgentClient {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Agy];
+
+    /// The wire id, which equals the launch preset name.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Agy => "agy",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        agent_client_label(self.id())
+    }
+
+    /// Model names worth offering in a free-text field.
+    pub const fn model_suggestions(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => &["opus", "sonnet", "haiku"],
+            Self::Codex => &["gpt-5-codex", "gpt-5"],
+            Self::Agy => &[],
+        }
+    }
+}
+
+/// Where an agent works.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// The workspace's own checkout.
+    #[default]
+    Shared,
+    /// A git worktree on its own `team/<name>` branch.
+    Worktree,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permissions {
+    #[default]
+    ClientDefault,
+    AutoApprove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleRow {
+    pub role: String,
+    pub client: AgentClient,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub count: u8,
+    #[serde(default)]
+    pub place: Place,
+    #[serde(default)]
+    pub permissions: Permissions,
+    #[serde(default)]
+    pub orchestrator: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamShape {
+    pub name: String,
+    pub rows: Vec<RoleRow>,
+}
+
+/// One agent to start, with its final name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSpec {
+    pub name: String,
+    pub role: String,
+    pub client: AgentClient,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub place: Place,
+    #[serde(default)]
+    pub permissions: Permissions,
+    #[serde(default)]
+    pub orchestrator: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    pub id: Uuid,
+    pub name: String,
+    pub members: Vec<String>,
+    pub extra_agents: u8,
+    pub extra_used: u8,
+    pub started_at_ms: u64,
+}
+
+/// A request from an agent for the person to start another agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRequest {
+    pub id: Uuid,
+    pub from: String,
+    pub role: String,
+    pub client: AgentClient,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub reason: String,
+    pub requested_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeStatus {
+    pub path: PathBuf,
+    pub branch: String,
+    pub base_branch: String,
+    pub agent: String,
+    pub agent_on_board: bool,
+    pub uncommitted: u32,
+    /// At most [`MAX_LISTED_CHANGES`] porcelain paths.
+    pub changes: Vec<String>,
+    pub ahead: u32,
+    pub merged: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentOutcome {
+    pub spec: AgentSpec,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopOutcome {
+    pub name: String,
+    #[serde(default)]
+    pub kept_on_board: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptWorktree {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reply {
+    Started {
+        team: Option<Team>,
+        outcomes: Vec<AgentOutcome>,
+        goal_error: Option<String>,
+    },
+    Stopped {
+        outcomes: Vec<StopOutcome>,
+    },
+    Worktrees {
+        worktrees: Vec<WorktreeStatus>,
+    },
+    Removed {
+        removed: Vec<PathBuf>,
+        kept: Vec<KeptWorktree>,
+    },
+    Shapes {
+        builtin: Vec<TeamShape>,
+        saved: Vec<TeamShape>,
+    },
+    Declined,
+}
+
+fn row(role: &str, client: AgentClient, count: u8, orchestrator: bool) -> RoleRow {
+    RoleRow {
+        role: role.into(),
+        client,
+        model: None,
+        count,
+        place: Place::Shared,
+        permissions: Permissions::ClientDefault,
+        orchestrator,
+    }
+}
+
+/// The shapes every installation offers.
+pub fn builtin_shapes() -> Vec<TeamShape> {
+    let lead = || row("Lead", AgentClient::Claude, 1, true);
+    vec![
+        TeamShape {
+            name: "Solo".into(),
+            rows: vec![lead()],
+        },
+        TeamShape {
+            name: "Lead + 2 builders".into(),
+            rows: vec![lead(), row("Builder", AgentClient::Claude, 2, false)],
+        },
+        TeamShape {
+            name: "Build + review".into(),
+            rows: vec![
+                lead(),
+                row("Builder", AgentClient::Claude, 1, false),
+                row("Reviewer", AgentClient::Codex, 1, false),
+            ],
+        },
+    ]
+}
+
+fn check_role(role: &str) -> Result<(), String> {
+    if role.is_empty() || role.chars().count() > MAX_ROLE_CHARS {
+        return Err(format!("A role needs 1 to {MAX_ROLE_CHARS} characters."));
+    }
+    let plain = role
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'));
+    if !plain || role.starts_with(' ') || role.ends_with(' ') {
+        return Err(format!(
+            "The role \"{role}\" may only use letters, digits, spaces, dots, dashes and underscores."
+        ));
+    }
+    Ok(())
+}
+
+fn check_model(model: Option<&str>) -> Result<(), String> {
+    match model {
+        Some(model) if model.chars().count() > MAX_MODEL_CHARS => Err(format!(
+            "A model name has at most {MAX_MODEL_CHARS} characters."
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Checks the rows of a shape against the limits the daemon enforces.
+pub fn validate_rows(rows: &[RoleRow]) -> Result<(), String> {
+    if rows.is_empty() {
+        return Err("Add at least one role.".into());
+    }
+    let mut leads = 0;
+    for row in rows {
+        check_role(&row.role)?;
+        check_model(row.model.as_deref())?;
+        if row.count == 0 || row.count > MAX_ROW_COUNT {
+            return Err(format!(
+                "The role \"{}\" needs 1 to {MAX_ROW_COUNT} agents.",
+                row.role
+            ));
+        }
+        if row.orchestrator {
+            leads += 1;
+            if row.count != 1 {
+                return Err("The lead role is a single agent.".into());
+            }
+        }
+    }
+    if leads > 1 {
+        return Err("Only one role can be the lead.".into());
+    }
+    Ok(())
+}
+
+fn valid_participant_name(name: &str) -> bool {
+    (1..=MAX_NAME_CHARS).contains(&name.chars().count())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Whether `team/<name>` is a branch name git accepts.
+fn valid_branch_name(name: &str) -> bool {
+    !name.starts_with(['.', '-'])
+        && !name.ends_with('.')
+        && !name.ends_with(".lock")
+        && !name.contains("..")
+        && !name.contains("/.")
+        && !name.contains(".lock/")
+}
+
+/// Checks the agents a start would create.
+pub fn validate_agents(
+    agents: &[AgentSpec],
+    extra_agents: u8,
+    goal: Option<&str>,
+) -> Result<(), String> {
+    if agents.is_empty() {
+        return Err("Add at least one agent.".into());
+    }
+    if extra_agents > MAX_EXTRA_AGENTS {
+        return Err(format!(
+            "A team may request at most {MAX_EXTRA_AGENTS} extra agents."
+        ));
+    }
+    let mut leads = 0;
+    for (index, agent) in agents.iter().enumerate() {
+        if !valid_participant_name(&agent.name) {
+            return Err(format!(
+                "The name \"{}\" needs 1 to {MAX_NAME_CHARS} letters, digits, dots, dashes or underscores.",
+                agent.name
+            ));
+        }
+        if agent.place == Place::Worktree && !valid_branch_name(&agent.name) {
+            return Err(format!(
+                "The name \"{}\" cannot be used as a worktree branch.",
+                agent.name
+            ));
+        }
+        if agents[..index].iter().any(|other| other.name == agent.name) {
+            return Err(format!("The name \"{}\" is used twice.", agent.name));
+        }
+        check_role(&agent.role)?;
+        check_model(agent.model.as_deref())?;
+        if agent.orchestrator {
+            leads += 1;
+        }
+    }
+    if leads > 1 {
+        return Err("Only one agent can be the lead.".into());
+    }
+    if goal.is_some_and(|goal| !goal.trim().is_empty()) && leads == 0 {
+        return Err("A goal needs a lead. Mark one role as the lead.".into());
+    }
+    Ok(())
+}
+
+/// Turns rows into named agents. `taken` says whether a name is on the board
+/// or `team/<name>` is held by a kept worktree.
+pub fn derive_names(rows: &[RoleRow], taken: &dyn Fn(&str) -> bool) -> Vec<AgentSpec> {
+    let mut agents: Vec<AgentSpec> = Vec::new();
+    for row in rows {
+        let base = row.role.to_lowercase().replace(' ', "-");
+        let free = |name: &str, agents: &[AgentSpec]| {
+            !taken(name) && !agents.iter().any(|agent| agent.name == name)
+        };
+        let mut made = 0;
+        if row.count == 1 && free(&base, &agents) {
+            agents.push(spec(row, base.clone()));
+            continue;
+        }
+        let mut index = 1u32;
+        while made < row.count {
+            let name = format!("{base}-{index}");
+            index += 1;
+            if free(&name, &agents) {
+                agents.push(spec(row, name));
+                made += 1;
+            }
+        }
+    }
+    agents
+}
+
+fn spec(row: &RoleRow, name: String) -> AgentSpec {
+    AgentSpec {
+        name,
+        role: row.role.clone(),
+        client: row.client,
+        model: row.model.clone(),
+        place: row.place,
+        permissions: row.permissions,
+        orchestrator: row.orchestrator,
+    }
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// What starting these agents does, for the confirmation line.
+pub fn start_summary(agents: &[AgentSpec]) -> String {
+    let worktrees = agents
+        .iter()
+        .filter(|agent| agent.place == Place::Worktree)
+        .count();
+    let mut text = format!(
+        "Opens {} in this workspace",
+        plural(agents.len(), "agent terminal", "agent terminals")
+    );
+    match worktrees {
+        0 => {}
+        1 => text.push_str(", 1 in its own worktree"),
+        count => text.push_str(&format!(", {count} in their own worktrees")),
+    }
+    text
+}
+
+/// The headline of a pending agent request. `position` counts the requests
+/// ahead of this one in the queue.
+pub fn request_title(request: &AgentRequest, team: &Team, position: usize) -> String {
+    let client = request.client.label();
+    let who = match &request.model {
+        Some(model) => format!("{client} · {model}"),
+        None => client.to_string(),
+    };
+    let number = usize::from(team.extra_used) + position + 1;
+    format!(
+        "{} wants another agent: {who} as {} ({number} of {} extra)",
+        request.from, request.role, team.extra_agents
+    )
+}
+
+/// One line about a team worktree.
+pub fn worktree_detail(status: &WorktreeStatus) -> String {
+    let agent = if status.agent_on_board {
+        format!("{} (on the board)", status.agent)
+    } else {
+        status.agent.clone()
+    };
+    let changes = match status.uncommitted {
+        0 => "no uncommitted changes".to_string(),
+        count => plural(count as usize, "uncommitted change", "uncommitted changes"),
+    };
+    format!(
+        "{} · {agent} · {changes} · {} ahead of {}",
+        status.branch,
+        plural(status.ahead as usize, "commit", "commits"),
+        status.base_branch
+    )
+}
+
+/// The confirmation shown before a team is stopped.
+pub fn stop_confirmation(team: &Team, plan_active: bool) -> String {
+    let names = match team.members.as_slice() {
+        [] => "no one".to_string(),
+        [only] => only.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    };
+    let mut text = format!(
+        "Closes the terminals of {names} and removes them from the board. Worktrees are kept."
+    );
+    if plan_active {
+        text.push_str(
+            " Agents on the active goal plan stay on the board, offline, until you cancel the plan.",
+        );
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::DefaultAgent;
+    use crate::agent_bus::{Board, Event, EventKind};
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, json};
+
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../scripts/tests/fixtures/agent-team-copy.json"
+        ))
+        .unwrap()
+    }
+
+    fn cases<T: DeserializeOwned>(fixture: &Value, section: &str, key: &str) -> Vec<(T, String)> {
+        fixture[section]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| {
+                (
+                    serde_json::from_value(case[key].clone()).unwrap(),
+                    case["text"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_copy_fixture_matches() {
+        let fixture = fixture();
+        for (agents, text) in cases::<Vec<AgentSpec>>(&fixture, "start_summary", "agents") {
+            assert_eq!(start_summary(&agents), text);
+        }
+        for case in fixture["request_title"].as_array().unwrap() {
+            let request: AgentRequest = serde_json::from_value(case["request"].clone()).unwrap();
+            let team: Team = serde_json::from_value(case["team"].clone()).unwrap();
+            let position = case["position"].as_u64().unwrap() as usize;
+            assert_eq!(
+                request_title(&request, &team, position),
+                case["text"].as_str().unwrap()
+            );
+        }
+        for (status, text) in cases::<WorktreeStatus>(&fixture, "worktree_detail", "status") {
+            assert_eq!(worktree_detail(&status), text);
+        }
+        for case in fixture["derive_names"].as_array().unwrap() {
+            let rows: Vec<RoleRow> = serde_json::from_value(case["rows"].clone()).unwrap();
+            let taken: Vec<String> = serde_json::from_value(case["taken"].clone()).unwrap();
+            let names: Vec<String> = serde_json::from_value(case["names"].clone()).unwrap();
+            let derived = derive_names(&rows, &|name| taken.iter().any(|t| t == name));
+            assert_eq!(
+                derived
+                    .into_iter()
+                    .map(|agent| agent.name)
+                    .collect::<Vec<_>>(),
+                names
+            );
+        }
+    }
+
+    fn row(role: &str, count: u8, orchestrator: bool) -> RoleRow {
+        RoleRow {
+            role: role.into(),
+            client: AgentClient::Claude,
+            model: None,
+            count,
+            place: Place::Shared,
+            permissions: Permissions::ClientDefault,
+            orchestrator,
+        }
+    }
+
+    #[test]
+    fn names_skip_taken_ones_and_held_branches() {
+        let rows = [row("Lead", 1, true), row("Builder", 3, false)];
+        let names = |taken: &[&str]| {
+            derive_names(&rows, &|name| taken.contains(&name))
+                .into_iter()
+                .map(|agent| agent.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&["builder-2"]),
+            ["lead", "builder-1", "builder-3", "builder-4"]
+        );
+        // Two rows with one role do not collide inside one call.
+        let twice = derive_names(&[row("Docs", 1, false), row("Docs", 1, false)], &|_| false);
+        assert_eq!(twice[0].name, "docs");
+        assert_eq!(twice[1].name, "docs-1");
+        let review = derive_names(&[row("Code Review", 1, false)], &|_| false);
+        assert_eq!(review[0].name, "code-review");
+    }
+
+    fn agent(name: &str) -> AgentSpec {
+        AgentSpec {
+            name: name.into(),
+            role: "Builder".into(),
+            client: AgentClient::Claude,
+            model: None,
+            place: Place::Shared,
+            permissions: Permissions::ClientDefault,
+            orchestrator: false,
+        }
+    }
+
+    #[test]
+    fn rows_and_agents_are_validated_with_the_spec_limits() {
+        assert!(validate_rows(&[row("Lead", 1, true), row("Builder", 8, false)]).is_ok());
+        for bad in ["", &"x".repeat(33), "a/b"] {
+            assert!(validate_rows(&[row(bad, 1, false)]).is_err(), "{bad}");
+        }
+        assert!(validate_rows(&[row("A", 0, false)]).is_err());
+        assert!(validate_rows(&[row("A", 9, false)]).is_err());
+        assert!(validate_rows(&[row("A", 1, true), row("B", 1, true)]).is_err());
+        assert!(validate_rows(&[row("A", 2, true)]).is_err());
+        let mut long_model = row("A", 1, false);
+        long_model.model = Some("m".repeat(65));
+        assert!(validate_rows(&[long_model]).is_err());
+
+        let team = [agent("builder-1"), agent("builder-2")];
+        assert!(validate_agents(&team, MAX_EXTRA_AGENTS, None).is_ok());
+        assert!(validate_agents(&team, 5, None).is_err());
+        assert!(validate_agents(&[agent("a"), agent("a")], 0, None).is_err());
+        assert_eq!(
+            validate_agents(&team, 0, Some("Ship it")).unwrap_err(),
+            "A goal needs a lead. Mark one role as the lead."
+        );
+        let mut lead = agent("lead");
+        lead.orchestrator = true;
+        assert!(validate_agents(&[lead.clone()], 0, Some("Ship it")).is_ok());
+        let mut second = agent("second");
+        second.orchestrator = true;
+        assert!(validate_agents(&[lead, second], 0, None).is_err());
+        assert!(validate_agents(&[], 0, None).is_err());
+        // A worktree name has to be a branch name git accepts.
+        let mut dotted = agent("a..b");
+        assert!(validate_agents(&[dotted.clone()], 0, None).is_ok());
+        dotted.place = Place::Worktree;
+        assert!(validate_agents(&[dotted], 0, None).is_err());
+    }
+
+    #[test]
+    fn builtin_shapes_are_solo_lead_and_two_builders_and_build_and_review() {
+        let shapes = builtin_shapes();
+        let names: Vec<_> = shapes.iter().map(|shape| shape.name.as_str()).collect();
+        assert_eq!(names, ["Solo", "Lead + 2 builders", "Build + review"]);
+        for shape in &shapes {
+            validate_rows(&shape.rows).unwrap();
+            assert!(shape.rows[0].orchestrator && shape.rows[0].role == "Lead");
+        }
+        assert_eq!(shapes[1].rows[1].count, 2);
+        assert_eq!(shapes[2].rows[2].client, AgentClient::Codex);
+    }
+
+    #[test]
+    fn the_stop_confirmation_names_the_members() {
+        let team = Team {
+            id: Uuid::nil(),
+            name: "t".into(),
+            members: vec!["lead".into(), "builder-1".into(), "builder-2".into()],
+            extra_agents: 2,
+            extra_used: 0,
+            started_at_ms: 1,
+        };
+        let base = "Closes the terminals of lead, builder-1 and builder-2 and removes them from the board. Worktrees are kept.";
+        assert_eq!(stop_confirmation(&team, false), base);
+        assert_eq!(
+            stop_confirmation(&team, true),
+            format!(
+                "{base} Agents on the active goal plan stay on the board, offline, until you cancel the plan."
+            )
+        );
+    }
+
+    #[test]
+    fn client_ids_match_the_default_agent_list() {
+        let mut team: Vec<_> = AgentClient::ALL.iter().map(|c| c.id()).collect();
+        let mut known: Vec<_> = DefaultAgent::ALL
+            .iter()
+            .filter(|agent| **agent != DefaultAgent::Shell)
+            .map(|agent| agent.id())
+            .collect();
+        team.sort_unstable();
+        known.sort_unstable();
+        assert_eq!(team, known);
+        assert_eq!(AgentClient::Codex.label(), "Codex");
+    }
+
+    #[test]
+    fn a_board_with_a_team_and_requests_survives_msgpack_and_json() {
+        let request = AgentRequest {
+            id: Uuid::from_u128(7),
+            from: "lead".into(),
+            role: "docs".into(),
+            client: AgentClient::Claude,
+            model: Some("haiku".into()),
+            reason: "Needs docs".into(),
+            requested_at_ms: 9,
+        };
+        let board = Board {
+            team: Some(Team {
+                id: Uuid::from_u128(1),
+                name: "Crew".into(),
+                members: vec!["lead".into()],
+                extra_agents: 2,
+                extra_used: 1,
+                started_at_ms: 5,
+            }),
+            agent_requests: vec![request.clone()],
+            recent: vec![Event {
+                sequence: 1,
+                kind: EventKind::AgentRequested { request },
+            }],
+            ..Board::default()
+        };
+        let reply = crate::agent_bus::Reply::Board(board);
+        let packed = rmp_serde::to_vec_named(&reply).unwrap();
+        assert_eq!(
+            rmp_serde::from_slice::<crate::agent_bus::Reply>(&packed).unwrap(),
+            reply
+        );
+        let json = serde_json::to_value(&reply).unwrap();
+        assert_eq!(
+            serde_json::from_value::<crate::agent_bus::Reply>(json).unwrap(),
+            reply
+        );
+        let started = Reply::Started {
+            team: None,
+            outcomes: vec![],
+            goal_error: None,
+        };
+        let json = serde_json::to_value(&started).unwrap();
+        assert_eq!(
+            json!({"kind": "started", "team": null, "outcomes": [], "goal_error": null}),
+            json
+        );
+        assert_eq!(serde_json::from_value::<Reply>(json).unwrap(), started);
+    }
+
+    #[test]
+    fn replies_and_the_board_match_the_published_schemas() {
+        let schema = |id: &str| {
+            crate::actions_v2::catalog()
+                .into_iter()
+                .find(|action| action.id == id)
+                .unwrap()
+                .output_schema
+        };
+        let wrap = |kind: &str, value: Value| {
+            json!({"result": {"type": "rpc", "value": {kind: value}},
+                "cursor": {"epoch": Uuid::nil(), "sequence": 1}})
+        };
+        let started = Reply::Started {
+            team: None,
+            outcomes: vec![AgentOutcome {
+                spec: agent("lead"),
+                error: Some("No terminal".into()),
+            }],
+            goal_error: None,
+        };
+        let value = wrap("AgentTeam", serde_json::to_value(&started).unwrap());
+        assert!(crate::actions_v2::reply_matches_schema(
+            &schema("team.start"),
+            &value
+        ));
+        let declined = wrap("AgentTeam", serde_json::to_value(Reply::Declined).unwrap());
+        assert!(crate::actions_v2::reply_matches_schema(
+            &schema("agent.request.start"),
+            &declined
+        ));
+        let board = crate::agent_bus::Reply::Board(Board {
+            team: Some(Team {
+                id: Uuid::nil(),
+                name: "Crew".into(),
+                members: vec![],
+                extra_agents: 2,
+                extra_used: 0,
+                started_at_ms: 1,
+            }),
+            ..Board::default()
+        });
+        let value = wrap("AgentBus", serde_json::to_value(&board).unwrap());
+        assert!(crate::actions_v2::reply_matches_schema(
+            &schema("agent.board"),
+            &value
+        ));
+    }
+}

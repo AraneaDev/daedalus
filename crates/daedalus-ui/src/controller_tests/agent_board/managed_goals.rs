@@ -34,6 +34,9 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
         model: None,
         nudges: true,
         last_output_at: None,
+        role: None,
+        auto_approve: false,
+        branch: None,
     };
     w.app.handle_daemon_event(UiEvent::AgentPlan {
         workspace_id: id,
@@ -236,6 +239,9 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
                 },
                 Participant {
                     name: "reviewer".into(),
@@ -245,6 +251,9 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
                 },
                 Participant {
                     name: "unselected".into(),
@@ -254,6 +263,9 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
                 },
             ],
             write_holds: vec![WriteHold {

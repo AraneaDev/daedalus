@@ -19,7 +19,7 @@ pub enum BeginOutcome {
     Busy,
     /// Send the request, then report the result to
     /// [`AgentBoard::finish_request_send`].
-    Send(Dispatch),
+    Send(Box<Dispatch>),
 }
 
 /// A request the board has recorded as pending and that the controller sends.
@@ -142,7 +142,7 @@ impl AgentBoard {
             offline_task: panel.redispatch.is_some(),
             cancel_stage: panel.cancel_stage,
         };
-        BeginOutcome::Send(Dispatch {
+        BeginOutcome::Send(Box::new(Dispatch {
             workspace_id,
             ticket,
             request,
@@ -153,7 +153,7 @@ impl AgentBoard {
                 current_activity,
                 current_inbox,
             },
-        })
+        }))
     }
 
     /// Records whether the request from [`Self::begin_request`] reached the bridge.

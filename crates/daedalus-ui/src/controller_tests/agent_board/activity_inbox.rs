@@ -145,6 +145,9 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             })
             .collect(),
         ..Default::default()
@@ -216,6 +219,9 @@ fn inbox_restores_a_saved_selection_and_loads_a_fallback_after_removal() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             ..Default::default()
         }),
@@ -269,6 +275,9 @@ fn compact_inbox_keeps_the_thread_and_recipient_picker_reachable() {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
                 })
                 .collect(),
             ..Board::default()
@@ -332,6 +341,9 @@ fn failed_inbox_stops_loading_and_can_be_retried() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             })
             .collect(),
         ..Board::default()
@@ -485,6 +497,9 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
         },
         daedalus_proto::agent_bus::Participant {
             name: builder.into(),
@@ -494,6 +509,9 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
         },
     ];
     for index in 1..=seed["rosterSize"].as_u64().unwrap() - 3 {
@@ -507,6 +525,9 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
         });
         ws.panes.push(pane);
     }
@@ -518,6 +539,9 @@ fn board_participants_and_inbox_rejects_delayed_messages_across_threads_and_work
         model: None,
         nudges: true,
         last_output_at: None,
+        role: None,
+        auto_approve: false,
+        branch: None,
     });
     ws.panes.push(reviewer);
     w.app.state.set_workspaces(vec![ws, other]);

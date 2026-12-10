@@ -23,10 +23,14 @@ All successful replies include an event cursor.
 | `agent.plan.get` | Read | `workspace_id` | `AgentPlan` |
 | `agent.read_inbox` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.reject` | Write | `task`, `workspace_id` | `AgentBus` |
+| `agent.request` | Write | `client`, `from`, `model` (optional), `reason`, `role`, `workspace_id` | `AgentBus` |
+| `agent.request.decline` | Write | `reason` (optional), `request`, `workspace_id` | `AgentTeam` |
+| `agent.request.start` | Write | `agent` (optional), `cols`, `request`, `rows`, `workspace_id` | `AgentTeam` |
 | `agent.select_orchestrator` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.send` | Write | `from`, `text`, `to`, `workspace_id` | `AgentBus` |
 | `agent.set_approval_mode` | Write | `mode`, `workspace_id` | `AgentBus` |
 | `agent.set_nudges` | Write | `enabled`, `name`, `workspace_id` | `AgentBus` |
+| `agent.start` | Write | `agents`, `cols`, `rows`, `workspace_id` | `AgentTeam` |
 | `agent.timeline` | Read | `after`, `workspace_id` | `AgentBus` |
 | `app.open_editor` | Write | `column` (optional), `line` (optional), `path` | `client_receipt` |
 | `app.open_url` | Write | `url` | `client_receipt` |
@@ -55,6 +59,14 @@ All successful replies include an event cursor.
 | `status.clear` | Write | `source` (optional), `workspace_id` | `Ok` |
 | `status.publish` | Write | `detail` (optional), `label`, `level`, `source`, `workspace_id` | `Ok` |
 | `status.set_agent` | Write | `pane_id`, `state` | `Ok` |
+| `team.shape.delete` | Write | `name` | `AgentTeam` |
+| `team.shape.save` | Write | `shape` | `AgentTeam` |
+| `team.shapes` | Read | None | `AgentTeam` |
+| `team.start` | Write | `agents`, `cols`, `extra_agents`, `goal` (optional), `name`, `rows`, `workspace_id` | `AgentTeam` |
+| `team.stop` | Write | `workspace_id` | `AgentTeam` |
+| `team.worktree.remove` | Write | `close_agent`, `confirm_unmerged`, `confirmed_changes`, `delete_branch`, `path`, `workspace_id` | `AgentTeam` |
+| `team.worktree.remove_clean` | Write | `workspace_id` | `AgentTeam` |
+| `team.worktrees` | Read | `workspace_id` | `AgentTeam` |
 | `terminal.close` | Write | `pane_id` | `Ok` |
 | `terminal.failure_trace` | Read | `pane_id` | `FailureTrace` |
 | `terminal.forward_failure` | Write | `agent_pane_id`, `runner_pane_id` | `forwarded` |

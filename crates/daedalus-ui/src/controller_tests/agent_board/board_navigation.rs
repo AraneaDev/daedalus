@@ -88,6 +88,9 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             ..Default::default()
         }),
@@ -117,6 +120,9 @@ fn task_creation_returns_focus_to_the_board_when_the_orchestrator_goes_offline()
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
         }],
         orchestrator: Some("lead".into()),
         ..Default::default()
@@ -393,6 +399,9 @@ fn workspace_terminal_focus_and_board_return_restores_the_task_and_filter_after_
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
         }],
         tasks: vec![queued.clone()],
         ..Default::default()

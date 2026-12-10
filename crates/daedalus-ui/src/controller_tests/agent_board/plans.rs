@@ -87,6 +87,9 @@ fn participant(name: &str, pane: PaneId, online: bool) -> Participant {
         model: None,
         nudges: true,
         last_output_at: None,
+        role: None,
+        auto_approve: false,
+        branch: None,
     }
 }
 
@@ -2046,6 +2049,9 @@ fn goal_errors_read_as_failures_and_empty_tasks_name_the_next_step() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             orchestrator: Some("lead".into()),
             ..Board::default()

@@ -1,7 +1,7 @@
 import {
   agentRead, boardDestination, boardStatus, clearBoardStatus, currentBoardView, isCurrentBoard, selectBoardSection,
 } from "./workbench-agent-board.js";
-import { boardParticipants, emptyEventPage, member, policyLabel } from "./workbench-agent-model.js";
+import { agentClientLabel, boardParticipants, emptyEventPage, member, policyLabel } from "./workbench-agent-model.js";
 import { openDispatch } from "./workbench-agent-operations.js";
 import { fillSelect } from "./workbench-agent-picker.js";
 import { boardBrief, updateBoardPanel } from "./workbench-agent-tasks.js";
@@ -33,6 +33,9 @@ function describeAgentEvent(event) {
     case "plan_sent_back": return "Plan sent back · " + event.lead;
     case "plan_task_reported": return "Plan task " + outcomeLabel(event.outcome) + " · " + event.assignee + " · " + event.task_id;
     case "brief_undelivered": return "Brief not delivered · " + event.name;
+    case "agent_requested": return "Agent requested · " + event.request.from + " · " + agentClientLabel(event.request.client) + " as " + event.request.role;
+    case "agent_request_started": return "Agent request started · " + event.name;
+    case "agent_request_declined": return "Agent request declined · " + event.role;
     default: return "Agent Board updated";
   }
 }

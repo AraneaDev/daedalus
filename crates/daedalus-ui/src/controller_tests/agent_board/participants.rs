@@ -48,6 +48,9 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             },
             Participant {
                 name: "lead".into(),
@@ -57,6 +60,9 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             },
         ],
         tasks: [
@@ -483,6 +489,9 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
         },
     );
@@ -526,6 +535,9 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             ..Default::default()
         },
@@ -643,6 +655,9 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
                 },
                 Participant {
                     name: name.into(),
@@ -652,6 +667,9 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
                 },
             ],
             orchestrator: Some("lead".into()),
@@ -706,6 +724,9 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             ..Board::default()
         },
@@ -803,6 +824,9 @@ fn removing_a_participant_asks_first_and_keeping_restores_focus() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             ..Board::default()
         },
@@ -911,6 +935,9 @@ fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             ..Default::default()
         };
@@ -1009,6 +1036,9 @@ fn message_pickers_offer_online_senders_and_registered_recipients() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             })
             .collect(),
             ..Default::default()
@@ -1192,6 +1222,9 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             orchestrator: Some(name.into()),
             ..Default::default()
@@ -1253,6 +1286,9 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             orchestrator: Some("lead".into()),
             ..Default::default()
@@ -1268,6 +1304,9 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
         }],
         ..Default::default()
     });
@@ -1336,6 +1375,9 @@ fn participant_rows_show_client_model_and_last_activity() {
         model: model.map(Into::into),
         nudges: true,
         last_output_at: Some(now_ms() - 4 * 60 * 1000 - 5_000),
+        role: None,
+        auto_approve: false,
+        branch: None,
     };
     show_board(
         &mut w,
@@ -1380,6 +1422,9 @@ fn the_nudge_switch_sends_set_nudges_and_shows_nudges_off() {
             model: None,
             nudges,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
         }],
         ..Board::default()
     };

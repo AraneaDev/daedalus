@@ -150,7 +150,7 @@ impl DaedalusApp {
                     check,
                     scope,
                     followup,
-                } = dispatch;
+                } = *dispatch;
                 let sent = self.send_command(UiCommand::AgentBoard {
                     workspace_id,
                     ticket,

@@ -1957,6 +1957,7 @@ fn browser_event_text(
 fn browser_agent_event_text_matches_the_desktop() {
     use daedalus_proto::PaneId;
     use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, Task};
+    use daedalus_proto::agent_team::{AgentClient, AgentRequest};
 
     let task = Task {
         id: uuid::Uuid::new_v4(),
@@ -1997,6 +1998,25 @@ fn browser_agent_event_text_matches_the_desktop() {
             from: "lead".into(),
             to: "worker".into(),
             text: "Hello".into(),
+        },
+        EventKind::AgentRequested {
+            request: AgentRequest {
+                id: uuid::Uuid::new_v4(),
+                from: "lead".into(),
+                role: "docs".into(),
+                client: AgentClient::Codex,
+                model: None,
+                reason: "Needs docs".into(),
+                requested_at_ms: 1,
+            },
+        },
+        EventKind::AgentRequestStarted {
+            request: uuid::Uuid::new_v4(),
+            name: "docs".into(),
+        },
+        EventKind::AgentRequestDeclined {
+            request: uuid::Uuid::new_v4(),
+            role: "docs".into(),
         },
         EventKind::BriefUndelivered {
             name: "worker".into(),
@@ -2048,6 +2068,9 @@ fn browser_agent_event_text_matches_the_desktop() {
             | EventKind::PlanSentBack { .. }
             | EventKind::PlanTaskReported { .. }
             | EventKind::BriefUndelivered { .. }
+            | EventKind::AgentRequested { .. }
+            | EventKind::AgentRequestStarted { .. }
+            | EventKind::AgentRequestDeclined { .. }
             | EventKind::Unknown => {}
         }
     }
@@ -2079,6 +2102,10 @@ fn browser_agent_event_text_matches_the_desktop() {
             browser_label_table("/workbench-agent-model.js", "policyLabels"),
         ),
         ("outcomeLabel", browser_label_table(module, "outcomeLabels")),
+        (
+            "agentClientLabel",
+            browser_label_table("/workbench-agent-model.js", "clientLabels"),
+        ),
     ]);
     assert_eq!(
         functions["outcomeLabel"],

@@ -1,0 +1,238 @@
+{
+  "derive_names": [
+    {
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": true
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "count": 3,
+          "orchestrator": false
+        }
+      ],
+      "taken": [
+        "builder-2"
+      ],
+      "names": [
+        "lead",
+        "builder-1",
+        "builder-3",
+        "builder-4"
+      ]
+    },
+    {
+      "rows": [
+        {
+          "role": "Code Review",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
+        }
+      ],
+      "taken": [],
+      "names": [
+        "code-review"
+      ]
+    },
+    {
+      "rows": [
+        {
+          "role": "Reviewer",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
+        }
+      ],
+      "taken": [
+        "reviewer"
+      ],
+      "names": [
+        "reviewer-1"
+      ]
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
+        }
+      ],
+      "taken": [],
+      "names": [
+        "builder",
+        "builder-1"
+      ]
+    }
+  ],
+  "start_summary": [
+    {
+      "agents": [
+        {
+          "name": "lead",
+          "role": "lead",
+          "client": "claude",
+          "place": "shared"
+        },
+        {
+          "name": "builder-1",
+          "role": "builder-1",
+          "client": "claude",
+          "place": "shared"
+        },
+        {
+          "name": "builder-2",
+          "role": "builder-2",
+          "client": "claude",
+          "place": "shared"
+        },
+        {
+          "name": "reviewer",
+          "role": "reviewer",
+          "client": "claude",
+          "place": "worktree"
+        }
+      ],
+      "text": "Opens 4 agent terminals in this workspace, 1 in its own worktree"
+    },
+    {
+      "agents": [
+        {
+          "name": "lead",
+          "role": "lead",
+          "client": "claude",
+          "place": "shared"
+        }
+      ],
+      "text": "Opens 1 agent terminal in this workspace"
+    },
+    {
+      "agents": [
+        {
+          "name": "builder-1",
+          "role": "builder-1",
+          "client": "claude",
+          "place": "worktree"
+        },
+        {
+          "name": "builder-2",
+          "role": "builder-2",
+          "client": "claude",
+          "place": "worktree"
+        }
+      ],
+      "text": "Opens 2 agent terminals in this workspace, 2 in their own worktrees"
+    }
+  ],
+  "request_title": [
+    {
+      "request": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "from": "lead",
+        "role": "docs",
+        "client": "claude",
+        "reason": "r",
+        "requested_at_ms": 1,
+        "model": "haiku"
+      },
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "t",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "position": 0,
+      "text": "lead wants another agent: Claude \u00b7 haiku as docs (1 of 2 extra)"
+    },
+    {
+      "request": {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "from": "lead",
+        "role": "reviewer",
+        "client": "codex",
+        "reason": "r",
+        "requested_at_ms": 1
+      },
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "t",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "position": 1,
+      "text": "lead wants another agent: Codex as reviewer (2 of 2 extra)"
+    },
+    {
+      "request": {
+        "id": "00000000-0000-0000-0000-000000000003",
+        "from": "lead",
+        "role": "reviewer",
+        "client": "codex",
+        "reason": "r",
+        "requested_at_ms": 1
+      },
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "t",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 1,
+        "started_at_ms": 1
+      },
+      "position": 0,
+      "text": "lead wants another agent: Codex as reviewer (2 of 2 extra)"
+    }
+  ],
+  "worktree_detail": [
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": true,
+        "uncommitted": 3,
+        "changes": [],
+        "ahead": 1,
+        "merged": false
+      },
+      "text": "team/builder-1 \u00b7 builder-1 (on the board) \u00b7 3 uncommitted changes \u00b7 1 commit ahead of master"
+    },
+    {
+      "status": {
+        "path": "/w/builder-2",
+        "branch": "team/builder-2",
+        "base_branch": "master",
+        "agent": "builder-2",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": false
+      },
+      "text": "team/builder-2 \u00b7 builder-2 \u00b7 no uncommitted changes \u00b7 0 commits ahead of master"
+    }
+  ]
+}

@@ -76,7 +76,11 @@ pub(in crate::agent_board) fn event_participants(event: &EventKind) -> [Option<&
         EventKind::PlanSentBack { lead, .. } => [Some(lead), None],
         EventKind::PlanTaskReported { assignee, lead, .. } => [Some(assignee), Some(lead)],
         EventKind::BriefUndelivered { name, .. } => [Some(name), None],
-        EventKind::ApprovalModeChanged { .. } | EventKind::Unknown => [None, None],
+        EventKind::AgentRequested { request } => [Some(&request.from), None],
+        EventKind::AgentRequestStarted { name, .. } => [Some(name), None],
+        EventKind::ApprovalModeChanged { .. }
+        | EventKind::AgentRequestDeclined { .. }
+        | EventKind::Unknown => [None, None],
     }
 }
 

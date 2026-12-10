@@ -255,6 +255,20 @@ async fn execute_domain(
                 committed,
             ))
         }
+        // Until the team registry exists, every team action is refused the same way.
+        ActionRequest::TeamStart { .. }
+        | ActionRequest::TeamStop { .. }
+        | ActionRequest::AgentStart { .. }
+        | ActionRequest::AgentRequestStart { .. }
+        | ActionRequest::AgentRequestDecline { .. }
+        | ActionRequest::TeamWorktrees { .. }
+        | ActionRequest::TeamWorktreeRemove { .. }
+        | ActionRequest::TeamWorktreeRemoveClean { .. }
+        | ActionRequest::TeamShapes {}
+        | ActionRequest::TeamShapeSave { .. }
+        | ActionRequest::TeamShapeDelete { .. } => Err(ProtoError::InvalidRequest(
+            "Teams are not available yet.".into(),
+        )),
         request
             if matches!(
                 request.id().split_once('.').map(|(domain, _)| domain),

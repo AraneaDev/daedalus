@@ -446,6 +446,9 @@ mod tests {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
             }],
             managed_busy: vec!["worker".into()],
             ..Board::default()
@@ -473,6 +476,9 @@ mod tests {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
                 },
                 Participant {
                     name: "other".into(),
@@ -482,6 +488,9 @@ mod tests {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
                 },
             ],
             ..Default::default()
