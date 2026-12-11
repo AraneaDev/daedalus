@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { fixture, poll, secondPane, start, userWorkspace } = require("./fixture.cjs");
-const { goalLineButton, useTeamFixture } = require("./board-fixture.cjs");
+const { captureBoardScene, goalLineButton, missionScene, useTeamFixture } = require("./board-fixture.cjs");
 const teamCopy = require("../fixtures/agent-team-copy.json");
 const boardCopy = require("../fixtures/agent-board-copy.json");
 
@@ -948,4 +948,53 @@ test("Agent Board closes a decline, a worktree removal and Remove all clean with
   await change.focus();
   await page.keyboard.press("Escape");
   await poll(async () => !(await boardShown()));
+});
+
+// The docs' team scenes, on the same board as the mission control capture.
+const scenePanes = [fixture.pane, secondPane, "60600000-0000-4000-8000-000000000001"];
+const sceneWorkspace = {
+  ...userWorkspace,
+  panes: scenePanes.map((id) => ({ ...userWorkspace.panes[0], id, role: "agent" })),
+};
+
+test("Agent Board first run and the Start dialog read as the docs show them", async (t) => {
+  const { board, page } = await openBoard(t, () => {}, { width: 1440, height: 900 });
+  const panel = board.getByRole("region", { name: firstRun.title, exact: true });
+  await panel.waitFor();
+  await captureBoardScene(page, "first-run");
+  await panel.getByRole("button", { name: firstRun.start, exact: true }).click();
+  const dialog = dialogOf(board, labels.start_a_team);
+  await dialog.getByLabel(labels.shape, { exact: true }).selectOption("Lead + 2 builders");
+  const where = dialog.getByLabel(labels.where, { exact: true });
+  await where.nth(1).selectOption("worktree");
+  assert.deepEqual(await where.evaluateAll((nodes) => nodes.map((node) => node.value)), ["shared", "worktree"]);
+  await captureBoardScene(page, "start-team");
+});
+
+test("Agent Board shows a lead's request and the team worktrees as the docs show them", async (t) => {
+  const now = boardCopy.now_ms;
+  const { page, state } = await start(t, sceneWorkspace);
+  await page.clock.setFixedTime(now);
+  useTeamFixture(state);
+  missionScene(state, { panes: [...scenePanes, "60600000-0000-4000-8000-0000000000ff"], now });
+  state.board.agent_requests = [{
+    id: "88888888-0000-4000-8000-0000000000d1", from: "lead", role: "docs", client: "claude", model: "haiku",
+    reason: "The release notes need a writer while the builders finish.", requested_at_ms: now - 60_000,
+  }];
+  state.teamWorktrees = [
+    worktree("builder-1", { agent_on_board: true, uncommitted: 2, changes: ["src/agent_board/geometry.rs", "CHANGELOG.md"],
+      ahead: 1, merged: false }),
+    worktree("builder-2", { agent_on_board: true }),
+    worktree("scout"),
+  ];
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const request = requestRows(board).first();
+  await request.getByText("lead wants another agent: Claude · haiku as docs (1 of 2 extra)", { exact: true }).waitFor();
+  await captureBoardScene(page, "request");
+  const section = worktreesSection(board);
+  await section.getByRole("button", { name: "Worktrees · 3", exact: true }).waitFor();
+  await section.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await captureBoardScene(page, "worktrees");
 });

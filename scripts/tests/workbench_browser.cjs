@@ -446,11 +446,6 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   assert.equal(proposed.proposals.length, 2);
   assert.equal(proposed.tasks.length, 0);
   const participantTasks = control("Show tasks for browser-worker");
-  const participantsImage = screenshotPath("browser-agent-board-participants.png");
-  if (participantsImage) {
-    await participantTasks.waitFor();
-    await captureScreenshot(page, board, { path: participantsImage });
-  }
   await participantTasks.click();
   await board.getByText("Showing tasks for browser-worker", { exact: true }).waitFor();
   const review = taskReview("Check terminal output");

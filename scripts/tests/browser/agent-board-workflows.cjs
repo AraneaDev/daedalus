@@ -1,7 +1,6 @@
 const assert = require("node:assert/strict");
 const { join } = require("node:path");
 const { test } = require("node:test");
-const { captureScreenshot, screenshotPath } = require("../docs-screenshot.cjs");
 const { afterBrowserReply, emptyAgentBoard, fixture, installerPane, poll, replacementPane, secondPane, spawnedPane, clickRefresh, start, userWorkspace } = require("./fixture.cjs");
 const { suppressBackgroundWorkspacePoll } = require("./interactions.cjs");
 const boardCopy = require("../fixtures/agent-board-copy.json");
@@ -96,12 +95,6 @@ test("Agent Board removes agents after rejection or cancellation", async (t) => 
   await workerCard.click();
   assert(await workerCard.evaluate((node) => node === document.activeElement));
   await leadTask.waitFor({ state: "detached" });
-  const screenshot = screenshotPath("browser-agent-board-task-filter.png");
-  if (screenshot) {
-    await page.emulateMedia({ colorScheme: "dark" });
-    await captureScreenshot(page, page, { path: screenshot });
-    await page.emulateMedia({ colorScheme: null });
-  }
   await page.setViewportSize({ width: 375, height: 800 });
   await reviewTask(page, board, "Review notes").click();
   await board.getByRole("button", { name: "Reject task", exact: true }).click();
@@ -127,8 +120,6 @@ test("Agent Board removes agents after rejection or cancellation", async (t) => 
   assert.equal(await remove.evaluate((node) =>
     document.getElementById(node.getAttribute("aria-describedby"))?.textContent), reason);
   assert(!calls.some(({ request }) => request.action === "agent.leave"));
-  const blockerScreenshot = screenshotPath("browser-agent-participant-blocker.png");
-  if (blockerScreenshot) await captureScreenshot(page, board, { path: blockerScreenshot });
   const activeGoal = state.plans.active;
   state.plans.active = null;
   const refreshFromEvents = () => page.evaluate(() => document.dispatchEvent(
@@ -673,8 +664,6 @@ test("Agent Board goal drafts show the selection while editing in place", async 
   await goal.press("Home");
   for (let i = 0; i < 6; i++) await goal.press("Shift+ArrowRight");
   assert.deepEqual(await goal.evaluate((node) => [node.selectionStart, node.selectionEnd]), [0, 6]);
-  const screenshot = screenshotPath("browser-agent-board-draft-selection.png");
-  if (screenshot) await captureScreenshot(page, draft, { path: screenshot });
   await page.keyboard.insertText("Verify");
   assert.equal(await goal.inputValue(), "Verify the platform build");
 
@@ -1342,8 +1331,6 @@ test("Agent Board conversation uses the shared event labels", async (t) => {
   }));
   assert.deepEqual(labels, cases.map(({ label }) => label));
   await result.getByText("Suite failed", { exact: true }).waitFor();
-  const screenshot = screenshotPath("browser-board-activity-labels.png");
-  if (screenshot) await captureScreenshot(page, page, { path: screenshot });
 
   await page.setViewportSize({ width: 320, height: 720 });
   const name = "a".repeat(64);
@@ -2174,8 +2161,6 @@ test("Agent Board conversation retains a blocked result after the original brief
   await outcome.press("Enter");
   assert(await board.locator("#board-feed").isVisible());
   assert.equal(await outcome.getAttribute("aria-current"), "true");
-  const screenshot = screenshotPath("browser-agent-board-result-details.png");
-  if (screenshot) await captureScreenshot(page, details, { path: screenshot });
   const followupAction = details.getByRole("button", { name: "Follow-up task", exact: true });
   await followupAction.press("Enter");
   const draft = board.getByRole("region", { name: "Propose task", exact: true });

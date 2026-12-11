@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { captureScreenshot, screenshotPath } = require("../docs-screenshot.cjs");
+const { captureBoardScene, missionScene } = require("./board-fixture.cjs");
 const { fixture, poll, secondPane, clickRefresh, start, userWorkspace } = require("./fixture.cjs");
 const copyFixture = require("../fixtures/agent-board-copy.json");
 const { dialog_labels: teamLabels } = require("../fixtures/agent-team-copy.json");
@@ -815,9 +815,6 @@ test("Agent Board conversation reads messages as chat with times and parties", a
     return region.scrollHeight - region.clientHeight - region.scrollTop < 2;
   });
   assert(await inView(newest), "the newest message is in view");
-  // The docs show the conversation as the person reads it.
-  const conversationImage = screenshotPath("browser-inbox.png");
-  if (conversationImage) await captureScreenshot(page, page, { path: conversationImage });
   assert(await inView(filters) && await inView(board.locator("#board-compose")));
   await region.evaluate((node) => { node.scrollTop = node.scrollHeight / 2; });
   assert(await inView(filters), "the filters stay above the feed");
@@ -1554,4 +1551,58 @@ test("Agent Board header keeps its first two actions and moves the rest into Mor
   assert.deepEqual(await shown(), ["New goal", drawerLabels.refresh_board]);
   release();
   await more.waitFor();
+});
+
+test("Agent Board mission control shows a running team, its decisions, its work and the conversation", async (t) => {
+  const { board, team, work, needs, page } = await openTeamBoard(t, (state) => {
+    missionScene(state, { panes: [agentPanes[0], agentPanes[1], agentPanes[2], offlinePane], now: NOW });
+    state.terminalTail = (pane) => pane === agentPanes[1] ? [
+      "$ cargo test -p daedalus-ui agent_board", "   Compiling daedalus-ui v0.0.49",
+      "running 214 tests", "test agent_board::geometry::selection_survives_resize ... ok",
+      "test agent_board::geometry::wide_columns ... ok", "test result: ok. 214 passed; 0 failed",
+    ] : null;
+  });
+  const cards = team.locator("[data-agent-card]");
+  assert.deepEqual(await cards.evaluateAll((nodes) => nodes.map((node) => node.dataset.focusGroup)),
+    ["lead", "builder-1", "builder-2", "reviewer"]);
+  await team.getByText("Team · Release crew · 4 agents · 0 of 2 extra used", { exact: true }).waitFor();
+  await needs.getByText("Plan revision 2 · 4 tasks from lead", { exact: true }).waitFor();
+  await needs.getByText("Update the changelog for 0.0.49", { exact: true }).waitFor();
+  for (const [column, title] of [["queued", "Check the Windows installer"], ["in_progress", "Fix selection on resize"],
+    ["done", "Collect the failing tests"]]) {
+    await work.locator(`[data-work-column="${column}"]`).getByText(title, { exact: true }).waitFor();
+  }
+  const conversation = board.getByRole("region", { name: "Conversation", exact: true });
+  await conversation.getByText("Ship 0.0.49 tonight if the suite is green.", { exact: true }).waitFor();
+  await conversation.getByText(/ · Agent joined · lead · 5 more events$/).waitFor();
+  await captureBoardScene(page, "mission");
+  await captureBoardScene(page, "compact", [["390", { width: 390, height: 780 }]]);
+
+  const drawer = drawerOf(board);
+  const header = drawer.locator("#board-drawer-header");
+  await needs.getByRole("button", { name: copyFixture.team_and_work_labels.review_task, exact: true }).click();
+  await header.getByRole("heading", { name: "Update the changelog for 0.0.49", exact: true }).waitFor();
+  await captureBoardScene(page, "task-drawer");
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+
+  await board.locator("#board-goal-line").click();
+  await header.getByRole("heading", { name: "Ship 0.0.49", exact: true }).waitFor();
+  await drawer.getByText("Changed since revision 1: task 1 changed, task 4 added.", { exact: true }).waitFor();
+  await captureBoardScene(page, "goal-drawer");
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+
+  await team.locator('[data-agent-card][data-focus-group="builder-1"]')
+    .getByRole("button", { name: copyFixture.conversation_labels.details + " · builder-1", exact: true }).click();
+  await header.getByRole("heading", { name: "builder-1", exact: true }).waitFor();
+  await drawer.getByText("test result: ok. 214 passed; 0 failed", { exact: true }).waitFor();
+  await captureBoardScene(page, "agent-drawer");
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+
+  await board.locator("#board-policy-chip").click();
+  await board.getByRole("dialog", { name: drawerLabels.policy_title, exact: true }).waitFor();
+  await captureBoardScene(page, "policy", [["1440", { width: 1440, height: 900 }]]);
+  await page.keyboard.press("Escape");
 });
