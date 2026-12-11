@@ -3,7 +3,6 @@
 use daedalus_proto::agent_team::{AgentClient, AgentSpec, Permissions};
 use daedalus_proto::{WorkspaceManifest, canonical_agent_preset};
 use std::ffi::OsStr;
-use std::path::Path;
 
 /// How a client takes its first prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,11 +72,14 @@ pub(crate) fn launch(
         .and_then(|manifest| manifest.agent_command.clone())
         .filter(|command| !command.is_empty())
         .unwrap_or_else(|| vec![spec.client.id().to_owned()]);
+    // A line `cmd.exe` parses again carries no text it would read: validation already keeps
+    // the model to plain characters, and a model that is not stays off such a line.
     if let Some(model) = spec
         .model
         .as_deref()
         .map(str::trim)
         .filter(|m| !m.is_empty())
+        .filter(|m| brief_on_command_line || cmd_inert(m))
     {
         argv.push(flags.model.to_owned());
         argv.push(model.to_owned());
@@ -100,36 +102,73 @@ pub(crate) fn launch(
     }
 }
 
-/// Whether `program` would start through a Windows `.bat` or `.cmd` shim. `cmd.exe` re-parses the
-/// command line, so a brief cannot travel as one argument there. A program with an extension is
-/// judged by it. Otherwise the first `PATH` hit, in `PATHEXT` order, decides.
-pub(crate) fn cmd_shim(program: &str, path: Option<&OsStr>, pathext: Option<&str>) -> bool {
-    let is_shim = |name: &str| {
-        Path::new(name)
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+/// Programs that parse the rest of their command line again, as a shell would: anything after
+/// them can chain, redirect or expand.
+const REPARSING_WRAPPERS: [&str; 3] = ["cmd", "powershell", "pwsh"];
+
+/// Whether the command line of `argv` is parsed again on Windows, so a brief cannot travel on it
+/// as one argument. Only a real executable started directly takes it as written. `cmd.exe`
+/// re-parses the line of a `.bat` or `.cmd` shim, a wrapper such as `cmd /c claude` or
+/// PowerShell parses its arguments again, and a script runs through a host that does. A program
+/// with a `PATHEXT` extension is judged by it; any other name, dotted ones such as `claude-1.2`
+/// included, by its first `PATH` hit in `PATHEXT` order. A program that cannot be found counts as
+/// parsed again.
+pub(crate) fn reparses_command_line(
+    argv: &[String],
+    path: Option<&OsStr>,
+    pathext: Option<&str>,
+) -> bool {
+    let Some(program) = argv.first() else {
+        return true;
     };
-    if Path::new(program).extension().is_some() {
-        return is_shim(program);
-    }
     let pathext = pathext.unwrap_or(".COM;.EXE;.BAT;.CMD");
     let extensions: Vec<&str> = pathext.split(';').filter(|ext| !ext.is_empty()).collect();
+    // Windows names are case-insensitive, and either slash separates a directory.
+    let file = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let direct = |file: &str| file.ends_with(".exe") || file.ends_with(".com");
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".com"))
+        .unwrap_or(&file);
+    if REPARSING_WRAPPERS.contains(&stem) {
+        return true;
+    }
+    let listed = |file: &str| {
+        extensions
+            .iter()
+            .any(|ext| file.ends_with(&ext.to_ascii_lowercase()))
+    };
+    if listed(&file) || direct(&file) {
+        return !direct(&file);
+    }
     let Some(path) = path else {
-        return false;
+        return true;
     };
     for dir in std::env::split_paths(path) {
         for ext in &extensions {
-            // Windows file names are case-insensitive. Other systems get both spellings.
+            // Other systems than Windows get both spellings.
             for ext in [(*ext).to_owned(), ext.to_ascii_lowercase()] {
                 let candidate = format!("{program}{ext}");
                 if dir.join(&candidate).is_file() {
-                    return is_shim(&candidate);
+                    return !direct(&candidate.to_ascii_lowercase());
                 }
             }
         }
     }
-    false
+    true
+}
+
+/// Characters `cmd.exe` gives a meaning on a command line: they chain, pipe, redirect, escape,
+/// expand variables, quote or group.
+const CMD_SPECIAL: [char; 10] = ['&', '|', '<', '>', '^', '%', '"', '!', '(', ')'];
+
+/// Whether `text` passes through a `cmd.exe` command line as itself.
+pub(crate) fn cmd_inert(text: &str) -> bool {
+    !text.contains(CMD_SPECIAL)
 }
 
 #[cfg(test)]
@@ -226,6 +265,21 @@ mod tests {
         );
     }
 
+    /// A PATH of one directory holding `files`.
+    fn path_with(files: &[&str]) -> (tempfile::TempDir, std::ffi::OsString) {
+        let dir = tempfile::tempdir().unwrap();
+        for file in files {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        (dir, path)
+    }
+
+    fn reparses(argv: &[&str], path: Option<&OsStr>) -> bool {
+        let argv: Vec<String> = argv.iter().map(|arg| (*arg).to_owned()).collect();
+        reparses_command_line(&argv, path, None)
+    }
+
     #[test]
     fn a_windows_cmd_shim_gets_the_brief_typed_instead() {
         let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -233,16 +287,98 @@ mod tests {
         std::fs::write(b.path().join("codex.exe"), "").unwrap();
         let cmd_first = std::env::join_paths([a.path(), b.path()]).unwrap();
         let exe_first = std::env::join_paths([b.path(), a.path()]).unwrap();
-        assert!(cmd_shim("codex", Some(&cmd_first), None));
-        assert!(!cmd_shim("codex", Some(&exe_first), None));
-        assert!(!cmd_shim("codex", None, None));
-        assert!(!cmd_shim("claude.exe", Some(&cmd_first), None));
-        assert!(cmd_shim("agy.bat", None, None));
-        assert!(cmd_shim("agy.CMD", None, None));
+        assert!(reparses(&["codex"], Some(&cmd_first)));
+        assert!(!reparses(&["codex"], Some(&exe_first)));
+        assert!(!reparses(&["claude.exe"], Some(&cmd_first)));
+        assert!(reparses(&["agy.bat"], None));
+        assert!(reparses(&["agy.CMD"], None));
 
         let codex = spec(AgentClient::Codex, Some("m"), Permissions::ClientDefault);
         let typed = launch(&codex, None, BRIEF.into(), false);
         assert_eq!(typed.argv, ["codex", "--model", "m"]);
         assert_eq!(typed.typed_brief.as_deref(), Some(BRIEF));
+    }
+
+    #[test]
+    fn a_wrapper_that_parses_its_arguments_again_gets_the_brief_typed() {
+        let (_dir, path) = path_with(&["cmd.exe", "powershell.exe", "pwsh.exe", "claude.exe"]);
+        for argv in [
+            &["cmd", "/c", "claude"][..],
+            &["cmd.exe", "/c", "claude"],
+            &["CMD.EXE", "/C", "claude"],
+            &[r"C:\Windows\System32\cmd.exe", "/c", "claude"],
+            &["powershell", "-Command", "claude"],
+            &["pwsh.exe", "-c", "claude"],
+        ] {
+            assert!(reparses(argv, Some(&path)), "{argv:?}");
+        }
+        assert!(!reparses(&["claude"], Some(&path)));
+        assert!(!reparses(&["claude", "--fast"], Some(&path)));
+    }
+
+    #[test]
+    fn a_dotted_program_name_is_looked_up_rather_than_judged_by_its_dot() {
+        let (_shim, shim_path) = path_with(&["claude-1.2.cmd"]);
+        assert!(reparses(&["claude-1.2"], Some(&shim_path)));
+        let (_exe, exe_path) = path_with(&["claude-1.2.exe"]);
+        assert!(!reparses(&["claude-1.2"], Some(&exe_path)));
+        // A script PATHEXT runs through a host that parses the line again.
+        let (_script, script_path) = path_with(&["claude.ps1"]);
+        let argv = vec!["claude".to_owned()];
+        assert!(reparses_command_line(
+            &argv,
+            Some(&script_path),
+            Some(".COM;.EXE;.BAT;.CMD;.PS1")
+        ));
+        assert!(!reparses(&["claude.COM"], None));
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_found_gets_the_brief_typed() {
+        // Only a real executable is known to take the brief as one argument.
+        assert!(reparses(&["codex"], None));
+        let (_empty, empty) = path_with(&[]);
+        assert!(reparses(&["codex"], Some(&empty)));
+        assert!(reparses(&[], None));
+    }
+
+    #[test]
+    fn cmd_special_characters_are_told_apart_from_plain_text() {
+        for text in [
+            "a&b", "a|b", "a<b", "a>b", "a^b", "%PATH%", "a\"b", "!x!", "(a)",
+        ] {
+            assert!(!cmd_inert(text), "{text}");
+        }
+        for text in ["opus", "gpt-6.2-sol", "anthropic/claude:opus@v1+x[1m]", ""] {
+            assert!(cmd_inert(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_line_cmd_parses_again_carries_no_cmd_special_characters() {
+        // The model is the one free text left on such a line. Validation already limits it to
+        // inert characters; the launch drops one that is not, rather than let cmd.exe read it.
+        let unsafe_model = spec(
+            AgentClient::Claude,
+            Some("opus&calc"),
+            Permissions::ClientDefault,
+        );
+        let typed = launch(
+            &unsafe_model,
+            None,
+            "[daedalus] a & b | c > d %X%".into(),
+            false,
+        );
+        assert_eq!(typed.argv, ["claude"]);
+        assert!(typed.argv.iter().all(|arg| cmd_inert(arg)));
+        assert_eq!(
+            typed.typed_brief.as_deref(),
+            Some("[daedalus] a & b | c > d %X%")
+        );
+        // A direct executable takes both as they are: no cmd.exe reads its line.
+        assert_eq!(
+            launch(&unsafe_model, None, BRIEF.into(), true).argv,
+            ["claude", "--model", "opus&calc", BRIEF]
+        );
     }
 }

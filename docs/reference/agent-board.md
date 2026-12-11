@@ -464,8 +464,10 @@ first still know about the ones after them.
 
 Claude and Codex take the brief as the last argument on the command line. Agy does not: the
 daemon types its brief into the terminal once the client is quiet, under the same rules as a
-nudge. On Windows, a client that resolves to a `.cmd` or `.bat` file gets its brief typed too,
-because `cmd.exe` re-parses command-line arguments and the brief cannot travel as one argument.
+nudge. On Windows, the brief travels on the command line only when the client resolves to a
+`.exe` or `.com` file that starts directly. Everything else gets its brief typed too: a `.cmd` or
+`.bat` file, which `cmd.exe` re-parses, a workspace agent command that wraps the client in
+`cmd`, `powershell` or `pwsh`, and a name that cannot be found on `PATH`.
 
 ### Team worktrees
 

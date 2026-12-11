@@ -468,8 +468,9 @@ so you can paste it yourself.
 An agent a team starts gets the brief differently. Claude and Codex receive it as their first
 prompt on the command line, so a question such as "trust this folder?" in a fresh worktree comes
 first and the brief follows once you answer it. Agy gets it typed into its terminal. On
-Windows, a Claude or Codex that resolves to a `.cmd` or `.bat` file gets its brief typed too,
-because `cmd.exe` would split the brief if it travelled on the command line.
+Windows, a Claude or Codex gets its brief typed too unless it resolves to a `.exe` that starts
+directly. A `.cmd` or `.bat` file, or an agent command such as `cmd /c claude`, would have the
+brief parsed again by `cmd.exe`, so `&`, `|` or `%` in a goal could run as commands.
 
 Nudges and typed briefs go only to terminals launched as Claude, Codex or Agy. A terminal started
 as a shell never has anything typed into it: its brief shows **Brief not delivered** at once, with

@@ -7,7 +7,7 @@
 use super::{ProtoError, Registry, WorkspaceId};
 use crate::agent_bus::brief::{Roster, RosterMember, brief_for};
 use crate::agent_bus::{TeamOp, TeamOpReply};
-use crate::agent_teams::launch::{cmd_shim, launch};
+use crate::agent_teams::launch::{launch, reparses_command_line};
 use crate::agent_teams::store::TeamWorktree;
 use crate::agent_teams::worktrees::create_team_worktree;
 use crate::worktree::CreatedWorktree;
@@ -387,10 +387,11 @@ impl Registry {
 
         let brief = brief_for(roster, name);
         let mut plan = launch(spec, workspace.manifest.as_ref(), brief.clone(), true);
-        // `cmd.exe` re-parses its arguments, so a `.cmd` or `.bat` client gets its brief typed.
+        // A command line parsed again, by `cmd.exe` for a `.cmd` or `.bat` client or by a
+        // wrapper such as `cmd /c`, gets its brief typed instead.
         if cfg!(windows)
-            && cmd_shim(
-                &plan.argv[0],
+            && reparses_command_line(
+                &plan.argv,
                 workspace.path.as_deref(),
                 workspace.pathext.as_deref(),
             )
