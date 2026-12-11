@@ -14,7 +14,7 @@ import {
   BUILTIN_SHAPES, CLIENTS, FIRST_SHAPE, MAX_EXTRA_AGENTS, MAX_ROW_COUNT, MODEL_SUGGESTIONS, MODES, PERMISSIONS, PLACES,
   asShape, clientLabel, deleteShapeConfirm, dialogLabels as labels, draftAgents, draftSummary, failedAgents,
   goalNotSent, modeTitle, nameError, nameTyped, newDraft, outcomeLine, outcomeStarted, recordStart, refreshNames,
-  removeRow, resetRows, setRow, startsTeam, stopConfirmation,
+  removeRow, resetRows, setRow, startsTeam, stopConfirmation, validateAgents, validateRows,
 } from "./workbench-agent-team-model.js";
 import { button, byId, element, on, storageGet, storageSet } from "./workbench-ui.js";
 import { execute, session } from "./workbench.js";
@@ -222,6 +222,13 @@ function closeStartDialog(view, focus = true) {
 // dispatch or another editor takes the drawer from the team dialog.
 document.addEventListener("workbench:board-operation", () => {
   const view = currentBoardView();
+  // A goal draft is always the Start dialog's New goal mode, however it was opened (the goal
+  // draft's way back from adding a terminal, say): it gets the mode switch too.
+  if (view && isCurrentBoard(view) && !view.startDialog && view.operation?.goalDraft) {
+    view.startDialog = { mode: MODES.newGoal, draft: null, goalDraft: null, opener: view.operation.origin ?? null };
+    placeModes(view);
+    return;
+  }
   const dialog = dialogOf(view);
   if (!dialog || dialog.switching) return;
   if (dialog.mode === MODES.newGoal && !view.operation?.goalDraft) view.startDialog = null;
@@ -265,9 +272,15 @@ function rebuild(view, focusKey = null) {
   const fields = byId("board-start-fields");
   const active = document.activeElement;
   const key = focusKey ?? (byId("board-start-dialog").contains(active) ? active.dataset.focusKey : null);
+  // A text field drawn again keeps its caret and selection.
+  const caret = !focusKey && active?.selectionStart != null
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
   renderStartDialog(view);
   const target = key && byId("board-start-dialog").querySelector(`[data-focus-key="${CSS.escape(key)}"]`);
-  if (target) target.focus({ preventScroll: true });
+  if (target) {
+    target.focus({ preventScroll: true });
+    if (caret && target.setSelectionRange && target.value != null) target.setSelectionRange(...caret);
+  }
   else if (key && fields.contains(active) && !active.isConnected) byId("board-start-title").focus();
 }
 
@@ -528,6 +541,8 @@ function renderStartDialog(view) {
     nodes.push(line);
   }
   byId("board-start-fields").replaceChildren(...nodes);
+  // What this drawing showed from the board: a board read changes the dialog only when this does.
+  dialog.boardSignature = boardSignature(view, dialog);
   renderFooter(view, draft);
   updateBoardPanel();
   placeModes(view);
@@ -583,6 +598,13 @@ function submitStart(view) {
   }
   const agents = draftAgents(draft);
   const goal = startsTeam(draft.mode) && draft.goal.trim() ? draft.goal.trim() : null;
+  // What the daemon would refuse is refused here, with its words, before anything is sent.
+  const rule = validateAgents(agents, draft.extraAgents, goal);
+  if (rule) {
+    draft.error = rule;
+    rebuild(view);
+    return;
+  }
   const workspace_id = view.workspace;
   if (draft.request) {
     sendStart(view, "agent.request.start", { workspace_id, request: draft.request, agent: agents[0] ?? null, ...TERMINAL },
@@ -697,7 +719,15 @@ function saveShape(view) {
     byId("board-start-fields").querySelector('[data-focus-key="shape-name"]')?.focus();
     return;
   }
-  queueShapes(view, "team.shape.save", { shape: asShape(draft, name) });
+  const shape = asShape(draft, name);
+  // The daemon would refuse these rows: say why here instead of sending them.
+  const refused = validateRows(shape.rows);
+  if (refused) {
+    draft.error = refused;
+    rebuild(view);
+    return;
+  }
+  queueShapes(view, "team.shape.save", { shape });
 }
 
 function deleteShape(view, name) {
@@ -722,6 +752,29 @@ byId("board-stop-confirm").textContent = labels.stop_team;
 
 // The header's team actions follow the board's team: Start a team and Add an agent, or Add
 // agents to the team and Stop team while one runs.
+// What the team dialog shows from the board: its mode, whether its team choice grows a running
+// team, and which outcomes count as started.
+function boardSignature(view, dialog) {
+  return JSON.stringify([dialog.mode, growMode(view),
+    dialog.draft?.outcomes.map((outcome) => outcomeStarted(dialog.draft, outcome, view.state)) ?? []]);
+}
+
+// The team choice follows the board: Start a team becomes Add agents to the team once a team
+// runs, and back when it stops, so the checked choice and the dialog's mode stay in step. What
+// the dialog already started stays shown; an untouched draft takes the rows its new mode starts from.
+function followTeam(view, dialog) {
+  const grow = growMode(view);
+  const choice = [MODES.team, MODES.addToTeam];
+  if (dialog.draft && choice.includes(dialog.draft.mode) && dialog.draft.mode !== grow) {
+    const { draft } = dialog;
+    if (!draft.outcomes.length && startsTeam(draft.rowsMode) !== startsTeam(grow)) {
+      resetRows(draft, teamShape(draft.shape), taken(view));
+    }
+    draft.mode = grow;
+  }
+  if (choice.includes(dialog.mode) && dialog.mode !== grow) dialog.mode = grow;
+}
+
 function renderTeamHeader(view) {
   if (!isCurrentBoard(view)) return;
   const read = Boolean(view.state);
@@ -740,13 +793,9 @@ function renderTeamHeader(view) {
   // The dialog follows the board quietly: it draws again only when what it shows from the
   // board changed (which outcomes run, and whether its team choice grows the team).
   const dialog = view.startDialog;
+  if (dialog) followTeam(view, dialog);
   if (dialog && dialog.mode !== MODES.newGoal) {
-    const signature = JSON.stringify([growMode(view),
-      dialog.draft.outcomes.map((outcome) => outcomeStarted(dialog.draft, outcome, view.state))]);
-    if (dialog.boardSignature !== signature) {
-      dialog.boardSignature = signature;
-      rebuild(view);
-    }
+    if (dialog.boardSignature !== boardSignature(view, dialog)) rebuild(view);
   } else placeModes(view);
 }
 

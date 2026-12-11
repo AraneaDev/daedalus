@@ -758,5 +758,472 @@
         }
       ]
     }
+  ],
+  "validate_rows": [
+    {
+      "rows": [],
+      "error": "Add at least one role."
+    },
+    {
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 2,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": null
+    },
+    {
+      "rows": [
+        {
+          "role": "",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A role needs 1 to 32 characters."
+    },
+    {
+      "rows": [
+        {
+          "role": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A role needs 1 to 32 characters."
+    },
+    {
+      "rows": [
+        {
+          "role": "Build/er",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "The role \"Build/er\" may only use letters, digits, spaces, dots, dashes and underscores."
+    },
+    {
+      "rows": [
+        {
+          "role": " Builder",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "The role \" Builder\" may only use letters, digits, spaces, dots, dashes and underscores."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": "-x",
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A model name may only use letters, digits and . _ - : / @ + [ ], and cannot start with a dash."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": "a b",
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A model name may only use letters, digits and . _ - : / @ + [ ], and cannot start with a dash."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A model name has at most 64 characters."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 0,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "The role \"Builder\" needs 1 to 8 agents."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 9,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "The role \"Builder\" needs 1 to 8 agents."
+    },
+    {
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 2,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ],
+      "error": "The lead role is a single agent."
+    },
+    {
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "role": "Chief",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ],
+      "error": "Only one role can be the lead."
+    }
+  ],
+  "validate_agents": [
+    {
+      "agents": [],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "Add at least one agent."
+    },
+    {
+      "agents": [
+        {
+          "name": "lead",
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "name": "builder-1",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 2,
+      "goal": "Ship it",
+      "error": null
+    },
+    {
+      "agents": [
+        {
+          "name": "lead",
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ],
+      "extra_agents": 5,
+      "goal": null,
+      "error": "A team may request at most 4 extra agents."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada lovelace",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"ada lovelace\" needs 1 to 64 letters, digits, dots, dashes or underscores."
+    },
+    {
+      "agents": [
+        {
+          "name": "",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"\" needs 1 to 64 letters, digits, dots, dashes or underscores."
+    },
+    {
+      "agents": [
+        {
+          "name": "Person",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "Person is reserved. Choose another name."
+    },
+    {
+      "agents": [
+        {
+          "name": "-ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "worktree",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"-ada\" cannot be used as a worktree branch."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada.lock",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "worktree",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"ada.lock\" cannot be used as a worktree branch."
+    },
+    {
+      "agents": [
+        {
+          "name": "a..b",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "worktree",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"a..b\" cannot be used as a worktree branch."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada.",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": null
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        },
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"ada\" is used twice."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Build/er",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The role \"Build/er\" may only use letters, digits, spaces, dots, dashes and underscores."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": "-x",
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "A model name may only use letters, digits and . _ - : / @ + [ ], and cannot start with a dash."
+    },
+    {
+      "agents": [
+        {
+          "name": "a",
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "name": "b",
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "Only one agent can be the lead."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": "Ship it",
+      "error": "A goal needs a lead. Mark one role as the lead."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": "   ",
+      "error": null
+    }
   ]
 }

@@ -1,4 +1,6 @@
 import { renderFirstRun } from "./workbench-agent-first-run.js";
+import { openStartDialog } from "./workbench-agent-team.js";
+import { MODES } from "./workbench-agent-team-model.js";
 import { closeResultDetails } from "./workbench-agent-conversation.js";
 import {
   BACK_TO_PLAN, CONFIRM_TERMINAL_STOPPED, GOAL_TABLE, HISTORY, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, SEND_BACK,
@@ -603,7 +605,8 @@ function renderPlanBoard(view, actions) {
     if (showGoalEntry) {
       if (goalSetup) nodes.push(element("p", goalSetup.detail),
         button(goalSetup.label, (event) => openBoardSetup(view, event.currentTarget, true)));
-      else nodes.push(button("New goal", (event) => actions.beginGoalDraft(view, event.currentTarget)));
+      // Every New goal opens the Start dialog in its New goal mode, with the mode switch.
+      else nodes.push(button("New goal", (event) => openStartDialog(view, MODES.newGoal, event.currentTarget)));
     }
     return nodes;
   }, 'button, summary, [data-focus-key="goal-heading"]');

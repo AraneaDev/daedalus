@@ -452,11 +452,14 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
         text: range.getClientRects().length };
     }));
     assert.equal(geometry.length, 3);
-    assert(geometry.every(({ top, right, height, faceHeight }) => top === geometry[0].top &&
+    assert(geometry.every(({ right, height, faceHeight }) =>
       right <= 312 && height === targetHeight && faceHeight === 29), JSON.stringify(geometry));
-    // Propose task and New goal share the row evenly; More actions, holding Refresh board, ends it.
+    // Propose task and New goal share the row evenly; More actions, holding Refresh board and the
+    // team actions, follows with its label.
+    assert.equal(geometry[1].top, geometry[0].top, JSON.stringify(geometry));
     assert(geometry.slice(0, 2).every(({ text, width }) =>
       text === 1 && width >= 110 && Math.abs(width - geometry[0].width) < 1));
+    assert.equal(geometry[2].text, 1, "More actions shows its label");
   };
   await assertHeaderActions(29);
   const cdp = await page.context().newCDPSession(page);
@@ -480,9 +483,8 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
   const planRefresh = board.getByRole("button", { name: "More actions", exact: true });
   await planRefresh.press("Tab");
   await page.keyboard.press("Shift+Tab");
-  const tooltip = planRefresh.locator(".board-refresh-tooltip");
-  await tooltip.waitFor();
-  assert(await tooltip.evaluate((node) => {
+  // Its label stays inside the workbench and inside the button.
+  assert(await planRefresh.evaluate((node) => {
     const text = document.createRange();
     text.selectNodeContents(node);
     const bounds = node.getBoundingClientRect();
@@ -777,14 +779,12 @@ test("Agent Board keeps the drawer footer visible while reading a long task brie
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
   const opener = reviewTask(page, board, task.goal);
   await opener.waitFor();
-  // On a compact board Refresh board waits in More actions, an icon with its name as a tooltip.
+  // On a compact board Refresh board waits in More actions, labelled as the native header labels it.
   const more = board.getByRole("button", { name: "More actions", exact: true });
-  assert.equal((await more.innerText()).trim(), "", "compact More actions uses the icon");
-  assert.equal(await more.getAttribute("title"), "More actions");
+  assert.equal((await more.innerText()).trim(), "More actions", "compact More actions shows its label");
   await more.press("Tab");
   await page.keyboard.press("Shift+Tab");
   assert(await more.evaluate((button) => button.matches(":focus-visible")));
-  await more.locator(".board-refresh-tooltip").waitFor();
   await clickRefresh(board);
   await board.getByText("Board refreshed.", { exact: true }).waitFor();
   await opener.click();
@@ -839,6 +839,9 @@ test("Agent Board keeps the drawer footer visible while reading a long task brie
   assert.equal(await body.evaluate((node) => node.scrollTop), 0);
   // A short window scrolls the drawer as one and keeps only the footer in place.
   await page.setViewportSize({ width: 376, height: 480 });
+  // The header lays its actions out again after the resize (More actions takes the later ones):
+  // measure once that has settled.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const scroller = board.locator("#board-drawer");
   bottom = await footerTop();
   await page.keyboard.press("End");

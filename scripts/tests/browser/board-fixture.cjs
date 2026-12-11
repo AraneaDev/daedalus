@@ -96,6 +96,8 @@ function goalLineButton(board, goal) {
 
 // The daemon's agent team actions over `state.board`: shapes, starts, added agents and stop.
 // `state.teamFailures` maps an agent name to the reason its terminal did not open, once;
+// `state.teamStartedErrors` maps an agent name to a reason given for an agent that did start
+// (a lead that started but is not the lead); `state.teamError` is the reply's `team_error`;
 // `state.teamShapes` holds the saved shapes.
 function agentTeamReply(state, request) {
   const board = state.board;
@@ -111,9 +113,12 @@ function agentTeamReply(state, request) {
         auto_approve: spec.permissions === "auto_approve",
       });
     }
-    return { spec, error };
+    return { spec, error, opened: !error };
   };
-  const started = (outcomes) => outcomes.filter(({ error }) => !error).map(({ spec }) => spec.name);
+  // An agent that started may still carry a reason; it counts as started.
+  const reply = (outcomes) => outcomes.map(({ spec, error, opened }) =>
+    ({ spec, error: opened ? state.teamStartedErrors?.get(spec.name) ?? null : error }));
+  const started = (outcomes) => outcomes.filter(({ opened }) => opened).map(({ spec }) => spec.name);
   switch (request.action) {
     case "team.shapes":
       return shapes();
@@ -130,18 +135,21 @@ function agentTeamReply(state, request) {
         id: "77777777-0000-4000-8000-000000000001", name: request.name, members: started(outcomes),
         extra_agents: request.extra_agents, extra_used: 0, started_at_ms: 1,
       };
-      return { kind: "started", team: board.team, outcomes, goal_error: state.teamGoalError ?? null, team_error: null };
+      return {
+        kind: "started", team: board.team, outcomes: reply(outcomes), goal_error: state.teamGoalError ?? null,
+        team_error: state.teamError ?? null,
+      };
     }
     case "agent.start": {
       const outcomes = request.agents.map(open);
       if (board.team) board.team.members.push(...started(outcomes));
-      return { kind: "started", team: board.team ?? null, outcomes, goal_error: null, team_error: null };
+      return { kind: "started", team: board.team ?? null, outcomes: reply(outcomes), goal_error: null, team_error: null };
     }
     case "agent.request.start": {
       const outcomes = [open(request.agent, 0)];
       if (board.team) board.team.members.push(...started(outcomes));
       if (!outcomes[0].error) board.agent_requests = (board.agent_requests ?? []).filter(({ id }) => id !== request.request);
-      return { kind: "started", team: board.team ?? null, outcomes, goal_error: null, team_error: null };
+      return { kind: "started", team: board.team ?? null, outcomes: reply(outcomes), goal_error: null, team_error: null };
     }
     case "team.stop": {
       const members = board.team?.members ?? [];

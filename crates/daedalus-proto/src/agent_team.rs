@@ -803,6 +803,26 @@ mod tests {
     /// The values the browser's team dialog mirrors: Stop team's confirmation, the
     /// reserved names, the clients and their model suggestions, the limits and the shapes.
     #[test]
+    fn the_validation_fixture_matches() {
+        let fixture = fixture();
+        for case in fixture["validate_rows"].as_array().unwrap() {
+            let rows: Vec<RoleRow> = serde_json::from_value(case["rows"].clone()).unwrap();
+            let expected = case["error"].as_str().map(str::to_string);
+            assert_eq!(validate_rows(&rows).err(), expected, "{case}");
+        }
+        for case in fixture["validate_agents"].as_array().unwrap() {
+            let agents: Vec<AgentSpec> = serde_json::from_value(case["agents"].clone()).unwrap();
+            let extra = u8::try_from(case["extra_agents"].as_u64().unwrap()).unwrap();
+            let expected = case["error"].as_str().map(str::to_string);
+            assert_eq!(
+                validate_agents(&agents, extra, case["goal"].as_str()).err(),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn the_team_dialog_values_fixture_matches() {
         let fixture = fixture();
         for case in fixture["stop_confirmation"].as_array().unwrap() {

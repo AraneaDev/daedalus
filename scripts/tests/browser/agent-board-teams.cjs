@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { fixture, poll, secondPane, start, userWorkspace } = require("./fixture.cjs");
-const { useTeamFixture } = require("./board-fixture.cjs");
+const { goalLineButton, useTeamFixture } = require("./board-fixture.cjs");
 const teamCopy = require("../fixtures/agent-team-copy.json");
 const boardCopy = require("../fixtures/agent-board-copy.json");
 
@@ -71,6 +71,9 @@ test("Agent team copy matches the shared fixture", async (t) => {
       cases.client_labels);
     check("model_suggestions", model.MODEL_SUGGESTIONS, cases.model_suggestions);
     check("builtin_shapes", model.BUILTIN_SHAPES, cases.builtin_shapes);
+    each("validate_rows", (entry, name) => check(name, model.validateRows(entry.rows), entry.error));
+    each("validate_agents", (entry, name) => check(name,
+      model.validateAgents(entry.agents, entry.extra_agents, entry.goal), entry.error));
     return failures;
   }, teamCopy);
   assert.deepEqual(failures, []);
@@ -79,6 +82,7 @@ test("Agent team copy matches the shared fixture", async (t) => {
     "derive_names", "start_summary", "request_title", "worktree_detail", "stop_confirmation", "outcome_line",
     "goal_not_sent", "reserved_name_error", "dialog_labels", "max_row_count", "max_extra_agents",
     "default_extra_agents", "reserved_names", "client_labels", "model_suggestions", "builtin_shapes",
+    "validate_rows", "validate_agents",
   ];
   const later = [
     "request_labels", "worktree_labels", "worktrees_heading", "is_clean", "remove_worktree_title", "uncommitted_lost",
@@ -99,23 +103,25 @@ test("Agent Board starts a team from a shape and shows each agent's outcome", as
   assert.deepEqual(await dialog.getByLabel(labels.name, { exact: true }).evaluateAll((nodes) => nodes.map((node) => node.value)),
     ["lead", "builder-1", "builder-2"]);
   await dialog.getByRole("button", { name: labels.start, exact: true }).click();
-  await dialog.getByText("builder-2 · Failed · The terminal could not open.", { exact: true }).waitFor();
+  // Once the team runs, the dialog grows it.
+  const grown = dialogOf(board, labels.add_agents_to_the_team);
+  await grown.getByText("builder-2 · Failed · The terminal could not open.", { exact: true }).waitFor();
   const [sent] = teamCalls(calls, "team.start");
   assert.equal(sent.name, "Lead + 2 builders");
   assert.deepEqual(sent.agents.map(({ name, role, orchestrator }) => [name, role, orchestrator]),
     [["lead", "Lead", true], ["builder-1", "Builder", false], ["builder-2", "Builder", false]]);
   assert.equal(sent.goal, null);
   assert.equal(sent.extra_agents, teamCopy.default_extra_agents);
-  for (const line of ["lead · Started", "builder-1 · Started"]) await dialog.getByText(line, { exact: true }).waitFor();
-  assert.equal(await dialog.getByRole("button", { name: labels.start, exact: true }).count(), 0);
+  for (const line of ["lead · Started", "builder-1 · Started"]) await grown.getByText(line, { exact: true }).waitFor();
+  assert.equal(await grown.getByRole("button", { name: labels.start, exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => localStorage.getItem("daedalus.board.lastTeamShape")), "Lead + 2 builders");
   // The board reads itself again, quietly: the cards follow the start.
   await board.getByRole("region", { name: "Team", exact: true }).locator('[data-agent-card][data-focus-group="lead"]').waitFor();
-  await dialog.getByRole("button", { name: labels.retry_failed, exact: true }).click();
-  await dialog.getByText("builder-2 · Started", { exact: true }).waitFor();
+  await grown.getByRole("button", { name: labels.retry_failed, exact: true }).click();
+  await grown.getByText("builder-2 · Started", { exact: true }).waitFor();
   const [retry] = teamCalls(calls, "agent.start");
   assert.deepEqual(retry.agents.map(({ name }) => name), ["builder-2"]);
-  await dialog.getByRole("button", { name: labels.retry_failed, exact: true }).waitFor({ state: "detached" });
+  await grown.getByRole("button", { name: labels.retry_failed, exact: true }).waitFor({ state: "hidden" });
   assert.deepEqual(state.board.team.members, ["lead", "builder-1", "builder-2"]);
 });
 
@@ -262,8 +268,12 @@ test("Agent Board Start dialog switches between New goal and team modes keeping 
   await team.getByLabel(labels.role, { exact: true }).first().press("Enter");
   assert.equal(teamCalls(calls, "team.start").length, 0);
   await team.getByRole("button", { name: labels.start, exact: true }).click();
-  await team.getByText("ada · Started", { exact: true }).waitFor();
+  // Once the team runs, the team choice grows the team, and it stays the checked choice.
+  const grown = dialogOf(board, labels.add_agents_to_the_team);
+  await grown.getByText("ada · Started", { exact: true }).waitFor();
   assert.equal(teamCalls(calls, "team.start")[0].goal, "Plan the next sprint");
+  assert(await modes.getByRole("radio", { name: labels.add_agents_to_the_team, exact: true }).isChecked());
+  assert.equal(await modes.locator("input:checked").count(), 1);
   // A mode switch after a start offers Start again.
   await modes.getByRole("radio", { name: labels.add_an_agent, exact: true }).check();
   const add = dialogOf(board, labels.add_an_agent);
@@ -368,8 +378,111 @@ test("Agent Board keeps one team start through closing the dialog and returns fo
   await header.getByRole("menuitem", { name: labels.add_agents_to_the_team, exact: true }).waitFor();
   await page.keyboard.press("Escape");
   assert.equal(teamCalls(calls, "team.start").length, 1);
+  // More actions reads as a label, not a bare chevron, also when nothing has focus.
+  await page.evaluate(() => document.activeElement.blur());
+  assert.equal((await more.innerText()).trim(), boardCopy.drawer_labels.more_actions);
   await more.click();
   await header.getByRole("menuitem", { name: labels.add_agents_to_the_team, exact: true }).click();
   // A start that answered while the dialog was closed shows what it did.
   await dialogOf(board, labels.add_agents_to_the_team).getByText("lead-1 · Started", { exact: true }).waitFor();
+});
+
+test("Agent Board keeps the focused field and its caret through a background board refresh", async (t) => {
+  const { board, header, page, calls } = await openBoard(t);
+  await header.getByRole("button", { name: labels.start_a_team, exact: true }).click();
+  const dialog = dialogOf(board, labels.start_a_team);
+  const goal = dialog.getByLabel(labels.goal, { exact: true });
+  await goal.fill("Ship it now");
+  await goal.evaluate((node) => {
+    node.setSelectionRange(2, 2);
+    node.dataset.probe = "kept";
+  });
+  const reads = teamCalls(calls, "agent.board").length;
+  await refreshBoard(page);
+  await poll(() => teamCalls(calls, "agent.board").length > reads);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // The same board leaves the dialog as it was: the same field, focused, with its caret.
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.dataset.probe, document.activeElement.selectionStart]),
+    ["kept", 2]);
+  // A change the dialog shows draws it again, and focus and the caret stay put.
+  await goal.evaluate((node) => node.setSelectionRange(4, 4));
+  await page.evaluate(() => {
+    boardView.startDialog.draft.outcomes = [{ spec: { name: "lead", role: "Lead", client: "claude" }, error: null }];
+    document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } }));
+  });
+  await dialog.getByText("lead · Started", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.dataset.focusKey, document.activeElement.selectionStart]),
+    ["goal", 4]);
+});
+
+test("Agent Board opens New goal from the goal drawer in the Start dialog and keeps its draft", async (t) => {
+  const { board, page } = await openBoard(t, (state) => {
+    state.board.orchestrator = "lead";
+    state.board.participants = [lead()];
+  });
+  await goalLineButton(board).click();
+  await board.locator("#board-plan-overview").waitFor();
+  await board.locator("#board-plan").getByRole("button", { name: labels.new_goal, exact: true }).click();
+  const goalDraft = dialogOf(board, labels.new_goal);
+  await goalDraft.getByLabel("Goal", { exact: true }).fill("Ship the release");
+  const modes = board.locator("#board-start-modes");
+  assert(await modes.getByRole("radio", { name: labels.new_goal, exact: true }).isChecked());
+  await modes.getByRole("radio", { name: labels.start_a_team, exact: true }).check();
+  await dialogOf(board, labels.start_a_team).waitFor();
+  await modes.getByRole("radio", { name: labels.new_goal, exact: true }).check();
+  assert.equal(await goalDraft.getByLabel("Goal", { exact: true }).inputValue(), "Ship the release");
+  assert.equal(await page.evaluate(() => boardView.startDialog?.mode), "new_goal");
+});
+
+test("Agent Board shows the start's notes: goal not sent, team error and a started agent's reason", async (t) => {
+  const lineFor = (name) => teamCopy.outcome_line.find(({ outcome, started }) => started && outcome.error &&
+    outcome.spec.name === name);
+  const leadLine = lineFor("lead");
+  const goalNote = teamCopy.goal_not_sent[0];
+  const { board, header, calls } = await openBoard(t, (state) => {
+    state.teamStartedErrors = new Map([["lead", leadLine.outcome.error]]);
+    state.teamGoalError = goalNote.error;
+    state.teamError = "The team could not record its plan.";
+  });
+  await header.getByRole("button", { name: labels.start_a_team, exact: true }).click();
+  const dialog = dialogOf(board, labels.start_a_team);
+  await dialog.getByLabel(labels.shape, { exact: true }).selectOption(teamCopy.builtin_shapes[1].name);
+  await dialog.getByLabel(labels.goal, { exact: true }).fill("Plan the sprint");
+  await dialog.getByRole("button", { name: labels.start, exact: true }).click();
+  const grown = dialogOf(board, labels.add_agents_to_the_team);
+  await grown.getByText(leadLine.text, { exact: true }).waitFor();
+  await grown.getByText(goalNote.text, { exact: true }).waitFor();
+  await grown.getByText("The team could not record its plan.", { exact: true }).waitFor();
+  // A started agent with a reason is not a failure: nothing to retry.
+  assert.equal(await grown.getByRole("button", { name: labels.retry_failed, exact: true }).count(), 0);
+  assert.equal(teamCalls(calls, "agent.start").length, 0);
+});
+
+test("Agent Board refuses rows and agents the daemon would refuse, before sending", async (t) => {
+  const { board, header, calls } = await openBoard(t);
+  await header.getByRole("button", { name: labels.start_a_team, exact: true }).click();
+  const dialog = dialogOf(board, labels.start_a_team);
+  await dialog.getByLabel(labels.shape, { exact: true }).selectOption(teamCopy.builtin_shapes[0].name);
+  const role = dialog.getByLabel(labels.role, { exact: true }).first();
+  const refusal = (rule) => teamCopy.validate_rows.find(({ error }) => error?.startsWith(rule)).error;
+  await role.fill("Build/er");
+  await dialog.getByLabel(labels.shape_name, { exact: true }).fill("Odd");
+  await dialog.getByRole("button", { name: labels.save_as_shape, exact: true }).click();
+  const error = dialog.locator("#board-start-error");
+  assert.equal(await error.textContent(), refusal("The role \"Build/er\""));
+  // Start checks the agents first, as the daemon does: the name derived from that role.
+  await dialog.getByRole("button", { name: labels.start, exact: true }).click();
+  assert.equal(await error.textContent(), 'The name "build/er" needs 1 to 64 letters, digits, dots, dashes or underscores.');
+  await role.fill("Builder");
+  await dialog.getByLabel(labels.model, { exact: true }).first().fill("-x");
+  await dialog.getByRole("button", { name: labels.start, exact: true }).click();
+  assert.equal(await error.textContent(), teamCopy.validate_agents.find(({ agents }) => agents[0]?.model === "-x").error);
+  await dialog.getByLabel(labels.model, { exact: true }).first().fill("");
+  // A goal needs a lead.
+  await dialog.getByLabel(labels.lead, { exact: true }).first().uncheck();
+  await dialog.getByLabel(labels.goal, { exact: true }).fill("Ship it");
+  await dialog.getByRole("button", { name: labels.start, exact: true }).click();
+  assert.equal(await error.textContent(), "A goal needs a lead. Mark one role as the lead.");
+  assert.equal(teamCalls(calls, "team.start").length, 0);
+  assert.equal(teamCalls(calls, "team.shape.save").length, 0);
 });

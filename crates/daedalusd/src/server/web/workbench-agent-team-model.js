@@ -292,11 +292,79 @@ function asShape(draft, name) {
   };
 }
 
+// --- What the daemon refuses, checked before sending (agent_team::validate_rows and
+// validate_agents) ---
+
+const MAX_ROLE_CHARS = 32;
+const MAX_MODEL_CHARS = 64;
+const MAX_NAME_CHARS = 64;
+const MODEL_RULE = "A model name may only use letters, digits and . _ - : / @ + [ ], and cannot start with a dash.";
+const chars = (text) => [...text].length;
+
+function checkRole(role) {
+  if (!role || chars(role) > MAX_ROLE_CHARS) return `A role needs 1 to ${MAX_ROLE_CHARS} characters.`;
+  if (!/^[A-Za-z0-9 ._-]*$/.test(role) || role.startsWith(" ") || role.endsWith(" ")) {
+    return `The role "${role}" may only use letters, digits, spaces, dots, dashes and underscores.`;
+  }
+  return null;
+}
+
+function checkModel(model) {
+  if (model == null) return null;
+  if (chars(model) > MAX_MODEL_CHARS) return `A model name has at most ${MAX_MODEL_CHARS} characters.`;
+  if (!/^[A-Za-z0-9._\-:/@+[\]]*$/.test(model) || model.startsWith("-")) return MODEL_RULE;
+  return null;
+}
+
+// The rows of a shape against the limits the daemon enforces; null when it takes them.
+function validateRows(rows) {
+  if (!rows.length) return "Add at least one role.";
+  let leads = 0;
+  for (const row of rows) {
+    const refused = checkRole(row.role) ?? checkModel(row.model ?? null);
+    if (refused) return refused;
+    if (row.count < 1 || row.count > MAX_ROW_COUNT) return `The role "${row.role}" needs 1 to ${MAX_ROW_COUNT} agents.`;
+    if (row.orchestrator) {
+      leads += 1;
+      if (row.count !== 1) return "The lead role is a single agent.";
+    }
+  }
+  return leads > 1 ? "Only one role can be the lead." : null;
+}
+
+const validName = (name) => chars(name) >= 1 && chars(name) <= MAX_NAME_CHARS && /^[A-Za-z0-9._-]+$/.test(name);
+// Whether `team/<name>` is a branch name git accepts.
+const validBranch = (name) => !/^[.-]/.test(name) && !name.endsWith(".") && !name.endsWith(".lock") &&
+  !name.includes("..") && !name.includes("/.") && !name.includes(".lock/");
+
+// The agents a start would create; null when the daemon takes them.
+function validateAgents(agents, extraAgents, goal) {
+  if (!agents.length) return "Add at least one agent.";
+  if (extraAgents > MAX_EXTRA_AGENTS) return `A team may request at most ${MAX_EXTRA_AGENTS} extra agents.`;
+  let leads = 0;
+  for (const [index, agent] of agents.entries()) {
+    if (!validName(agent.name)) {
+      return `The name "${agent.name}" needs 1 to ${MAX_NAME_CHARS} letters, digits, dots, dashes or underscores.`;
+    }
+    if (isReservedName(agent.name)) return reservedNameError(agent.name);
+    if (agent.place === "worktree" && !validBranch(agent.name)) {
+      return `The name "${agent.name}" cannot be used as a worktree branch.`;
+    }
+    if (agents.slice(0, index).some((other) => other.name === agent.name)) return `The name "${agent.name}" is used twice.`;
+    const refused = checkRole(agent.role) ?? checkModel(agent.model ?? null);
+    if (refused) return refused;
+    if (agent.orchestrator) leads += 1;
+  }
+  if (leads > 1) return "Only one agent can be the lead.";
+  if (goal != null && goal.trim() && !leads) return "A goal needs a lead. Mark one role as the lead.";
+  return null;
+}
+
 export {
   ADD_AGENTS_TO_THE_TEAM, ADD_AN_AGENT, BUILTIN_SHAPES, CLIENTS, DEFAULT_EXTRA_AGENTS, DEFAULT_ROLE, FIRST_SHAPE,
   MAX_EXTRA_AGENTS, MAX_ROW_COUNT, MODEL_SUGGESTIONS, MODES, NEW_GOAL, PERMISSIONS, PLACES, RESERVED_NAMES,
   START_A_TEAM, STOP_TEAM, asShape, clientLabel, deleteShapeConfirm, deriveNames, dialogLabels, draftAgents,
   draftSummary, failedAgents, goalNotSent, isReservedName, modeTitle, nameError, nameTyped, newDraft, outcomeLine,
   outcomeStarted, recordStart, refreshNames, removeRow, requestTitle, reservedNameError, resetRows, setRow,
-  startSummary, startsTeam, stopConfirmation, worktreeDetail,
+  startSummary, startsTeam, stopConfirmation, validateAgents, validateRows, worktreeDetail,
 };

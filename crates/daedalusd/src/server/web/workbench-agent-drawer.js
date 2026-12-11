@@ -628,10 +628,8 @@ const headerActions = [
 ].map(byId);
 const moreButton = byId("board-more-actions-button");
 const moreMenu = byId("board-more-actions");
-// An icon like Refresh board's, named by its label and tooltip.
-moreButton.setAttribute("aria-label", MORE_ACTIONS);
-moreButton.title = MORE_ACTIONS;
-moreButton.querySelector(".board-refresh-tooltip").textContent = MORE_ACTIONS;
+// Labelled like the native header's: "More actions", its chevron beside it.
+moreButton.textContent = MORE_ACTIONS;
 const actionLabel = (control) => control.getAttribute("aria-label") ?? control.textContent.trim();
 
 // Sets only what changes: the layout observes these attributes, so writing the same value
