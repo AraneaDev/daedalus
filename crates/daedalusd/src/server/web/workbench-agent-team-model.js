@@ -163,6 +163,7 @@ const closesAgentTerminal = (agent) => agent + " is still on the board. Its term
 const unmergedBranch = (branch, base) => branch + " is not merged into " + base + ". Delete it anyway?";
 const ignoredFilesDeleted = (worktrees) =>
   worktrees === 1 ? "Ignored files in it are deleted too." : "Ignored files in them are deleted too.";
+const closeRowsHidden = (count) => count + " more not shown. Make the window taller to see them.";
 const removeCleanWorktrees = (count) => "Remove " + plural(count, "clean worktree", "clean worktrees");
 const worktreeKept = (agent, uncommitted, ahead, base) => {
   const changes = plural(uncommitted, "uncommitted change", "uncommitted changes");
@@ -405,7 +406,7 @@ export {
   ADD_AGENTS_TO_THE_TEAM, ADD_AN_AGENT, BUILTIN_SHAPES, CLIENTS, DEFAULT_EXTRA_AGENTS, DEFAULT_ROLE, FIRST_SHAPE,
   MAX_EXTRA_AGENTS, MAX_ROW_COUNT, MODEL_SUGGESTIONS, MODES, NEW_GOAL, PERMISSIONS, PLACES,
   RESERVED_NAMES, STOP_TEAM, asShape, clientLabel, closesAgentTerminal, deleteShapeConfirm, deriveNames,
-  dialogLabels, draftAgents, draftSummary, failedAgents, goalNotSent, ignoredFilesDeleted, isClean, isReservedName,
+  closeRowsHidden, dialogLabels, draftAgents, draftSummary, failedAgents, goalNotSent, ignoredFilesDeleted, isClean, isReservedName,
   modeTitle, nameError, nameTyped, newDraft, outcomeLine, outcomeStarted, recordStart, refreshNames,
   removeCleanWorktrees, removeRow, removeWorktreeTitle, requestLabels, requestTitle, reservedNameError, resetRows,
   setRow, startSummary, startsTeam, stopConfirmation, uncommittedLost, unmergedBranch, validateAgents, validateRows,

@@ -181,7 +181,8 @@ pub fn close_modal_team_rows(
         );
     let texts: Vec<(String, bool)> = texts.collect();
     // A short window has less room than the rows want: they tighten their pitch down to a
-    // floor, and the rows past what fits are left out rather than drawn over the buttons.
+    // floor, and the rows past what fits give way to a line that counts them, rather than being
+    // drawn over the buttons.
     let room = (close_modal_impact_rect(modal, scale_factor).y - start).max(0.);
     let floor = TEAM_ROW_MIN_PITCH * metrics.scale;
     let pitch = if texts.is_empty() {
@@ -194,9 +195,19 @@ pub fn close_modal_team_rows(
     } else {
         texts.len()
     };
+    // Rows that do not fit give their last place to one line saying how many are left out.
+    let hidden = texts.len().saturating_sub(fits);
+    let (shown, hint) = if hidden > 0 && fits > 1 {
+        let hidden = hidden + 1;
+        let hint = daedalus_proto::agent_team::close_rows_hidden(hidden);
+        (fits - 1, Some((hint, false)))
+    } else {
+        (fits, None)
+    };
     texts
         .into_iter()
-        .take(fits)
+        .take(shown)
+        .chain(hint)
         .enumerate()
         .map(|(index, (text, checkbox))| {
             let mut rect = close_modal_row_rect(modal, start + index as f32 * pitch, metrics);
@@ -472,7 +483,7 @@ mod tests {
         };
         let mut state = CloseWorkspaceModalState::default();
         state.team_running = true;
-        state.team_worktrees = (0..12).map(kept).collect();
+        state.team_worktrees = (0..40).map(kept).collect();
         let modal = close_dialog_rect(1024., 600., 1., &state);
         let impact = close_modal_impact_rect(modal, 1.);
         let rows = close_modal_team_rows(modal, &state, 1.);
@@ -480,6 +491,13 @@ mod tests {
         for (rect, ..) in &rows {
             assert!(rect.bottom() <= impact.y, "{rect:?} overlaps {impact:?}");
         }
+        // Forty worktrees do not fit even tightened: the last line counts the rows left out.
+        let (_, last, _) = rows.last().unwrap();
+        let shown = rows.len() - 1;
+        assert_eq!(
+            *last,
+            daedalus_proto::agent_team::close_rows_hidden(state.team_rows() - shown)
+        );
         // The rows keep their order and never overlap one another.
         for pair in rows.windows(2) {
             assert!(pair[0].0.bottom() <= pair[1].0.y + 0.01);

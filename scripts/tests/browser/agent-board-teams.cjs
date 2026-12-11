@@ -83,6 +83,7 @@ test("Agent team copy matches the shared fixture", async (t) => {
     each("closes_agent_terminal", (entry, name) => check(name, model.closesAgentTerminal(entry.agent), entry.text));
     each("unmerged_branch", (entry, name) => check(name, model.unmergedBranch(entry.branch, entry.base), entry.text));
     each("ignored_files_deleted", (entry, name) => check(name, model.ignoredFilesDeleted(entry.count), entry.text));
+    each("close_rows_hidden", (entry, name) => check(name, model.closeRowsHidden(entry.count), entry.text));
     each("remove_clean_worktrees", (entry, name) => check(name, model.removeCleanWorktrees(entry.count), entry.text));
     each("worktree_kept", (entry, name) => check(name, model.worktreeKept(entry.agent, entry.uncommitted, entry.ahead, entry.base), entry.text));
     each("worktree_path", (entry, name) => check(name, model.worktreePath(entry.path), entry.text));
@@ -95,7 +96,7 @@ test("Agent team copy matches the shared fixture", async (t) => {
     "default_extra_agents", "reserved_names", "client_labels", "model_suggestions", "builtin_shapes",
     "validate_rows", "validate_agents", "request_labels", "worktree_labels", "worktrees_heading", "is_clean",
     "remove_worktree_title", "uncommitted_lost", "closes_agent_terminal", "unmerged_branch", "ignored_files_deleted",
-    "remove_clean_worktrees", "worktree_kept", "worktree_path",
+    "remove_clean_worktrees", "close_rows_hidden", "worktree_kept", "worktree_path",
   ];
   assert.deepEqual(Object.keys(teamCopy).sort(), [...mirrored].sort());
 });

@@ -1285,5 +1285,9 @@
       "goal": "   ",
       "error": null
     }
+  ],
+  "close_rows_hidden": [
+    { "count": 1, "text": "1 more not shown. Make the window taller to see them." },
+    { "count": 3, "text": "3 more not shown. Make the window taller to see them." }
   ]
 }

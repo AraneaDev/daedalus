@@ -617,6 +617,11 @@ pub fn ignored_files_deleted(worktrees: usize) -> &'static str {
     }
 }
 
+/// The close dialog's last line when a short window leaves no room for `count` more rows.
+pub fn close_rows_hidden(count: usize) -> String {
+    format!("{count} more not shown. Make the window taller to see them.")
+}
+
 /// The close dialog's checkbox, and the second step of Remove all clean.
 pub fn remove_clean_worktrees(count: usize) -> String {
     format!(
@@ -962,6 +967,9 @@ mod tests {
         }
         for case in fixture["ignored_files_deleted"].as_array().unwrap() {
             assert_eq!(ignored_files_deleted(count(case)), text(case));
+        }
+        for case in fixture["close_rows_hidden"].as_array().unwrap() {
+            assert_eq!(close_rows_hidden(count(case)), text(case));
         }
         for case in fixture["remove_clean_worktrees"].as_array().unwrap() {
             assert_eq!(remove_clean_worktrees(count(case)), text(case));

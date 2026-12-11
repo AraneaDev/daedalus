@@ -832,14 +832,15 @@ fn decision_lines(cells: &[Cell], scale: f32, available: f32) -> Vec<Vec<f32>> {
     lines
 }
 
-/// Where the workspace picker sits: after the title and Refresh on a desktop board, on the
-/// action row of a compact one. `title_end` is how far the title and Refresh reach.
+/// Where the workspace picker sits: after the title on a desktop board, on the action row of
+/// a compact one. `title_end` is how far the title reaches; `trailing` is the room kept at
+/// the end of the row for Refresh and Back.
 fn picker_slot(
     header: Rect,
     mode: FrameMode,
     row_height: f32,
     title_end: f32,
-    back_span: f32,
+    trailing: f32,
     scale: f32,
     picker_alone: bool,
 ) -> Rect {
@@ -851,7 +852,7 @@ fn picker_slot(
     } else if mode == FrameMode::Compact && header.height >= 2. * row_height {
         Rect::new(header.x, header.y + 2. * row_height, w * 0.5, row_height)
     } else {
-        let room = (w - back_span - title_end).max(0.);
+        let room = (w - trailing - title_end).max(0.);
         let span = (w * 0.32).min(240. * scale).min(room);
         Rect::new(header.x + title_end, header.y, span, row_height)
     }
@@ -902,7 +903,7 @@ fn compact_actions(
     }
 }
 
-/// The title's span: enough for "Agent Board", so Refresh sits right after it.
+/// The title's span: enough for "Agent Board", leaving room for Refresh and Back.
 fn title_span(header: Rect, scale: f32, back_span: f32, refresh_span: f32) -> f32 {
     (140. * scale).min((header.width - back_span - refresh_span).max(0.))
 }
@@ -967,8 +968,8 @@ fn layout_header(
         header,
         mode,
         row,
-        title + refresh_span,
-        back_span,
+        title,
+        back_span + refresh_span,
         scale,
         b.compact.picker_alone,
     );
@@ -985,7 +986,7 @@ fn layout_header(
             vec![button(board_copy::REFRESH_BOARD, Action::CheckBoard)],
             row_y(0),
             row,
-            x + title,
+            x + w - back_span - refresh_span,
             refresh_span,
             None,
         );
@@ -2138,8 +2139,8 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             frame.header,
             mode,
             row_height,
-            title + refresh_span,
-            back_span,
+            title,
+            back_span + refresh_span,
             scale,
             b.compact.picker_alone,
         );
