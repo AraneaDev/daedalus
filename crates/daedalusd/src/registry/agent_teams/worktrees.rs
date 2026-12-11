@@ -47,6 +47,8 @@ impl Registry {
     ) -> Result<Reply, ProtoError> {
         let _team = self.team_lock(id).await;
         let root = self.team_workspace(id).await?.canonical_root;
+        // No agent on this folder starts in any workspace while this one is checked and removed.
+        let _worktrees = self.worktree_lock(&root).await;
         let Some(record) = self
             .team_store
             .worktrees(&root)
@@ -59,6 +61,15 @@ impl Registry {
             )));
         };
         let agent = record.agent.clone();
+        // The records of a folder are shared by every workspace open on it. A board that cannot
+        // be read refuses the removal rather than risk one under a running agent.
+        if self
+            .board_names_elsewhere(id, &root)
+            .await?
+            .contains(&agent)
+        {
+            return Err(invalid(ANOTHER_WORKSPACE_USES_IT.to_owned()));
+        }
         let board = self.agent_board(id).await?;
         let member = board
             .participants

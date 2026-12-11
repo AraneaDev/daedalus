@@ -1655,6 +1655,41 @@ async fn remove_all_clean_keeps_a_worktree_another_workspace_on_the_same_root_us
 }
 
 #[tokio::test]
+async fn removing_one_worktree_is_refused_while_another_workspace_on_the_same_root_uses_it() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    let path = format!("{}:/usr/bin:/bin", fixture.bin.display());
+    let other = fixture
+        .registry
+        .create_workspace(
+            "repo again".into(),
+            fixture.checkout.clone(),
+            HashMap::from([("PATH".to_owned(), path)]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let reply = fixture
+        .registry
+        .agents_start(
+            other,
+            vec![agent("scout", AgentClient::Claude, Place::Worktree)],
+            SIZE,
+        )
+        .await
+        .unwrap();
+    assert_eq!(errors(started(&reply).1), [None]);
+    let scout = worktree_of(&fixture, "scout");
+
+    let error = remove(&fixture, &scout, PLAIN).await.unwrap_err();
+    assert!(
+        message(error).contains("Another workspace uses it."),
+        "single remove must refuse"
+    );
+    assert!(scout.exists());
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn a_detached_head_whose_commits_are_on_a_branch_is_removed_without_confirmation() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     crew(
