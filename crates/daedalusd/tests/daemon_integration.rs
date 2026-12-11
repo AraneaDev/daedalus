@@ -598,7 +598,9 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
                     .map(|cell| cell.text.as_str())
                     .collect::<String>()
                     .trim_end()
-                    == "daedalus-parity"
+                    // A slow shell prints its prompt after the echoed input, so the output
+                    // can share the prompt's row. The echoed command ends in a quote instead.
+                    .ends_with("daedalus-parity")
             }) {
                 break snapshot;
             }
