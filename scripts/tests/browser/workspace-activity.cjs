@@ -77,13 +77,16 @@ test("short Workspace activity scrolls history below fixed refresh and close act
   await dialog.getByRole("button", { name: "Check for new activity", exact: true }).click();
   const history = dialog.locator("#journal-list");
   await history.getByRole("listitem").first().waitFor();
-  await poll(() => history.evaluate((node) => node.clientHeight > 0 && node.scrollHeight > node.clientHeight));
+  await page.waitForFunction(() => {
+    const node = document.getElementById("journal-list");
+    return node.clientHeight > 0 && node.scrollHeight > node.clientHeight;
+  });
   const header = dialog.locator("header");
   const initial = await header.boundingBox();
   const bounds = await history.boundingBox();
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
   await page.mouse.wheel(0, 340);
-  await poll(() => history.evaluate((node) => node.scrollTop > 0));
+  await page.waitForFunction(() => document.getElementById("journal-list").scrollTop > 0);
   assert.deepEqual(await header.boundingBox(), initial);
   assert.equal(await dialog.evaluate((node) => node.scrollTop), 0);
   await history.focus();

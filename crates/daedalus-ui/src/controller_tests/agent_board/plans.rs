@@ -117,6 +117,15 @@ fn shown(w: &Workbench, expected: &str) -> bool {
         .contains(expected)
 }
 
+/// How many controls or cells read exactly `label`: the count the old "Done · 3" headings gave.
+fn count_of(w: &Workbench, label: &str) -> usize {
+    rendered_board(w)
+        .items
+        .iter()
+        .filter(|item| item.label == label)
+        .count()
+}
+
 fn participant(name: &str, pane: PaneId, online: bool) -> Participant {
     Participant {
         name: name.into(),
@@ -323,7 +332,7 @@ fn cancellation_preserves_history_and_stopped_writer_requires_explicit_confirmat
     let id = start_managed_board(&mut w, ws, board.clone());
     open(&mut w, PlanView::Plan(plan_id));
     assert!(shown(&w, "Revision 2 approved by Authenticated operator"));
-    assert!(shown(&w, "In progress"));
+    assert_eq!(count_of(&w, "In progress"), 1);
     click(
         &mut w,
         Action::Edit(EditorKind::CancelPlan {
@@ -353,7 +362,8 @@ fn cancellation_preserves_history_and_stopped_writer_requires_explicit_confirmat
     board.history = vec![plan];
     snapshot(&mut w, id, write, board.clone());
     assert!(shown(&w, "Cancellation reason · Pause checkout writes"));
-    assert!(shown(&w, "Cancelled"));
+    // Re-pinned: the state headings carried a count; the goal's pill and its one task name the state.
+    assert_eq!(count_of(&w, "Cancelled"), 2);
     assert!(!shown(&w, "Cancel goal"));
     open(&mut w, PlanView::Overview);
     assert!(shown(&w, "Recent goals"));
@@ -473,7 +483,7 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
     open(&mut w, PlanView::Plan(plan_id));
     // Each row carries its state under it.
     for status in ["Done", "Blocked", "Waiting for writer"] {
-        assert!(shown(&w, status), "{status}");
+        assert_eq!(count_of(&w, status), 1, "{status}");
     }
     assert!(
         table_rows(&w)
@@ -507,14 +517,14 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
     board.participants[0].online = false;
     board.active = Some(plan.clone());
     snapshot(&mut w, id, retry, board.clone());
-    assert!(shown(&w, "Waiting for assignee"));
+    assert_eq!(count_of(&w, "Waiting for assignee"), 1);
 
     let available = refresh(&mut w, id);
     plan.tasks[1].status = TaskStatus::Ready;
     board.participants[0].online = true;
     board.active = Some(plan.clone());
     snapshot(&mut w, id, available, board.clone());
-    assert!(shown(&w, "Ready"));
+    assert_eq!(count_of(&w, "Ready"), 1);
 
     let read = refresh(&mut w, id);
     plan.status = PlanStatus::Completed;
@@ -525,7 +535,7 @@ fn running_and_completed_plans_expose_state_groups_and_prerequisite_results() {
     board.history = vec![plan];
     snapshot(&mut w, id, read, board);
     assert!(shown(&w, "Completed · Revision 2"));
-    assert!(shown(&w, "Done"));
+    assert_eq!(count_of(&w, "Done"), 3);
 }
 
 #[test]
@@ -794,7 +804,7 @@ fn opening_plans_keeps_a_late_standalone_claim_out_of_the_plan_view() {
     assert_eq!(w.app.state.agent_board.focused, Some(Action::CloseDrawer));
     click(&mut w, Action::CloseDrawer);
     assert!(shown(&w, "Review terminal output"));
-    assert!(shown(&w, "In progress"));
+    assert!(shown(&w, "In progress · 1"));
 }
 
 /// The Needs you control whose label contains `label`, scrolling the band to it.

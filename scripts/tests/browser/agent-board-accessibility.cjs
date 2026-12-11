@@ -506,7 +506,7 @@ test("Agent Board send during another board write waits and then sends once", as
   assert(await error.isHidden());
   release();
   await poll(() => calls.some(({ request }) => request.action === "agent.send"));
-  await poll(async () => (await page.locator("#board-compose-text").inputValue()) === "");
+  await page.waitForFunction(() => document.getElementById("board-compose-text")?.value === "");
   await page.waitForTimeout(300);
   assert.equal(calls.filter(({ request }) => request.action === "agent.send").length, 1, "queued once, sent once");
   void send;

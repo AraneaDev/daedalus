@@ -251,9 +251,9 @@ function missionScene(state, { panes: [leadPane, builderPane, codexPane, gonePan
   state.board.participants = [
     member("lead", leadPane, { client: "claude", model: "opus", role: "Lead", agent_state: "thinking",
       last_line: "Revising the plan for Ship 0.0.49", last_output_at: ago(0.2) }),
-    member("builder-1", builderPane, { client: "claude", model: "sonnet", role: "Builder", agent_state: "thinking",
+    member("builder-1", builderPane, { client: "claude", model: "sonnet", role: "Builder 1", agent_state: "thinking",
       last_line: "cargo test -p daedalus-ui agent_board", last_output_at: ago(1) }),
-    member("builder-2", codexPane, { client: "codex", model: null, role: "Builder",
+    member("builder-2", codexPane, { client: "codex", model: null, role: "Builder 2",
       agent_state: "waiting_for_approval", last_line: "Allow this command? (y/n)", last_output_at: ago(2) }),
     member("reviewer", gonePane, { client: "agy", model: null, role: "Reviewer" }),
   ];
@@ -284,7 +284,9 @@ function missionScene(state, { panes: [leadPane, builderPane, codexPane, gonePan
       text: "Take the resize fix next. The failing tests are in geometry." },
     { sequence: 10, at_ms: ago(8), kind: "message", from: "the person", to: "the team",
       text: "Ship 0.0.49 tonight if the suite is green." },
-    { sequence: 11, at_ms: ago(1), kind: "message", from: "builder-1", to: "lead",
+    { sequence: 11, at_ms: ago(4), kind: "message", from: "builder-2", to: "the team",
+      text: "Is anyone else touching the installer scripts?" },
+    { sequence: 12, at_ms: ago(1), kind: "message", from: "builder-1", to: "lead",
       text: "Selection survives the resize now. Running the full suite." },
   ];
   const spec = (id, assignee, goal, values = {}) => ({

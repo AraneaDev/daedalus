@@ -163,6 +163,29 @@
         }
       ],
       "text": "Opens 2 agent terminals in this workspace, 2 in their own worktrees"
+    },
+    {
+      "agents": [
+        {
+          "name": "lead",
+          "role": "lead",
+          "client": "claude",
+          "place": "shared"
+        },
+        {
+          "name": "builder-1",
+          "role": "builder-1",
+          "client": "claude",
+          "place": "shared"
+        },
+        {
+          "name": "builder-2",
+          "role": "builder-2",
+          "client": "claude",
+          "place": "shared"
+        }
+      ],
+      "text": "Opens 3 agent terminals in this workspace"
     }
   ],
   "request_title": [
@@ -226,12 +249,34 @@
         "members": [
           "lead"
         ],
-        "extra_agents": 2,
+        "extra_agents": 3,
         "extra_used": 1,
         "started_at_ms": 1
       },
+      "position": 1,
+      "text": "lead wants another agent: Codex as reviewer (3 of 3 extra)"
+    },
+    {
+      "request": {
+        "id": "00000000-0000-0000-0000-000000000004",
+        "from": "lead",
+        "role": "builder",
+        "client": "claude",
+        "reason": "r",
+        "requested_at_ms": 1
+      },
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "t",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
       "position": 0,
-      "text": "lead wants another agent: Codex as reviewer (2 of 2 extra)"
+      "text": "lead wants another agent: Claude as builder (1 of 2 extra)"
     }
   ],
   "worktree_detail": [
@@ -629,6 +674,21 @@
       },
       "plan_active": false,
       "text": "Closes the terminals of lead and removes them from the board. Worktrees are kept."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [
+          "lead",
+          "builder-1"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": false,
+      "text": "Closes the terminals of lead and builder-1 and removes them from the board. Worktrees are kept."
     },
     {
       "team": {

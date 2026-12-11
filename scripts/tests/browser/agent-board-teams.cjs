@@ -163,6 +163,36 @@ test("Agent Board turns Start a team into Add agents to the team while one runs"
   assert.equal(teamCalls(calls, "team.start").length, 0);
 });
 
+test("Agent Board refuses a second Retry failed while the first is on its way", async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  const { board, header, calls, state } = await openBoard(t, (state) => {
+    state.teamFailures = new Map([["builder-2", "The terminal could not open."]]);
+    state.teamAfterRequest = async (request) => {
+      if (request.action === "agent.start") await gate;
+    };
+  });
+  await header.getByRole("button", { name: labels.start_a_team, exact: true }).click();
+  const dialog = dialogOf(board, labels.start_a_team);
+  await dialog.getByLabel(labels.shape, { exact: true }).selectOption(teamCopy.builtin_shapes[1].name);
+  await dialog.getByRole("button", { name: labels.start, exact: true }).click();
+  const grown = dialogOf(board, labels.add_agents_to_the_team);
+  await grown.getByText("builder-2 · Failed · The terminal could not open.", { exact: true }).waitFor();
+  const retry = grown.getByRole("button", { name: labels.retry_failed, exact: true });
+  await retry.click();
+  await poll(() => teamCalls(calls, "agent.start").length === 1);
+  // The retry is on its way: the button reads as unavailable and a second click sends nothing.
+  assert.equal(await retry.getAttribute("aria-disabled"), "true");
+  state.teamFailures = new Map();
+  await retry.dispatchEvent("click");
+  await retry.dispatchEvent("click");
+  assert.equal(teamCalls(calls, "agent.start").length, 1);
+  release();
+  await grown.getByText("builder-2 · Started", { exact: true }).waitFor();
+  assert.equal(teamCalls(calls, "agent.start").length, 1);
+});
+
 test("Agent Board stops a team after naming its agents", async (t) => {
   const { board, header, page, calls, state } = await openBoard(t, (state) => {
     state.board.participants = [lead(), { name: "builder-1", pane: secondPane, online: true }];
@@ -175,9 +205,9 @@ test("Agent Board stops a team after naming its agents", async (t) => {
   const popover = board.getByRole("dialog", { name: labels.stop_team_title, exact: true });
   await popover.waitFor();
   assert.equal(await board.getByRole("menu").count(), 0);
-  const [text] = teamCopy.stop_confirmation.filter(({ team, plan_active: active }) =>
-    team.members.length === 1 && !active);
-  const expected = text.text.replace("of lead ", "of lead and builder-1 ");
+  // The shared fixture holds this exact case, so the text is the copy module's, not a patched literal.
+  const { text: expected } = teamCopy.stop_confirmation.find(({ team, plan_active: active }) =>
+    !active && team.members.join() === "lead,builder-1");
   await popover.getByText(expected, { exact: true }).waitFor();
   assert(await focused(popover.getByRole("button", { name: labels.cancel, exact: true })));
   await page.keyboard.press("Escape");
@@ -443,6 +473,24 @@ test("Agent Board opens New goal from the goal drawer in the Start dialog and ke
   await dialogOf(board, labels.start_a_team).waitFor();
   await modes.getByRole("radio", { name: labels.new_goal, exact: true }).check();
   assert.equal(await goalDraft.getByLabel("Goal", { exact: true }).inputValue(), "Ship the release");
+  assert.equal(await page.evaluate(() => boardView.startDialog?.mode), "new_goal");
+});
+
+test("Agent Board gives a goal draft opened from the header the Start dialog's New goal mode", async (t) => {
+  const { board, header, page } = await openBoard(t, (state) => {
+    state.board.orchestrator = "lead";
+    state.board.participants = [lead()];
+  });
+  await header.getByRole("button", { name: labels.new_goal, exact: true }).click();
+  const goalDraft = dialogOf(board, labels.new_goal);
+  await goalDraft.getByLabel("Goal", { exact: true }).fill("Ship the release");
+  // Adding an open terminal leaves the draft and Back returns to it: the draft is still the dialog's mode.
+  await goalDraft.getByRole("button", { name: "Add an open terminal", exact: true }).click();
+  await board.getByRole("region", { name: "Add an open terminal", exact: true })
+    .getByRole("button", { name: "Back", exact: true }).click();
+  assert.equal(await goalDraft.getByLabel("Goal", { exact: true }).inputValue(), "Ship the release");
+  const modes = board.locator("#board-start-modes");
+  assert(await modes.getByRole("radio", { name: labels.new_goal, exact: true }).isChecked());
   assert.equal(await page.evaluate(() => boardView.startDialog?.mode), "new_goal");
 });
 
@@ -1036,7 +1084,6 @@ test("Agent Board shows a lead's request and the team worktrees as the docs show
     worktree("builder-1", { agent_on_board: true, uncommitted: 2, changes: ["src/agent_board/geometry.rs", "CHANGELOG.md"],
       ahead: 1, merged: false }),
     worktree("builder-2", { agent_on_board: true }),
-    worktree("scout"),
   ];
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
@@ -1045,7 +1092,7 @@ test("Agent Board shows a lead's request and the team worktrees as the docs show
   await request.getByText("lead wants another agent: Claude · haiku as docs (1 of 2 extra)", { exact: true }).waitFor();
   await captureBoardScene(page, "request");
   const section = worktreesSection(board);
-  await section.getByRole("button", { name: "Worktrees · 3", exact: true }).waitFor();
+  await section.getByRole("button", { name: "Worktrees · 2", exact: true }).waitFor();
   // The worktrees scene shows the removal check for the worktree with changes, so it reads
   // apart from the request scene at every size.
   const dirty = section.locator("[data-focus-group]").filter({ hasText: "/builder-1" });
