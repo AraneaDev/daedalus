@@ -1162,7 +1162,22 @@ async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
         String::from_utf8_lossy(&unconfirmed.stderr)
     );
 
-    // Starting a team is the person's.
+    // --extra is bounded before anything reaches the daemon, with the daemon's own message.
+    let too_many = person(&["agent", "team", "start", "--shape", "Solo", "--extra", "9"])
+        .args(["--workspace", &workspace])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(too_many.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&too_many.stderr)
+            .contains("A team may request at most 4 extra agents."),
+        "{}",
+        String::from_utf8_lossy(&too_many.stderr)
+    );
+
+    // Starting a team is the person's. The daemon refuses the token on the first lookup, and the
+    // client no longer repeats that refusal in its own words.
     let refused = as_lead(&["team", "start", "--shape", "Solo"])
         .output()
         .await
@@ -1170,7 +1185,7 @@ async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
     assert_eq!(refused.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&refused.stderr)
-            .contains("Only the person can start, stop or change agent teams."),
+            .contains("This agent token only reaches agent and plan actions in its own workspace."),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );

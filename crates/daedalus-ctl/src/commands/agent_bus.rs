@@ -2,7 +2,9 @@ use super::workspace_target::Target;
 use crate::client::{ClientError, DaemonClient};
 use crate::unexpected_response;
 use clap::{Args, Subcommand, ValueEnum};
-use daedalus_proto::agent_bus::{ApprovalMode, Outcome, PERSON, Reply, Request, TEAM};
+use daedalus_proto::agent_bus::{
+    ApprovalMode, Outcome, PERSON, Participant, Reply, Request, TEAM, reserved_name_error,
+};
 use daedalus_proto::agent_plan::{Artifact, ArtifactKind, TaskResult};
 use daedalus_proto::agent_team::AgentClient;
 use daedalus_proto::{ClientMessage, PaneId, ResponsePayload, WorkspaceId};
@@ -275,6 +277,19 @@ fn party(name: String) -> String {
     }
 }
 
+/// Where a message goes. A participant that already carries the name `team` or `person` would
+/// be shadowed by the team or the person, so that name gets the reserved-name error instead.
+fn send_target(to: String, participants: &[Participant]) -> Result<String, ClientError> {
+    let shadowed = matches!(to.as_str(), "person" | "team")
+        && participants
+            .iter()
+            .any(|participant| participant.name.eq_ignore_ascii_case(&to));
+    if shadowed {
+        return Err(reserved_name_error(&to).into());
+    }
+    Ok(party(to))
+}
+
 impl From<TaskOutcome> for Outcome {
     fn from(outcome: TaskOutcome) -> Self {
         match outcome {
@@ -425,10 +440,16 @@ impl Agent {
                 } else {
                     party(args.next().unwrap_or_default())
                 };
-                let (to, text_) = (
-                    party(args.next().unwrap_or_default()),
-                    args.next().unwrap_or_default(),
-                );
+                let to = args.next().unwrap_or_default();
+                let to = if matches!(to.as_str(), "person" | "team") {
+                    match request_bus(client, workspace, Request::List).await? {
+                        Reply::Members { participants, .. } => send_target(to, &participants)?,
+                        _ => party(to),
+                    }
+                } else {
+                    to
+                };
+                let text_ = args.next().unwrap_or_default();
                 let reply = request_bus(
                     client,
                     workspace,
@@ -482,7 +503,7 @@ impl Agent {
             Action::Team {
                 action: Some(action),
                 target,
-            } => return team::run(client, action, target, json, caller.agent_token).await,
+            } => return team::run(client, action, target, json).await,
             Action::RequestAgent {
                 role,
                 client: agent_client,
@@ -835,6 +856,33 @@ mod tests {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_proto::agent_plan::ArtifactKind;
     use std::ffi::{OsStr, OsString};
+
+    #[test]
+    fn a_participant_named_team_or_person_is_not_silently_the_team() {
+        let named = |name: &str| Participant {
+            name: name.into(),
+            pane: PaneId(Uuid::from_u128(1)),
+            online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
+        };
+        let taken = [named("lead"), named("Team"), named("person")];
+        for name in ["team", "person"] {
+            let error = send_target(name.into(), &taken).unwrap_err().to_string();
+            assert!(error.contains("is reserved"), "{error}");
+            assert!(error.contains(name), "{error}");
+        }
+        assert_eq!(send_target("team".into(), &[named("lead")]).unwrap(), TEAM);
+        assert_eq!(send_target("person".into(), &[]).unwrap(), PERSON);
+        assert_eq!(send_target("lead".into(), &taken).unwrap(), "lead");
+    }
 
     #[test]
     fn task_outcome_covers_every_outcome() {

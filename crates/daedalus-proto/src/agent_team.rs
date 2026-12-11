@@ -333,6 +333,16 @@ fn valid_branch_name(name: &str) -> bool {
         && !name.contains(".lock/")
 }
 
+/// Refuses a request for more than `MAX_EXTRA_AGENTS` extra agents.
+pub fn check_extra_agents(extra_agents: u8) -> Result<(), String> {
+    if extra_agents > MAX_EXTRA_AGENTS {
+        return Err(format!(
+            "A team may request at most {MAX_EXTRA_AGENTS} extra agents."
+        ));
+    }
+    Ok(())
+}
+
 /// Checks the agents a start would create.
 pub fn validate_agents(
     agents: &[AgentSpec],
@@ -342,11 +352,7 @@ pub fn validate_agents(
     if agents.is_empty() {
         return Err("Add at least one agent.".into());
     }
-    if extra_agents > MAX_EXTRA_AGENTS {
-        return Err(format!(
-            "A team may request at most {MAX_EXTRA_AGENTS} extra agents."
-        ));
-    }
+    check_extra_agents(extra_agents)?;
     let mut leads = 0;
     for (index, agent) in agents.iter().enumerate() {
         if !valid_participant_name(&agent.name) {
