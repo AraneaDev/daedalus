@@ -875,8 +875,8 @@ test("Agent Board conversation reads messages as chat with times and parties", a
 });
 
 test("Agent Board message text with bidi overrides and zero-width characters renders inert", async (t) => {
-  // "Pay to ‮gnp.exe‬" would read as "Pay to exe.png" with the override left in.
-  const spoof = "Pay to ‮gnp.exe‬ now​";
+  // With the right-to-left override left in, "Pay to gnp.exe" would read as "Pay to exe.png".
+  const spoof = "Pay to \u202Egnp.exe\u202C now\u200B";
   const { board, team, feed } = await openConversation(t, (state) => {
     state.board.participants = [agent("lead", 0), agent("builder", 1)];
     state.board.recent = [{ sequence: 1, at_ms: minutesAgo(3), kind: "message", from: "builder", to: "lead", text: spoof }];
@@ -1355,7 +1355,7 @@ test("Agent Board agent drawer claims next for an agent that already holds a tas
 test("Agent Board agent drawer shows the terminal tail, the thread and the actions menu", async (t) => {
   // Fifteen rows of output between blank ones, one with a bidi override in it.
   let rows = ["", "", "", ...Array.from({ length: 15 }, (_, index) => "line " + (index + 1)), "", "   "];
-  rows[10] = "line 8‮";
+  rows[10] = "line 8\u202E";
   let tailReads = 0;
   let sendDelay = null;
   const { board, team, page, state, calls } = await openTeamBoard(t, (state) => {
