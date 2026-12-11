@@ -207,7 +207,7 @@ pub fn repair_focus_after_snapshot(panel: &mut AgentBoard, board: &Board) {
         && !board.participants.iter().any(|member| member.name == name)
     {
         panel.close_agent_drawer();
-        panel.drawer_return = None;
+        panel.clear_drawer_openers();
         panel.focused = Some(panel.region_focus());
     }
     if panel.details.is_none()
@@ -307,10 +307,20 @@ pub fn apply_success_follow_ups(
         }
     }
     // A sent message leaves the box empty, unless the person already wrote something else.
-    if let Some(sent @ Request::Send { from, .. }) = &context.active
+    if let Some(sent @ Request::Send { from, to, .. }) = &context.active
         && from == PERSON
         && panel.compose_request().and_then(Result::ok).as_ref() == Some(sent)
     {
+        // A message the Agent filter would hide shows under Everyone instead.
+        if panel
+            .conversation
+            .agent
+            .as_ref()
+            .is_some_and(|agent| agent != to)
+        {
+            panel.conversation.agent = None;
+            panel.conversation_offset = f32::INFINITY;
+        }
         panel.set_compose(String::new());
         if panel.focused.is_none() {
             panel.focused = Some(Action::ComposeField);
@@ -336,7 +346,7 @@ pub fn apply_success_follow_ups(
         if matches!(context.active, Some(Request::Finish { .. })) {
             panel.details = None;
         }
-        panel.drawer_return = None;
+        panel.clear_drawer_openers();
         if !panel.restore_attention_focus() {
             panel.focused = Some(if panel.details.is_some() {
                 Action::CloseDetails
@@ -404,6 +414,7 @@ pub fn apply_board_error(panel: &mut AgentBoard, error: String, context: &ReplyC
         && from == PERSON
         && panel.thread_request().as_ref() == Some(sent)
     {
-        panel.thread_error = panel.error.clone();
+        // The text shows once, beside the box, not also in the header.
+        panel.thread_error = panel.error.take();
     }
 }

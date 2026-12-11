@@ -550,6 +550,18 @@ pub fn unknown_agent(name: &str) -> String {
     format!("No agent named {name} is on the board.")
 }
 
+/// Why a draft that is only "@name" sends nothing: it names an agent and says nothing to
+/// it. `None` for any other draft.
+pub fn bare_mention(draft: &str) -> Option<String> {
+    let name = draft.trim().strip_prefix('@')?;
+    (!name.is_empty() && !name.contains(char::is_whitespace))
+        .then(|| format!("Write a message after @{name} to send it."))
+}
+
+/// What the Start dialog says when Start is pressed while an earlier start is still on its
+/// way.
+pub const START_IN_PROGRESS: &str = "A start is already in progress. Wait for it to finish.";
+
 /// What the conversation box reads as to assistive technology; its placeholder says what
 /// to write.
 pub const COMPOSE_LABEL: &str = "Message";
@@ -1586,6 +1598,17 @@ mod tests {
                 "{case}"
             );
         }
+        for case in cases("bare_mention") {
+            assert_eq!(
+                bare_mention(case["draft"].as_str().unwrap()),
+                optional_text(&case, "text"),
+                "{case}"
+            );
+        }
+        assert_eq!(
+            START_IN_PROGRESS,
+            fixture["start_in_progress"].as_str().unwrap()
+        );
         for case in cases("unknown_agent") {
             let name = case["name"].as_str().unwrap();
             assert_eq!(unknown_agent(name), text(&case));

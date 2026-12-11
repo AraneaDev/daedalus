@@ -34,8 +34,8 @@ pub use geometry::{
 pub use mission::{FrameMode, Region, Regions, regions};
 pub use model::{
     Action, ActivityType, AgentBoard, ApprovalDraft, ComposeCursor, ConversationFilter, Details,
-    Drawer, GoalView, ParticipantRoster, Popover, RequestAction, TerminalVisit, WorktreeAction,
-    WorktreeRemoval,
+    Drawer, GoalView, HeaderFocusCheck, ParticipantRoster, Popover, RequestAction, TerminalVisit,
+    WorktreeAction, WorktreeRemoval,
 };
 pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
@@ -329,7 +329,12 @@ impl AgentBoard {
     /// The message the box would send: from the person, to the agent a leading `@name`
     /// names or to the team. An unknown name is refused with the reason.
     pub fn compose_request(&self) -> Option<Result<Request, String>> {
-        let (to, text) = daedalus_proto::board_copy::compose_address(&self.conversation_draft)?;
+        let Some((to, text)) =
+            daedalus_proto::board_copy::compose_address(&self.conversation_draft)
+        else {
+            // "@name" alone names an agent and says nothing: say why nothing is sent.
+            return daedalus_proto::board_copy::bare_mention(&self.conversation_draft).map(Err);
+        };
         if to != daedalus_proto::agent_bus::TEAM
             && !self
                 .snapshot
@@ -404,10 +409,39 @@ impl AgentBoard {
         }
     }
 
+    /// Records what opened a drawer, so focus can go back to it. Opening a drawer while
+    /// another is open pushes the open one's opener; closing a drawer pops (see
+    /// [`Self::pop_drawer_opener`]). With no drawer open, a leftover stack is dropped first.
+    pub fn push_drawer_opener(&mut self, opener: Action) {
+        if self.drawer().is_none() {
+            self.drawer_return_below.clear();
+        } else if let Some(beneath) = self.drawer_return.take() {
+            self.drawer_return_below.push(beneath);
+        }
+        self.drawer_return = Some(opener);
+    }
+
+    /// Takes what the drawer being closed returns focus to, and brings back the opener of
+    /// the drawer beneath it. Once no drawer is left open, no opener is kept.
+    pub fn pop_drawer_opener(&mut self) -> Option<Action> {
+        let opener = self.drawer_return.take();
+        self.drawer_return = self.drawer_return_below.pop();
+        if self.drawer().is_none() {
+            self.clear_drawer_openers();
+        }
+        opener
+    }
+
+    /// Forgets every recorded opener: the drawers they belong to are gone.
+    pub fn clear_drawer_openers(&mut self) {
+        self.drawer_return = None;
+        self.drawer_return_below.clear();
+    }
+
     pub fn dismiss_details(&mut self, restore_entry: bool) {
         let details = self.details.take();
         self.reveal_inspected_entry = false;
-        let opener = self.drawer_return.take();
+        let opener = self.pop_drawer_opener();
         if restore_entry && self.restore_attention_focus() {
             return;
         }
@@ -946,6 +980,26 @@ pub(crate) const BOARD_RESULT_LINE_HEIGHT: f32 = 18.;
 pub(crate) const MESSAGE_BODY_SIZE: f32 = 13.;
 pub(crate) const MESSAGE_BODY_LINE_HEIGHT: f32 = 18.;
 const BOARD_ITEM_GAP: f32 = 4.;
+
+/// Whether focus on a header action needs its layout looked at again. The layout is a pure
+/// function of the focused action, the window (`viewport`: width, height, scale bits) and
+/// the header's buttons, so a check with the same inputs as the last one has the same
+/// answer and is skipped.
+pub fn header_focus_check_due(state: &mut AppState, viewport: (u32, u32, u32)) -> bool {
+    let Some(focused) = state.agent_board.focused.clone() else {
+        return false;
+    };
+    let check = HeaderFocusCheck {
+        focused,
+        viewport,
+        buttons: geometry::header_buttons(state),
+    };
+    if state.agent_board.header_focus_check.as_ref() == Some(&check) {
+        return false;
+    }
+    state.agent_board.header_focus_check = Some(check);
+    true
+}
 
 pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
     let panel = &state.agent_board;

@@ -555,12 +555,30 @@
     {
       "agent": "builder-1",
       "uncommitted": 1,
+      "ahead": 0,
+      "base": "master",
       "text": "builder-1's worktree has 1 uncommitted change and is kept."
     },
     {
       "agent": "reviewer",
       "uncommitted": 4,
+      "ahead": 0,
+      "base": "master",
       "text": "reviewer's worktree has 4 uncommitted changes and is kept."
+    },
+    {
+      "agent": "builder-2",
+      "uncommitted": 0,
+      "ahead": 3,
+      "base": "main",
+      "text": "builder-2's worktree has 3 commits ahead of main and is kept."
+    },
+    {
+      "agent": "builder-3",
+      "uncommitted": 2,
+      "ahead": 1,
+      "base": "main",
+      "text": "builder-3's worktree has 2 uncommitted changes and 1 commit ahead of main, and is kept."
     }
   ],
   "worktree_path": [

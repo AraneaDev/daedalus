@@ -120,6 +120,8 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     each("fold_toggle", (entry, name) => check(name, copy.foldToggle(entry.more, entry.open), entry.text));
     each("compose_address", (entry, name) => check(name, copy.composeAddress(entry.draft),
       entry.to === null ? null : { to: entry.to, text: entry.text }));
+    each("bare_mention", (entry, name) => check(name, copy.bareMention(entry.draft), entry.text));
+    check("start_in_progress", copy.START_IN_PROGRESS, cases.start_in_progress);
     each("unknown_agent", (entry, name) => check(name, copy.unknownAgent(entry.name), entry.text));
     each("agent_picker_label", (entry, name) => check(name, copy.agentPickerLabel(entry.agent), entry.text));
     each("result_card", (entry, name) => check(name,

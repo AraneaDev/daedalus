@@ -491,6 +491,16 @@ function composeAddress(draft) {
 // Refuses a message to a name the board does not have.
 const unknownAgent = (name) => "No agent named " + name + " is on the board.";
 
+// Why a draft that is only "@name" sends nothing: it names an agent and says nothing to it.
+// Null for any other draft.
+function bareMention(draft) {
+  const named = /^@(\S+)$/su.exec(draft.trim());
+  return named ? "Write a message after @" + named[1] + " to send it." : null;
+}
+
+// What the Start dialog says when Start is pressed while an earlier start is still on its way.
+const START_IN_PROGRESS = "A start is already in progress. Wait for it to finish.";
+
 // The Agent picker as it shows: "Agent · Everyone", or "Agent · builder-1".
 const agentPickerLabel = (agent) => AGENT_PICKER + " · " + (agent ?? EVERYONE);
 
@@ -659,8 +669,8 @@ export {
   FILTER_MESSAGES, FILTER_RESULTS, FOLLOW_UP_TASK, GOAL_PILL, INTERRUPTED_PILL, NO_AGENTS, NOTHING_NEEDS_YOU,
   OPEN_TERMINAL, PERSON, RECONNECT, RECONNECT_PARTICIPANT, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU,
   REGION_TEAM, REGION_WORK, REPLY, REVIEW, REVIEW_RECOVERY, REVIEW_TASK, SEND_MESSAGE, SETUP_STEPS, SHOW_ALL,
-  SHOW_ALL_IN_CONVERSATION, START_AN_AGENT_TERMINAL, TEAM, TEAM_REFRESHED, TEAM_REFRESHING, WAITS_FOR_WRITER,
-  activeAgo, afterTask, age, agentPickerLabel, approveRevision, asksDetail, asksTitle, blockedDetail, blockedTitle,
+  SHOW_ALL_IN_CONVERSATION, START_AN_AGENT_TERMINAL, START_IN_PROGRESS, TEAM, TEAM_REFRESHED, TEAM_REFRESHING, WAITS_FOR_WRITER,
+  activeAgo, afterTask, age, agentPickerLabel, approveRevision, asksDetail, asksTitle, bareMention, blockedDetail, blockedTitle,
   cardLabel, cardState, clientLabels, clientMark, clock, columnEmpty, columnHeading, composeAddress, conversationLabels,
   doneMeta, eventLine, foldLine, foldToggle, goalLine, identity, isBlocked, isRoutine, liveLine, messageHeader, messageText,
   needsHeading, youReviewRevision, YOU_REVIEW_RECOVERY, outcomeLabel, outcomeLabels, party, pills, proposalDetail, reconnectDetail, recoveryDetail,

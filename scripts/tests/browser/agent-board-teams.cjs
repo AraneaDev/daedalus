@@ -84,7 +84,7 @@ test("Agent team copy matches the shared fixture", async (t) => {
     each("unmerged_branch", (entry, name) => check(name, model.unmergedBranch(entry.branch, entry.base), entry.text));
     each("ignored_files_deleted", (entry, name) => check(name, model.ignoredFilesDeleted(entry.count), entry.text));
     each("remove_clean_worktrees", (entry, name) => check(name, model.removeCleanWorktrees(entry.count), entry.text));
-    each("worktree_kept", (entry, name) => check(name, model.worktreeKept(entry.agent, entry.uncommitted), entry.text));
+    each("worktree_kept", (entry, name) => check(name, model.worktreeKept(entry.agent, entry.uncommitted, entry.ahead, entry.base), entry.text));
     each("worktree_path", (entry, name) => check(name, model.worktreePath(entry.path), entry.text));
     return failures;
   }, teamCopy);

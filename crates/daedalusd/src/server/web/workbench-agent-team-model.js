@@ -164,8 +164,13 @@ const unmergedBranch = (branch, base) => branch + " is not merged into " + base 
 const ignoredFilesDeleted = (worktrees) =>
   worktrees === 1 ? "Ignored files in it are deleted too." : "Ignored files in them are deleted too.";
 const removeCleanWorktrees = (count) => "Remove " + plural(count, "clean worktree", "clean worktrees");
-const worktreeKept = (agent, uncommitted) =>
-  agent + "'s worktree has " + plural(uncommitted, "uncommitted change", "uncommitted changes") + " and is kept.";
+const worktreeKept = (agent, uncommitted, ahead, base) => {
+  const changes = plural(uncommitted, "uncommitted change", "uncommitted changes");
+  const commits = plural(ahead, "commit", "commits") + " ahead of " + base;
+  if (uncommitted > 0 && ahead > 0) return agent + "'s worktree has " + changes + " and " + commits + ", and is kept.";
+  if (ahead > 0) return agent + "'s worktree has " + commits + " and is kept.";
+  return agent + "'s worktree has " + changes + " and is kept.";
+};
 
 // --- The Start dialog's draft ---
 

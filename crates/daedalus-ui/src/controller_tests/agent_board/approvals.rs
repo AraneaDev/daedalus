@@ -137,10 +137,7 @@ fn task_drawer_returns_focus_and_announces_successful_approval() {
         }),
     );
     assert!(w.app.state.agent_board.details.is_none());
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        w.app.state.agent_board.first_task_approval()
-    );
+    assert_eq!(w.app.state.agent_board.focused, first_task_approval(&w));
     let layout = w.app.layout_for(ViewportMetrics {
         size: winit::dpi::PhysicalSize::new(440, 560),
         scale_factor: 1.,

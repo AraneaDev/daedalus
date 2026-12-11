@@ -138,7 +138,7 @@ fn agent_board_keeps_the_selected_task_beside_its_drawer_on_wide_windows() {
             ..Default::default()
         },
     );
-    let review = w.app.state.agent_board.first_task_approval().unwrap();
+    let review = first_task_approval(&w).unwrap();
     w.app.activate_agent_board(review.clone());
 
     let board = layout(&w.app.state, Rect::new(0., 0., 1800., 760.), 1.);

@@ -106,7 +106,7 @@ impl DaedalusApp {
                 // "Show all in Conversation" sits in Work, beside a drawer that hides the
                 // conversation it filters.
                 if visible {
-                    self.uncover_conversation();
+                    let _ = self.uncover_conversation();
                 }
                 select_conversation(&mut self.state.agent_board, visible, filter);
             }
@@ -374,6 +374,7 @@ impl DaedalusApp {
         panel.workspace_picker_return = None;
         panel.refresh_queued = false;
         panel.activity_refresh_pending = false;
+        panel.clear_drawer_openers();
         panel.focused = None;
         panel.details = None;
         panel.attention_return = None;
@@ -399,7 +400,7 @@ impl DaedalusApp {
                 // the plan and the history inside it keeps that.
                 let panel = &mut self.state.agent_board;
                 if panel.plans.view.is_none() {
-                    panel.drawer_return = Some(Action::OpenDrawer(Drawer::Goal(view.clone())));
+                    panel.push_drawer_opener(Action::OpenDrawer(Drawer::Goal(view.clone())));
                 }
                 Action::Plan(PlanAction::Open(match view {
                     GoalView::Plan(id) => PlanView::Plan(id),
@@ -430,8 +431,8 @@ impl DaedalusApp {
         {
             return;
         }
-        if panel.drawer().is_none() {
-            panel.drawer_return = Some(Action::OpenDrawer(Drawer::Agent(name.clone())));
+        if panel.agent_drawer.as_ref() != Some(&name) {
+            panel.push_drawer_opener(Action::OpenDrawer(Drawer::Agent(name.clone())));
         }
         panel.editor = None;
         panel.suspended_goal = None;
@@ -479,8 +480,7 @@ impl DaedalusApp {
             if !panel.restore_attention_focus() {
                 panel.focused = Some(
                     panel
-                        .drawer_return
-                        .take()
+                        .pop_drawer_opener()
                         .unwrap_or_else(|| panel.goal_line_action()),
                 );
             }
@@ -495,8 +495,7 @@ impl DaedalusApp {
             panel.drawer_offset = 0.;
             panel.focused = Some(
                 panel
-                    .drawer_return
-                    .take()
+                    .pop_drawer_opener()
                     .unwrap_or_else(|| panel.region_focus()),
             );
             return true;
@@ -506,8 +505,10 @@ impl DaedalusApp {
 
     /// Closes every drawer layer that covers the conversation, innermost first and each the
     /// way Escape closes it, so focus can move into the conversation. What the drawer would
-    /// return focus to is dropped: the caller moves focus on.
-    fn uncover_conversation(&mut self) {
+    /// return focus to is dropped: the caller moves focus on. Returns whether the
+    /// conversation is uncovered; a layer that does not close leaves it covered and keeps
+    /// its opener.
+    fn uncover_conversation(&mut self) -> bool {
         let multiple_workspaces = self.state.workspaces.len() > 1;
         // A layer that does not close, such as an editor restoring its draft, still ends
         // the walk.
@@ -522,7 +523,12 @@ impl DaedalusApp {
             }
             self.activate_agent_board(escape);
         }
-        self.state.agent_board.drawer_return = None;
+        let panel = &mut self.state.agent_board;
+        let uncovered = panel.drawer().is_none();
+        if uncovered {
+            panel.clear_drawer_openers();
+        }
+        uncovered
     }
 
     /// Hides a question to the person on this device; the workspace remembers it.
@@ -549,7 +555,11 @@ impl DaedalusApp {
         if !visible {
             return;
         }
-        self.uncover_conversation();
+        // A drawer layer that refuses to close keeps the box hidden: the draft stays as it
+        // is rather than filling a box nobody sees.
+        if !self.uncover_conversation() {
+            return;
+        }
         let panel = &mut self.state.agent_board;
         panel.set_compose(format!("@{name} "));
         panel.focused = Some(Action::ComposeField);
@@ -607,9 +617,10 @@ impl DaedalusApp {
     fn open_editor(&mut self, kind: EditorKind) {
         let panel = &mut self.state.agent_board;
         if let Some(snapshot) = panel.snapshot.as_ref() {
-            // The control that opened the drawer takes focus back when it closes.
-            panel.drawer_return = Some(Action::Edit(kind.clone()));
+            let opener = Action::Edit(kind.clone());
             let editor = Editor::new(kind, snapshot);
+            // The control that opened the drawer takes focus back when it closes.
+            panel.push_drawer_opener(opener);
             panel.focused = match editor.kind {
                 EditorKind::Dispatch => Some(Action::ParticipantPicker(Field::To, editor.session)),
                 _ => editor
@@ -650,8 +661,7 @@ impl DaedalusApp {
                 Action::CloseDetails
             } else {
                 panel
-                    .drawer_return
-                    .take()
+                    .pop_drawer_opener()
                     .unwrap_or_else(|| panel.region_focus())
             });
         }
@@ -866,12 +876,14 @@ fn attention_back(panel: &mut AgentBoard) {
 
 /// Applies a conversation filter: a kind from the filter buttons, an agent from the open
 /// picker, or an agent's thread from its card. A choice from the picker closes it and
-/// returns focus to it; any other keeps focus where it was chosen.
+/// returns focus to it; any other keeps focus where it was chosen. The picker's rows keep
+/// the kind that is showing, so a different kind is a pick from the filter buttons.
 fn select_conversation(panel: &mut AgentBoard, visible: bool, filter: ConversationFilter) {
     if !visible {
         return;
     }
-    let from_picker = std::mem::take(&mut panel.agent_picker_open);
+    let from_picker = panel.agent_picker_open && filter.kind == panel.conversation.kind;
+    panel.agent_picker_open = false;
     panel.focused = Some(if from_picker {
         Action::ConversationAgentPicker
     } else {
@@ -1024,8 +1036,8 @@ fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
         panel.conversation_offset = f32::INFINITY;
     }
     // The removal confirmation keeps its popover while the person ticks its choices.
-    let removal_choice =
-        matches!(action, Action::Worktree(_)) && panel.popover == Some(Popover::RemoveWorktree);
+    let removal_choice = matches!(action, Action::Worktree(choice) if *choice != WorktreeAction::Toggle)
+        && panel.popover == Some(Popover::RemoveWorktree);
     if !matches!(
         action,
         Action::Popover(_) | Action::Mode(_) | Action::SaveMode

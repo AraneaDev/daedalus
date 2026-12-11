@@ -626,7 +626,7 @@ fn escape_closes_the_popover_then_the_drawer_and_restores_focus_each_time() {
 fn a_drawer_decision_on_a_changed_revision_is_refused_as_stale() {
     let mut w = Workbench::new();
     let mut plan = revised_plan();
-    let id = start_managed_board(
+    start_managed_board(
         &mut w,
         workspace("Stale revision"),
         agent_plan::Board {
@@ -651,7 +651,6 @@ fn a_drawer_decision_on_a_changed_revision_is_refused_as_stale() {
         w.app.state.agent_board.plans.error.as_deref(),
         Some("The proposal changed. Review the current revision.")
     );
-    let _ = id;
 }
 
 #[test]

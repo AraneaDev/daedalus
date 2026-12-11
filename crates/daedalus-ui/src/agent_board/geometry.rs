@@ -1148,6 +1148,14 @@ fn layout_header_controls(
     }
 }
 
+/// The labels and actions of the header's buttons, in order: what decides which of them fit.
+pub(super) fn header_buttons(state: &AppState) -> Vec<(String, Option<Action>)> {
+    board_actions(state)
+        .into_iter()
+        .map(|(label, _, action)| (label, action))
+        .collect()
+}
+
 /// The board's actions in the header, in order: "Propose task" or "Dispatch task", "New
 /// goal", "Start a team" or, while a team runs, "Add agents to the team", "Add an agent"
 /// while no team runs, and "Stop team" while one does.

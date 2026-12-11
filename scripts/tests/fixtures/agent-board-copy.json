@@ -2332,6 +2332,29 @@
    "text": null
   }
  ],
+ "bare_mention": [
+  {
+   "draft": "@builder-1",
+   "text": "Write a message after @builder-1 to send it."
+  },
+  {
+   "draft": "  @lead  ",
+   "text": "Write a message after @lead to send it."
+  },
+  {
+   "draft": "@lead ship it",
+   "text": null
+  },
+  {
+   "draft": "ship it",
+   "text": null
+  },
+  {
+   "draft": "@",
+   "text": null
+  }
+ ],
+ "start_in_progress": "A start is already in progress. Wait for it to finish.",
  "unknown_agent": [
   {
    "name": "builder-9",

@@ -625,16 +625,23 @@ pub fn remove_clean_worktrees(count: usize) -> String {
     )
 }
 
-/// The close dialog, for a worktree it keeps because of its uncommitted changes.
-pub fn worktree_kept(agent: &str, uncommitted: u32) -> String {
-    format!(
-        "{agent}'s worktree has {} and is kept.",
-        plural(
-            uncommitted as usize,
-            "uncommitted change",
-            "uncommitted changes"
-        )
-    )
+/// The close dialog, for a worktree it keeps because of its uncommitted changes or its
+/// commits beyond the base branch.
+pub fn worktree_kept(agent: &str, uncommitted: u32, ahead: u32, base: &str) -> String {
+    let changes = plural(
+        uncommitted as usize,
+        "uncommitted change",
+        "uncommitted changes",
+    );
+    let commits = format!(
+        "{} ahead of {base}",
+        plural(ahead as usize, "commit", "commits")
+    );
+    match (uncommitted > 0, ahead > 0) {
+        (true, true) => format!("{agent}'s worktree has {changes} and {commits}, and is kept."),
+        (false, true) => format!("{agent}'s worktree has {commits} and is kept."),
+        _ => format!("{agent}'s worktree has {changes} and is kept."),
+    }
 }
 
 impl Place {
@@ -963,7 +970,9 @@ mod tests {
             assert_eq!(
                 worktree_kept(
                     case["agent"].as_str().unwrap(),
-                    case["uncommitted"].as_u64().unwrap() as u32
+                    case["uncommitted"].as_u64().unwrap() as u32,
+                    case["ahead"].as_u64().unwrap() as u32,
+                    case["base"].as_str().unwrap(),
                 ),
                 text(case)
             );
