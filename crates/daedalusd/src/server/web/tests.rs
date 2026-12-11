@@ -169,6 +169,7 @@ async fn v2_gateway_reconciles_retries_and_attributes_legacy_and_typed_writes_on
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
         ActionOrigin::AutomationAuthenticated,
     )
@@ -723,6 +724,7 @@ async fn session_inspection_reports_public_persistence_health() {
                     compose_down: false,
                     remove_worktree: false,
                     force_remove_worktree: false,
+                    remove_clean_team_worktrees: false,
                 },
             };
             let _: serde_json::Value = json_ok(web.call(&close, &web.bearer).await);
@@ -1898,7 +1900,7 @@ fn browser_approval_policy_labels_match_the_approval_modes() {
         serde_label_table(&ApprovalMode::ALL, ApprovalMode::submit_label)
     );
 
-    // The policy buttons in the Participants section: `data-board-policy="id">Label</button>`.
+    // The policy buttons in the header's policy popover: `data-board-policy="id">Label</button>`.
     let (_, bytes) = super::assets::find("/").unwrap();
     let html = std::str::from_utf8(bytes).unwrap();
     let marker = "data-board-policy=\"";
@@ -1957,6 +1959,7 @@ fn browser_event_text(
 fn browser_agent_event_text_matches_the_desktop() {
     use daedalus_proto::PaneId;
     use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, Task};
+    use daedalus_proto::agent_team::{AgentClient, AgentRequest};
 
     let task = Task {
         id: uuid::Uuid::new_v4(),
@@ -1966,6 +1969,8 @@ fn browser_agent_event_text_matches_the_desktop() {
         done_when: "Tests pass".into(),
         artifacts: Vec::new(),
         claimed: false,
+        created_at_ms: 0,
+        claimed_at_ms: None,
     };
     let mut events = vec![
         EventKind::Joined {
@@ -1997,6 +2002,25 @@ fn browser_agent_event_text_matches_the_desktop() {
             from: "lead".into(),
             to: "worker".into(),
             text: "Hello".into(),
+        },
+        EventKind::AgentRequested {
+            request: AgentRequest {
+                id: uuid::Uuid::new_v4(),
+                from: "lead".into(),
+                role: "docs".into(),
+                client: AgentClient::Codex,
+                model: None,
+                reason: "Needs docs".into(),
+                requested_at_ms: 1,
+            },
+        },
+        EventKind::AgentRequestStarted {
+            request: uuid::Uuid::new_v4(),
+            name: "docs".into(),
+        },
+        EventKind::AgentRequestDeclined {
+            request: uuid::Uuid::new_v4(),
+            role: "docs".into(),
         },
         EventKind::BriefUndelivered {
             name: "worker".into(),
@@ -2048,11 +2072,14 @@ fn browser_agent_event_text_matches_the_desktop() {
             | EventKind::PlanSentBack { .. }
             | EventKind::PlanTaskReported { .. }
             | EventKind::BriefUndelivered { .. }
+            | EventKind::AgentRequested { .. }
+            | EventKind::AgentRequestStarted { .. }
+            | EventKind::AgentRequestDeclined { .. }
             | EventKind::Unknown => {}
         }
     }
 
-    let module = "/workbench-agent-activity.js";
+    let module = "/workbench-agent-conversation.js";
     let (_, bytes) = super::assets::find(module).unwrap();
     let source = std::str::from_utf8(bytes).unwrap();
     let body = &source[source.find("function describeAgentEvent(event) {").unwrap()..];
@@ -2078,7 +2105,14 @@ fn browser_agent_event_text_matches_the_desktop() {
             "policyLabel",
             browser_label_table("/workbench-agent-model.js", "policyLabels"),
         ),
-        ("outcomeLabel", browser_label_table(module, "outcomeLabels")),
+        (
+            "outcomeLabel",
+            browser_label_table("/workbench-agent-board-copy.js", "outcomeLabels"),
+        ),
+        (
+            "agentClientLabel",
+            browser_label_table("/workbench-agent-board-copy.js", "clientLabels"),
+        ),
     ]);
     assert_eq!(
         functions["outcomeLabel"],

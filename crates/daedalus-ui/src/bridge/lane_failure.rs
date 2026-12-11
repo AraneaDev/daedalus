@@ -19,8 +19,20 @@ pub(super) enum LaneFailure {
         workspace_id: WorkspaceId,
         ticket: Uuid,
     },
+    AgentTeam {
+        workspace_id: WorkspaceId,
+        ticket: Uuid,
+    },
+    CloseWorkspaceTeam {
+        workspace_id: WorkspaceId,
+        ticket: Uuid,
+    },
     ActionFeed {
         token: u64,
+    },
+    AgentTerminalTail {
+        workspace_id: WorkspaceId,
+        ticket: Uuid,
     },
     Worktrees {
         session: u64,
@@ -84,9 +96,34 @@ impl LaneFailure {
                 ticket,
                 result: Box::new(Err("Agent plan task failed unexpectedly.".into())),
             },
+            Self::AgentTeam {
+                workspace_id,
+                ticket,
+            } => UiEvent::AgentTeam {
+                workspace_id,
+                ticket,
+                result: Box::new(Err(daedalus_proto::agent_team::TEAM_ACTION_FAILED.into())),
+            },
+            Self::CloseWorkspaceTeam {
+                workspace_id,
+                ticket,
+            } => UiEvent::CloseWorkspaceTeam {
+                workspace_id,
+                ticket,
+                team_running: false,
+                worktrees: Box::new(Err(daedalus_proto::agent_team::TEAM_ACTION_FAILED.into())),
+            },
             Self::ActionFeed { token } => UiEvent::ActionFeedPage {
                 token,
                 result: Err("Workbench activity task failed unexpectedly.".into()),
+            },
+            Self::AgentTerminalTail {
+                workspace_id,
+                ticket,
+            } => UiEvent::AgentTerminalTail {
+                workspace_id,
+                ticket,
+                result: Err("The terminal read failed unexpectedly.".into()),
             },
             Self::Worktrees { session } => UiEvent::WorktreesDiscovered {
                 session,

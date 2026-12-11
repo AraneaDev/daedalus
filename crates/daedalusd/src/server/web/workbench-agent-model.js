@@ -1,4 +1,6 @@
 // Pure selectors and labels over an Agent Board view and its daemon state.
+import { activeAgo, clientLabels } from "./workbench-agent-board-copy.js";
+
 const boardParticipants = (view) => view.state?.participants ?? [];
 const onlineMembers = (view) => boardParticipants(view).filter(({ online }) => online);
 const participantOptions = (members) => members.map(({ name }) => [name, name]);
@@ -20,31 +22,21 @@ const requireBoard = (condition, error) => { if (!condition) throw new Error(err
 const proposalById = (view, id) => view.state?.proposals.find((task) => task.id === id);
 const activeTask = (view, id) => view.state?.tasks.find((task) => task.id === id);
 const taskById = (view, id) => proposalById(view, id) ?? activeTask(view, id);
-// Same mapping as the native board's `agent_client_label`; an unknown client reads as "Agent".
-const clientLabels = { claude: "Claude", codex: "Codex", agy: "Agy" };
+// The client names come from the board copy; in event text an unknown client reads as "Agent",
+// like `EventKind::describe`.
 const agentClientLabel = (client) => Object.hasOwn(clientLabels, client) ? clientLabels[client] : "Agent";
-// "active 12s ago", "active 4m ago" or "active 2h ago"; null when the pane has not produced output
-// since the daemon started. Output stamped after `nowMs` counts as now.
-function lastActivityLabel(lastOutputAt, nowMs) {
-  if (typeof lastOutputAt !== "number") return null;
-  const seconds = Math.floor(Math.max(0, nowMs - lastOutputAt) / 1000);
-  if (seconds < 60) return "active " + seconds + "s ago";
-  if (seconds < 3600) return "active " + Math.floor(seconds / 60) + "m ago";
-  return "active " + Math.floor(seconds / 3600) + "h ago";
-}
-// The participant line under a name: identity (when the client is known), role, presence, nudges, activity.
-function participantDetail(entry, role, nowMs) {
-  const parts = [];
-  if (entry.client) parts.push(agentClientLabel(entry.client), entry.model || "model unknown");
-  parts.push(role, entry.online ? "Online" : "Offline");
-  if (entry.nudges === false) parts.push("Nudges off");
-  const active = lastActivityLabel(entry.last_output_at, nowMs);
-  if (active) parts.push(active);
-  return parts.join(" · ");
-}
+// "active 12s ago", "active 4m ago", "active 2h ago" or "active 3d ago"; null when the pane has not
+// produced output since the daemon started. Output stamped after `nowMs` counts as now.
+const lastActivityLabel = (lastOutputAt, nowMs) => activeAgo(nowMs, lastOutputAt);
 const emptyEventPage = () => ({ cursor: 0, events: [], gap: false });
+// The board's events oldest first: the timeline read so far and the board's recent events.
+function boardEvents(view) {
+  const unique = new Map(view.timeline.events.map((event) => [event.sequence, event]));
+  for (const event of view.state?.recent ?? []) unique.set(event.sequence, event);
+  return [...unique.values()].sort((a, b) => a.sequence - b.sequence);
+}
 
 export {
-  activeTask, agentClientLabel, boardParticipants, lastActivityLabel, participantDetail, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions,
+  activeTask, agentClientLabel, boardEvents, boardParticipants, lastActivityLabel, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions,
   policyDescription, policyLabel, policyStatus, proposalById, requireBoard, taskById,
 };

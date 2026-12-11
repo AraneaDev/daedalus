@@ -82,10 +82,17 @@ impl Registry {
                 compose_down,
                 remove_worktree,
                 force_remove_worktree,
+                remove_clean_team_worktrees,
             } => {
                 let worktree = WorktreeRemoval::from_flags(remove_worktree, force_remove_worktree)?;
-                self.close_workspace(workspace_id, compose_down, worktree)
-                    .await?;
+                self.close_workspace_with_team(
+                    workspace_id,
+                    compose_down,
+                    worktree,
+                    remove_clean_team_worktrees,
+                )
+                .await
+                .0?;
                 (Reply::Ok.into(), Some(workspace_id), true)
             }
             StopWorkspace { workspace_id } => {

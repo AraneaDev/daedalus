@@ -34,12 +34,20 @@ the desktop or browser to pick up the same terminals and workspace settings.
   Agent, Service, and Runner side by side in Split view.
 - **Launch presets** save repeatable commands for a workspace. Start a built-in agent preset,
   open a shell, or supply your own executable and arguments.
-- **Agent Board** assigns work to running agents, shows pending approvals, and keeps messages
-  and results in the workspace.
+- **Agent Board** shows a workspace's agents on one screen: the team with each agent's state
+  and last line, what needs your decision, the work in Queued, In progress and Done, and the
+  conversation between agents and you. Tasks, goals and agents open in a drawer that slides
+  over Work and Conversation.
+- **Agent teams** start a lead and its agents from a shape such as Lead + 2 builders, each in
+  the shared checkout or in its own worktree. The lead proposes a plan for your goal, you
+  approve it, and the lead can ask you for more agents within an allowance you set. The board
+  lists the team's worktrees with their uncommitted changes, so you can clean them up.
 - **Widgets and activity** surface service status and test results. Open a recorded terminal
   row or forward a captured Runner failure to an agent.
 - **Browser workbench** reconnects to the daemon and the same running terminals. Each client
   keeps its own theme and terminal font size.
+
+![Agent Board with a running team, a plan revision and a proposal waiting for you, the work in three columns, and the conversation](docs/screenshots/agent-coordination.png)
 
 ## Installation
 

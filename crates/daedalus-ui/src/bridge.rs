@@ -509,7 +509,11 @@ async fn handle_command(
             workspace_id,
             token,
         } => clear_all_statuses(conn, sink, workspace_id, token).await?,
-        UiCommand::AgentBoard { .. } | UiCommand::AgentPlan { .. } => {}
+        UiCommand::AgentBoard { .. }
+        | UiCommand::AgentPlan { .. }
+        | UiCommand::AgentTeam { .. }
+        | UiCommand::CloseWorkspaceTeam { .. }
+        | UiCommand::AgentTerminalTail { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
         UiCommand::CreateWorkspaceOnly {
             session,
@@ -583,6 +587,7 @@ async fn handle_command(
             compose_down,
             remove_worktree,
             force_remove_worktree,
+            remove_clean_team_worktrees,
         } => {
             workspace::close_workspace(
                 conn,
@@ -591,6 +596,7 @@ async fn handle_command(
                 compose_down,
                 remove_worktree,
                 force_remove_worktree,
+                remove_clean_team_worktrees,
             )
             .await?;
         }

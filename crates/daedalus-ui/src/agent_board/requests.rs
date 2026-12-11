@@ -1,6 +1,6 @@
 use super::plan_queries::{self, current_proposal, editor_matches};
 use super::plans::{Pending, back_action};
-use super::{Action, AgentBoard, EditorKind, Field, PlanAction, PlanView, Tab, WorkspaceScope};
+use super::{Action, AgentBoard, EditorKind, Field, PlanAction, PlanView, WorkspaceScope};
 use crate::bridge::AgentBoardCheck;
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::Request;
@@ -13,13 +13,13 @@ use uuid::Uuid;
 pub enum BeginOutcome {
     /// No further action.
     Ignored,
-    /// The board changed (an error or a failed inbox) and must be redrawn.
+    /// The board changed (a refused request) and must be redrawn.
     Redraw,
     /// Another request is in flight and one is already deferred.
     Busy,
     /// Send the request, then report the result to
     /// [`AgentBoard::finish_request_send`].
-    Send(Dispatch),
+    Send(Box<Dispatch>),
 }
 
 /// A request the board has recorded as pending and that the controller sends.
@@ -37,8 +37,6 @@ pub struct Dispatch {
 #[derive(Debug)]
 pub struct RequestFollowup {
     timeline: bool,
-    current_activity: bool,
-    current_inbox: Option<String>,
 }
 
 impl AgentBoard {
@@ -55,30 +53,20 @@ impl AgentBoard {
         if panel.workspace != Some(workspace_id) || !panel.scope.is_current() || !panel.supported {
             return BeginOutcome::Ignored;
         }
-        let current_inbox = match &request {
-            Request::Inbox { name, .. }
-                if panel.tab == Tab::Inbox && panel.inbox_member.as_ref() == Some(name) =>
-            {
-                Some(name.clone())
-            }
-            _ => None,
-        };
         if !connected {
-            if let Some(name) = current_inbox {
-                panel.fail_inbox(&name, "The connection is unavailable.");
-                return BeginOutcome::Redraw;
-            }
             return BeginOutcome::Ignored;
         }
         if let Request::Leave { name } = &request
             && let Some(blocker) = panel.participant_removal_blocker(name)
         {
             panel.error = Some(blocker.message().into());
-            if panel.tab == Tab::Participants
-                && panel.editor.is_none()
-                && panel.plans.view.is_none()
-            {
-                panel.focused = Some(Action::Tab(Tab::Participants));
+            // Back to the menu whose removal was refused, or to the agent's card.
+            if panel.editor.is_none() && panel.plans.view.is_none() {
+                panel.focused = Some(if panel.agent_drawer.as_ref() == Some(name) {
+                    Action::AgentMenu(name.clone())
+                } else {
+                    Action::FilterWork(Some(name.clone()))
+                });
             }
             return BeginOutcome::Redraw;
         }
@@ -107,7 +95,6 @@ impl AgentBoard {
             return BeginOutcome::Ignored;
         }
         let ticket = Uuid::new_v4();
-        let current_activity = panel.tab == Tab::Activity && timeline;
         panel.pending = Some(ticket);
         panel.active_request = Some(request.clone());
         if request == Request::Board
@@ -116,12 +103,11 @@ impl AgentBoard {
         {
             visit.refresh = Some(ticket);
         }
-        panel.inbox_receipt = None;
         panel.confirmed = false;
         if request.is_write() {
             panel.refresh_queued = false;
             panel.notice = None;
-            panel.write_view = Some((panel.tab, panel.details));
+            panel.write_view = Some(panel.details);
         }
         let expected_mode = match &request {
             Request::Dispatch { .. } => panel.editor.as_ref().map(|editor| editor.mode),
@@ -142,42 +128,28 @@ impl AgentBoard {
             offline_task: panel.redispatch.is_some(),
             cancel_stage: panel.cancel_stage,
         };
-        BeginOutcome::Send(Dispatch {
+        BeginOutcome::Send(Box::new(Dispatch {
             workspace_id,
             ticket,
             request,
             check,
             scope,
-            followup: RequestFollowup {
-                timeline,
-                current_activity,
-                current_inbox,
-            },
-        })
+            followup: RequestFollowup { timeline },
+        }))
     }
 
     /// Records whether the request from [`Self::begin_request`] reached the bridge.
     pub fn finish_request_send(&mut self, followup: RequestFollowup, sent: bool) {
-        let RequestFollowup {
-            timeline,
-            current_activity,
-            current_inbox,
-        } = followup;
+        let RequestFollowup { timeline } = followup;
         if !sent {
             self.abandon_request();
             if timeline {
                 self.activity_refresh_pending = false;
                 self.timeline_error = Some("Could not check for new events.".into());
             }
-            if let Some(name) = current_inbox {
-                self.fail_inbox(&name, "The connection is unavailable.");
-            }
         } else {
             self.timeline_loading = timeline;
-            if current_inbox.is_some() {
-                self.inbox_load_pending = false;
-            }
-            if current_activity {
+            if timeline {
                 self.activity_refresh_pending = false;
             }
         }
@@ -209,6 +181,12 @@ impl AgentBoard {
             self.error = Some("Reconnect to review agent tasks.".into());
         }
         self.refresh_at = None;
+        // Nor may a worktrees read the next board refresh sends again.
+        self.worktrees_pending = None;
+        // A terminal read lost with the connection must not hold up the next one.
+        if self.tail_pending.take().is_some() || self.agent_drawer.is_some() {
+            self.tail_refresh_at = self.agent_drawer.as_ref().map(|_| Instant::now());
+        }
         self.plans.disconnected();
     }
 
@@ -229,11 +207,14 @@ impl AgentBoard {
                         .filter(|plan| plan.id == id)
                         .map(|_| id);
                     panel.plans.view = Some(PlanView::Plan(id));
+                    // New goal goes away with an active goal; closing the plan focuses the
+                    // goal line in its place.
+                    panel.drawer_return = None;
                     panel.plans.error = None;
                     panel.plans.write_error = false;
                     closed_editor = true;
                 } else if succeeded {
-                    panel.inspector_offset = 0.;
+                    panel.drawer_offset = 0.;
                     panel.plans.error = Some("The daemon did not confirm this goal.".into());
                     panel.plans.write_error = true;
                 }
@@ -254,7 +235,7 @@ impl AgentBoard {
             }
             if closed_editor {
                 panel.editor = None;
-                panel.list_offset = 0.;
+                panel.work_offset = 0.;
                 panel.focused = Some(back_action(panel));
             }
         }
@@ -268,7 +249,7 @@ impl AgentBoard {
             && !current_proposal(board, *plan_id, *revision)
         {
             panel.focused = Some(back_action(panel));
-            panel.list_offset = 0.;
+            panel.work_offset = 0.;
         }
     }
 

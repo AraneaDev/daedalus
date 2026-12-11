@@ -262,6 +262,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
         let now = Instant::now();
         self.expire_toast_if_due(now);
+        self.retarget_header_focus();
         let overlay = self.state.active_overlay();
         let layout =
             if self.accessibility_active && matches!(overlay, None | Some(ActiveOverlay::Search)) {
@@ -348,6 +349,7 @@ impl DaedalusApp {
         let Some(metrics) = self.viewport_metrics() else {
             return;
         };
+        self.retarget_header_focus();
         let layout = self.layout_for(metrics);
         self.refresh_pointer_feedback(&layout, metrics);
         let Some(renderer) = self.renderer.as_mut() else {

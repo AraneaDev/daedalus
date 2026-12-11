@@ -1,11 +1,15 @@
 mod plans;
+mod team;
+
+pub(crate) use team::{TeamOp, TeamOpReply};
 
 use super::brief::brief;
 use super::{Feed, PaneAvailability};
 use daedalus_proto::agent_bus::{
-    ApprovalMode, Board, Event, EventKind, EventPage, Participant, Reply, Request, Task,
-    agent_client_label,
+    ApprovalMode, Board, Event, EventKind, EventPage, PERSON, Participant, Reply, Request, TEAM,
+    Task, agent_client_label, is_reserved_name, reserved_name_error,
 };
+use daedalus_proto::agent_team::{AgentRequest, Team};
 use daedalus_proto::{PaneId, ProtoError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -34,6 +38,12 @@ pub(super) struct State {
     profiles: BTreeMap<String, Profile>,
     #[serde(default)]
     read_cursors: BTreeMap<String, u64>,
+    /// The team running in this workspace, if the person started one.
+    #[serde(default)]
+    team: Option<Team>,
+    /// Requests for more agents, waiting for the person.
+    #[serde(default)]
+    agent_requests: Vec<AgentRequest>,
 }
 
 /// What a participant told the bus about itself, kept with its name.
@@ -45,6 +55,12 @@ pub(super) struct Profile {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nudges_off: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_approve: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 impl State {
@@ -79,6 +95,8 @@ impl State {
                     .filter(|name| self.plans.occupies(name))
                     .cloned()
                     .collect(),
+                team: self.team.clone(),
+                agent_requests: self.agent_requests.clone(),
                 recent: self
                     .events
                     .iter()
@@ -94,10 +112,7 @@ impl State {
                         .filter(|task| &task.to == name)
                         .cloned()
                         .collect(),
-                    messages: self.page(
-                        *after,
-                        |kind| matches!(kind, EventKind::Message { to, .. } if to == name),
-                    )?,
+                    messages: self.page(*after, |kind| addressed_to(kind, name))?,
                     unread: None,
                 })
             }),
@@ -123,6 +138,15 @@ impl State {
                 model: self.profile(name).and_then(|profile| profile.model.clone()),
                 nudges: !self.profile(name).is_some_and(|profile| profile.nudges_off),
                 last_output_at: panes.last_output.get(&pane).copied(),
+                agent_state: panes.states.get(&pane).copied(),
+                last_line: panes.last_lines.get(&pane).cloned(),
+                role: self.profile(name).and_then(|profile| profile.role.clone()),
+                auto_approve: self
+                    .profile(name)
+                    .is_some_and(|profile| profile.auto_approve),
+                branch: self
+                    .profile(name)
+                    .and_then(|profile| profile.branch.clone()),
             })
             .collect()
     }
@@ -134,6 +158,11 @@ impl State {
     /// Names of everyone who has joined, in name order.
     pub(super) fn names(&self) -> impl Iterator<Item = &str> {
         self.participants.keys().map(String::as_str)
+    }
+
+    /// The open plan's goal, if there is one.
+    pub(super) fn goal(&self) -> Option<&str> {
+        self.plans.goal()
     }
 
     /// The active plan's lead while a plan is open, otherwise the orchestrator.
@@ -149,10 +178,7 @@ impl State {
         let cursor = self.read_cursors.get(name).copied().unwrap_or(0);
         self.events
             .iter()
-            .filter(|event| {
-                event.sequence > cursor
-                    && matches!(&event.kind, EventKind::Message { to, .. } if to == name)
-            })
+            .filter(|event| event.sequence > cursor && addressed_to(&event.kind, name))
             .collect()
     }
 
@@ -248,6 +274,9 @@ impl State {
                     done_when,
                     artifacts,
                     claimed: false,
+                    // Stamped once: approval moves the task and keeps its age.
+                    created_at_ms: now_ms(),
+                    claimed_at_ms: None,
                 };
                 self.dispatch(task)
             }
@@ -281,8 +310,16 @@ impl State {
             }
             Request::Cancel { from, task } => self.cancel(from, task, online),
             Request::Send { from, to, text } => {
-                self.require_online(&from, online)?;
-                self.participant(&to)?;
+                // Whether the sender may speak as the person is the server's check: the origin
+                // is not known here.
+                if from != PERSON {
+                    self.require_online(&from, online)?;
+                } else if to == PERSON {
+                    return Err(invalid("The person cannot send a message to the person."));
+                }
+                if to != PERSON && to != TEAM {
+                    self.participant(&to)?;
+                }
                 require_text("Message", &text, 4096)?;
                 self.record(EventKind::Message { from, to, text })?;
                 Ok(self.updated())
@@ -293,6 +330,13 @@ impl State {
                 Ok(self.updated())
             }
             Request::ReadInbox { name } => self.read_inbox(name),
+            Request::RequestAgent {
+                from,
+                role,
+                client,
+                model,
+                reason,
+            } => self.request_agent(from, role, client, model, reason),
             Request::List | Request::Board | Request::Inbox { .. } | Request::Timeline { .. } => {
                 Err(ProtoError::Internal(
                     "Agent bus query cannot change state".into(),
@@ -327,6 +371,9 @@ impl State {
             return Err(invalid(
                 "Participant names must use 1–64 letters, digits, dots, underscores, or hyphens",
             ));
+        }
+        if is_reserved_name(&name) {
+            return Err(invalid(reserved_name_error(&name)));
         }
         if !panes.online.contains(&pane) {
             return Err(invalid("Choose an open agent pane in this workspace"));
@@ -392,10 +439,7 @@ impl State {
     fn read_inbox(&mut self, name: String) -> Result<Reply, ProtoError> {
         self.participant(&name)?;
         let after = self.read_cursors.get(&name).copied().unwrap_or(0);
-        let messages = self.page(
-            after,
-            |kind| matches!(kind, EventKind::Message { to, .. } if *to == name),
-        )?;
+        let messages = self.page(after, |kind| addressed_to(kind, &name))?;
         self.read_cursors.insert(name.clone(), messages.cursor);
         Ok(Reply::Inbox {
             tasks: self
@@ -430,6 +474,7 @@ impl State {
         self.participants.remove(&name);
         self.profiles.remove(&name);
         self.read_cursors.remove(&name);
+        self.forget_team_member(&name);
         if self.orchestrator.as_deref() == Some(&name) {
             self.orchestrator = None;
         }
@@ -519,6 +564,7 @@ impl State {
             return Ok(Reply::Claimed { task: None });
         };
         task.claimed = true;
+        task.claimed_at_ms = Some(now_ms());
         let task = task.clone();
         self.record(EventKind::TaskClaimed {
             name,
@@ -594,6 +640,7 @@ impl State {
         }
         self.events.push_back(Event {
             sequence: self.sequence,
+            at_ms: now_ms(),
             kind,
         });
         Ok(())
@@ -627,6 +674,18 @@ impl State {
             events,
         })
     }
+}
+
+/// Whether a message event belongs in `name`'s inbox: sent to it, or to the team by someone else.
+fn addressed_to(kind: &EventKind, name: &str) -> bool {
+    matches!(kind, EventKind::Message { from, to, .. } if to == name || (to == TEAM && from != name))
+}
+
+/// The wall clock in Unix milliseconds, taken inside a state write so it is saved with it.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 fn take_task(tasks: &mut VecDeque<Task>, id: Uuid) -> Option<Task> {

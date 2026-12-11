@@ -1,108 +1,31 @@
 import {
-  boardActions, boardDestination, boardListAnchor, currentBoardView, isCurrentBoard, restoreBoardListAnchor,
+  APPROVE_TASK, ARTIFACTS, CANCEL_TASK, CLAIM_NEXT, DONE_WHEN, NO_ARTIFACTS, OFFLINE_ASSIGNMENT, OPEN_TERMINAL,
+  REDISPATCH, REJECT_TASK, REPORT_RESULT, TASK_DETAILS, TASK_NO_LONGER_OPEN, offlineNote, taskDrawerMeta, taskPill,
+} from "./workbench-agent-board-copy.js";
+import {
+  boardActions, boardListAnchor, boardRegionFocus, currentBoardView, isCurrentBoard, openDrawer, restoreBoardListAnchor,
 } from "./workbench-agent-board.js";
-import { focusAttention, renderAttention } from "./workbench-agent-attention.js";
-import { member, onlineMembers, orchestrator, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
-import { button, byId, element, on, stableList } from "./workbench-ui.js";
+import { focusDrawerClose, paintDrawer, registerDrawer } from "./workbench-agent-drawer.js";
+import { boardEvents, member, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
+import { claimNext, renderWork } from "./workbench-agent-work.js";
+import { button, byId, element, on } from "./workbench-ui.js";
 
-// The Tasks tab: standalone task lists, claim controls and the task inspector.
+// The task drawer, and the panel that shows whichever drawer is open.
 let operationActions;
 let paneSummary;
 
-function startAgentTasks(operations, workbench) {
+// The attention band imports the team dialog, which imports this module, so its functions
+// arrive at start.
+let attention;
+const focusAttention = (...args) => attention.focusAttention(...args);
+const renderAttention = (...args) => attention.renderAttention(...args);
+const syncSetupStep = (...args) => attention.syncSetupStep(...args);
+
+function startAgentTasks(operations, workbench, attentionActions) {
   operationActions = operations;
   paneSummary = workbench.paneSummary;
+  attention = attentionActions;
 }
-
-function hasStandaloneWorkToClaim(view, name) {
-  const assigned = view.state.tasks.filter(({ to }) => to === name);
-  return member(view, name)?.online && assigned.some(({ claimed }) => !claimed) && !assigned.some(({ claimed }) => claimed);
-}
-
-function managedClaimBlocker(view, name) {
-  return view.state.managed_busy?.includes(name) ? name + " has a managed task to finish or recover." : "";
-}
-
-function renderTasks(view, actions) {
-  const { proposals, tasks } = view.state;
-  const assigned = ({ to }) => !view.filter || to === view.filter;
-  const heading = byId("board-standalone-heading");
-  heading.hidden = !view.filter && !tasks.length && !proposals.length && !orchestrator(view)?.online;
-  const filter = byId("board-task-filter");
-  const hadFilterFocus = document.activeElement === filter;
-  filter.parentElement.hidden = heading.hidden || !view.state.participants.length;
-  if (hadFilterFocus && filter.parentElement.hidden) boardDestination(view).focus({ preventScroll: true });
-  const approvals = byId("board-approval-summary");
-  if (!proposals.length && document.activeElement === approvals) boardDestination(view).focus({ preventScroll: true });
-  approvals.hidden = !proposals.length;
-  approvals.textContent = "Needs approval · " + proposals.length;
-  const groups = [
-    ["Queued", "No queued tasks", tasks.filter((task) => !task.claimed && assigned(task))],
-    ["In progress", "No tasks in progress", tasks.filter((task) => task.claimed && assigned(task))],
-  ];
-  stableList(byId("board-task-list"), JSON.stringify([groups, view.details, heading.hidden]), () => {
-    if (heading.hidden) return [];
-    if (groups.every(([, , items]) => !items.length)) {
-      const next = element("p", view.filter
-        ? "Choose All participants to see every task, or use Propose task to assign one."
-        : "Use Propose task to assign work to a participant.");
-      next.className = "board-meta";
-      return [element("p", view.filter ? "No standalone tasks for " + view.filter + "." : "No standalone tasks yet."), next];
-    }
-    // A stage with no tasks would only add an empty heading or an empty column, so the
-    // stage that has tasks takes the full width.
-    return groups.filter(([, , items]) => items.length).map(([label, , items]) => {
-      const group = element("section");
-      group.className = "board-task-group";
-      group.setAttribute("aria-label", label);
-      const heading = element("h3", label);
-      const count = element("span", " · " + items.length);
-      count.className = "board-count";
-      heading.append(count);
-      group.append(heading);
-      for (const task of items) {
-        const card = element("article");
-        card.className = "board-task-card";
-        card.dataset.focusGroup = task.id;
-        const inspect = button(task.goal, () => actions.showTaskDetails(view, task.id));
-        inspect.setAttribute("aria-label", task.goal);
-        inspect.setAttribute("aria-controls", "board-detail");
-        if (view.details === task.id) inspect.setAttribute("aria-current", "true");
-        const goal = element("span", task.goal);
-        goal.className = "board-task-goal";
-        const participant = element("span", "To " + task.to);
-        participant.id = "task-recipient-" + task.id;
-        participant.className = "board-task-recipient";
-        inspect.setAttribute("aria-describedby", participant.id);
-        inspect.replaceChildren(goal, participant);
-        card.append(inspect);
-        group.append(card);
-      }
-      return group;
-    });
-  }, "button", filter.parentElement.hidden ? boardDestination(view) : filter);
-  const claims = onlineMembers(view).map(({ name }) => name).filter((name) =>
-    (!view.filter || view.filter === name) && hasStandaloneWorkToClaim(view, name))
-    .map((name) => [name, managedClaimBlocker(view, name)]);
-  stableList(byId("board-claim-controls"), JSON.stringify(claims), () => claims.map(([name, blocker]) => {
-    if (blocker) {
-      const notice = element("p", blocker);
-      notice.className = "board-meta";
-      return notice;
-    }
-    return button("Claim next · " + name, () => void actions.writeBoard(view, "agent.claim", () => {
-      const latestBlocker = managedClaimBlocker(view, name);
-      requireBoard(!latestBlocker, latestBlocker);
-      requireBoard(hasStandaloneWorkToClaim(view, name), "The participant can no longer claim queued work.");
-      return { name };
-    }, ({ task }) => task ? "Claimed " + task.goal + "." : "No standalone task is ready to claim for " + name + "."), "agent.claim");
-  }));
-}
-on("board-approval-summary", "click", () => {
-  const list = byId("board-attention-list");
-  const first = list.querySelector('[data-attention-kind="task"] button');
-  if (first) first.focus();
-});
 
 function boardBrief(task, { includeGoal = false, inspector = false } = {}) {
   const brief = element("dl");
@@ -145,62 +68,63 @@ on("board-draft-controls", "click", (event) => {
   setBoardDraftControls(event.currentTarget.getAttribute("aria-expanded") !== "true");
 });
 
+// Which drawer is in front: an editor, a task, a result, an agent or the goals. With an editor
+// and the goals both open, the one opened last is in front.
+function frontDrawer(view) {
+  if (!view) return "";
+  // The Start dialog's team modes; its New goal mode is the goal draft, an operation.
+  if (view.startDialog && view.startDialog.mode !== "new_goal") return "start";
+  const goalInFront = Boolean(view.planOverview) && (view.drawerFront === "goal" || !view.operation);
+  if (view.operation && !goalInFront) return "operation";
+  if (view.details) return "task";
+  if (view.resultDetail !== null && view.resultDetail !== undefined) return "result";
+  if (view.agentDrawer) return "agent";
+  return view.planOverview ? "goal" : "";
+}
+
+// Shows the drawer while one is open, names what it shows and fills its frame.
 function updateBoardPanel() {
   const boardView = currentBoardView();
   const content = byId("board-content");
-  if (!byId("board-operation").hidden) {
+  const drawer = frontDrawer(boardView);
+  if (drawer === "operation") {
     const action = boardView.operation.action;
-    content.dataset.panel = ["agent.dispatch", "agent.finish", "agent.join", "agent.send"].includes(action) ? "editor" : "inspector";
-  } else if (!byId("board-detail").hidden || !byId("board-result-detail").hidden) {
+    content.dataset.panel = ["agent.dispatch", "agent.finish", "agent.join"].includes(action) ? "editor" : "inspector";
+  } else if (drawer === "task" || drawer === "result" || drawer === "start") {
     content.dataset.panel = "inspector";
   } else {
     delete content.dataset.panel;
   }
+  if (drawer) content.dataset.drawer = drawer;
+  else delete content.dataset.drawer;
+  const goalInFront = drawer === "goal";
+  content.toggleAttribute("data-goal-front", goalInFront);
+  content.dataset.goalView = goalInFront ? boardView.goalView?.kind ?? "history" : "";
+  byId("board-operation").hidden = !boardView?.operation || drawer !== "operation";
+  byId("board-start-dialog").hidden = drawer !== "start";
+  byId("board-drawer").hidden = !drawer;
+  // The drawer covers Needs you, the work and the conversation, as on the native board; what it
+  // covers leaves the tab order so focus never lands behind it. Team stays beside it.
+  for (const id of ["board-needs", "board-flow"]) byId(id).inert = Boolean(drawer);
   byId("board-draft-controls").hidden = content.dataset.panel !== "editor" || Boolean(boardView.operation?.goalDraft);
-  const overview = boardView.planOverview && !boardView.operation;
+  const overview = Boolean(boardView?.planOverview) && !boardView.operation;
   byId("agent-board").toggleAttribute("data-plan-overview", overview);
-  placeBoardRefresh();
-}
-
-const wideBoardHeader = matchMedia("(min-width: 631px)");
-// On a wide board Propose task and New goal end the tabs' row. On a phone that row is full,
-// so they join Refresh in the context row rather than adding a row of their own.
-function placeBoardTaskActions() {
-  const taskActions = byId("board-task-actions");
-  const focused = taskActions.contains(document.activeElement) ? document.activeElement : null;
-  const target = wideBoardHeader.matches ? byId("board-nav-row") : byId("board-header-actions");
-  if (taskActions.parentElement === target) return;
-  target.append(taskActions);
-  focused?.focus({ preventScroll: true });
-}
-wideBoardHeader.addEventListener("change", placeBoardRefresh);
-function placeBoardRefresh() {
-  placeBoardTaskActions();
-  const refresh = byId("reload-board");
-  const heading = byId("board-heading");
-  const actions = byId("board-header-actions");
-  const focused = document.activeElement === refresh;
-  if (wideBoardHeader.matches || byId("agent-board").hasAttribute("data-plan-overview")) {
-    if (heading.nextElementSibling === refresh) return;
-    heading.after(refresh);
-  } else {
-    if (refresh.parentElement === actions) return;
-    actions.prepend(refresh);
-  }
-  if (focused) refresh.focus({ preventScroll: true });
+  paintDrawer(boardView, drawer);
+  if (boardView) syncSetupStep(boardView);
 }
 
 function showTaskDetails(view, id, attentionOrigin = null) {
   if (!isCurrentBoard(view) || !taskById(view, id)) return;
   operationActions.closeBoardOperation(view, false);
+  openDrawer(view, "task");
   if (!view.details) view.detailsAnchor = boardListAnchor();
   view.details = id;
   view.detailsAttentionOrigin = attentionOrigin;
   renderAttention(view, boardActions);
-  renderTasks(view, boardActions);
-  renderTaskDetails(view, boardActions);
-  byId("board-detail").scrollTop = 0;
-  byId("board-task-heading").focus();
+  renderWork(view, boardActions);
+  updateBoardPanel();
+  byId("board-drawer-body").scrollTop = 0;
+  focusDrawerClose();
 }
 function closeTaskDetails(view, focus = true) {
   if (!view.details) return;
@@ -210,78 +134,122 @@ function closeTaskDetails(view, focus = true) {
   view.detailsAnchor = null;
   view.details = null;
   view.detailsAttentionOrigin = null;
-  byId("board-detail").hidden = true;
   updateBoardPanel();
   if (view.state) {
     renderAttention(view, boardActions);
-    renderTasks(view, boardActions);
+    renderWork(view, boardActions);
   }
   if (focus) restoreBoardListAnchor(anchor);
   if (focus && origin) focusAttention(view, origin);
   else if (focus) {
-    const card = [...byId("board-task-list").querySelectorAll("[data-focus-group]")].find((item) => item.dataset.focusGroup === id);
-    (card?.querySelector("button") ?? boardDestination(view))?.focus();
+    const card = [...byId("board-columns").querySelectorAll("[data-focus-group]")].find((item) => item.dataset.focusGroup === id);
+    (card?.querySelector("button") ?? boardRegionFocus())?.focus();
   }
 }
-on("board-detail-back", "click", () => closeTaskDetails(currentBoardView()));
 
-function renderTaskDetails(view, actions) {
-  if (view.operation || !view.details) return;
-  const task = taskById(view, view.details);
-  const proposed = Boolean(proposalById(view, view.details));
-  const recipient = task && member(view, task.to);
+function section(text) {
+  const heading = element("h3", text);
+  heading.className = "board-drawer-section";
+  return heading;
+}
+
+// The task drawer: the task's pill and goal, its route and age, "Done when", "Artifacts", the
+// offline note and the way to its agent's terminal, with the decisions its stage allows in the
+// footer, the primary one last. The browser mirror of the native `rows::details`.
+function taskDrawer(view) {
+  const id = view.details;
+  const task = taskById(view, id);
+  if (!task) {
+    // As native: the retained brief's goal as the title, and Cancelled when the board's events
+    // say so.
+    const events = boardEvents(view);
+    const retained = events.toReversed().find(({ kind, task }) =>
+      (kind === "task_proposed" || kind === "task_dispatched") && task?.id === id)?.task;
+    const cancelled = events.some(({ kind, task }) => kind === "task_cancelled" && task === id);
+    return { label: TASK_DETAILS, pill: cancelled ? taskPill.cancelled : null, title: retained?.goal ?? TASK_DETAILS,
+      actions: null, footer: null,
+      content: { signature: "gone", render: () => [Object.assign(element("p", TASK_NO_LONGER_OPEN), { className: "board-drawer-note" })] } };
+  }
+  const stage = proposalById(view, id) ? "proposal" : task.claimed ? "claimed" : "queued";
+  const recipient = member(view, task.to);
   const online = Boolean(recipient?.online);
   const terminal = online && paneSummary(recipient.pane)?.role === "agent" ? recipient.pane : null;
-  const canCancel = Boolean(orchestrator(view)?.online);
-  const body = byId("board-detail-content");
-  stableList(body, JSON.stringify([view.details, task, proposed, online, canCancel, terminal]), () => {
-    if (!task) return [element("p", "This task is no longer active.")];
-    const title = element("h2", task.goal);
-    title.id = "board-task-heading";
-    title.className = "board-inspector-goal";
-    title.setAttribute("aria-label", task.goal);
-    title.tabIndex = -1;
-    const controls = element("div");
-    controls.className = "controls";
-    if (proposed) {
-      for (const [action, label, message, icon] of [
-        ["agent.approve", "Approve task", "Task approved.", "check"],
-        ["agent.reject", "Reject task", "Task rejected.", "close"],
-      ]) {
-        controls.append(button(label, () => void actions.writeBoard(view, action, () => {
+  const busy = Boolean(view.state.managed_busy?.includes(task.to));
+  const nowMs = Date.now();
+  const meta = taskDrawerMeta(task, nowMs);
+  return {
+    label: TASK_DETAILS,
+    pill: taskPill.forStage(stage),
+    title: task.goal,
+    actions: null,
+    content: {
+      signature: [id, task, stage, online, terminal, meta],
+      render: () => {
+        const nodes = [Object.assign(element("p", meta), { className: "board-meta" })];
+        if (!online) {
+          const note = element("p", stage === "proposal" ? offlineNote(task.to) : OFFLINE_ASSIGNMENT);
+          note.className = "board-drawer-note";
+          nodes.push(note);
+        }
+        const done = element("p", task.done_when);
+        done.className = "board-drawer-brief";
+        nodes.push(section(DONE_WHEN), done, section(ARTIFACTS));
+        if (task.artifacts.length) {
+          const list = element("ul");
+          list.className = "board-drawer-brief";
+          list.append(...task.artifacts.map((artifact) => element("li", artifact)));
+          nodes.push(list);
+        } else nodes.push(Object.assign(element("p", NO_ARTIFACTS), { className: "board-drawer-brief" }));
+        if (terminal) nodes.push(button(OPEN_TERMINAL, () => {
+          const current = member(view, taskById(view, task.id)?.to);
+          if (current?.online && current.pane === terminal && isCurrentBoard(view)) boardActions.leaveAgentBoard(terminal);
+        }, "terminal.snapshot", "launch"));
+        return nodes;
+      },
+    },
+    footer: {
+      signature: [id, stage, online, busy],
+      render: () => {
+        const decisions = [
+          button(CANCEL_TASK, () => operationActions.openCancelTask(view, task, false), "agent.cancel", "close"),
+        ];
+        if (stage !== "claimed") {
+          const redispatch = button(REDISPATCH, () => operationActions.openCancelTask(view, task, true), "agent.cancel", "forward");
+          redispatch.dataset.focusKey = "redispatch";
+          decisions.push(redispatch);
+        }
+        const primary = (control) => {
+          control.classList.add("primary");
+          decisions.push(control);
+        };
+        const decide = (action, label, message, icon) => button(label, () => void boardActions.writeBoard(view, action, () => {
           requireBoard(proposalById(view, task.id), "This proposal is no longer pending.");
           return { task: task.id };
         }, (_, selected) => {
-          if (selected) actions.closeTaskDetails(view, byId("board-detail").contains(document.activeElement));
+          if (selected) boardActions.closeTaskDetails(view, byId("board-drawer").contains(document.activeElement));
           return message;
-        }), action, icon));
-      }
-    }
-    if (task.claimed && online) {
-      const report = button("Report result", () => operationActions.openFinishTask(view, task), "agent.finish", "output");
-      report.classList.add("primary");
-      controls.append(report);
-    }
-    if (canCancel) {
-      controls.append(button("Cancel task", () => operationActions.openCancelTask(view, task, false), "agent.cancel", "close"));
-      if (!online) {
-        controls.append(button("Cancel and redispatch", () => operationActions.openCancelTask(view, task, true), "agent.cancel", "forward"));
-      }
-    }
-    if (terminal) controls.append(button("Open terminal", () => {
-      const current = member(view, taskById(view, task.id)?.to);
-      if (current?.online && current.pane === terminal && isCurrentBoard(view)) actions.leaveAgentBoard(terminal);
-    }, "terminal.snapshot", "launch"));
-    const state = element("p", proposed ? "Needs approval" : task.claimed ? "In progress" : "Queued");
-    state.className = "sr-only";
-    return [title, state, boardBrief(task, { inspector: true }),
-      ...(!online ? [element("p", "The recipient is offline. Reconnect them in Participants to keep the assignment.")] : []), controls];
-  }, "button, #board-task-heading", byId("board-detail-back"));
-  byId("board-detail").hidden = false;
+        }), action, icon);
+        if (stage === "proposal") {
+          decisions.push(decide("agent.reject", REJECT_TASK, "Task rejected.", "close"));
+          primary(decide("agent.approve", APPROVE_TASK, "Task approved.", "check"));
+        } else if (stage === "queued" && online && !busy) {
+          primary(button(CLAIM_NEXT, () => claimNext(view, task.to, boardActions), "agent.claim", "forward"));
+        } else if (stage === "claimed" && online) {
+          primary(button(REPORT_RESULT, () => operationActions.openFinishTask(view, task), "agent.finish", "output"));
+        }
+        return decisions;
+      },
+    },
+  };
+}
+registerDrawer("task", taskDrawer);
+
+// The board re-reads its tasks: the open task drawer follows.
+function renderTaskDetails() {
   updateBoardPanel();
 }
 
 export {
-  boardBrief, closeTaskDetails, renderTaskDetails, renderTasks, setBoardDraftControls, showTaskDetails, startAgentTasks,
-  updateBoardPanel,
+  boardBrief, closeTaskDetails, frontDrawer, renderTaskDetails, setBoardDraftControls, showTaskDetails,
+  startAgentTasks, updateBoardPanel,
 };

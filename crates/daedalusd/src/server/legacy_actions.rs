@@ -102,6 +102,7 @@ pub(super) fn bus_mutation_kind(request: &BusRequest) -> Option<ActionKind> {
         BusRequest::Cancel { .. } => ActionKind::AgentCancel,
         BusRequest::Send { .. } => ActionKind::AgentSend,
         BusRequest::SetNudges { .. } => ActionKind::AgentSetNudges,
+        BusRequest::RequestAgent { .. } => ActionKind::AgentRequest,
         _ => return None,
     };
     Some(action)

@@ -4,6 +4,7 @@ use daedalus_proto::{
     Assignment, PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId,
 };
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 const DEFAULT_ROLES: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
 
@@ -27,6 +28,10 @@ pub(super) struct PaneLaunch {
     pub(super) replaces: Option<PaneId>,
     pub(super) kind: PaneInstallKind,
     pub(super) assignment: Option<Assignment>,
+    /// The folder the pane starts in. `None` means the workspace root.
+    pub(super) cwd: Option<PathBuf>,
+    /// The launch preset the pane gets, replacing what the program name says.
+    pub(super) preset: Option<&'static str>,
 }
 
 impl PaneLaunch {
@@ -50,6 +55,8 @@ impl PaneLaunch {
             replaces: None,
             kind,
             assignment: None,
+            cwd: None,
+            preset: None,
         }
     }
 }
@@ -415,6 +422,33 @@ impl Registry {
         .await
     }
 
+    /// Starts one agent pane for a team: `launch.argv` run in `cwd`, with the client as its
+    /// launch preset. Only team code reaches this, so no caller of `terminal.spawn` can pick a
+    /// working directory or a preset.
+    pub(crate) async fn spawn_agent_pane(
+        &self,
+        workspace_id: WorkspaceId,
+        launch: &crate::agent_teams::launch::Launch,
+        cwd: PathBuf,
+        cols: u16,
+        rows: u16,
+    ) -> Result<PaneSummary, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
+        self.install_pane(PaneLaunch {
+            cwd: Some(cwd),
+            preset: Some(launch.preset),
+            ..PaneLaunch::new(
+                workspace_id,
+                PaneRole::Agent,
+                Some(launch.argv.clone()),
+                cols,
+                rows,
+                PaneInstallKind::Extra,
+            )
+        })
+        .await
+    }
+
     /// The caller holds the workspace lifecycle lock until installation completes.
     pub(super) async fn install_pane(&self, launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
         let PaneLaunch {
@@ -428,6 +462,8 @@ impl Registry {
             replaces: old_pane_id,
             kind,
             assignment,
+            cwd,
+            preset,
         } = launch;
         let (root_dir, mut merged_env, journal, manifest_preset) = {
             let ws_map = self.workspaces.read().await;
@@ -466,14 +502,16 @@ impl Registry {
                 workspace_id,
                 pane_id,
                 role,
-                &root_dir,
+                cwd.as_deref().unwrap_or(&root_dir),
                 cols,
                 rows,
                 &launch,
                 &merged_env,
             )
             .map_err(ProtoError::SpawnFailed)?;
-        if spawned.launch_preset.is_none() {
+        if let Some(preset) = preset {
+            spawned.launch_preset = Some(preset.to_owned());
+        } else if spawned.launch_preset.is_none() {
             spawned.launch_preset = manifest_preset.map(str::to_owned);
         }
 
@@ -657,5 +695,74 @@ mod saved_default_assignment_tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_brief_reaches_the_client_as_one_argument_unchanged() {
+        use crate::agent_teams::launch::Launch;
+        use std::os::unix::fs::PermissionsExt;
+
+        let runtime = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let out = bin.path().join("args");
+        let script = bin.path().join("fake-agent");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > {out}.tmp\n\
+                 pwd -P > {out}.pwd\nmv {out}.tmp {out}\nsleep 30\n",
+                out = out.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let reg = registry(runtime.path());
+        let ws = reg
+            .create_workspace("repo".into(), checkout.path().to_path_buf(), HashMap::new())
+            .await
+            .unwrap();
+        let brief = "-x [daedalus] \"q\" `id` $HOME\nnext";
+        let launch = Launch {
+            argv: vec![
+                script.display().to_string(),
+                "--model".into(),
+                "opus".into(),
+                brief.into(),
+            ],
+            preset: "claude",
+            typed_brief: None,
+        };
+        let summary = reg
+            .spawn_agent_pane(ws.id, &launch, folder.path().to_path_buf(), 80, 24)
+            .await
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !out.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake client never ran"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let args = std::fs::read(&out).unwrap();
+        let args: Vec<&[u8]> = args.split(|byte| *byte == 0).collect();
+        assert_eq!(
+            args,
+            [&b"--model"[..], b"opus", brief.as_bytes(), b""],
+            "the brief is one element, byte for byte"
+        );
+        let pwd = std::fs::read_to_string(bin.path().join("args.pwd")).unwrap();
+        assert_eq!(
+            std::path::Path::new(pwd.trim()),
+            folder.path().canonicalize().unwrap()
+        );
+        // The script is not named like a client, so only the explicit preset makes it one.
+        assert_eq!(summary.launch_preset.as_deref(), Some("claude"));
+        reg.close_pane(summary.id).await.unwrap();
     }
 }

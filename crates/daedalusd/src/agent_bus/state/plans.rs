@@ -56,6 +56,11 @@ impl Plans {
         self.active.as_ref().map(|plan| plan.lead.as_str())
     }
 
+    /// The goal of the open plan, if there is one.
+    pub(super) fn goal(&self) -> Option<&str> {
+        self.active.as_ref().map(|plan| plan.goal.as_str())
+    }
+
     /// Tasks claimable by their assignee as far as the plan goes: the plan is
     /// running, every prerequisite is done, and nobody has taken the task yet.
     fn ready_tasks(&self) -> BTreeSet<(Uuid, String, String)> {
@@ -74,6 +79,19 @@ impl Plans {
                     .map(|task| (plan.id, task.spec.id.clone(), task.spec.assignee.clone()))
             })
             .collect()
+    }
+
+    /// Puts `name` on the team of the plan that is waiting, awaiting approval or running.
+    pub(super) fn add_to_team(&mut self, name: &str) {
+        if let Some(plan) = &mut self.active
+            && matches!(
+                plan.status,
+                PlanStatus::WaitingForPlan | PlanStatus::AwaitingApproval | PlanStatus::Running
+            )
+            && !on_team(plan, name)
+        {
+            plan.team.push(name.to_owned());
+        }
     }
 
     pub(super) fn uses_participant(&self, name: &str) -> bool {

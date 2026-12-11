@@ -1,12 +1,13 @@
-mod brief;
+pub(crate) mod brief;
 mod state;
 
 use crate::persistence::write_json_atomic;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, Reply, Request};
 use daedalus_proto::agent_plan::{self, Command};
-use daedalus_proto::{PaneId, ProtoError, WorkspaceId};
+use daedalus_proto::{AgentState, PaneId, ProtoError, WorkspaceId};
 use state::State;
+pub(crate) use state::{TeamOp, TeamOpReply};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,10 @@ pub(crate) struct PaneAvailability {
     pub presets: HashMap<PaneId, String>,
     /// When each pane last produced output, in Unix milliseconds.
     pub last_output: HashMap<PaneId, u64>,
+    /// The detected agent state of each pane that has one.
+    pub states: HashMap<PaneId, AgentState>,
+    /// The last non-blank screen line of each pane that has one.
+    pub last_lines: HashMap<PaneId, String>,
 }
 
 /// What one write recorded, for the nudger: the new events, and the board and lead after it.
@@ -193,6 +198,61 @@ impl Store {
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()))?
+    }
+
+    /// Changes the team record. Like `request`, the guard comes back with the feed so the
+    /// nudger notes it before the next write on the workspace.
+    pub(crate) async fn team(
+        &self,
+        id: WorkspaceId,
+        op: TeamOp,
+        panes: PaneAvailability,
+        lifecycle: OwnedMutexGuard<()>,
+    ) -> Result<(TeamOpReply, Option<Feed>, OwnedMutexGuard<()>), ProtoError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let (reply, feed) = store.transact_team(id, op, &panes)?;
+            Ok((reply, feed, lifecycle))
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?
+    }
+
+    fn transact_team(
+        &self,
+        id: WorkspaceId,
+        op: TeamOp,
+        panes: &PaneAvailability,
+    ) -> Result<(TeamOpReply, Option<Feed>), ProtoError> {
+        self.transact(id, |state| {
+            let mut next = state.clone();
+            let (reply, changed) = next.team_write(op)?;
+            let feed = changed.then(|| next.feed(state.sequence, panes));
+            Ok(((reply, feed), changed.then_some(next)))
+        })
+        .map(|(result, _)| result)
+    }
+
+    /// Changes the saved state as an edit of its file on disk would, without any checks.
+    #[cfg(all(test, unix))]
+    pub(crate) fn edit_saved(&self, id: WorkspaceId, edit: impl FnOnce(&mut serde_json::Value)) {
+        self.transact(id, |state| {
+            let mut saved = serde_json::to_value(state).expect("state serializes");
+            edit(&mut saved);
+            let edited = serde_json::from_value(saved).expect("edited state loads");
+            Ok(((), Some(edited)))
+        })
+        .expect("edited state is saved");
+    }
+
+    #[cfg(test)]
+    fn apply_team(
+        &self,
+        id: WorkspaceId,
+        op: TeamOp,
+        panes: &PaneAvailability,
+    ) -> Result<TeamOpReply, ProtoError> {
+        self.transact_team(id, op, panes).map(|(reply, _)| reply)
     }
 
     pub(crate) async fn note_pane_stopped(
@@ -1002,7 +1062,183 @@ mod tests {
             Err(ProtoError::InvalidRequest(_))
         ));
     }
+
+    fn timeline(store: &Store, workspace: WorkspaceId, panes: &PaneAvailability) -> Vec<Event> {
+        let Reply::Timeline { page } = store
+            .apply_with(workspace, Request::Timeline { after: 0 }, panes)
+            .unwrap()
+        else {
+            panic!("expected a timeline");
+        };
+        page.events
+    }
+
+    #[test]
+    fn events_and_tasks_carry_the_time_they_were_recorded() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(Some(directory.path().to_owned()));
+        let workspace = WorkspaceId::new();
+        let [lead, worker] = [PaneId::new(), PaneId::new()];
+        let panes = agent_panes(&[lead, worker], &[]);
+        let request = |request| store.apply_with(workspace, request, &panes).unwrap();
+        request(join("lead", lead, None, None));
+        request(join("worker", worker, None, None));
+        request(Request::SelectOrchestrator {
+            name: "lead".into(),
+        });
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let Reply::Proposed { task: proposed } = request(Request::Dispatch {
+            from: "lead".into(),
+            to: "worker".into(),
+            goal: "Implement".into(),
+            done_when: "Verified".into(),
+            artifacts: vec![],
+        }) else {
+            panic!("expected a proposal");
+        };
+        assert!(proposed.created_at_ms >= before, "{proposed:?}");
+        assert_eq!(proposed.claimed_at_ms, None);
+        // Approval moves the task and keeps its age.
+        let Reply::Dispatched { task: queued } = request(Request::Approve { task: proposed.id })
+        else {
+            panic!("expected a queued task");
+        };
+        assert_eq!(queued.created_at_ms, proposed.created_at_ms);
+        let Reply::Claimed {
+            task: Some(claimed),
+        } = request(Request::Claim {
+            name: "worker".into(),
+        })
+        else {
+            panic!("expected a claim");
+        };
+        let claimed_at = claimed.claimed_at_ms.expect("a claim time");
+        assert!(claimed_at >= claimed.created_at_ms);
+        assert_eq!(claimed.created_at_ms, proposed.created_at_ms);
+        let events = timeline(&store, workspace, &panes);
+        assert!(!events.is_empty());
+        assert!(events.iter().all(|event| event.at_ms > 0), "{events:?}");
+
+        let reopened = Store::new(Some(directory.path().to_owned()));
+        assert_eq!(timeline(&reopened, workspace, &panes), events);
+        let Reply::Board(board) = reopened
+            .apply_with(workspace, Request::Board, &panes)
+            .unwrap()
+        else {
+            panic!("expected a board");
+        };
+        assert_eq!(board.tasks, [claimed]);
+    }
+
+    fn inbox_texts(
+        store: &Store,
+        workspace: WorkspaceId,
+        panes: &PaneAvailability,
+        name: &str,
+    ) -> Vec<String> {
+        let Reply::Inbox { messages, .. } = store
+            .apply_with(
+                workspace,
+                Request::Inbox {
+                    name: name.into(),
+                    after: 0,
+                },
+                panes,
+            )
+            .unwrap()
+        else {
+            panic!("expected an inbox");
+        };
+        messages
+            .events
+            .into_iter()
+            .filter_map(|event| match event.kind {
+                EventKind::Message { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_person_and_the_team_are_message_parties() {
+        use daedalus_proto::agent_bus::{PERSON, TEAM};
+        let store = Store::new(None);
+        let workspace = WorkspaceId::new();
+        let [lead, builder, docs] = [PaneId::new(), PaneId::new(), PaneId::new()];
+        let panes = agent_panes(&[lead, builder, docs], &[]);
+        let request = |request| store.apply_with(workspace, request, &panes);
+        for (name, pane) in [("lead", lead), ("builder", builder), ("docs", docs)] {
+            request(join(name, pane, None, None)).unwrap();
+        }
+        let send = |from: &str, to: &str, text: &str| {
+            request(Request::Send {
+                from: from.into(),
+                to: to.into(),
+                text: text.into(),
+            })
+        };
+        send(PERSON, "builder", "from the person").unwrap();
+        send("lead", TEAM, "to the team").unwrap();
+        send("docs", PERSON, "to the person").unwrap();
+        assert_eq!(
+            send(PERSON, PERSON, "to myself"),
+            Err(ProtoError::InvalidRequest(
+                "The person cannot send a message to the person.".into()
+            ))
+        );
+        // The team is somewhere to send to, never someone sending.
+        assert!(matches!(
+            send(TEAM, "builder", "as the team"),
+            Err(ProtoError::InvalidRequest(_))
+        ));
+
+        assert_eq!(
+            inbox_texts(&store, workspace, &panes, "builder"),
+            ["from the person", "to the team"]
+        );
+        assert_eq!(
+            inbox_texts(&store, workspace, &panes, "docs"),
+            ["to the team"]
+        );
+        // The sender does not get its own team message back.
+        assert!(inbox_texts(&store, workspace, &panes, "lead").is_empty());
+        assert_eq!(read_inbox(&store, workspace, &panes, "builder"), 2);
+        assert_eq!(read_inbox(&store, workspace, &panes, "lead"), 0);
+
+        let to_person: Vec<_> = timeline(&store, workspace, &panes)
+            .into_iter()
+            .filter(|event| {
+                matches!(&event.kind, EventKind::Message { from, to, .. } if from == "docs" && to == PERSON)
+            })
+            .collect();
+        assert_eq!(to_person.len(), 1);
+    }
+
+    #[test]
+    fn person_team_and_you_are_reserved_names() {
+        let store = Store::new(None);
+        let workspace = WorkspaceId::new();
+        let pane = PaneId::new();
+        let panes = agent_panes(&[pane], &[]);
+        for name in ["person", "team", "Team", "you", "You", "YOU"] {
+            assert_eq!(
+                store.apply_with(workspace, join(name, pane, None, None), &panes),
+                Err(ProtoError::InvalidRequest(format!(
+                    "{name} is reserved. Choose another name."
+                )))
+            );
+        }
+        store
+            .apply_with(workspace, join("teammate", pane, None, None), &panes)
+            .unwrap();
+    }
 }
 
 #[cfg(test)]
 mod plan_tests;
+
+#[cfg(test)]
+mod team_tests;

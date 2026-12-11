@@ -31,11 +31,13 @@ pub(super) fn action_for(message: &ClientMessage) -> Option<ActionRequest> {
             compose_down,
             remove_worktree,
             force_remove_worktree,
+            remove_clean_team_worktrees,
         } => ActionRequest::CloseWorkspace {
             workspace_id: *id,
             compose_down: *compose_down,
             remove_worktree: *remove_worktree,
             force_remove_worktree: *force_remove_worktree,
+            remove_clean_team_worktrees: *remove_clean_team_worktrees,
         },
         ClientMessage::DiscoverWorktrees { repo_dir } => ActionRequest::DiscoverWorktrees {
             repo_dir: repo_dir.clone(),

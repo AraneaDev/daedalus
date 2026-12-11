@@ -392,7 +392,7 @@ for (const refreshBeforeSubmit of [false, true]) {
   });
 }
 
-test("Agent Board registration is above the roster and opens a compact editor on phones", async (t) => {
+test("Agent Board offers Add an open terminal under the team and opens a compact editor on phones", async (t) => {
   const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
   const { page, state, calls } = await start(t, workspace);
   state.board.participants = Array.from({ length: 14 }, (_, index) => ({
@@ -402,13 +402,13 @@ test("Agent Board registration is above the roster and opens a compact editor on
   await page.setViewportSize({ width: 320, height: 640 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const participants = board.getByRole("region", { name: "Participants", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
-  const entry = participants.getByRole("button", { name: "Register participant · Agent 2", exact: true });
-  const reviewer = participants.getByRole("heading", { name: "reviewer-01", exact: true });
+  const participants = board.getByRole("region", { name: "Team", exact: true });
+  const entry = participants.getByRole("button", { name: "Add an open terminal", exact: true });
+  const reviewer = participants.locator('[data-agent-card][data-focus-group="reviewer-14"]');
   await reviewer.waitFor();
-  assert.equal(await board.getByLabel("Participant name").count(), 0);
-  assert((await entry.boundingBox()).y < (await reviewer.boundingBox()).y);
+  assert.equal(await board.getByLabel("Name", { exact: true }).count(), 0);
+  const last = await reviewer.boundingBox();
+  assert((await entry.boundingBox()).y >= last.y + last.height);
   assert.equal((await entry.boundingBox()).height, 29);
   assert(await participants.evaluate((node) => node.scrollWidth <= node.clientWidth));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
@@ -418,11 +418,11 @@ test("Agent Board registration is above the roster and opens a compact editor on
   }
   await page.setViewportSize({ width: 320, height: 640 });
   await entry.press("Enter");
-  const editor = board.getByRole("region", { name: "Register participant", exact: true });
-  assert.equal(await editor.getByLabel("Agent terminal").inputValue(), secondPane);
-  const confirm = await editor.getByRole("button", { name: "Register participant", exact: true }).boundingBox();
-  assert(confirm.y + confirm.height >= 608 && confirm.y + confirm.height <= 640);
-  await editor.getByLabel("Participant name").fill("review-worker");
+  const editor = board.getByRole("region", { name: "Add an open terminal", exact: true });
+  assert.equal(await editor.getByLabel("Agent terminal").inputValue(), fixture.pane);
+  const confirm = await editor.getByRole("button", { name: "Add to board", exact: true }).boundingBox();
+  assert(confirm.y + confirm.height >= 608 && confirm.y + confirm.height <= 640, JSON.stringify(confirm));
+  await editor.getByLabel("Name", { exact: true }).fill("review-worker");
   if (capture) {
     await page.setViewportSize({ width: 480, height: 640 });
     await page.screenshot({ path: join(capture, "browser-agent-board-registration-editor.png") });
@@ -437,13 +437,12 @@ test("participant registration keeps an Agent unavailable after another particip
   const { page, calls, state } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
-  await board.getByRole("button", { name: "Register participant · Agent 2", exact: true }).click();
-  const editor = board.getByRole("region", { name: "Register participant", exact: true });
+  await board.getByRole("button", { name: "Add an open terminal", exact: true }).click();
+  const editor = board.getByRole("region", { name: "Add an open terminal", exact: true });
   const picker = editor.getByLabel("Agent terminal");
-  const submit = editor.getByRole("button", { name: "Register participant", exact: true });
-  await editor.getByLabel("Participant name").fill("reviewed-worker");
-  assert.equal(await picker.inputValue(), secondPane);
+  const submit = editor.getByRole("button", { name: "Add to board", exact: true });
+  await editor.getByLabel("Name", { exact: true }).fill("reviewed-worker");
+  await picker.selectOption(secondPane);
   state.board.participants = [{ name: "other", pane: secondPane, online: true }];
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
   await page.waitForFunction(() => document.getElementById("board-operation-submit").disabled);
@@ -454,7 +453,7 @@ test("participant registration keeps an Agent unavailable after another particip
   assert(!calls.some(({ request }) => request.action === "agent.join"));
   await picker.selectOption(fixture.pane);
   await submit.click();
-  await board.getByRole("heading", { name: "reviewed-worker", exact: true }).waitFor();
+  await board.locator('[data-agent-card][data-focus-group="reviewed-worker"]').waitFor();
   assert.deepEqual(calls.filter(({ request }) => request.action === "agent.join")
     .map(({ request }) => request.pane), [fixture.pane]);
 });
@@ -464,11 +463,10 @@ test("Agent Board registration ignores a preflight error after Cancel opens a ne
   const { page, calls } = await start(t, workspace);
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "Participants", exact: true }).click();
-  const entry = (pane) => board.locator(`#board-registration button[data-focus-key="${pane}"]`);
-  await entry(fixture.pane).click();
-  const editor = board.getByRole("region", { name: "Register participant", exact: true });
-  await editor.getByLabel("Participant name").fill("first-draft");
+  const entry = board.getByRole("button", { name: "Add an open terminal", exact: true });
+  await entry.click();
+  const editor = board.getByRole("region", { name: "Add an open terminal", exact: true });
+  await editor.getByLabel("Name", { exact: true }).fill("first-draft");
   let release;
   let verifying = false;
   const held = new Promise((resolve) => { release = resolve; });
@@ -480,17 +478,18 @@ test("Agent Board registration ignores a preflight error after Cancel opens a ne
     await request.fulfill({ status: 500, headers: { "x-fixture-held": "true" },
       json: { error: { code: "io_error", message: "Old registration preflight failed." } } });
   }, { times: 1 });
-  await editor.getByRole("button", { name: "Register participant", exact: true }).click();
+  await editor.getByRole("button", { name: "Add to board", exact: true }).click();
   await poll(() => verifying);
   const pending = editor.getByRole("status");
   assert.equal(await pending.textContent(), "Submitting…");
   assert(await pending.evaluate((node) => !node.closest('[aria-busy="true"]')));
-  const submit = editor.getByRole("button", { name: "Register participant", exact: true });
+  const submit = editor.getByRole("button", { name: "Add to board", exact: true });
   assert(await submit.isDisabled());
   assert(await submit.evaluate((node) => node === document.activeElement));
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-  await entry(secondPane).click();
-  await editor.getByLabel("Participant name").fill("second-draft");
+  await entry.click();
+  await editor.getByLabel("Agent terminal").selectOption(secondPane);
+  await editor.getByLabel("Name", { exact: true }).fill("second-draft");
   const response = page.waitForResponse((response) => response.headers()["x-fixture-held"] === "true");
   release();
   await afterBrowserReply(page, await response);
@@ -498,7 +497,7 @@ test("Agent Board registration ignores a preflight error after Cancel opens a ne
   assert(await submit.isEnabled());
   assert.equal(await pending.textContent(), "");
   assert.equal(await board.getByText("Old registration preflight failed.", { exact: true }).count(), 0);
-  assert.equal(await editor.getByLabel("Participant name").inputValue(), "second-draft");
+  assert.equal(await editor.getByLabel("Name", { exact: true }).inputValue(), "second-draft");
   assert.equal(await editor.getByLabel("Agent terminal").inputValue(), secondPane);
   assert(!calls.some(({ request }) => request.action === "agent.join"));
 });

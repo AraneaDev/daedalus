@@ -144,14 +144,8 @@ impl DaedalusApp {
                 panel.plans.error = Some(error);
                 panel.plans.write_error = pending.write;
                 if pending.write {
-                    if panel.editor.as_ref().is_some_and(|editor| {
-                        editor.kind == EditorKind::NewGoal
-                            && pending.editor_session == Some(editor.session)
-                    }) {
-                        panel.inspector_offset = 0.;
-                    } else {
-                        panel.list_offset = 0.;
-                    }
+                    // The error shows at the top of the drawer, editor or plan page alike.
+                    panel.drawer_offset = 0.;
                     panel.plans.refresh_at = Some(Instant::now());
                 }
             }
@@ -204,9 +198,9 @@ impl DaedalusApp {
         panel.write_view = None;
         panel.details = None;
         if !new_goal {
-            panel.list_offset = 0.;
+            panel.drawer_offset = 0.;
         }
-        panel.inspector_offset = 0.;
+        panel.drawer_offset = 0.;
         panel.focused = Some(editor.fields().first().map_or(Action::CancelEdit, |field| {
             Action::Field(*field, editor.session)
         }));
@@ -236,7 +230,7 @@ impl DaedalusApp {
         let panel = &mut self.state.agent_board;
         panel.focused = Some(Action::Field(Field::Name, registration.session));
         panel.suspended_goal = panel.editor.replace(registration);
-        panel.list_offset = 0.;
+        panel.drawer_offset = 0.;
         if !panel.needs_review {
             panel.error = None;
         }
@@ -255,7 +249,7 @@ impl DaedalusApp {
                     .as_ref()
                     .is_some_and(|board| board.active.is_some())
             {
-                panel.inspector_offset = 0.;
+                panel.drawer_offset = 0.;
                 return;
             }
             let result = editor.plan_request().and_then(|command| {
@@ -284,18 +278,14 @@ impl DaedalusApp {
                 Ok(command) => {
                     if editor.kind == EditorKind::NewGoal {
                         editor.error = None;
-                        panel.inspector_offset = 0.;
+                        panel.drawer_offset = 0.;
                     }
                     let session = editor.session;
                     panel.focused = Some(Action::CancelEdit);
                     self.request_agent_plan(Some(command), Some(session));
                 }
                 Err(error) => {
-                    if editor.kind == EditorKind::NewGoal {
-                        panel.inspector_offset = 0.;
-                    } else {
-                        panel.list_offset = 0.;
-                    }
+                    panel.drawer_offset = 0.;
                     editor.error = Some(error);
                 }
             }
@@ -322,21 +312,27 @@ impl DaedalusApp {
                 panel.write_view = None;
                 panel.details = None;
                 panel.plans.view = Some(view);
-                panel.list_offset = 0.;
+                panel.drawer_offset = 0.;
                 panel.focused = Some(back_action(panel));
             }
             PlanAction::Close => {
                 panel.plans.view = None;
-                panel.list_offset = 0.;
+                panel.drawer_offset = 0.;
                 if !panel.restore_attention_focus() {
-                    panel.focused = if panel.snapshot.is_some() {
-                        Some(Action::Plan(PlanAction::Open(PlanView::Overview)))
-                    } else {
-                        Some(Action::Toggle)
-                    };
+                    panel.focused = Some(
+                        panel
+                            .drawer_return
+                            .take()
+                            .unwrap_or_else(|| panel.goal_line_action()),
+                    );
                 }
             }
-            PlanAction::NewGoal => self.open_plan_editor(EditorKind::NewGoal),
+            PlanAction::NewGoal => {
+                if panel.plans.view.is_none() {
+                    panel.drawer_return = Some(Action::Plan(PlanAction::NewGoal));
+                }
+                self.open_plan_editor(EditorKind::NewGoal);
+            }
             PlanAction::RegisterTerminal(session, pane) => {
                 self.register_goal_terminal(session, pane)
             }
@@ -361,7 +357,7 @@ impl DaedalusApp {
                         Some("The proposal changed. Review the current revision.".into());
                     panel.plans.refresh_at = Some(Instant::now());
                     panel.plans.write_error = true;
-                    panel.list_offset = 0.;
+                    panel.drawer_offset = 0.;
                     panel.focused = Some(back_action(panel));
                 }
             }

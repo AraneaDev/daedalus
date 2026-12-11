@@ -25,6 +25,12 @@ const actionLabels = {
   "agent.approve": "Approved task", "agent.reject": "Rejected task",
   "agent.claim": "Claimed task", "agent.finish": "Finished task", "agent.cancel": "Canceled task", "agent.send": "Sent agent message", "agent.set_nudges": "Changed agent nudges",
   "agent.plan.apply": "Updated goal plan",
+  "team.start": "Started team", "team.stop": "Stopped team", "agent.start": "Started agent",
+  "agent.request": "Requested agent", "agent.request.start": "Started requested agent",
+  "agent.request.decline": "Declined agent request",
+  "team.worktree.remove": "Removed team worktree",
+  "team.worktree.remove_clean": "Removed clean team worktrees",
+  "team.shape.save": "Saved team shape", "team.shape.delete": "Deleted team shape",
   "status.publish": "Published external status", "status.clear": "Cleared external status", "status.set_agent": "Updated agent state",
 };
 export const originLabels = {

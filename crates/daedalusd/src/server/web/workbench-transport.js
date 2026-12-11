@@ -8,7 +8,7 @@ const knownReads = new Set([
   "terminal.failure_trace", "terminal.preview_image",
   "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
   "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
-  "agent.list", "agent.board", "agent.inbox", "agent.timeline", "agent.plan.get", "workspace.activity",
+  "agent.list", "agent.board", "agent.inbox", "agent.timeline", "agent.plan.get", "workspace.activity", "team.worktrees", "team.shapes",
 ]);
 
 // Requests to the daemon. `reconcile(epoch, connection)` reads the daemon back after an

@@ -1,8 +1,16 @@
 use super::*;
-use daedalus_proto::agent_bus::{Event, Outcome, Participant};
+use daedalus_proto::agent_bus::{Event, Outcome};
+use daedalus_proto::board_copy;
+
+/// The conversation's pinned filters and its feed, as one list.
+fn feed_rows(panel: &AgentBoard, board: &Board, span: f32, scale: f32) -> Rows {
+    let (mut rows, feed) = conversation_feed_rows(panel, board, span, scale);
+    rows.extend(feed);
+    rows
+}
 
 #[test]
-fn activity_rows_use_the_shared_event_labels() {
+fn conversation_rows_use_the_shared_event_labels() {
     #[derive(serde::Deserialize)]
     struct Case {
         event: Event,
@@ -15,28 +23,36 @@ fn activity_rows_use_the_shared_event_labels() {
     .unwrap();
     let panel = AgentBoard {
         timeline: cases.iter().map(|case| case.event.clone()).collect(),
+        // Every run of routine events open, so each event shows its own line.
+        folded_open: cases.iter().map(|case| case.event.sequence).collect(),
+        utc_offset: Some(0),
         ..AgentBoard::default()
     };
-    let rows = activity_rows(&panel, &Board::default(), 900., 1.);
+    let rows = feed_rows(&panel, &Board::default(), 900., 1.);
+    let cells = || rows.iter().flatten();
     for case in cases {
-        assert!(
-            rows.iter().flatten().any(|(label, _, action)| {
-                label == &case.label
-                    && if matches!(case.event.kind, EventKind::TaskFinished { .. }) {
+        let shown = match &case.event.kind {
+            // A message reads as its header, then its text.
+            EventKind::Message { from, to, text } => {
+                let header = board_copy::message_header(case.event.at_ms, from, to, 0);
+                assert_eq!(case.label, format!("{header} · {text}"));
+                cells().any(|(label, appearance, _)| {
+                    label == &header && *appearance == Appearance::MessageMeta
+                }) && cells().any(|(label, _, _)| label == text)
+            }
+            // A result is a card named for its outcome, with Details on it.
+            EventKind::TaskFinished { .. } => rows.iter().any(|row| {
+                matches!(row.first(), Some((label, Appearance::ResultCard { .. }, None))
+                        if label == &case.label)
+                    && row.iter().any(|(_, _, action)| {
                         *action == Some(Action::ResultDetails(case.event.sequence))
-                    } else {
-                        action.is_none()
-                    }
+                    })
             }),
-            "missing Activity row: {}",
-            case.label
-        );
+            _ => cells().any(|(label, _, action)| label == &case.label && action.is_none()),
+        };
+        assert!(shown, "missing conversation entry: {}", case.label);
     }
-    assert!(
-        rows.iter()
-            .flatten()
-            .any(|(label, _, _)| label == "Suite failed")
-    );
+    assert!(cells().any(|(label, _, _)| label == "Suite failed"));
 }
 
 #[test]
@@ -50,6 +66,7 @@ fn board_activity_filters_keep_retained_results_and_resolve_captured_task_titles
             .iter()
             .map(|case| serde_json::from_value(case["event"].clone()).unwrap())
             .collect(),
+        utc_offset: Some(0),
         ..AgentBoard::default()
     };
     let expired = Uuid::parse_str("abcdef12-0000-4000-8000-000000000002").unwrap();
@@ -61,40 +78,39 @@ fn board_activity_filters_keep_retained_results_and_resolve_captured_task_titles
             outcome: Outcome::Blocked,
             result: "Older blocked result".into(),
         },
+        at_ms: 0,
     });
     let board = Board::default();
-    let rows = activity_rows(&panel, &board, 900., 1.);
-    for expected in [
-        "All",
-        "Results",
-        "Messages",
-        "Activity participant · Everyone",
-    ] {
+    let rows = feed_rows(&panel, &board, 900., 1.);
+    for expected in ["All", "Results", "Messages", "Agent · Everyone"] {
         assert!(
             rows.iter()
                 .flatten()
                 .any(|(label, _, action)| label == expected && action.is_some()),
-            "missing Activity control: {expected}"
+            "missing conversation control: {expected}"
         );
     }
     let has =
         |rows: &Rows, expected: &str| rows.iter().flatten().any(|(label, _, _)| label == expected);
-    panel.activity_type = ActivityType::Messages;
-    let rows = activity_rows(&panel, &board, 900., 1.);
-    assert!(has(&rows, "reviewer → lead · Build log attached"));
+    panel.conversation.kind = ActivityType::Messages;
+    let rows = feed_rows(&panel, &board, 900., 1.);
+    assert!(has(&rows, "reviewer → lead"));
+    assert!(has(&rows, "Build log attached"));
     assert!(!has(&rows, "Suite failed"));
 
-    panel.activity_type = ActivityType::Results;
-    panel.activity_participant = Some("reviewer".into());
-    let rows = activity_rows(&panel, &board, 900., 1.);
-    assert!(rows.iter().flatten().any(|(label, _, action)| {
-        label == "Blocked · reviewer · Check release notes"
-            && *action == Some(Action::ResultDetails(12))
-    }));
+    panel.conversation.kind = ActivityType::Results;
+    panel.conversation.agent = Some("reviewer".into());
+    let rows = feed_rows(&panel, &board, 900., 1.);
+    assert!(has(&rows, "Blocked · reviewer · Check release notes"));
+    assert!(
+        rows.iter()
+            .flatten()
+            .any(|(_, _, action)| *action == Some(Action::ResultDetails(12)))
+    );
     assert!(!has(&rows, "Older blocked result"));
 
-    panel.activity_participant = Some("observer".into());
-    let rows = activity_rows(&panel, &board, 900., 1.);
+    panel.conversation.agent = Some("observer".into());
+    let rows = feed_rows(&panel, &board, 900., 1.);
     assert!(has(&rows, &format!("Blocked · observer · Task {expired}")));
     assert!(!has(&rows, "Suite failed"));
     assert!(result_event(&panel, 13).is_some());
@@ -102,38 +118,20 @@ fn board_activity_filters_keep_retained_results_and_resolve_captured_task_titles
 }
 
 #[test]
-fn inbox_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
-    let board = Board {
-        participants: vec![Participant {
-            name: "worker".into(),
-            pane: PaneId::new(),
-            online: true,
-            client: None,
-            model: None,
-            nudges: true,
-            last_output_at: None,
+fn conversation_messages_wrap_at_word_boundaries_and_keep_authored_lines() {
+    let panel = AgentBoard {
+        timeline: vec![Event {
+            sequence: 1,
+            kind: EventKind::Message {
+                from: "lead".into(),
+                to: "worker".into(),
+                text: "Verify this longer message.\r\n\nLast line\n".into(),
+            },
+            at_ms: 0,
         }],
-        ..Board::default()
-    };
-    let mut panel = AgentBoard {
-        inbox_member: Some("worker".into()),
         ..AgentBoard::default()
     };
-    panel.inboxes.insert(
-        "worker".into(),
-        Inbox {
-            events: vec![Event {
-                sequence: 1,
-                kind: EventKind::Message {
-                    from: "lead".into(),
-                    to: "worker".into(),
-                    text: "Verify this longer message.\r\n\nLast line\n".into(),
-                },
-            }],
-            ..Inbox::default()
-        },
-    );
-    let rows = inbox_rows(&panel, &board, 150., 1.);
+    let rows = feed_rows(&panel, &Board::default(), 150., 1.);
     let body: Vec<_> = rows
         .iter()
         .flatten()
@@ -166,18 +164,14 @@ fn escape_closes_the_workspace_picker_only_with_several_workspaces() {
 fn escape_closes_open_pickers_innermost_first() {
     let mut panel = AgentBoard {
         workspace_picker_return: Some(0.),
-        activity_participant_open: true,
-        inbox_picker_open: true,
-        task_filter_open: true,
+        agent_picker_open: true,
         ..AgentBoard::default()
     };
     assert_eq!(panel.escape_action(true), Action::WorkspacePicker);
     panel.workspace_picker_return = None;
-    assert_eq!(panel.escape_action(true), Action::ActivityParticipantPicker);
-    panel.activity_participant_open = false;
-    assert_eq!(panel.escape_action(true), Action::InboxPicker);
-    panel.inbox_picker_open = false;
-    assert_eq!(panel.escape_action(true), Action::TaskFilter);
+    assert_eq!(panel.escape_action(true), Action::ConversationAgentPicker);
+    panel.agent_picker_open = false;
+    assert_eq!(panel.escape_action(true), Action::Toggle);
 }
 
 #[test]
@@ -216,29 +210,23 @@ fn escape_without_an_editor_backs_out_of_plans_then_details_then_the_board() {
         ..AgentBoard::default()
     };
     panel.plans.view = Some(PlanView::Overview);
-    assert_eq!(panel.escape_action(false), Action::Plan(PlanAction::Close));
+    // The goal history closes its drawer, through the header's Close.
+    assert_eq!(panel.escape_action(false), Action::CloseDrawer);
     panel.plans.view = None;
     assert_eq!(panel.escape_action(false), Action::CloseDetails);
     panel.details = None;
-    assert_eq!(panel.escape_action(false), Action::Toggle);
-}
-
-#[test]
-fn last_activity_reads_seconds_minutes_then_hours() {
-    use rows::last_activity_label as label;
-    let now = 10_000_000;
-    assert_eq!(label(None, now), None);
-    for (ago, text) in [
-        (12_000, "active 12s ago"),
-        (59_999, "active 59s ago"),
-        (60_000, "active 1m ago"),
-        (3_599_000, "active 59m ago"),
-        (3_600_000, "active 1h ago"),
-    ] {
-        assert_eq!(label(Some(now - ago), now).as_deref(), Some(text));
-    }
+    // An agent's drawer closes after its menu and its removal question.
+    panel.agent_drawer = Some("builder".into());
+    panel.confirm_leave = Some("builder".into());
+    assert_eq!(panel.escape_action(false), Action::ConfirmLeave(None));
+    panel.confirm_leave = None;
+    panel.more_actions_open = Some("builder".into());
     assert_eq!(
-        label(Some(now + 5_000), now).as_deref(),
-        Some("active 0s ago")
+        panel.escape_action(false),
+        Action::AgentMenu("builder".into())
     );
+    panel.more_actions_open = None;
+    assert_eq!(panel.escape_action(false), Action::CloseDrawer);
+    panel.agent_drawer = None;
+    assert_eq!(panel.escape_action(false), Action::Toggle);
 }

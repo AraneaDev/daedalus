@@ -50,6 +50,8 @@ record!(Approval {
 });
 record!(Attempt {
     id: Uuid, assignee: String, pane: PaneId, outcome: Option<Outcome>, result: Option<TaskResult>
+} defaulted {
+    started_at_ms: u64
 });
 record!(Recovery {
     attempt_id: Uuid,
@@ -60,6 +62,8 @@ record!(Task { spec: TaskSpec, status: TaskStatus, attempts: Vec<Attempt>, recov
 record!(Plan {
     id: Uuid, goal: String, lead: String, team: Vec<String>, revision: u64, status: PlanStatus,
     approval: Option<Approval>, feedback: Option<String>, cancellation_reason: Option<String>, tasks: Vec<Task>
+} defaulted {
+    previous_tasks: Vec<TaskSpec>
 });
 record!(WriteHold {
     pane: PaneId,

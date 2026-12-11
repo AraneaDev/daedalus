@@ -54,6 +54,7 @@ pub(super) async fn close_workspace(
     compose_down: bool,
     remove_worktree: bool,
     force_remove_worktree: bool,
+    remove_clean_team_worktrees: bool,
 ) -> Result<(), RpcError> {
     let close = conn
         .call(ClientMessage::CloseWorkspace {
@@ -61,6 +62,7 @@ pub(super) async fn close_workspace(
             compose_down,
             remove_worktree,
             force_remove_worktree,
+            remove_clean_team_worktrees,
         })
         .await;
     if matches!(close, Err(RpcError::Disconnected | RpcError::TimedOut)) {

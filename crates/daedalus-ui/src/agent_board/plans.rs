@@ -4,7 +4,7 @@ use super::plan_queries::{
     plan_status, recovery_candidates, task_status,
 };
 use super::{
-    Action, AgentBoard, Appearance, Cell, Editor, EditorKind, Rows, SetupStep, append_wrapped,
+    Action, AgentBoard, Appearance, Cell, Drawer, Editor, EditorKind, GoalView, Rows, SetupStep,
     button, control, eligible_panes, label, pane_name, setup_step,
 };
 use crate::state::AppState;
@@ -13,6 +13,7 @@ use daedalus_proto::agent_bus::Outcome;
 use daedalus_proto::agent_plan::{
     self, ArtifactKind, Plan, PlanStatus, Task, TaskAccess, TaskStatus,
 };
+use daedalus_proto::board_copy;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
@@ -50,25 +51,12 @@ fn access_label(access: TaskAccess) -> &'static str {
     }
 }
 
-pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
+/// The Work region's word on the goal plans: only how reading them went. The goal line and
+/// the goal drawer carry the plan itself.
+pub(super) fn status_rows(panel: &AgentBoard) -> Rows {
     let plans = &panel.plans;
-    let active = plans.board.as_ref().and_then(|board| board.active.as_ref());
     let mut rows = Vec::new();
-    // The goals entry is a section heading with its own button, so it does not read as a bar
-    // dividing the task list.
-    let view_goals = button(
-        "View goals",
-        Action::Plan(PlanAction::Open(PlanView::Overview)),
-    );
-    if let Some(plan) = active {
-        rows.push(vec![
-            label(goal_summary(plan), Appearance::Section),
-            view_goals.clone(),
-        ]);
-        if let Some(next) = next_goal_action(plan) {
-            append_wrapped(&mut rows, &format!("Next · {next}"), width);
-        }
-    } else if plans.board.is_none() {
+    if plans.board.is_none() {
         // A section status wraps to its own height and is announced; a failure in the error
         // colour as an alert.
         rows.push(vec![match &plans.error {
@@ -88,9 +76,6 @@ pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
             Appearance::SectionStatus { failed: true },
         )]);
     }
-    if active.is_none() {
-        rows.insert(0, vec![label("Goals", Appearance::Section), view_goals]);
-    }
     rows
 }
 
@@ -106,17 +91,27 @@ pub fn can_create(state: &AppState) -> bool {
         })
 }
 
+/// Whether the open goal drawer shows what a Needs you item opened, so closing it returns
+/// there.
+pub fn returns_to_attention(panel: &AgentBoard) -> bool {
+    matches!(
+        (&panel.attention_return, &panel.plans.view),
+        (Some(target), Some(view)) if target.opens_plan_view(view)
+    )
+}
+
+/// Where the goal drawer's way back goes: from a task to its plan, from a plan to the
+/// history, and from the history, or what a Needs you item opened, out of the drawer.
+/// Each is a button in the drawer's header.
 pub fn back_action(panel: &AgentBoard) -> Action {
-    if let (Some(target), Some(view)) = (&panel.attention_return, &panel.plans.view)
-        && target.opens_plan_view(view)
-    {
-        return Action::AttentionBack;
+    if returns_to_attention(panel) {
+        return Action::CloseDrawer;
     }
-    Action::Plan(match &panel.plans.view {
-        Some(PlanView::Overview) => PlanAction::Close,
-        Some(PlanView::Plan(_)) | None => PlanAction::Open(PlanView::Overview),
-        Some(PlanView::Task(id, _)) => PlanAction::Open(PlanView::Plan(*id)),
-    })
+    match &panel.plans.view {
+        Some(PlanView::Overview) => Action::CloseDrawer,
+        Some(PlanView::Plan(_)) | None => Action::Plan(PlanAction::Open(PlanView::Overview)),
+        Some(PlanView::Task(id, _)) => Action::Plan(PlanAction::Open(PlanView::Plan(*id))),
+    }
 }
 
 pub(super) fn reviewed_plan(panel: &AgentBoard) -> Option<&Plan> {
@@ -135,58 +130,113 @@ pub(super) fn reviewed_plan(panel: &AgentBoard) -> Option<&Plan> {
 pub(super) fn revision_decisions(panel: &AgentBoard) -> Option<Vec<Cell>> {
     let plan = reviewed_plan(panel).filter(|_| !panel.plans.busy())?;
     Some(vec![
-        control(
-            format!("Approve revision {}", plan.revision),
-            Action::Plan(PlanAction::Approve {
-                plan_id: plan.id,
-                revision: plan.revision,
-            }),
-            Appearance::Approval,
-        ),
         button(
-            "Send back",
+            board_copy::SEND_BACK,
             Action::Edit(EditorKind::SendPlanBack {
                 plan_id: plan.id,
                 revision: plan.revision,
             }),
         ),
+        control(
+            board_copy::approve_revision(plan.revision),
+            Action::Plan(PlanAction::Approve {
+                plan_id: plan.id,
+                revision: plan.revision,
+            }),
+            Appearance::Primary,
+        ),
     ])
+}
+
+/// The goal pill's tone, by the plan's state.
+fn goal_tone(status: PlanStatus) -> board_copy::Tone {
+    match status {
+        PlanStatus::WaitingForPlan | PlanStatus::Cancelled => board_copy::Tone::Muted,
+        PlanStatus::AwaitingApproval => board_copy::Tone::Waiting,
+        PlanStatus::Running => board_copy::Tone::Working,
+        PlanStatus::Completed => board_copy::Tone::Accent,
+    }
+}
+
+/// The goal drawer's header: the goal's pill and title, the switch between its plan and
+/// the history, and Close. A board without the standalone bus shows the goals in place of
+/// the work, with nothing to close.
+fn drawer_header(board: Option<&agent_plan::Board>, view: &PlanView, closable: bool) -> Vec<Cell> {
+    let mut cells = Vec::new();
+    let plan = match view {
+        PlanView::Plan(id) | PlanView::Task(id, _) => board.and_then(|board| find_plan(board, *id)),
+        PlanView::Overview => None,
+    };
+    match view {
+        PlanView::Plan(_) => {
+            if let Some(plan) = plan {
+                cells.push(label(
+                    board_copy::goal_pill(plan),
+                    Appearance::StatePill(goal_tone(plan.status)),
+                ));
+                cells.push(label(plan.goal.clone(), Appearance::DrawerTitle));
+            } else {
+                cells.push(label("Goal details", Appearance::DrawerTitle));
+            }
+            cells.push(button(
+                board_copy::HISTORY,
+                Action::Plan(PlanAction::Open(PlanView::Overview)),
+            ));
+        }
+        PlanView::Task(id, task_id) => {
+            let title = plan
+                .and_then(|plan| find_task(plan, task_id))
+                .map_or("Task details", |task| task.spec.goal.as_str());
+            cells.push(label(title, Appearance::DrawerTitle));
+            cells.push(button(
+                board_copy::BACK_TO_PLAN,
+                Action::Plan(PlanAction::Open(PlanView::Plan(*id))),
+            ));
+        }
+        PlanView::Overview => {
+            cells.push(label("Goals", Appearance::DrawerTitle));
+            if let Some(active) = board.and_then(|board| board.active.as_ref())
+                && closable
+            {
+                cells.push(button(
+                    board_copy::BACK_TO_PLAN,
+                    Action::OpenDrawer(Drawer::Goal(GoalView::Plan(active.id))),
+                ));
+            }
+        }
+    }
+    if closable {
+        cells.push(button(board_copy::CLOSE, Action::CloseDrawer));
+    }
+    cells
 }
 
 pub(super) fn view_rows(
     state: &AppState,
     view: &PlanView,
     width: usize,
-    back_visible: bool,
+    closable: bool,
 ) -> (Vec<Cell>, Rows) {
     let panel = &state.agent_board;
     let mut list = List::new(width);
-    let back = back_visible.then(|| back_action(panel));
     if let Some(error) = &panel.plans.error {
         list.text(error, Appearance::SectionStatus { failed: true });
     }
+    let header = drawer_header(panel.plans.board.as_ref(), view, closable);
     let Some(board) = panel.plans.board.as_ref() else {
         list.text(
             "Loading workspace plans…",
             Appearance::SectionStatus { failed: false },
         );
-        return list.finish("Goals", back);
+        return (header, list.rows);
     };
-    let title = match view {
-        PlanView::Overview => {
-            overview(&mut list, state, board);
-            "Goals"
-        }
+    match view {
+        PlanView::Overview => overview(&mut list, state, board),
         PlanView::Plan(id) => {
             if let Some(plan) = find_plan(board, *id) {
                 plan_rows(&mut list, panel, board, plan);
             } else {
                 list.text("This plan is no longer available.", Appearance::Muted);
-            }
-            if reviewed_plan(panel).is_some() {
-                "Revision review"
-            } else {
-                "Goal details"
             }
         }
         PlanView::Task(id, task_id) => {
@@ -197,10 +247,9 @@ pub(super) fn view_rows(
             } else {
                 list.text("This task is no longer available.", Appearance::Muted);
             }
-            "Task details"
         }
-    };
-    list.finish(title, back)
+    }
+    (header, list.rows)
 }
 
 fn overview(list: &mut List, state: &AppState, board: &agent_plan::Board) {
@@ -275,7 +324,6 @@ fn overview(list: &mut List, state: &AppState, board: &agent_plan::Board) {
 }
 
 fn plan_rows(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board, plan: &Plan) {
-    list.text(&plan.goal, Appearance::Section);
     list.text(
         &format!("{} · Revision {}", plan_status(plan.status), plan.revision),
         Appearance::Muted,
@@ -324,43 +372,8 @@ fn plan_rows(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board, pla
             Appearance::Button,
         );
     }
-    if plan.status == PlanStatus::AwaitingApproval {
-        list.text("Proposed tasks", Appearance::Section);
-        for task in &plan.tasks {
-            let spec = &task.spec;
-            list.text(&spec.goal, Appearance::Section);
-            let name = &spec.assignee;
-            let availability = if board
-                .participants
-                .iter()
-                .any(|member| member.name == *name && member.online)
-            {
-                "Online"
-            } else {
-                "Offline"
-            };
-            list.text(
-                &format!("{} · {name} · {availability}", access_label(spec.access)),
-                Appearance::Muted,
-            );
-            let dependencies: Vec<_> = spec
-                .dependencies
-                .iter()
-                .map(|id| find_task(plan, id).map_or(id.as_str(), |task| task.spec.goal.as_str()))
-                .collect();
-            let dependency_summary = if dependencies.is_empty() {
-                "No prerequisites".into()
-            } else {
-                format!("Depends on {}", dependencies.join(", "))
-            };
-            list.text(&dependency_summary, Appearance::Muted);
-            list.action(
-                &format!("Task details · {}", spec.goal),
-                PlanAction::Open(PlanView::Task(plan.id, spec.id.clone())),
-                Appearance::Button,
-            );
-        }
-    } else {
+    plan_table(list, plan);
+    if plan.status != PlanStatus::AwaitingApproval {
         list.text("Team", Appearance::Section);
         for (name, role) in std::iter::once((plan.lead.as_str(), "Lead"))
             .chain(plan.team.iter().map(|name| (name.as_str(), "Teammate")))
@@ -377,32 +390,6 @@ fn plan_rows(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board, pla
                 );
             } else {
                 list.text(&format!("{role} · {name} · Offline"), Appearance::Muted);
-            }
-        }
-        for status in [
-            TaskStatus::Blocked,
-            TaskStatus::Interrupted,
-            TaskStatus::Running,
-            TaskStatus::Ready,
-            TaskStatus::WaitingOnPrerequisites,
-            TaskStatus::WaitingForAssignee,
-            TaskStatus::WaitingForWriter,
-            TaskStatus::Done,
-            TaskStatus::Cancelled,
-        ] {
-            let tasks: Vec<_> = plan
-                .tasks
-                .iter()
-                .filter(|task| task.status == status)
-                .collect();
-            if !tasks.is_empty() {
-                list.text(
-                    &format!("{} · {}", task_status(status), tasks.len()),
-                    Appearance::Section,
-                );
-                for task in tasks {
-                    task_link(list, plan, task);
-                }
             }
         }
     }
@@ -423,17 +410,53 @@ fn plan_rows(list: &mut List, panel: &AgentBoard, board: &agent_plan::Board, pla
     }
 }
 
-fn task_link(list: &mut List, plan: &Plan, task: &Task) {
-    list.action(
-        &format!(
-            "{} · {} · {}",
-            access_label(task.spec.access),
-            task.spec.assignee,
-            task.spec.goal
-        ),
-        PlanAction::Open(PlanView::Task(plan.id, task.spec.id.clone())),
-        Appearance::Button,
+/// The plan as a table: "#", "Task", "Agent", "Access", "After", each task marked "new"
+/// or "changed" against the revision before, with the changes summed up above it. A
+/// task's goal opens its attempts and results.
+fn plan_table(list: &mut List, plan: &Plan) {
+    let current: Vec<_> = plan.tasks.iter().map(|task| task.spec.clone()).collect();
+    let (marks, summary) = board_copy::revision_changes(
+        &plan.previous_tasks,
+        &current,
+        plan.revision.saturating_sub(1),
     );
+    if let Some(summary) = summary {
+        list.text(&summary, Appearance::Explanation);
+    }
+    list.rows.push(
+        board_copy::GOAL_TABLE
+            .iter()
+            .map(|heading| label(*heading, Appearance::TableHeading))
+            .collect(),
+    );
+    for (index, task) in plan.tasks.iter().enumerate() {
+        let spec = &task.spec;
+        let after: Vec<String> = spec
+            .dependencies
+            .iter()
+            .filter_map(|id| plan.tasks.iter().position(|other| other.spec.id == *id))
+            .map(|position| (position + 1).to_string())
+            .collect();
+        let mut row = vec![
+            label((index + 1).to_string(), Appearance::TableCell),
+            control(
+                spec.goal.clone(),
+                Action::Plan(PlanAction::Open(PlanView::Task(plan.id, spec.id.clone()))),
+                Appearance::TableCell,
+            ),
+            label(spec.assignee.clone(), Appearance::TableCell),
+            label(access_label(spec.access), Appearance::TableCell),
+            label(after.join(", "), Appearance::TableCell),
+        ];
+        let mark = marks.get(index).copied().unwrap_or(board_copy::Mark::None);
+        if mark != board_copy::Mark::None {
+            row.push(label(mark.label(), Appearance::Pill));
+        }
+        list.rows.push(row);
+        if plan.status != PlanStatus::AwaitingApproval {
+            list.text(task_status(task.status), Appearance::Muted);
+        }
+    }
 }
 
 fn task_rows(
@@ -597,7 +620,10 @@ pub(super) fn plan_editor_rows(
         return list.finish(editor.kind.title(), Some(Action::CancelEdit));
     }
     let board = panel.plans.board.as_ref();
-    if let Some(error) = editor.error.as_ref().or(panel.plans.error.as_ref()) {
+    let error = editor.error.as_ref().or(panel.plans.error.as_ref());
+    // New goal says what stopped it right above Create goal, which sits under its fields.
+    let error_at_submit = editor.kind == EditorKind::NewGoal;
+    if let Some(error) = error.filter(|_| !error_at_submit) {
         list.text(error, Appearance::SectionStatus { failed: true });
     }
     for field in editor.fields() {
@@ -650,6 +676,9 @@ pub(super) fn plan_editor_rows(
             }
         }
         _ => unreachable!("standalone editor in plan layout"),
+    }
+    if let Some(error) = error.filter(|_| error_at_submit) {
+        list.text(error, Appearance::SectionStatus { failed: true });
     }
     if let Some(label) = submit {
         list.control(label, Action::Submit, Appearance::Primary);

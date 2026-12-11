@@ -89,38 +89,6 @@ pub(super) fn push_control(
 pub(super) const BOARD_ACTION_ICON_SIZE: f32 = 14.;
 pub(super) const BOARD_ACTION_ICON_GAP: f32 = 7.;
 
-pub(super) struct ApprovalStyle {
-    pub(super) rect: Rect,
-    pub(super) focused: bool,
-    pub(super) hovered: bool,
-}
-
-pub(super) fn approval_style(
-    item: &crate::agent_board::Item,
-    state: &AppState,
-    scale: f32,
-) -> Option<ApprovalStyle> {
-    use crate::agent_board::Appearance;
-    use unicode_width::UnicodeWidthStr;
-
-    if item.appearance != Appearance::Approval {
-        return None;
-    }
-    let action = item.action.as_ref()?;
-    // Keep the label and focus underline compact inside the full input target.
-    let hit = item.rect;
-    let icon_span = BOARD_ACTION_ICON_SIZE + BOARD_ACTION_ICON_GAP;
-    let width = hit
-        .width
-        .min((item.label.width() as f32 * 8. + 20. + icon_span) * scale);
-    let height = hit.height.min(23. * scale);
-    Some(ApprovalStyle {
-        rect: Rect::new(hit.x, hit.y + (hit.height - height) / 2., width, height),
-        focused: state.agent_board.focused.as_ref() == Some(action),
-        hovered: state.agent_board.hovered_action.as_ref() == Some(action),
-    })
-}
-
 pub(super) fn push_focus_underline(
     quads: &mut Vec<QuadInstance>,
     rect: Rect,
@@ -162,10 +130,14 @@ pub(super) fn chrome_tooltip(
     }
     use crate::agent_board::Action as BoardAction;
     let refresh = [
-        (BoardAction::CheckBoard, "Refresh board", false),
+        (
+            BoardAction::CheckBoard,
+            daedalus_proto::board_copy::REFRESH_BOARD,
+            false,
+        ),
         (
             BoardAction::Request(daedalus_proto::agent_bus::Request::List),
-            "Refresh participants",
+            daedalus_proto::board_copy::REFRESH_BOARD,
             true,
         ),
         (
@@ -301,6 +273,18 @@ pub(super) fn emit_cell_run_quad(
     let w = (((end_col_excl - start_col) as f32) * cell_w).min((viewport.right() - x).max(0.0));
     if w > 0.0 {
         quads.push(QuadInstance::from_xywh(x, row_y, w, cell_h, color));
+    }
+}
+
+/// The colour a tone draws in.
+pub(super) fn tone_color(theme: &Theme, tone: daedalus_proto::board_copy::Tone) -> Rgba {
+    use daedalus_proto::board_copy::Tone;
+    match tone {
+        Tone::Working => theme.status_ok,
+        Tone::Waiting => theme.status_busy,
+        Tone::Bad => theme.status_err,
+        Tone::Muted => theme.text_muted,
+        Tone::Accent => theme.border_focused,
     }
 }
 

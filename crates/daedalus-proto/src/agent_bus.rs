@@ -1,6 +1,27 @@
-use crate::PaneId;
+use crate::agent_team::{AgentClient, AgentRequest, Team};
+use crate::{AgentState, PaneId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// The name events and messages use for the person.
+pub const PERSON: &str = "the person";
+/// The name messages use for everyone on the team.
+pub const TEAM: &str = "the team";
+/// Names an agent may not join under, so they never read as the person or the team.
+/// "you" is how the board labels the person in the conversation.
+pub const RESERVED_NAMES: [&str; 3] = ["person", "team", "you"];
+
+/// Whether `name` is one of `RESERVED_NAMES`, in any case.
+pub fn is_reserved_name(name: &str) -> bool {
+    RESERVED_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+}
+
+/// The refusal for a reserved name, wherever one is given.
+pub fn reserved_name_error(name: &str) -> String {
+    format!("{name} is reserved. Choose another name.")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -72,6 +93,15 @@ pub enum Request {
     /// Returns the unread messages and advances the cursor, so it is a write.
     ReadInbox {
         name: String,
+    },
+    /// An agent asks the person for another agent. A write.
+    RequestAgent {
+        from: String,
+        role: String,
+        client: AgentClient,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        reason: String,
     },
 }
 
@@ -172,6 +202,21 @@ pub struct Participant {
     /// Unix milliseconds of the pane's last output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_output_at: Option<u64>,
+    /// The role the team gave this agent, when it was started as part of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Whether the agent was started with its client's approval prompts off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_approve: bool,
+    /// The `team/<name>` branch of the agent's own worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// What the agent's terminal shows it doing, when the daemon can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_state: Option<AgentState>,
+    /// The last non-empty line of the agent's terminal output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_line: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +228,12 @@ pub struct Task {
     pub done_when: String,
     pub artifacts: Vec<String>,
     pub claimed: bool,
+    /// Unix milliseconds when the task was proposed or queued; 0 when unrecorded.
+    #[serde(default)]
+    pub created_at_ms: u64,
+    /// Unix milliseconds when an agent claimed the task.
+    #[serde(default)]
+    pub claimed_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +246,12 @@ pub struct Board {
     /// Participants whose persisted managed attempt prevents a standalone claim.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub managed_busy: Vec<String>,
+    /// The team the person started in this workspace, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<Team>,
+    /// Requests for more agents that wait for the person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_requests: Vec<AgentRequest>,
     /// Recent workspace events in chronological order.
     pub recent: Vec<Event>,
 }
@@ -248,6 +305,9 @@ impl Board {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub sequence: u64,
+    /// Unix milliseconds when the event happened; 0 when unrecorded.
+    #[serde(default)]
+    pub at_ms: u64,
     #[serde(flatten)]
     pub kind: EventKind,
 }
@@ -318,6 +378,17 @@ pub enum EventKind {
         name: String,
         brief: String,
     },
+    AgentRequested {
+        request: AgentRequest,
+    },
+    AgentRequestStarted {
+        request: Uuid,
+        name: String,
+    },
+    AgentRequestDeclined {
+        request: Uuid,
+        role: String,
+    },
     /// An event kind from a newer version, so an older client can still read the page.
     #[serde(other)]
     Unknown,
@@ -335,8 +406,8 @@ impl EventKind {
                 format!("Task claimed · {name} · {}", &task.to_string()[..8])
             }
             Self::TaskCancelled { by, to, .. } => format!("Task cancelled · {by} → {to}"),
-            Self::Joined { name, .. } => format!("Participant joined · {name}"),
-            Self::ParticipantLeft { name } => format!("Participant left · {name}"),
+            Self::Joined { name, .. } => format!("Agent joined · {name}"),
+            Self::ParticipantLeft { name } => format!("Agent left · {name}"),
             Self::OrchestratorSelected { name } => format!("Orchestrator selected · {name}"),
             Self::ApprovalModeChanged { mode } => format!("Approval policy · {}", mode.label()),
             Self::TaskFinished {
@@ -356,6 +427,14 @@ impl EventKind {
                 ..
             } => format!("Plan task {} · {assignee} · {task_id}", outcome.label()),
             Self::BriefUndelivered { name, .. } => format!("Brief not delivered · {name}"),
+            Self::AgentRequested { request } => format!(
+                "Agent requested · {} · {} as {}",
+                request.from,
+                request.client.label(),
+                request.role
+            ),
+            Self::AgentRequestStarted { name, .. } => format!("Agent request started · {name}"),
+            Self::AgentRequestDeclined { role, .. } => format!("Agent request declined · {role}"),
             Self::Unknown => "Unknown event".to_string(),
         }
     }
@@ -469,6 +548,11 @@ mod tests {
                 model: Some("opus".into()),
                 nudges: false,
                 last_output_at: Some(1_700_000_000_000),
+                role: Some("Lead".into()),
+                auto_approve: true,
+                branch: Some("team/lead".into()),
+                agent_state: Some(AgentState::Thinking),
+                last_line: Some("Running tests".into()),
             }],
             ..Board::default()
         });

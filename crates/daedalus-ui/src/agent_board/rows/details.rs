@@ -1,3 +1,7 @@
+//! The task drawer: a task's status pill and goal, its route and age, "Done when",
+//! "Artifacts", and the decision its stage allows in the fixed footer. A result opens in
+//! the same drawer with its outcome.
+
 use super::{append_brief_lines, append_wrapped, append_wrapped_as, brief_fields};
 use crate::agent_board::{
     Action, AgentBoard, Appearance, Cell, Details, EditorKind, Rows, Stage, button,
@@ -5,31 +9,37 @@ use crate::agent_board::{
 };
 use crate::state::AppState;
 use daedalus_proto::PaneRole;
-use daedalus_proto::agent_bus::{Board, EventKind, Task};
+use daedalus_proto::agent_bus::{Board, EventKind, Request, Task};
+use daedalus_proto::board_copy::{self, TaskPill};
 use uuid::Uuid;
 
-pub(in crate::agent_board) fn details_header(details: Details, board: &Board) -> Vec<Cell> {
-    let title = match details {
-        Details::Result(_) => "Result details",
-        // The task's goal says which task this is; the generic title is the fallback once
-        // the task is gone.
-        Details::Task(id) => board
-            .task(id)
-            .map_or("Task details", |task| task.goal.as_str()),
-        Details::Cancel {
-            redispatch: true, ..
-        } => "Cancel and redispatch",
-        Details::Cancel {
-            redispatch: false, ..
-        } => "Cancel task",
-    };
-    vec![
-        label(title, Appearance::Section),
-        button("Back", Action::CloseDetails),
-    ]
+/// What a task drawer shows: its header, its rows and its footer's decisions.
+pub(in crate::agent_board) struct TaskDrawer {
+    pub header: Vec<Cell>,
+    pub rows: Rows,
+    pub footer: Vec<Cell>,
 }
 
-pub(in crate::agent_board) fn details_rows(
+/// The drawer header: the status pill when there is one, the title, then "Close".
+fn header(pill: Option<TaskPill>, title: &str) -> Vec<Cell> {
+    let mut cells: Vec<Cell> = pill
+        .into_iter()
+        .map(|pill| label(pill.label(), Appearance::StatePill(pill.tone())))
+        .collect();
+    cells.push(label(title, Appearance::DrawerTitle));
+    cells.push(button(board_copy::CLOSE, Action::CloseDetails));
+    cells
+}
+
+fn cancelled(panel: &AgentBoard, id: Uuid) -> bool {
+    panel
+        .timeline
+        .iter()
+        .chain(panel.snapshot.iter().flat_map(|board| &board.recent))
+        .any(|event| matches!(event.kind, EventKind::TaskCancelled { task, .. } if task == id))
+}
+
+pub(in crate::agent_board) fn task_drawer(
     state: &AppState,
     panel: &AgentBoard,
     board: &Board,
@@ -37,114 +47,121 @@ pub(in crate::agent_board) fn details_rows(
     width: usize,
     span: f32,
     scale: f32,
-) -> Rows {
+) -> TaskDrawer {
     let mut rows = Vec::new();
-    match details {
-        Details::Result(sequence) => result_detail_rows(&mut rows, panel, sequence, span, scale),
-        Details::Task(id) | Details::Cancel { task: id, .. } => {
+    let mut footer = Vec::new();
+    let header = match details {
+        Details::Result(sequence) => {
+            result_rows(&mut rows, &mut footer, panel, sequence, span, scale)
+        }
+        Details::Cancel {
+            task: id,
+            redispatch,
+            stage,
+        } => {
+            let title = if redispatch {
+                "Cancel and redispatch"
+            } else {
+                board_copy::CANCEL_TASK
+            };
             if let Some(task) = board.task(id) {
                 append_brief_lines(&mut rows, brief_fields(task), None, span, scale);
-                if let Details::Cancel {
-                    redispatch,
-                    stage: expected,
-                    ..
-                } = details
-                {
-                    cancel_detail_rows(&mut rows, panel, board, id, expected, redispatch, width);
-                } else {
-                    task_detail_rows(&mut rows, state, panel, board, task, id, width);
-                }
+            }
+            if let Some(message) = cancellation_blocker(board, id, stage, redispatch) {
+                append_wrapped_as(&mut rows, message, width, Appearance::Muted);
             } else {
+                append_wrapped(
+                    &mut rows,
+                    "Cancellation releases the assignment. The terminal process can continue.",
+                    width,
+                );
+                if redispatch {
+                    append_wrapped(
+                        &mut rows,
+                        "After cancellation, choose a recipient and submit a separate task.",
+                        width,
+                    );
+                }
+                if !panel.needs_review && panel.pending.is_none() {
+                    footer.push(control(
+                        board_copy::CONFIRM_CANCELLATION,
+                        Action::CancelTask {
+                            task: id,
+                            redispatch,
+                        },
+                        Appearance::Primary,
+                    ));
+                }
+            }
+            header(None, title)
+        }
+        Details::Task(id) => match board.task(id) {
+            Some(task) => {
+                let stage = board.stage(id).unwrap_or(Stage::Queued);
+                task_rows(
+                    &mut rows, state, panel, board, task, stage, width, span, scale,
+                );
+                if !panel.needs_review && panel.pending.is_none() {
+                    footer = task_footer(board, task, stage);
+                }
+                header(Some(TaskPill::for_stage(stage)), &task.goal)
+            }
+            None => {
                 rows.push(vec![label(
                     "This task is no longer open.",
                     Appearance::Muted,
                 )]);
+                let retained = retained_brief(panel, id);
+                let pill = cancelled(panel, id).then_some(TaskPill::Cancelled);
+                header(
+                    pill,
+                    retained.map_or("Task details", |task| task.goal.as_str()),
+                )
             }
-        }
-    }
-    rows
-}
-
-fn result_detail_rows(rows: &mut Rows, panel: &AgentBoard, sequence: u64, span: f32, scale: f32) {
-    if let Some(EventKind::TaskFinished {
-        name,
-        task,
-        outcome,
-        result,
-    }) = result_event(panel, sequence)
-    {
-        rows.push(vec![label(
-            format!("{} · {name}", outcome.label()),
-            Appearance::Section,
-        )]);
-        let fields = retained_brief(panel, *task).map_or_else(
-            || vec![format!("Task {task}")],
-            |task| brief_fields(task).into(),
-        );
-        append_brief_lines(rows, fields, Some(result), span, scale);
-        rows.push(vec![button("Create follow-up", Action::FollowUp(sequence))]);
-    } else {
-        rows.push(vec![label(
-            "This result is no longer available.",
-            Appearance::BriefLine,
-        )]);
-    }
-}
-
-fn cancel_detail_rows(
-    rows: &mut Rows,
-    panel: &AgentBoard,
-    board: &Board,
-    id: Uuid,
-    expected: Stage,
-    redispatch: bool,
-    width: usize,
-) {
-    if let Some(message) = cancellation_blocker(board, id, expected, redispatch) {
-        append_wrapped_as(rows, message, width, Appearance::Muted);
-        return;
-    }
-    append_wrapped(
+        },
+    };
+    TaskDrawer {
+        header,
         rows,
-        "Cancellation releases the assignment. The terminal process can continue.",
-        width,
-    );
-    if redispatch {
-        append_wrapped(
-            rows,
-            "After cancellation, choose a recipient and submit a separate task.",
-            width,
-        );
-    }
-    if !panel.needs_review && panel.pending.is_none() {
-        rows.push(vec![control(
-            "Confirm cancellation",
-            Action::CancelTask {
-                task: id,
-                redispatch,
-            },
-            Appearance::Primary,
-        )]);
+        footer,
     }
 }
 
-fn task_detail_rows(
+/// The task's route and age, "Done when", "Artifacts", the offline note and the way to
+/// its agent's terminal.
+#[allow(clippy::too_many_arguments)]
+fn task_rows(
     rows: &mut Rows,
     state: &AppState,
     panel: &AgentBoard,
     board: &Board,
     task: &Task,
-    id: Uuid,
+    stage: Stage,
     width: usize,
+    span: f32,
+    scale: f32,
 ) {
+    rows.push(vec![label(
+        board_copy::task_drawer_meta(task, panel.now_ms()),
+        Appearance::BoardMeta,
+    )]);
     if !board.participant_online(&task.to) {
-        append_wrapped_as(
-            rows,
-            "The recipient is offline. Reconnect them in Participants to keep the assignment.",
-            width,
-            Appearance::Muted,
-        );
+        let note = if stage == Stage::Proposal {
+            board_copy::offline_note(&task.to)
+        } else {
+            board_copy::OFFLINE_ASSIGNMENT.to_string()
+        };
+        append_wrapped_as(rows, &note, width, Appearance::Explanation);
     }
+    rows.push(vec![label(board_copy::DONE_WHEN, Appearance::Section)]);
+    append_brief_lines(rows, [task.done_when.clone()], None, span, scale);
+    rows.push(vec![label(board_copy::ARTIFACTS, Appearance::Section)]);
+    let artifacts = if task.artifacts.is_empty() {
+        vec![board_copy::NO_ARTIFACTS.to_string()]
+    } else {
+        task.artifacts.clone()
+    };
+    append_brief_lines(rows, artifacts, None, span, scale);
     if let Some(recipient) = board
         .participants
         .iter()
@@ -157,46 +174,110 @@ fn task_detail_rows(
             .get(&recipient.pane)
             .is_some_and(|pane| pane.summary.role == PaneRole::Agent)
     {
-        rows.push(vec![button("Open terminal", Action::Focus(recipient.pane))]);
-    }
-    if panel.needs_review || panel.pending.is_some() {
-        return;
-    }
-    if board.proposals.iter().any(|proposal| proposal.id == id) {
         rows.push(vec![
-            control("Approve task", Action::Approve(id), Appearance::Approval),
-            button("Reject task", Action::Reject(id)),
+            label("", Appearance::LabelSized),
+            button(board_copy::OPEN_TERMINAL, Action::Focus(recipient.pane)),
         ]);
-    } else if task.claimed && board.participant_online(&task.to) {
-        rows.push(vec![control(
-            "Report result",
-            Action::Edit(EditorKind::Finish {
-                name: task.to.clone(),
-                task: id,
-            }),
-            Appearance::Primary,
-        )]);
     }
-    if board
-        .orchestrator
-        .as_ref()
-        .is_some_and(|name| board.participant_online(name))
-    {
-        rows.push(vec![button(
-            "Cancel task",
+}
+
+/// The decisions a task's stage allows, the primary one last: a proposal is cancelled,
+/// redispatched, rejected or approved; a queued task is cancelled, redispatched or
+/// claimed; a claimed one is cancelled or its result reported. Claim next and Report
+/// result need the agent online.
+fn task_footer(board: &Board, task: &Task, stage: Stage) -> Vec<Cell> {
+    let id = task.id;
+    let online = board.participant_online(&task.to);
+    // The spec's footer by stage: a proposal or a queued task can be cancelled or
+    // redispatched, a claimed one cancelled. When cancelling cannot go ahead, the
+    // confirmation step says why.
+    let mut footer = vec![button(
+        board_copy::CANCEL_TASK,
+        Action::ConfirmCancel {
+            task: id,
+            redispatch: false,
+        },
+    )];
+    if stage != Stage::Claimed {
+        footer.push(button(
+            board_copy::REDISPATCH,
             Action::ConfirmCancel {
                 task: id,
-                redispatch: false,
+                redispatch: true,
             },
-        )]);
-        if !board.participant_online(&task.to) {
-            rows.push(vec![button(
-                "Cancel and redispatch",
-                Action::ConfirmCancel {
-                    task: id,
-                    redispatch: true,
-                },
-            )]);
-        }
+        ));
     }
+    match stage {
+        Stage::Proposal => {
+            footer.push(button(board_copy::REJECT_TASK, Action::Reject(id)));
+            footer.push(control(
+                board_copy::APPROVE_TASK,
+                Action::Approve(id),
+                Appearance::Primary,
+            ));
+        }
+        Stage::Queued if online && !board.managed_busy.contains(&task.to) => {
+            footer.push(control(
+                board_copy::CLAIM_NEXT,
+                Action::Request(Request::Claim {
+                    name: task.to.clone(),
+                }),
+                Appearance::Primary,
+            ));
+        }
+        Stage::Claimed if online => {
+            footer.push(control(
+                board_copy::REPORT_RESULT,
+                Action::Edit(EditorKind::Finish {
+                    name: task.to.clone(),
+                    task: id,
+                }),
+                Appearance::Primary,
+            ));
+        }
+        Stage::Queued | Stage::Claimed => {}
+    }
+    footer
+}
+
+fn result_rows(
+    rows: &mut Rows,
+    footer: &mut Vec<Cell>,
+    panel: &AgentBoard,
+    sequence: u64,
+    span: f32,
+    scale: f32,
+) -> Vec<Cell> {
+    let Some(EventKind::TaskFinished {
+        name,
+        task,
+        outcome,
+        result,
+    }) = result_event(panel, sequence)
+    else {
+        rows.push(vec![label(
+            "This result is no longer available.",
+            Appearance::BriefLine,
+        )]);
+        return header(None, "Result details");
+    };
+    rows.push(vec![label(
+        board_copy::result_owner(*outcome, name),
+        Appearance::Section,
+    )]);
+    let brief = retained_brief(panel, *task);
+    let fields = brief.map_or_else(
+        || vec![format!("Task {task}")],
+        |task| brief_fields(task).into(),
+    );
+    append_brief_lines(rows, fields, Some(result), span, scale);
+    footer.push(control(
+        board_copy::FOLLOW_UP_TASK,
+        Action::FollowUp(sequence),
+        Appearance::Primary,
+    ));
+    header(
+        Some(TaskPill::for_outcome(*outcome)),
+        brief.map_or("Result details", |task| task.goal.as_str()),
+    )
 }

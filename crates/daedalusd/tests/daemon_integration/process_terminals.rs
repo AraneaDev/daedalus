@@ -178,6 +178,7 @@ async fn bash_osc133_captures_failure_trace_and_survives_client_reconnect() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;
@@ -290,6 +291,7 @@ async fn zsh_osc133_captures_failure_trace_when_zsh_installed() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;
@@ -528,6 +530,7 @@ async fn get_scrollback_returns_lines_scrolled_above_viewport() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;
@@ -640,6 +643,7 @@ async fn fish_osc133_captures_failure_trace_when_fish_installed() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;

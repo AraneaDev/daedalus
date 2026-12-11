@@ -44,7 +44,6 @@ pub(in crate::agent_board) fn editor_rows(
             editor.kind,
             EditorKind::Dispatch
                 | EditorKind::Finish { .. }
-                | EditorKind::Message
                 | EditorKind::Reconnect(_)
                 | EditorKind::Rebind { .. }
         ) {
@@ -143,9 +142,6 @@ pub(in crate::agent_board) fn editor_rows(
             Action::Field(field, editor.session),
             Appearance::Input,
         )]);
-        if picker && editor.kind == EditorKind::Message {
-            append_participant_choices(&mut rows, editor, board, field);
-        }
     }
     if matches!(editor.kind, EditorKind::Finish { .. }) {
         rows.push(
@@ -173,8 +169,8 @@ pub(in crate::agent_board) fn editor_rows(
         let label = match editor.kind {
             EditorKind::Dispatch => board.mode.submit_label(),
             EditorKind::Finish { .. } => "Save task outcome",
-            EditorKind::Message => "Send message",
-            EditorKind::Join(_) | EditorKind::Rebind { .. } => editor.kind.title(),
+            EditorKind::Join(_) => daedalus_proto::board_copy::ADD_TO_BOARD,
+            EditorKind::Rebind { .. } => editor.kind.title(),
             _ => "Submit",
         };
         actions.push(control(label, Action::Submit, Appearance::Primary));

@@ -9,13 +9,13 @@ use tokio::process::Command;
 pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(super) struct GitOutput {
-    pub(super) status: ExitStatus,
-    pub(super) stdout: String,
-    pub(super) stderr: String,
+pub(crate) struct GitOutput {
+    pub(crate) status: ExitStatus,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
-pub(super) fn run_git_with_timeout(repo_dir: &Path, args: &[&OsStr]) -> Result<GitOutput, String> {
+pub(crate) fn run_git_with_timeout(repo_dir: &Path, args: &[&OsStr]) -> Result<GitOutput, String> {
     run_git_with_timeout_for(repo_dir, args, GIT_TIMEOUT)
 }
 

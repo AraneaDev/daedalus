@@ -1,4 +1,5 @@
 use super::{Shape, fields, json, object};
+use crate::agent_team::{AgentRequest, Team};
 use crate::{
     ActivityCursor, ActivityEntry, ActivityKind, ActivityPage, AgentState, PaneId, PaneRole,
     StatusLevel, WorkspaceId,
@@ -11,10 +12,19 @@ record!(Participant {
     name: String,
     pane: PaneId,
     online: bool
+} optional {
+    role: Option<String>,
+    auto_approve: bool,
+    branch: Option<String>,
+    agent_state: Option<AgentState>,
+    last_line: Option<String>
 });
 record!(Task {
     id: Uuid, from: String, to: String, goal: String, done_when: String,
     artifacts: Vec<String>, claimed: bool,
+} defaulted {
+    created_at_ms: u64,
+    claimed_at_ms: Option<u64>
 });
 record!(EventPage { cursor: u64, gap: bool, events: Vec<Event> });
 record!(ActivityPage { workspace_id: WorkspaceId, cursor: ActivityCursor, gap: bool, entries: Vec<ActivityEntry> });
@@ -24,7 +34,7 @@ record!(ActivityEntry {
     kind: ActivityKind
 });
 
-fn tagged(kind: &str, fields: Value) -> Value {
+pub(super) fn tagged(kind: &str, fields: Value) -> Value {
     let mut fields = fields.as_object().unwrap().clone();
     fields.insert("kind".into(), json!({"const": kind}));
     let required = fields.keys().cloned().collect();
@@ -34,6 +44,7 @@ fn tagged(kind: &str, fields: Value) -> Value {
 shape!(Event, {
     let event = |kind, mut properties: Value| {
         properties["sequence"] = u64::shape();
+        properties["at_ms"] = u64::shape();
         tagged(kind, properties)
     };
     json!({"anyOf": [
@@ -47,7 +58,10 @@ shape!(Event, {
         event("task_claimed", json!({"name": String::shape(), "task": Uuid::shape()})),
         event("task_finished", json!({"name": String::shape(), "task": Uuid::shape(), "outcome": Outcome::shape(), "result": String::shape()})),
         event("task_cancelled", json!({"by": String::shape(), "task": Uuid::shape(), "to": String::shape()})),
-        event("message", json!({"from": String::shape(), "to": String::shape(), "text": String::shape()}))
+        event("message", json!({"from": String::shape(), "to": String::shape(), "text": String::shape()})),
+        event("agent_requested", json!({"request": AgentRequest::shape()})),
+        event("agent_request_started", json!({"request": Uuid::shape(), "name": String::shape()})),
+        event("agent_request_declined", json!({"request": Uuid::shape(), "role": String::shape()}))
     ]})
 });
 
@@ -98,6 +112,8 @@ pub(super) fn reply(kind: ReplyShape) -> Value {
                 }),
             );
             schema["properties"]["managed_busy"] = Vec::<String>::shape();
+            schema["properties"]["team"] = Team::shape();
+            schema["properties"]["agent_requests"] = Vec::<AgentRequest>::shape();
             schema
         }
         DispatchDecision => json!({"anyOf": [

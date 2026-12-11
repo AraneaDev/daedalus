@@ -7,6 +7,39 @@ use daedalus_ui::state::{ConnectionState, SessionAction, WorktreeControl};
 impl DaedalusApp {
     pub(super) fn open_close_modal_for_workspace(&mut self, workspace_id: WorkspaceId) {
         if self.state.open_close_modal_for_workspace(workspace_id) {
+            self.read_close_workspace_team(workspace_id);
+            self.request_redraw();
+        }
+    }
+
+    /// Reads the team of the workspace being closed, so the dialog can say the team stops
+    /// first and offer to remove its clean worktrees.
+    fn read_close_workspace_team(&mut self, workspace_id: WorkspaceId) {
+        if self.state.connection != ConnectionState::Connected {
+            return;
+        }
+        let ticket = uuid::Uuid::new_v4();
+        if self.send_command(UiCommand::CloseWorkspaceTeam {
+            workspace_id,
+            ticket,
+        }) {
+            self.state.close_modal.team_read = Some(ticket);
+        }
+    }
+
+    pub(super) fn receive_close_workspace_team(
+        &mut self,
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        team_running: bool,
+        worktrees: Result<Vec<daedalus_proto::agent_team::WorktreeStatus>, String>,
+    ) {
+        if self.state.close_modal.workspace_id == Some(workspace_id)
+            && self
+                .state
+                .close_modal
+                .receive_team(ticket, team_running, worktrees)
+        {
             self.request_redraw();
         }
     }
@@ -43,11 +76,13 @@ impl DaedalusApp {
             && daedalus_ui::state::CloseWorkspaceModalState::can_stop_compose(workspace);
         let remove_worktree = self.state.close_modal.remove_worktree;
         let force_remove_worktree = self.state.close_modal.force_remove_worktree;
+        let remove_clean_team_worktrees = self.state.close_modal.removes_clean_team_worktrees();
         self.state.close_modal.submitting = self.send_command(UiCommand::CloseWorkspace {
             id,
             compose_down,
             remove_worktree,
             force_remove_worktree,
+            remove_clean_team_worktrees,
         });
         self.request_redraw();
     }
@@ -271,6 +306,10 @@ impl DaedalusApp {
             }
             UiAction::CloseModalToggleForce => {
                 self.state.close_modal.toggle_force();
+                self.request_redraw();
+            }
+            UiAction::CloseModalToggleTeamWorktrees => {
+                self.state.close_modal.toggle_team_worktrees();
                 self.request_redraw();
             }
             UiAction::CloseModalConfirm => self.confirm_close_workspace(),

@@ -10,6 +10,7 @@ use winit::{
     keyboard::{Key, NamedKey},
 };
 
+mod close_workspace;
 mod command_palette;
 mod stop_workspace;
 
@@ -39,6 +40,19 @@ mod settings_workflows;
 mod widget_library;
 mod widget_viewport;
 
+/// A read the controller sends on its own, which tests about other commands skip.
+fn background_read(command: &UiCommand) -> bool {
+    matches!(
+        command,
+        UiCommand::RefreshRecentProjects { .. }
+            | UiCommand::CloseWorkspaceTeam { .. }
+            | UiCommand::AgentTeam {
+                request: daedalus_proto::actions_v2::ActionRequest::TeamWorktrees { .. },
+                ..
+            }
+    )
+}
+
 impl Workbench {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -67,23 +81,24 @@ impl Workbench {
         }
     }
 
-    /// Nothing was sent apart from recent-project refreshes.
+    /// Nothing was sent apart from background reads.
     fn idle(&self) -> bool {
         self.commands
             .try_iter()
-            .all(|command| matches!(command, UiCommand::RefreshRecentProjects { .. }))
+            .all(|command| background_read(&command))
     }
 
-    /// The next command, past the recent-project refresh every opened form asks for.
+    /// The next command, past the background reads: the recent-project refresh every opened
+    /// form asks for, the team worktrees every board refresh reads, and the close dialog's
+    /// read of the team.
     fn command(&self) -> UiCommand {
         loop {
-            match self
+            let command = self
                 .commands
                 .try_recv()
-                .expect("expected controller command")
-            {
-                UiCommand::RefreshRecentProjects { .. } => continue,
-                command => return command,
+                .expect("expected controller command");
+            if !background_read(&command) {
+                return command;
             }
         }
     }

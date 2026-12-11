@@ -10,6 +10,9 @@ pub struct BoardScroll {
     focused: Option<(Action, std::ops::Range<f32>)>,
     pub actions: Vec<Action>,
     pub scrollbar: Option<(Rect, Rect)>,
+    /// Where focus goes when the focused control scrolls out of view and nothing in the
+    /// region takes it: the header's Back to terminals, or its "More actions".
+    pub header_back: Action,
 }
 
 impl BoardScroll {
@@ -37,18 +40,26 @@ pub(super) fn focused_extent<'a>(
     let row = rows
         .iter()
         .position(|line| line.iter().any(|cell| cell.2.as_ref() == Some(action)))?;
-    let show_next_row = matches!(action, Action::RefreshInbox(_))
-        || panel.editor.as_ref().is_some_and(|editor| match action {
-            Action::Plan(PlanAction::GoalLeadPicker(_)) => editor.plan_lead_open,
-            Action::ParticipantPicker(field, _) => editor.open_participant_picker == Some(*field),
-            _ => false,
-        });
-    let start = offsets[row];
+    let show_next_row = panel.editor.as_ref().is_some_and(|editor| match action {
+        Action::Plan(PlanAction::GoalLeadPicker(_)) => editor.plan_lead_open,
+        Action::ParticipantPicker(field, _) => editor.open_participant_picker == Some(*field),
+        _ => false,
+    });
+    let mut start = offsets[row];
     let end = offsets
         .get(row + 2)
         .copied()
         .filter(|end| show_next_row && end - start <= height)
         .unwrap_or(offsets[row + 1]);
+    // A card taller than the view keeps its buttons, at its foot, in view.
+    let line = &rows[row];
+    let in_card = super::cards::is_agent_card(line) || super::cards::is_attention(line);
+    if in_card
+        && end - start > height
+        && line.first().and_then(|cell| cell.2.as_ref()) != Some(action)
+    {
+        start = end - height;
+    }
     Some((action, start..end))
 }
 
@@ -90,6 +101,7 @@ pub(super) fn board_scroll(
         focused: focused
             .map(|(action, extent)| (action.clone(), extent.start / scale..extent.end / scale)),
         actions,
+        header_back: Action::Toggle,
         scrollbar: (maximum > 0. && viewport.height > 0.).then(|| {
             crate::geometry::vertical_scrollbar(viewport, scale, content_height, offset / maximum)
         }),

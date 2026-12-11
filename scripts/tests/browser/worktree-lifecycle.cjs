@@ -4,6 +4,8 @@ const { test } = require("node:test");
 const { captureScreenshot, screenshotPath } = require("../docs-screenshot.cjs");
 const { afterBrowserReply, fixture, poll, rpc, secondPane, start, userWorkspace } = require("./fixture.cjs");
 const { assertDialogActionsVisible } = require("./interactions.cjs");
+const { useTeamFixture } = require("./board-fixture.cjs");
+const teamCopy = require("../fixtures/agent-team-copy.json");
 
 test("a stale setup can adopt the current baseline and retry only failed assignments", async (t) => {
   const { page, calls, errors } = await start(t, null, async (page) => {
@@ -339,6 +341,66 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
   const data = calls.find(({ request }) => request.action === "workspace.close").request;
   assert.equal(data.workspace_id, fixture.workspace);
   assert(data.compose_down && data.remove_worktree && data.force_remove_worktree);
+  // Without team worktrees there is nothing of the team's to remove.
+  assert.equal(data.remove_clean_team_worktrees, false);
+  assert.equal(await close.getByText(/clean worktree/).count(), 0);
+});
+
+const teamWorktree = (agent, values = {}) => ({
+  path: "/fixture/project/.daedalus/worktrees/" + agent, branch: "team/" + agent, base_branch: "main", agent,
+  agent_on_board: false, uncommitted: 0, changes: [], ahead: 0, merged: true, ...values,
+});
+
+test("Closing a workspace with a team offers to remove its clean worktrees", async (t) => {
+  const { page, calls, state } = await start(t);
+  useTeamFixture(state);
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  state.board.team = { id: "77777777-0000-4000-8000-000000000003", name: "Team", members: ["lead"], extra_agents: 2,
+    extra_used: 0, started_at_ms: 1 };
+  state.teamWorktrees = [teamWorktree("builder-1"), teamWorktree("builder-2"),
+    teamWorktree("builder-3", { uncommitted: 3, changes: ["a", "b", "c"] })];
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Close workspace" }).click();
+  const close = page.getByRole("dialog", { name: "Close workspace?" });
+  const labels = teamCopy.worktree_labels;
+  await close.getByText(labels.close_stops_team, { exact: true }).waitFor();
+  const remove = close.getByRole("checkbox", { name: "Remove 2 clean worktrees", exact: true });
+  await remove.waitFor();
+  assert(await remove.isChecked(), "on by default");
+  await close.getByText("Ignored files in them are deleted too.", { exact: true }).waitFor();
+  await close.getByText("builder-3's worktree has 3 uncommitted changes and is kept.", { exact: true }).waitFor();
+  // The team note comes first, then the checkbox, what goes with it, and what is kept.
+  const order = await close.locator("#close-team").evaluate((node) =>
+    [...node.querySelectorAll("p, label, li")].filter((child) => !child.hidden && child.textContent.trim())
+      .map((child) => child.textContent.trim()));
+  assert.deepEqual(order, [labels.close_stops_team, "Remove 2 clean worktrees", "Ignored files in them are deleted too.",
+    "builder-3's worktree has 3 uncommitted changes and is kept."]);
+  assert.deepEqual(calls.filter(({ request }) => request.action === "team.worktrees").map(({ request }) => request),
+    [{ action: "team.worktrees", workspace_id: fixture.workspace }]);
+  await close.getByRole("button", { name: "Close workspace", exact: true }).click();
+  await page.getByRole("heading", { name: "No workspaces open", exact: true }).waitFor();
+  const data = calls.find(({ request }) => request.action === "workspace.close").request;
+  assert.equal(data.remove_clean_team_worktrees, true);
+});
+
+test("Closing a workspace keeps one clean team worktree when its box is cleared", async (t) => {
+  const { page, calls, state } = await start(t);
+  useTeamFixture(state);
+  state.teamWorktrees = [teamWorktree("builder-1")];
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Close workspace" }).click();
+  const close = page.getByRole("dialog", { name: "Close workspace?" });
+  const remove = close.getByRole("checkbox", { name: "Remove 1 clean worktree", exact: true });
+  await remove.waitFor();
+  await close.getByText("Ignored files in it are deleted too.", { exact: true }).waitFor();
+  // No team runs, so nothing stops first.
+  assert.equal(await close.getByText(teamCopy.worktree_labels.close_stops_team, { exact: true }).count(), 0);
+  await remove.uncheck();
+  await close.getByText("Ignored files in it are deleted too.", { exact: true }).waitFor();
+  await close.getByRole("button", { name: "Close workspace", exact: true }).click();
+  await page.getByRole("heading", { name: "No workspaces open", exact: true }).waitFor();
+  const data = calls.find(({ request }) => request.action === "workspace.close").request;
+  assert.equal(data.remove_clean_team_worktrees, false);
 });
 
 test("Close workspace shortcuts only toggle available cleanup options before confirmation", async (t) => {

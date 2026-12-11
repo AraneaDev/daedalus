@@ -267,6 +267,7 @@ async fn persistence_restores_dormant_workspaces_across_daemon_restart_and_skips
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;

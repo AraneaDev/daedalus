@@ -2,7 +2,11 @@ use super::*;
 
 #[test]
 fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
-    use daedalus_proto::agent_bus::{Event, EventKind, EventPage, Participant, Reply, Task};
+    use daedalus_proto::agent_bus::{
+        Event, EventKind, EventPage, PERSON, Participant, Reply, Task,
+    };
+    use daedalus_proto::board_copy;
+    use daedalus_ui::agent_board::{ActivityType, ConversationFilter};
 
     let mut w = Workbench::new();
     let ws = workspace("Board with participants");
@@ -10,8 +14,9 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     let pane = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
     w.app.state.agent_board.supported = true;
+    // Wide enough beside the sidebar for the conversation column.
     let metrics = ViewportMetrics {
-        size: (1450, 840).into(),
+        size: (1800, 840).into(),
         scale_factor: 1.,
         cell: (8., 18.),
     };
@@ -21,7 +26,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
             .items
             .iter()
             .find(|item| item.label == label && item.action.is_some())
-            .unwrap()
+            .unwrap_or_else(|| panic!("no control labelled {label}"))
             .rect;
         app.pointer.painted_agent_board = Some((id, board));
         app.pointer.position = (target.x + 2., target.y + 2.);
@@ -48,6 +53,11 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             },
             Participant {
                 name: "lead".into(),
@@ -57,6 +67,11 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             },
         ],
         tasks: [
@@ -72,53 +87,103 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
             done_when: "Review recorded".into(),
             artifacts: Vec::new(),
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         })
         .collect(),
         ..Default::default()
     };
     w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+    load_timeline(&mut w, id, board.clone());
 
-    click(&mut w.app, "Participants");
-    let narrow = daedalus_ui::agent_board::layout(
-        &w.app.state,
-        daedalus_ui::layout::Rect::new(0., 0., 480., 1140.),
-        1.5,
-    );
-    let reason = "Finish or cancel this participant’s assignments before removing them.";
+    // An agent's Details opens its drawer, which reads the agent's inbox and terminal.
+    click(&mut w.app, board_copy::DETAILS);
     assert_eq!(
-        narrow
+        w.app.state.agent_board.agent_drawer.as_deref(),
+        Some("builder")
+    );
+    let inbox = board_request(
+        &w,
+        id,
+        Request::Inbox {
+            name: "builder".into(),
+            after: 0,
+        },
+    );
+    assert!(matches!(
+        w.command(),
+        UiCommand::AgentTerminalTail { workspace_id, pane_id, .. }
+            if workspace_id == id && pane_id == pane
+    ));
+    board_detail(
+        &mut w,
+        id,
+        inbox,
+        Reply::Inbox {
+            tasks: Vec::new(),
+            messages: EventPage {
+                events: vec![Event {
+                    sequence: 4,
+                    kind: EventKind::Message {
+                        from: PERSON.into(),
+                        to: "builder".into(),
+                        text: "Start with the tests".into(),
+                    },
+                    at_ms: 0,
+                }],
+                cursor: 4,
+                gap: false,
+            },
+            unread: None,
+        },
+    );
+    board_reply(&mut w, id, inbox, Ok(board.clone()));
+    let shown = |w: &Workbench, label: &str| {
+        w.app
+            .layout_for(metrics)
+            .agent_board
+            .unwrap()
             .items
             .iter()
-            .filter(|item| item.label == reason)
-            .count(),
-        2
+            .filter(|item| item.label == label)
+            .count()
+    };
+    assert_eq!(
+        shown(&w, "Start with the tests"),
+        1,
+        "the thread shows the inbox"
     );
+    // Its "More actions" menu explains why the agent cannot be removed yet.
+    w.app
+        .activate_agent_board(Action::AgentMenu("builder".into()));
+    assert_eq!(shown(&w, board_copy::REMOVE_BLOCKED_BY_TASKS), 1);
+    w.app.activate_agent_board(Action::CloseDrawer);
+    assert_eq!(w.app.state.agent_board.agent_drawer, None);
+    assert!(w.idle(), "closing the drawer reads nothing");
 
-    click(&mut w.app, "Refresh participants");
+    // The header's Refresh board reads the board, team included.
+    click(&mut w.app, "Refresh board");
     let UiCommand::AgentBoard {
         workspace_id,
         ticket,
-        request: Request::List,
+        request: Request::Board,
         ..
     } = w.command()
     else {
-        panic!("refreshing participants did not list the board");
+        panic!("refreshing did not read the board");
     };
     assert_eq!(workspace_id, id);
-    w.app.receive_agent_detail(
-        id,
-        ticket,
-        Reply::Members {
-            orchestrator: board.orchestrator.clone(),
-            participants: board.participants.clone(),
-        },
-    );
+    w.app.receive_agent_board(id, ticket, Ok(board.clone()));
+    // A manual refresh reloads the conversation too.
+    load_timeline(&mut w, id, board.clone());
 
-    click(&mut w.app, "Tasks · 1");
+    click(&mut w.app, "Show tasks for builder");
     let panel = &w.app.state.agent_board;
-    assert_eq!(panel.tab, daedalus_ui::agent_board::Tab::Tasks);
-    assert_eq!(panel.filter.as_deref(), Some("builder"));
-    assert_eq!(panel.focused, Some(Action::TaskFilter));
+    assert_eq!(panel.work_filter.as_deref(), Some("builder"));
+    assert_eq!(
+        panel.focused,
+        Some(Action::FilterWork(Some("builder".into())))
+    );
     let items = w.app.layout_for(metrics).agent_board.unwrap().items;
     let task_visible = |goal| {
         items
@@ -129,31 +194,29 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     assert!(!task_visible("Review the plan"));
     assert!(w.idle(), "filtering the current board needs no RPC");
 
-    click(&mut w.app, "Inbox");
+    // The builder's thread: the conversation narrowed to its messages both ways.
+    w.app
+        .activate_agent_board(Action::Conversation(ConversationFilter {
+            kind: ActivityType::All,
+            agent: Some("builder".into()),
+        }));
+    assert!(w.idle(), "narrowing the feed needs no RPC");
+    click(&mut w.app, "Check for new events");
     let UiCommand::AgentBoard {
         workspace_id,
         ticket,
-        request: Request::Inbox { name, after },
+        request: Request::Timeline { after },
         ..
     } = w.command()
     else {
-        panic!("opening the Inbox tab did not request the first participant’s messages");
+        panic!("checking for new events did not read the timeline");
     };
-    assert_eq!((workspace_id, name.as_str(), after), (id, "builder", 0));
+    assert_eq!((workspace_id, after), (id, 0));
     w.app.receive_agent_detail(
         id,
         ticket,
-        Reply::Inbox {
-            tasks: vec![Task {
-                id: uuid::Uuid::new_v4(),
-                from: "lead".into(),
-                to: "builder".into(),
-                goal: "Review the build".into(),
-                done_when: "Build reviewed".into(),
-                artifacts: Vec::new(),
-                claimed: true,
-            }],
-            messages: EventPage {
+        Reply::Timeline {
+            page: EventPage {
                 events: vec![Event {
                     sequence: 12,
                     kind: EventKind::Message {
@@ -161,22 +224,20 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
                         to: "builder".into(),
                         text: format!("Build is ready\n\n  Read the log\n{}", "W".repeat(66)),
                     },
+                    at_ms: 0,
                 }],
                 cursor: 12,
-                gap: true,
+                gap: false,
             },
-            unread: None,
         },
     );
     w.app.receive_agent_board(id, ticket, Ok(board));
     let items = w.app.layout_for(metrics).agent_board.unwrap().items;
     let refresh = items
         .iter()
-        .find(|item| item.label == "Refresh inbox")
+        .find(|item| item.action == Some(Action::RefreshActivity))
         .unwrap();
-    assert_eq!(refresh.rect.width, 128.);
     let position = |label: &str| items.iter().position(|item| item.label == label).unwrap();
-    assert!(position("In progress · Review the build") < position("lead → builder"));
     assert!(position("lead → builder") < position("Build is ready"));
     assert!(position("Build is ready") < position("  Read the log"));
     let message_stride =
@@ -187,7 +248,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     );
     let wide_line = items
         .iter()
-        .find(|item| item.label.starts_with('W'))
+        .find(|item| item.label.starts_with("WW"))
         .unwrap();
     assert_eq!(
         wide_line.rect.y - items[position("  Read the log")].rect.y,
@@ -196,14 +257,15 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     assert_eq!(refresh.rect.height, 29.);
     let compact = daedalus_ui::agent_board::layout(
         &w.app.state,
-        daedalus_ui::layout::Rect::new(0., 0., 320., 780.),
+        // A tall phone column, so the thread at its end is on screen.
+        daedalus_ui::layout::Rect::new(0., 0., 320., 3000.),
         1.,
     );
     assert!(
         compact
             .items
             .iter()
-            .any(|item| item.label == "In progress · Review the build")
+            .any(|item| item.label == "Build is ready")
     );
     let mut fonts = glyphon::FontSystem::new();
     let mut line = glyphon::Buffer::new(&mut fonts, glyphon::Metrics::new(13., 18.));
@@ -211,7 +273,7 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
     let wide_rows: Vec<_> = compact
         .items
         .iter()
-        .filter(|item| item.label.starts_with('W'))
+        .filter(|item| item.label.starts_with("WW"))
         .map(|item| {
             line.set_text(&item.label, &attrs, glyphon::Shaping::Advanced, None);
             line.shape_until_scroll(&mut fonts, false);
@@ -229,46 +291,48 @@ fn board_participant_controls_read_list_and_inbox_for_the_visible_workspace() {
             2.,
         )
     };
+    // Scroll by hand: with nothing focused, nothing pulls the column back.
+    w.app.state.agent_board.focused = None;
     let page = short(&w);
-    let (track, thumb) = page.list_scroll.as_ref().unwrap().scrollbar.unwrap();
+    let (track, thumb) = page.work_scroll.as_ref().unwrap().scrollbar.unwrap();
     assert!(
         page.items
             .iter()
             .all(|item| item.visible_rect().bottom() <= track.bottom())
     );
-    let max_offset = page.list_scroll.unwrap().max_offset;
-    w.app.state.agent_board.list_offset = max_offset;
+    let max_offset = page.work_scroll.unwrap().max_offset;
+    w.app.state.agent_board.work_offset = max_offset;
     let end = short(&w);
-    assert_eq!(end.list_scroll.as_ref().unwrap().offset, max_offset);
-    let (end_track, end_thumb) = end.list_scroll.as_ref().unwrap().scrollbar.unwrap();
+    assert_eq!(end.work_scroll.as_ref().unwrap().offset, max_offset);
+    let (end_track, end_thumb) = end.work_scroll.as_ref().unwrap().scrollbar.unwrap();
     assert_eq!(track, end_track);
     assert!(end_thumb.y > thumb.y);
     let full_view = daedalus_ui::agent_board::layout(
         &w.app.state,
-        daedalus_ui::layout::Rect::new(0., 0., 640., 1560.),
+        daedalus_ui::layout::Rect::new(0., 0., 640., 6000.),
         2.,
     );
     let last_line = |items: &[daedalus_ui::agent_board::Item]| {
         items
             .iter()
-            .rfind(|item| item.label.starts_with('W'))
+            .rfind(|item| item.label.starts_with("WW"))
             .map(|item| item.label.clone())
             .expect("visible message ending")
     };
     assert_eq!(last_line(&end.items), last_line(&full_view.items));
-    w.app.state.agent_board.focused = Some(Action::RefreshInbox("builder".into()));
+    w.app.state.agent_board.focused = Some(Action::RefreshActivity);
     assert!(
         short(&w)
             .items
             .iter()
             .any(|item| item.action == w.app.state.agent_board.focused)
     );
-    w.app.state.agent_board.list_offset = 0.;
-    click(&mut w.app, "Refresh inbox");
+    w.app.state.agent_board.work_offset = 0.;
+    click(&mut w.app, "Check for new events");
     assert!(matches!(
         w.command(),
-        UiCommand::AgentBoard { workspace_id, request: Request::Inbox { name, after: 12 }, .. }
-            if workspace_id == id && name == "builder"
+        UiCommand::AgentBoard { workspace_id, request: Request::Timeline { after: 12 }, .. }
+            if workspace_id == id
     ));
 }
 
@@ -279,20 +343,83 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
     let id = workspace.id;
     w.app.state.set_workspaces(vec![workspace]);
     show_board(&mut w, id, Board::default());
-    let short = daedalus_ui::agent_board::layout(
-        &w.app.state,
-        daedalus_ui::layout::Rect::new(0., 0., 320., 176.),
-        1.,
+    let more_actions = Action::Popover(Some(Popover::MoreActions));
+    let short = |w: &Workbench| {
+        daedalus_ui::agent_board::layout(
+            &w.app.state,
+            daedalus_ui::layout::Rect::new(0., 0., 320., 176.),
+            1.,
+        )
+    };
+    // Under 1200 px the header keeps its first two actions, here Propose task and New
+    // goal, and moves the rest, Refresh board among them, into "More actions".
+    let lead = w.app.state.workspaces[0].panes[0];
+    let lead = daedalus_proto::agent_bus::Participant {
+        name: "lead".into(),
+        pane: lead,
+        online: true,
+        client: None,
+        model: None,
+        nudges: true,
+        last_output_at: None,
+        role: None,
+        auto_approve: false,
+        branch: None,
+        agent_state: None,
+        last_line: None,
+    };
+    let panel = &mut w.app.state.agent_board;
+    panel.snapshot = Some(Board {
+        orchestrator: Some("lead".into()),
+        participants: vec![lead.clone()],
+        ..Board::default()
+    });
+    panel.plans_supported = true;
+    panel.plans.board = Some(daedalus_proto::agent_plan::Board {
+        participants: vec![lead],
+        ..Default::default()
+    });
+    let narrow = short(&w);
+    assert!(
+        narrow
+            .items
+            .iter()
+            .any(|item| item.action == Some(more_actions.clone()))
     );
     assert!(
-        short
+        !narrow
             .items
             .iter()
             .any(|item| item.action == Some(Action::CheckBoard))
     );
+    w.app.activate_agent_board(more_actions.clone());
+    // The menu opens on its first item, Start a team.
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Team(daedalus_ui::agent_board::TeamAction::Open(
+            daedalus_ui::agent_board::DraftMode::Team
+        )))
+    );
+    let menu = short(&w);
+    let popover = menu.popover.expect("the menu is drawn");
+    let refresh = menu
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::CheckBoard))
+        .expect("the menu holds Refresh board");
+    assert_eq!(refresh.label, "Refresh board");
+    assert_eq!(refresh.appearance, Appearance::Menu);
+    assert!(popover.contains(refresh.rect.x + 0.5, refresh.rect.y + 0.5));
+    w.app.activate_agent_board(more_actions.clone());
+    assert_eq!(w.app.state.agent_board.popover, None);
+    assert_eq!(w.app.state.agent_board.focused, Some(more_actions));
+    let panel = &mut w.app.state.agent_board;
+    panel.snapshot = Some(Board::default());
+    panel.plans_supported = false;
+    panel.plans.board = None;
     let wide = daedalus_ui::agent_board::layout(
         &w.app.state,
-        daedalus_ui::layout::Rect::new(0., 0., 960., 600.),
+        daedalus_ui::layout::Rect::new(0., 0., 1280., 600.),
         1.,
     );
     let title = wide
@@ -310,13 +437,20 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
     assert!(refresh.rect.x >= title.rect.right() && refresh.rect.x - title.rect.x <= 150.);
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let read = board_request(&w, id, Request::Board);
+    // The poll reads the conversation; a refresh waits for it, then reads the board once.
+    let read = poll_read(&mut w, id);
     w.app.focus_agent_board(Action::CheckBoard);
     w.app.activate_agent_board(Action::CheckBoard);
     w.app.activate_agent_board(Action::CheckBoard);
-    assert!(w.app.state.agent_board.checking);
+    assert!(w.app.state.agent_board.refresh_queued);
     assert!(w.idle());
     board_reply(&mut w, id, read, Ok(Board::default()));
+    let check = board_request(&w, id, Request::Board);
+    w.app.activate_agent_board(Action::CheckBoard);
+    assert!(w.app.state.agent_board.checking);
+    assert!(w.idle());
+    board_reply(&mut w, id, check, Ok(Board::default()));
+    answer_poll(&mut w, id, Board::default());
     assert!(!w.app.state.agent_board.checking);
     assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
     assert_eq!(
@@ -339,14 +473,15 @@ fn board_refresh_feedback_updates_one_live_region_without_moving_focus() {
     show_board(&mut w, id, Board::default());
     w.app.focus_agent_board(Action::CheckBoard);
     let status = |w: &Workbench, text, role, live| {
+        // Wide enough that Refresh board stays in the header rather than its menu.
         let layout = w.app.layout_for(ViewportMetrics {
-            size: (1000, 660).into(),
+            size: (1600, 660).into(),
             scale_factor: 1.,
             cell: (8., 16.),
         });
         let tree = accessibility::workbench_tree_with_layout(
             &w.app.state,
-            1000.,
+            1600.,
             660.,
             1.,
             &mut Default::default(),
@@ -419,13 +554,12 @@ fn board_refresh_feedback_updates_one_live_region_without_moving_focus() {
         daedalus_ui::layout::Rect::new(0., 0., 320., 240.),
         1.,
     );
-    assert!(short.list_scroll.unwrap().viewport.height > 0.);
+    assert!(short.work_scroll.unwrap().viewport.height > 0.);
 }
 
 #[test]
 fn desktop_roster_refresh_works_without_a_board_snapshot() {
     use daedalus_proto::agent_bus::{Participant, Reply};
-    use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
     let ws = workspace("Unavailable board");
@@ -441,10 +575,10 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
         rendered_board(&w)
             .items
             .iter()
-            .any(|item| item.action == Some(Action::Tab(Tab::Participants)))
+            .any(|item| item.label == "Team")
     );
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
-    let refresh = Action::Request(Request::List);
+    // The header's Refresh board reads the board and, with none yet, lists the agents.
+    let refresh = Action::CheckBoard;
     assert!(
         rendered_board(&w)
             .items
@@ -453,6 +587,8 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     );
     w.app.focus_agent_board(refresh.clone());
     w.app.activate_agent_board(refresh.clone());
+    let read = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, read, Err("Board unavailable".into()));
     let roster = board_request(&w, id, Request::List);
     w.app.activate_agent_board(refresh.clone());
     assert!(w.idle());
@@ -463,11 +599,10 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
             .iter()
             .any(|item| item.label == label)
     };
-    assert!(shown(
-        &w,
-        "Could not refresh participants. Roster unavailable"
-    ));
+    assert!(shown(&w, "Could not refresh the team. Roster unavailable"));
     w.app.activate_agent_board(refresh.clone());
+    let read = board_request(&w, id, Request::Board);
+    board_reply(&mut w, id, read, Err("Board unavailable".into()));
     let retry = board_request(&w, id, Request::List);
     board_detail(
         &mut w,
@@ -483,6 +618,11 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             }],
         },
     );
@@ -490,23 +630,38 @@ fn desktop_roster_refresh_works_without_a_board_snapshot() {
     assert!(board.pending.is_none());
     assert!(board.snapshot.is_none());
     assert_eq!(board.focused, Some(refresh));
-    assert!(shown(&w, "Participants refreshed."));
-    assert!(shown(&w, "Board unavailable"));
-    assert!(shown(&w, "lead · Orchestrator · Online"));
-    assert!(!shown(&w, "Direct dispatch"));
-    assert!(!shown(&w, "Open inbox"));
+    assert!(shown(&w, daedalus_proto::board_copy::TEAM_REFRESHED));
+    // The board read that Refresh board retried failed again; its error stays.
+    assert!(shown(&w, "Could not refresh board. Board unavailable"));
+    // The roster's orchestrator leads, as Lead.
+    assert!(shown(&w, "lead"));
+    assert!(shown(&w, "Lead"));
+    // Without a board there is no policy to show.
+    assert!(!shown(&w, "Approval required"));
+    assert!(!shown(&w, daedalus_proto::board_copy::DETAILS));
     assert!(w.idle(), "the roster read must not start another fetch");
     w.app.activate_agent_board(Action::CheckBoard);
     let restored = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, restored, Ok(Board::default()));
-    assert!(shown(&w, "Direct dispatch"));
-    assert!(!shown(&w, "Board unavailable"));
+    // The roster read queued behind it still runs.
+    let roster = board_request(&w, id, Request::List);
+    board_detail(
+        &mut w,
+        id,
+        roster,
+        Reply::Members {
+            orchestrator: None,
+            participants: Vec::new(),
+        },
+    );
+    assert!(shown(&w, "Approval required"));
+    assert!(!shown(&w, "Could not refresh board. Board unavailable"));
 }
 
 #[test]
-fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
+fn card_buttons_wrap_without_stretching_or_squeezing() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::{Tab, layout};
+    use daedalus_ui::agent_board::{Appearance, layout};
     use daedalus_ui::layout::Rect;
 
     let mut w = Workbench::new();
@@ -526,103 +681,78 @@ fn participant_actions_wrap_without_stretching_or_squeezing_buttons() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
         },
     );
-    w.app.state.agent_board.tab = Tab::Participants;
-    let narrow = layout(&w.app.state, Rect::new(0., 0., 480., 1140.), 1.5);
-    let tab_rects = [Tab::Tasks, Tab::Participants, Tab::Inbox, Tab::Activity].map(|tab| {
-        narrow
-            .items
-            .iter()
-            .find(|item| item.action == Some(Action::Tab(tab)))
-            .unwrap()
-            .rect
-    });
-    let participants = tab_rects[1];
-    assert!(
-        participants.width / 1.5 >= 86.,
-        "Participants width: {}",
-        participants.width / 1.5
-    );
-    assert!(tab_rects.iter().all(|rect| rect.y == participants.y));
-    assert!(tab_rects.windows(2).all(|pair| pair[0].right() < pair[1].x));
-    let actions = [
+    // A card keeps two buttons: its terminal and its drawer. The rest moved into the
+    // drawer's "More actions".
+    let routine = [
         Action::Focus(pane),
-        Action::ParticipantTasks("builder".into()),
-        Action::Inbox("builder".into()),
-        Action::Lead("builder".into()),
-        Action::SetNudges {
-            name: "builder".into(),
-            enabled: false,
-        },
-        // Remove asks before it sends Leave.
-        Action::ConfirmLeave(Some("builder".into())),
+        Action::OpenDrawer(Drawer::Agent("builder".into())),
     ];
-    // Buttons are sized to their labels (gap included) and pack into as few rows as fit.
-    let widths = [152., 112., 136., 168., 160., 112.];
-    for (width, rows) in [(320., vec![2, 1, 1, 2]), (1120., vec![6])] {
+    let mut sizes = Vec::new();
+    for width in [320., 1440.] {
         let board = layout(&w.app.state, Rect::new(0., 0., width, 760.), 1.);
-        let button = |action| {
+        let button = |action: &Action| {
             board
                 .items
                 .iter()
-                .find(|item| item.action.as_ref() == Some(&action))
+                .find(|item| item.action.as_ref() == Some(action))
                 .unwrap()
         };
-        let policy = button(Action::Mode(ApprovalMode::RequireApproval));
-        assert_eq!(policy.rect.width, 136.);
-        let refresh = button(Action::Request(Request::List));
-        assert_eq!(refresh.rect.width, if width <= 630. { 44. } else { 36. });
-        assert_eq!(refresh.rect.height, 29.);
-        assert!(refresh.refresh_icon_only(1.));
-        let controls = board
+        let card = board
             .items
             .iter()
-            .filter(|item| {
-                item.action
-                    .as_ref()
-                    .is_some_and(|action| actions.contains(action))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(controls.len(), actions.len());
-        let left = policy.rect.x;
-        let right = refresh.rect.right();
-        let mut index = 0;
-        let mut previous_y = f32::MIN;
-        for count in rows {
-            let line = &controls[index..index + count];
-            assert!(line.iter().all(|item| item.rect.y == line[0].rect.y));
-            assert!(line[0].rect.y > previous_y);
-            assert_eq!(line[0].rect.x, left, "each row starts at the column edge");
-            previous_y = line[0].rect.y;
-            for (offset, item) in line.iter().enumerate() {
-                assert_eq!(item.action.as_ref(), Some(&actions[index + offset]));
-                assert!(
-                    (widths[index + offset] - 8. ..widths[index + offset])
-                        .contains(&item.rect.width),
-                    "{} width: {}",
-                    item.label,
-                    item.rect.width
-                );
-            }
-            if count == actions.len() {
-                // Set orchestrator and Remove sit apart at the far end, routine actions left.
-                assert_eq!(line[5].rect.right(), right, "Remove ends the row");
-                assert_eq!(line[4].rect.right() + 4., line[5].rect.x);
-                assert_eq!(line[3].rect.right() + 4., line[4].rect.x);
-                assert!(line[2].rect.right() + 4. < line[3].rect.x);
-            }
-            index += count;
+            .find(|item| matches!(item.appearance, Appearance::AgentCard { .. }))
+            .unwrap();
+        let open = button(&routine[0]);
+        let details = button(&routine[1]);
+        // The routine actions share the first row.
+        assert_eq!(details.rect.y, open.rect.y);
+        assert!(details.rect.x > open.rect.right());
+        // Open terminal leads at the card's inner edge.
+        assert_eq!(open.rect.x, card.rect.x + 8.);
+        assert!(details.rect.bottom() <= card.rect.bottom());
+        for action in [
+            Action::Lead("builder".into()),
+            Action::SetNudges {
+                name: "builder".into(),
+                enabled: false,
+            },
+            Action::ConfirmLeave(Some("builder".into())),
+        ] {
+            assert!(
+                !board
+                    .items
+                    .iter()
+                    .any(|item| item.action == Some(action.clone())),
+                "{action:?} belongs in the drawer"
+            );
         }
+        // Buttons are sized to their labels at any width, neither stretched nor squeezed.
+        let widths: Vec<f32> = [open, details].iter().map(|item| item.rect.width).collect();
+        for (item, width) in [open, details].iter().zip(&widths) {
+            assert!(
+                (60.0..200.).contains(width),
+                "{} width: {width}",
+                item.label
+            );
+        }
+        sizes.push(widths);
     }
+    assert_eq!(sizes[0], sizes[1]);
 }
 
 #[test]
-fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
+fn narrow_cards_leave_room_for_the_name_and_state() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::Tab;
+    use daedalus_ui::agent_board::Appearance;
 
     let mut w = Workbench::new();
     let ws = workspace("Narrow roster");
@@ -630,55 +760,67 @@ fn narrow_participant_roster_leaves_room_for_the_name_and_presence() {
     let pane = ws.panes[0].id;
     let name = "reviewer-with-a-long-name-for-the-release-coordination-team";
     w.app.state.set_workspaces(vec![ws]);
+    let member = |name: &str, pane, online| Participant {
+        name: name.into(),
+        pane,
+        online,
+        client: None,
+        model: None,
+        nudges: true,
+        last_output_at: None,
+        role: None,
+        auto_approve: false,
+        branch: None,
+        agent_state: None,
+        last_line: None,
+    };
     show_board(
         &mut w,
         id,
         Board {
             participants: vec![
-                Participant {
-                    name: "lead".into(),
-                    pane,
-                    online: true,
-                    client: None,
-                    model: None,
-                    nudges: true,
-                    last_output_at: None,
-                },
-                Participant {
-                    name: name.into(),
-                    pane: daedalus_proto::PaneId::new(),
-                    online: false,
-                    client: None,
-                    model: None,
-                    nudges: true,
-                    last_output_at: None,
-                },
+                member("lead", pane, true),
+                member(name, daedalus_proto::PaneId::new(), false),
             ],
             orchestrator: Some("lead".into()),
             ..Board::default()
         },
     );
-    w.app.state.agent_board.tab = Tab::Participants;
     let layout = w.app.layout_for(ViewportMetrics {
         size: (320, 640).into(),
         scale_factor: 1.,
         cell: (8., 18.),
     });
     let items = &layout.agent_board.as_ref().unwrap().items;
-    let heading = |label: &str| items.iter().find(|item| item.label == label).unwrap();
-    let lead = heading("lead · Orchestrator · Online · No assigned tasks");
-    let reviewer = heading(&format!(
-        "{name} · Participant · Offline · No assigned tasks"
-    ));
+    let find = |label: &str, section: bool| {
+        items
+            .iter()
+            .find(|item| item.label == label && (item.appearance == Appearance::Section) == section)
+            .unwrap()
+    };
+    let lead = find("lead", true);
+    let reviewer = find(name, true);
     assert!(
         reviewer.rect.height > lead.rect.height,
         "long names need another line"
     );
-    let inbox = items
+    // The state pill keeps its place beside the wrapped name.
+    let offline = items
         .iter()
-        .find(|item| item.action == Some(Action::Inbox(name.into())))
+        .find(|item| item.label == "Offline" && matches!(item.appearance, Appearance::StatePill(_)))
         .unwrap();
-    assert!(reviewer.rect.bottom() <= inbox.rect.y);
+    assert!(offline.rect.x >= reviewer.rect.right());
+    assert!(offline.rect.right() <= 320.);
+    let reconnect = items
+        .iter()
+        .find(|item| {
+            item.action
+                == Some(Action::Edit(
+                    daedalus_ui::agent_board::EditorKind::Reconnect(name.into()),
+                ))
+        })
+        .unwrap();
+    assert!(reviewer.rect.bottom() <= reconnect.rect.y);
 }
 
 #[test]
@@ -687,31 +829,31 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
         agent_bus::Participant,
         agent_plan::{self, PlanStatus, TaskStatus},
     };
-    use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
     let ws = workspace("Goal roster");
     let id = ws.id;
     let pane = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
-    show_board(
-        &mut w,
-        id,
-        Board {
-            participants: vec![Participant {
-                name: "builder".into(),
-                pane,
-                online: true,
-                client: None,
-                model: None,
-                nudges: true,
-                last_output_at: None,
-            }],
-            ..Board::default()
-        },
-    );
+    let roster = Board {
+        participants: vec![Participant {
+            name: "builder".into(),
+            pane,
+            online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
+        }],
+        ..Board::default()
+    };
+    show_board(&mut w, id, roster.clone());
     let panel = &mut w.app.state.agent_board;
-    panel.tab = Tab::Participants;
     panel.plans.board = Some(agent_plan::Board {
         active: Some(managed_plan(
             PlanStatus::AwaitingApproval,
@@ -723,17 +865,18 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
     let leave = Action::Request(Request::Leave {
         name: "builder".into(),
     });
+    // Removal lives in the agent drawer's "More actions".
+    open_agent_drawer(&mut w, id, "builder", roster);
+    w.app
+        .activate_agent_board(Action::AgentMenu("builder".into()));
     let items = rendered_board(&w).items;
     assert!(
         !items
             .iter()
             .any(|item| item.action.as_ref() == Some(&leave))
     );
-    assert!(
-        items
-            .iter()
-            .any(|item| item.label == "Close the active goal before removing this participant.")
-    );
+    let blocker = daedalus_proto::board_copy::REMOVE_BLOCKED_BY_GOAL;
+    assert!(items.iter().any(|item| item.label == blocker));
     let layout = w.app.layout_for(ViewportMetrics {
         size: (1450, 840).into(),
         scale_factor: 1.,
@@ -752,26 +895,26 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
     let (_, remove) = tree
         .nodes
         .iter()
-        .find(|(_, node)| node.label() == Some("Remove participant builder"))
-        .expect("the blocked removal control stays visible");
-    assert_eq!(remove.role(), accesskit::Role::Button);
+        .find(|(_, node)| node.label() == Some("Remove from board"))
+        .expect("the blocked removal stays in the menu");
+    assert_eq!(remove.role(), accesskit::Role::MenuItem);
     assert!(remove.is_disabled());
     assert!(!remove.supports_action(accesskit::Action::Click));
     assert!(!remove.supports_action(accesskit::Action::Focus));
-    assert_eq!(
-        remove.description(),
-        Some("Close the active goal before removing this participant.")
-    );
+    assert_eq!(remove.description(), Some(blocker));
     w.app.activate_agent_board(leave.clone());
     assert!(
         w.idle(),
         "a previously available removal must stay local when blocked"
     );
+    // Focus goes back to the menu the removal sits in.
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Participants))
+        Some(Action::AgentMenu("builder".into()))
     );
     w.app.state.agent_board.plans.board.as_mut().unwrap().active = None;
+    w.app
+        .activate_agent_board(Action::AgentMenu("builder".into()));
     let ask = Action::ConfirmLeave(Some("builder".into()));
     assert!(
         rendered_board(&w)
@@ -784,30 +927,31 @@ fn active_goal_blocks_participant_removal_even_without_standalone_assignments() 
 #[test]
 fn removing_a_participant_asks_first_and_keeping_restores_focus() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::{Appearance, Tab};
+    use daedalus_ui::agent_board::Appearance;
 
     let mut w = Workbench::new();
     let ws = workspace("Confirm removal");
     let id = ws.id;
     let pane = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
-    show_board(
-        &mut w,
-        id,
-        Board {
-            participants: vec![Participant {
-                name: "builder".into(),
-                pane,
-                online: true,
-                client: None,
-                model: None,
-                nudges: true,
-                last_output_at: None,
-            }],
-            ..Board::default()
-        },
-    );
-    w.app.state.agent_board.tab = Tab::Participants;
+    let roster = Board {
+        participants: vec![Participant {
+            name: "builder".into(),
+            pane,
+            online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
+        }],
+        ..Board::default()
+    };
+    show_board(&mut w, id, roster.clone());
     let ask = Action::ConfirmLeave(Some("builder".into()));
     let keep = Action::ConfirmLeave(None);
     let leave = Action::Request(Request::Leave {
@@ -819,28 +963,38 @@ fn removing_a_participant_asks_first_and_keeping_restores_focus() {
             .into_iter()
             .find(|item| item.action.as_ref() == Some(action))
     };
-    assert_eq!(find(&w, &ask).unwrap().appearance, Appearance::Danger);
+    // Remove from board sits in the agent drawer's "More actions".
+    let menu = Action::AgentMenu("builder".into());
+    assert!(find(&w, &ask).is_none(), "the card has no removal");
+    open_agent_drawer(&mut w, id, "builder", roster);
+    w.app.activate_agent_board(menu.clone());
+    let remove = find(&w, &ask).unwrap();
+    assert_eq!(remove.label, "Remove from board");
+    assert_eq!(remove.appearance, Appearance::Danger);
     assert!(find(&w, &leave).is_none());
 
     w.app.activate_agent_board(ask.clone());
     assert!(w.idle(), "the first click only asks");
     assert!(rendered_board(&w).items.iter().any(|item| item.label
         == "Remove builder from the board? It stops receiving tasks until it registers again."));
-    assert_eq!(find(&w, &leave).unwrap().appearance, Appearance::Danger);
+    let confirm = find(&w, &leave).unwrap();
+    assert_eq!(confirm.label, "Remove builder");
+    assert_eq!(confirm.appearance, Appearance::Danger);
     assert!(find(&w, &ask).is_none());
     assert_eq!(w.app.state.agent_board.focused, Some(keep.clone()));
+    // Escape keeps the agent, like Keep.
+    assert_eq!(w.app.state.agent_board.escape_action(false), keep.clone());
 
     w.app.activate_agent_board(keep);
     assert!(w.idle());
     assert!(find(&w, &leave).is_none());
-    assert_eq!(w.app.state.agent_board.focused, Some(ask.clone()));
+    assert_eq!(w.app.state.agent_board.focused, Some(menu));
 
     w.app.activate_agent_board(ask.clone());
-    w.app.activate_agent_board(Action::Tab(Tab::Tasks));
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
+    w.app.activate_agent_board(Action::FilterWork(None));
     assert!(
         find(&w, &leave).is_none(),
-        "leaving the tab drops the question"
+        "acting in another region drops the question"
     );
 
     w.app.activate_agent_board(ask);
@@ -888,13 +1042,12 @@ fn board_refreshed_gives_its_row_back_but_other_notices_stay() {
 }
 
 #[test]
-fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
+fn participant_removal_returns_focus_to_the_team_region_after_live_updates() {
     use daedalus_proto::{
         actions_v2::ActionRequest,
         agent_bus::{Participant, Task},
         agent_plan::{self, PlanStatus, TaskStatus},
     };
-    use daedalus_ui::agent_board::Tab;
 
     for change in ["assignment", "goal", "participant left"] {
         let mut w = Workbench::new();
@@ -911,12 +1064,19 @@ fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
         };
         show_board(&mut w, id, roster.clone());
-        w.app.state.agent_board.tab = Tab::Participants;
         let remove = Action::ConfirmLeave(Some("builder".into()));
+        open_agent_drawer(&mut w, id, "builder", roster.clone());
+        w.app
+            .activate_agent_board(Action::AgentMenu("builder".into()));
         w.app.focus_agent_board(remove.clone());
         assert!(
             rendered_board(&w)
@@ -957,20 +1117,30 @@ fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
                     done_when: "Review recorded".into(),
                     artifacts: Vec::new(),
                     claimed: false,
+                    claimed_at_ms: None,
+                    created_at_ms: 0,
                 });
             } else {
                 roster.participants.clear();
             }
             w.app.state.agent_board.refresh_at = Some(Instant::now());
             w.app.poll_agent_board(Instant::now());
-            let ticket = board_request(&w, id, Request::Board);
+            let ticket = poll_read(&mut w, id);
             board_reply(&mut w, id, ticket, Ok(roster));
         }
-        assert_eq!(
-            w.app.state.agent_board.focused,
-            Some(Action::Tab(Tab::Participants)),
-            "{change}"
-        );
+        // Focus stays in the drawer while its agent remains, on the menu the removal sat
+        // in; when the agent left, the drawer closes and focus returns to the board.
+        let panel = &w.app.state.agent_board;
+        if change == "participant left" {
+            assert_eq!(panel.agent_drawer, None);
+            assert_eq!(panel.focused, Some(panel.region_focus()), "{change}");
+        } else {
+            assert_eq!(
+                panel.focused,
+                Some(Action::AgentMenu("builder".into())),
+                "{change}"
+            );
+        }
         assert!(
             !rendered_board(&w)
                 .items
@@ -981,198 +1151,9 @@ fn participant_removal_returns_focus_to_the_tab_after_live_updates() {
 }
 
 #[test]
-fn message_pickers_offer_online_senders_and_registered_recipients() {
+fn compact_agent_board_keeps_the_goal_line_and_policy_chip_readable() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::{EditorKind, Field};
-
-    let mut w = Workbench::new();
-    let ws = workspace("Message recipient");
-    let id = ws.id;
-    w.app.state.set_workspaces(vec![ws]);
-    show_board(
-        &mut w,
-        id,
-        Board {
-            orchestrator: Some("away".into()),
-            participants: [
-                ("away", false),
-                ("lead", true),
-                ("builder", true),
-                ("worker", false),
-            ]
-            .into_iter()
-            .map(|(name, online)| Participant {
-                name: name.into(),
-                pane: PaneId::new(),
-                online,
-                client: None,
-                model: None,
-                nudges: true,
-                last_output_at: None,
-            })
-            .collect(),
-            ..Default::default()
-        },
-    );
-    w.app.state.agent_board.inbox_member = Some("worker".into());
-    w.app
-        .activate_agent_board(Action::Edit(EditorKind::Message));
-    let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
-    assert_eq!(
-        w.app
-            .state
-            .agent_board
-            .editor
-            .as_ref()
-            .unwrap()
-            .value(Field::To),
-        "worker"
-    );
-    assert_eq!(
-        w.app
-            .state
-            .agent_board
-            .editor
-            .as_ref()
-            .unwrap()
-            .value(Field::From),
-        "lead"
-    );
-    let from = Action::ParticipantPicker(Field::From, session);
-    let picker = Action::ParticipantPicker(Field::To, session);
-    let builder = Action::SelectParticipant(Field::From, session, "builder".into());
-    let worker = Action::SelectParticipant(Field::To, session, "worker".into());
-    assert_eq!(w.app.state.agent_board.focused, Some(from.clone()));
-    w.app.activate_agent_board(from.clone());
-    let manual_from = Action::Field(Field::From, session);
-    let compact = |w: &Workbench| {
-        daedalus_ui::agent_board::layout(
-            &w.app.state,
-            daedalus_ui::layout::Rect::new(0., 0., 440., 176.),
-            1.,
-        )
-    };
-    assert!(
-        compact(&w)
-            .items
-            .iter()
-            .any(|item| item.action.as_ref() == Some(&manual_from))
-    );
-    w.app.activate_agent_board(manual_from.clone());
-    assert!(
-        compact(&w)
-            .items
-            .iter()
-            .any(|item| item.action.as_ref() == Some(&manual_from))
-    );
-    assert!(w.app.agent_board_text("lead"));
-    assert_eq!(
-        w.app
-            .state
-            .agent_board
-            .editor
-            .as_ref()
-            .unwrap()
-            .value(Field::From),
-        "lead"
-    );
-    let board = rendered_board(&w);
-    assert!(
-        board
-            .items
-            .iter()
-            .any(|item| item.action == Some(builder.clone()))
-    );
-    assert!(
-        board
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::Field(Field::From, session)))
-    );
-    assert!(!board.items.iter().any(|item| matches!(
-        &item.action, Some(Action::SelectParticipant(Field::From, _, name)) if name == "away" || name == "worker"
-    )));
-    w.app.activate_agent_board(builder);
-    assert_eq!(w.app.state.agent_board.focused, Some(from.clone()));
-    w.app
-        .state
-        .agent_board
-        .snapshot
-        .as_mut()
-        .unwrap()
-        .participants[2]
-        .online = false;
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.label == "From · builder · unavailable")
-    );
-    w.app.activate_agent_board(from);
-    w.app.activate_agent_board(Action::SelectParticipant(
-        Field::From,
-        session,
-        "lead".into(),
-    ));
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.action == Some(picker.clone()))
-    );
-    w.app.activate_agent_board(picker.clone());
-    w.app.activate_agent_board(Action::SelectParticipant(
-        Field::From,
-        session,
-        "lead".into(),
-    ));
-    assert_eq!(
-        w.app
-            .state
-            .agent_board
-            .editor
-            .as_ref()
-            .unwrap()
-            .open_participant_picker,
-        Some(Field::To)
-    );
-    let board = rendered_board(&w);
-    assert!(
-        board
-            .items
-            .iter()
-            .any(|item| item.action == Some(worker.clone()))
-    );
-    assert!(
-        board
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::Field(Field::To, session)))
-    );
-    w.app
-        .activate_agent_board(Action::SetField(Field::To, session, "builder".into()));
-    w.app.activate_agent_board(worker);
-    assert_eq!(w.app.state.agent_board.focused, Some(picker));
-    w.app.activate_agent_board(Action::SetField(
-        Field::Message,
-        session,
-        "Check the logs".into(),
-    ));
-    w.app.activate_agent_board(Action::Submit);
-    assert!(matches!(
-        w.command(),
-        UiCommand::AgentBoard { request: Request::Send { from, to, text }, .. }
-        if from == "lead" && to == "worker" && text == "Check the logs"
-    ));
-}
-
-#[test]
-fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
-    use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::{
-        agent_board::{Tab, layout},
-        layout::Rect,
-    };
+    use daedalus_ui::{agent_board::layout, layout::Rect};
 
     let mut w = Workbench::new();
     let ws = workspace("Compact board");
@@ -1192,47 +1173,57 @@ fn compact_agent_board_keeps_the_orchestrator_and_policy_readable() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             orchestrator: Some(name.into()),
             ..Default::default()
         },
     );
     let board = layout(&w.app.state, Rect::new(0., 0., 480., 1140.), 1.5);
-    let context = board
-        .items
-        .iter()
-        .find(|item| item.label == format!("Orchestrator · {name} · Online"))
-        .unwrap();
     let approval = board
         .items
         .iter()
         .find(|item| item.label == "Approval required")
         .unwrap();
+    // On a narrow board the header's later actions wait in "More actions".
     let refresh = board
         .items
         .iter()
-        .find(|item| item.action == Some(Action::CheckBoard))
+        .find(|item| item.action == Some(Action::Popover(Some(Popover::MoreActions))))
         .unwrap();
-    let tabs = board
+    let team = board
         .items
         .iter()
-        .find(|item| item.action == Some(Action::Tab(Tab::Participants)))
+        .find(|item| item.label.starts_with("Agents · "))
         .unwrap();
     assert!(
-        context.rect.height / 1.5 >= 39.,
-        "the context needs space for multiple lines"
+        approval.rect.width / 1.5 >= 120.,
+        "the policy keeps its label"
     );
-    assert!(context.rect.right() < approval.rect.x);
     assert!(approval.rect.right() <= board.bounds.right());
-    assert!(context.rect.bottom() <= refresh.rect.y);
-    assert!(refresh.rect.bottom() <= tabs.rect.y);
+    assert!(refresh.rect.bottom() <= approval.rect.y);
+    assert!(approval.rect.bottom() <= team.rect.y);
+    // The orchestrator's card keeps its full name.
+    assert!(
+        board.items.iter().any(|item| item.label.contains(name)),
+        "{:?}",
+        board
+            .items
+            .iter()
+            .map(|item| &item.label)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
-fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
+fn the_desktop_header_keeps_its_actions_on_one_row() {
     use daedalus_proto::agent_bus::Participant;
     use daedalus_ui::{
-        agent_board::{EditorKind, PlanAction, Tab, layout},
+        agent_board::{Drawer, EditorKind, GoalView, PlanAction, layout},
         layout::Rect,
     };
 
@@ -1253,6 +1244,11 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             orchestrator: Some("lead".into()),
             ..Default::default()
@@ -1268,103 +1264,64 @@ fn the_desktop_header_puts_actions_beside_the_tabs_on_every_tab() {
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         ..Default::default()
     });
-    for tab in [Tab::Tasks, Tab::Participants, Tab::Activity] {
-        w.app.state.agent_board.tab = tab;
-        let board = layout(&w.app.state, Rect::new(0., 0., 1400., 900.), 1.);
+    for width in [1000., 1400., 2560.] {
+        let board = layout(&w.app.state, Rect::new(0., 0., width, 900.), 1.);
         let rect = |action: Action| {
             board
                 .items
                 .iter()
                 .find(|item| item.action.as_ref() == Some(&action))
-                .unwrap_or_else(|| panic!("{action:?} missing on {tab:?}"))
+                .unwrap_or_else(|| panic!("{action:?} missing at {width}"))
                 .rect
         };
-        let tasks = rect(Action::Tab(Tab::Tasks));
+        let goal = rect(Action::OpenDrawer(Drawer::Goal(GoalView::History)));
+        let policy = rect(Action::Popover(Some(
+            daedalus_ui::agent_board::Popover::Policy,
+        )));
         let propose = rect(Action::Edit(EditorKind::Dispatch));
-        assert_eq!(propose.y, tasks.y, "actions share the tab row on {tab:?}");
-        assert!(tasks.right() < propose.x);
-        assert_eq!(rect(Action::Plan(PlanAction::NewGoal)).y, tasks.y);
-        let policy = board
-            .items
-            .iter()
-            .find(|item| item.label == "Approval required")
-            .unwrap();
-        let lead = board
-            .items
-            .iter()
-            .find(|item| item.label == "Orchestrator · lead · Online")
-            .unwrap();
-        assert_eq!(policy.rect.y, lead.rect.y);
-        assert!(policy.rect.y < tasks.y);
+        let new_goal = rect(Action::Plan(PlanAction::NewGoal));
+        for control in [policy, propose, new_goal] {
+            assert_eq!(control.y, goal.y, "one action row at {width}");
+        }
+        assert!(goal.right() <= policy.x);
+        assert!(policy.right() <= propose.x);
+        assert!(propose.right() <= new_goal.x);
+        assert!(new_goal.right() <= board.bounds.right());
+        // From 1200 px the header shows Refresh board and Back to terminals; under it,
+        // "More actions" holds them.
+        if width < 1200. {
+            assert!(rect(Action::Popover(Some(Popover::MoreActions))).bottom() <= goal.y);
+            assert!(
+                !board
+                    .items
+                    .iter()
+                    .any(|item| item.action == Some(Action::Toggle))
+            );
+        } else {
+            assert!(rect(Action::CheckBoard).bottom() <= goal.y);
+            assert!(rect(Action::Toggle).bottom() <= goal.y);
+        }
     }
 }
 
-fn heading_at(w: &Workbench, name: &str) -> String {
-    rendered_board(w)
-        .items
-        .into_iter()
-        .map(|item| item.label)
-        .find(|label| label.starts_with(&format!("{name} · ")))
-        .unwrap_or_else(|| panic!("no heading for {name}"))
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-}
-
-#[test]
-fn participant_rows_show_client_model_and_last_activity() {
-    use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::Tab;
-
-    let mut w = Workbench::new();
-    let ws = workspace("Identity");
-    let id = ws.id;
-    let pane = ws.panes[0].id;
-    w.app.state.set_workspaces(vec![ws]);
-    let member = |name: &str, client: Option<&str>, model: Option<&str>| Participant {
-        name: name.into(),
-        pane,
-        online: true,
-        client: client.map(Into::into),
-        model: model.map(Into::into),
-        nudges: true,
-        last_output_at: Some(now_ms() - 4 * 60 * 1000 - 5_000),
-    };
-    show_board(
-        &mut w,
-        id,
-        Board {
-            participants: vec![
-                member("lead", Some("claude"), Some("Opus 5.5")),
-                member("helper", Some("codex"), None),
-                member("plain", None, None),
-            ],
-            orchestrator: Some("lead".into()),
-            ..Board::default()
-        },
-    );
-    w.app.state.agent_board.tab = Tab::Participants;
-    assert!(
-        heading_at(&w, "lead")
-            .contains("Claude · Opus 5.5 · Orchestrator · Online · active 4m ago")
-    );
-    assert!(heading_at(&w, "helper").contains("Codex · model unknown · Participant · Online"));
-    let plain = heading_at(&w, "plain");
-    assert!(plain.starts_with("plain · Participant · Online"));
-    assert!(!plain.contains("model unknown"));
+/// Whether an agent's card carries a pill with this label.
+fn has_pill(w: &Workbench, label: &str) -> bool {
+    rendered_board(w).items.into_iter().any(|item| {
+        item.label == label && item.appearance == daedalus_ui::agent_board::Appearance::Pill
+    })
 }
 
 #[test]
 fn the_nudge_switch_sends_set_nudges_and_shows_nudges_off() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::Tab;
 
     let mut w = Workbench::new();
     let ws = workspace("Nudge switch");
@@ -1380,18 +1337,27 @@ fn the_nudge_switch_sends_set_nudges_and_shows_nudges_off() {
             model: None,
             nudges,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         ..Board::default()
     };
     show_board(&mut w, id, board(true));
-    w.app.state.agent_board.tab = Tab::Participants;
     let find = |w: &Workbench, label: &str| {
         rendered_board(w)
             .items
             .into_iter()
             .find(|item| item.label == label)
     };
-    assert!(!heading_at(&w, "builder").contains("Nudges off"));
+    assert!(!has_pill(&w, "Nudges off"));
+    // The nudge switch sits in the agent drawer's "More actions".
+    let menu = Action::AgentMenu("builder".into());
+    open_agent_drawer(&mut w, id, "builder", board(true));
+    assert!(find(&w, "Pause nudges").is_none(), "the menu starts closed");
+    w.app.activate_agent_board(menu.clone());
     assert!(find(&w, "Resume nudges").is_none());
     let pause = find(&w, "Pause nudges").unwrap().action.unwrap();
     assert_eq!(
@@ -1410,8 +1376,12 @@ fn the_nudge_switch_sends_set_nudges_and_shows_nudges_off() {
             enabled: false,
         },
     );
+    // The choice closes the menu and returns focus to its button.
+    assert_eq!(w.app.state.agent_board.more_actions_open, None);
+    assert_eq!(w.app.state.agent_board.focused, Some(menu.clone()));
     board_reply(&mut w, id, ticket, Ok(board(false)));
-    assert!(heading_at(&w, "builder").contains("Online · Nudges off"));
+    assert!(has_pill(&w, "Nudges off"));
+    w.app.activate_agent_board(menu);
     assert!(find(&w, "Pause nudges").is_none());
     let resume = find(&w, "Resume nudges").unwrap().action.unwrap();
     assert_eq!(

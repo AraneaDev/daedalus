@@ -68,9 +68,7 @@ export function createPaneForm({
     byId("pane-role").disabled = paneRequest?.replace || paneRequest?.agentOnly || Boolean(saved);
   }
   on("add-terminal", "click", () => openPaneForm());
-  for (const id of ["terminal-add-agent", "board-start-agent"]) {
-    on(id, "click", (event) => openPaneForm({ agentOnly: true, opener: event.currentTarget }));
-  }
+  on("terminal-add-agent", "click", (event) => openPaneForm({ agentOnly: true, opener: event.currentTarget }));
   document.addEventListener("workbench:board-open-agent", ({ detail: opener }) => {
     if (opener instanceof HTMLButtonElement && opener.closest("#agent-board") && opener.getClientRects().length) {
       openPaneForm({ agentOnly: true, opener });

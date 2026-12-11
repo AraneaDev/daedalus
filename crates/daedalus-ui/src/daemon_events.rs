@@ -96,6 +96,11 @@ impl DaedalusApp {
             } => {
                 self.receive_agent_detail(workspace_id, ticket, *reply);
             }
+            UiEvent::AgentTerminalTail {
+                workspace_id,
+                ticket,
+                result,
+            } => self.receive_agent_tail(workspace_id, ticket, result),
             UiEvent::AgentBoard {
                 workspace_id,
                 ticket,
@@ -111,6 +116,17 @@ impl DaedalusApp {
             } => {
                 self.receive_agent_plan(workspace_id, ticket, *result);
             }
+            UiEvent::AgentTeam {
+                workspace_id,
+                ticket,
+                result,
+            } => self.receive_agent_team(workspace_id, ticket, *result),
+            UiEvent::CloseWorkspaceTeam {
+                workspace_id,
+                ticket,
+                team_running,
+                worktrees,
+            } => self.receive_close_workspace_team(workspace_id, ticket, team_running, *worktrees),
             UiEvent::WorkbenchCapability(supported) => {
                 self.state.daemon_features.workbench = supported
             }
@@ -647,10 +663,7 @@ impl DaedalusApp {
             &self.state.agent_board.focused
             && target.resolve(&self.state).is_none()
         {
-            self.state.agent_board.focused = Some(daedalus_ui::agent_board::Action::Tab(
-                daedalus_ui::agent_board::Tab::Tasks,
-            ));
-            self.state.agent_board.list_offset = 0.;
+            self.state.agent_board.focused = Some(self.state.agent_board.region_focus());
         }
         self.schedule_resize_flush();
     }

@@ -4,7 +4,7 @@ use super::widget_actions::WidgetEdit;
 use crate::workbench::documents::{parse_template, serialize_template};
 use crate::workbench::store::Change;
 use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
-use daedalus_proto::agent_bus::Request as AgentRequest;
+use daedalus_proto::agent_bus::Request as BusRequest;
 use daedalus_proto::workbench::{TemplateDocument, WORKSPACE_FORMAT_VERSION, WorkbenchState};
 use daedalus_proto::{ProtoError, ResponsePayload, WorkspaceId};
 use std::ops::ControlFlow;
@@ -280,7 +280,7 @@ impl Registry {
                 let (reply, changed) = self
                     .agent_bus_with_expected_mode(
                         workspace_id,
-                        AgentRequest::Dispatch {
+                        BusRequest::Dispatch {
                             from,
                             to,
                             goal,
@@ -355,7 +355,7 @@ impl Registry {
     async fn execute_bus_action(
         &self,
         workspace_id: WorkspaceId,
-        request: AgentRequest,
+        request: BusRequest,
     ) -> Result<ActionOutcome, ProtoError> {
         let (reply, changed) = self.agent_bus_tracked(workspace_id, request).await?;
         Ok((

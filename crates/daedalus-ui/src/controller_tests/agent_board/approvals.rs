@@ -2,23 +2,22 @@ use super::*;
 
 #[test]
 fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
-    use daedalus_ui::agent_board::Tab;
-
     let mut w = Workbench::new();
     let ws = workspace("Approval policy refresh");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, Board::default());
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
     let mode = ApprovalMode::AutoStart;
+    w.app
+        .activate_agent_board(Action::Popover(Some(Popover::Policy)));
     w.app.activate_agent_board(Action::Mode(mode));
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.label == "Unsaved: Direct dispatch")
-    );
-    w.app.activate_agent_board(Action::CheckBoard);
+    assert!(rendered_board(&w).items.iter().any(|item| {
+        item.label == "Direct dispatch" && item.appearance == Appearance::PendingChoice
+    }));
+    // A background check is already reading the board when the person saves.
+    w.app.state.agent_board.refresh_queued = true;
+    w.app.state.agent_board.refresh_at = None;
+    w.app.poll_agent_board(std::time::Instant::now());
     let read = board_request(&w, id, Request::Board);
     w.app.activate_agent_board(Action::SaveMode);
     assert!(w.idle());
@@ -31,11 +30,24 @@ fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
             ..Board::default()
         }),
     );
+    // A refresh reads the conversation too; no policy write follows it.
+    answer_poll(
+        &mut w,
+        id,
+        Board {
+            mode,
+            ..Board::default()
+        },
+    );
     assert!(w.idle(), "the latest policy already matches the choice");
     assert!(w.app.state.agent_board.approval_draft.is_none());
-    assert!(!rendered_board(&w).items.iter().any(|item| {
-        item.label == "Unsaved: Direct dispatch" || item.action == Some(Action::SaveMode)
-    }));
+    assert!(
+        !rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::SaveMode)),
+        "the matching policy closes the popover"
+    );
     assert_eq!(
         w.app
             .state
@@ -45,13 +57,16 @@ fn approval_policy_save_retires_when_refresh_already_confirms_the_choice() {
             .map(|(message, failed)| (message.as_str(), *failed)),
         Some(("Approval mode is already current.", false))
     );
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::Mode(mode)));
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Popover(Some(Popover::Policy)))
+    );
 }
 
 #[test]
-fn task_inspector_returns_focus_and_announces_successful_approval() {
+fn task_drawer_returns_focus_and_announces_successful_approval() {
     use accesskit::{Live, Role};
-    use daedalus_ui::agent_board::{Tab, layout};
+    use daedalus_ui::agent_board::layout;
     use daedalus_ui::layout::Rect;
 
     let mut w = Workbench::new();
@@ -65,6 +80,8 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let mut proposals = (0..20)
         .map(|index| Task {
@@ -83,8 +100,10 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
             ..Default::default()
         },
     );
+    // The last of 21 proposals waits behind Show all.
+    w.app.activate_agent_board(Action::ExpandNeedsYou);
     let review = layout(&w.app.state, Rect::new(0., 0., 440., 560.), 1.)
-        .list_scroll
+        .work_scroll
         .unwrap()
         .actions
         .into_iter()
@@ -146,7 +165,9 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
     assert!(tree.nodes.iter().any(|(id, node)| {
         *id == tree.focus
             && node.label() == Some("Review task")
-            && node.description() == Some("Earlier proposal 0. To builder · Awaiting approval")
+            && node
+                .description()
+                .is_some_and(|text| text.starts_with("Earlier proposal 0. From lead → builder"))
     }));
 
     w.app.activate_agent_board(Action::TaskDetails(proposal.id));
@@ -154,10 +175,7 @@ fn task_inspector_returns_focus_and_announces_successful_approval() {
     let refresh = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, refresh, Ok(Board::default()));
     w.app.activate_agent_board(Action::CloseDetails);
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
 }
 
 #[test]
@@ -192,6 +210,8 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     workbench.app.receive_agent_board(
         id,
@@ -202,6 +222,8 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
             ..Default::default()
         }),
     );
+    let opened = workbench.app.state.agent_board.snapshot.clone().unwrap();
+    load_timeline(&mut workbench, id, opened);
 
     let metrics = ViewportMetrics {
         size: winit::dpi::PhysicalSize::new(1450, 840),
@@ -214,11 +236,15 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         "the Agent Board replaces the terminal destination even at desktop widths"
     );
     let board = layout.agent_board.unwrap();
-    assert!(
+    // Needs you offers Approve task beside Review task; nothing else approves it.
+    assert_eq!(
         board
             .items
             .iter()
-            .all(|item| item.action != Some(Action::Approve(task.id)))
+            .filter(|item| item.action == Some(Action::Approve(task.id)))
+            .map(|item| board.region_of(item))
+            .collect::<Vec<_>>(),
+        [daedalus_ui::agent_board::Region::NeedsYou]
     );
     let task_card = board
         .items
@@ -238,7 +264,10 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
     let approve = board
         .items
         .iter()
-        .find(|item| item.action == Some(Action::Approve(task.id)))
+        .find(|item| {
+            item.action == Some(Action::Approve(task.id))
+                && board.region_of(item) == daedalus_ui::agent_board::Region::Drawer
+        })
         .unwrap()
         .rect;
     let theme = daedalus_ui::theme::Theme::dark();
@@ -255,21 +284,11 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         .0
     };
     let idle = collect_quads(&workbench.app);
-    // Hover and click near the right edge, well beyond the compact label.
+    // Approve task is a framed primary button: a click anywhere in its frame approves.
     workbench
         .app
         .move_pointer(approve.right() - 2., approve.y + 2., Some(metrics));
-    assert_eq!(
-        workbench.app.state.agent_board.hovered_action,
-        Some(Action::Approve(task.id))
-    );
-    assert_eq!(
-        collect_quads(&workbench.app),
-        idle,
-        "hover changes only the label"
-    );
     workbench.app.leave_pointer();
-    assert_eq!(workbench.app.state.agent_board.hovered_action, None);
 
     workbench.app.focus_agent_board(Action::Approve(task.id));
     let focused = collect_quads(&workbench.app);
@@ -278,7 +297,7 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         .filter(|quad| approve.contains(quad.rect[0], quad.rect[1]) && !idle.contains(quad))
         .collect::<Vec<_>>();
     // Focus adds one 2 px ring in the primary text colour around the approval control.
-    assert_eq!(added.len(), 1, "focus adds one ring");
+    assert_eq!(added.len(), 1, "focus adds one ring: {added:?}");
     let [x, y, width, height] = added[0].rect;
     assert_eq!(added[0].color, theme.text_primary.to_array());
     assert!(x >= approve.x && y >= approve.y);
@@ -352,14 +371,11 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
 
 #[test]
 fn approval_policy_is_reviewed_before_desktop_saves_it() {
-    use daedalus_ui::agent_board::Tab;
-
     let mut w = Workbench::new();
     let ws = workspace("Approval policy");
     let id = ws.id;
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, Board::default());
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
     let save_action = |w: &Workbench| {
         rendered_board(w)
             .items
@@ -367,18 +383,26 @@ fn approval_policy_is_reviewed_before_desktop_saves_it() {
             .find(|item| item.label == "Save approval mode")
             .and_then(|item| item.action)
     };
+    // The policy lives in a popover under the header chip.
+    assert_eq!(save_action(&w), None, "the popover starts closed");
+    w.app
+        .activate_agent_board(Action::Popover(Some(Popover::Policy)));
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Mode(ApprovalMode::RequireApproval))
+    );
     w.app
         .activate_agent_board(Action::Mode(ApprovalMode::RequireApproval));
     assert!(w.idle());
-    assert_eq!(save_action(&w), None);
     w.app
         .activate_agent_board(Action::Mode(ApprovalMode::AutoStart));
     assert!(w.idle(), "choosing a mode must not write it");
-    for item in rendered_board(&w).items {
-        match item.action {
-            Some(Action::Mode(_)) => assert_eq!(item.rect.width, 136.),
-            Some(Action::SaveMode) => assert_eq!(item.rect.width, 160.),
-            _ => {}
+    let board = rendered_board(&w);
+    let popover = board.popover.expect("the policy popover is drawn");
+    for item in &board.items {
+        if matches!(item.action, Some(Action::Mode(_) | Action::SaveMode)) {
+            assert!(popover.contains(item.rect.x + 0.5, item.rect.y + 0.5));
+            assert!(item.rect.right() <= popover.right());
         }
     }
     let save = save_action(&w).unwrap();
@@ -386,7 +410,9 @@ fn approval_policy_is_reviewed_before_desktop_saves_it() {
         w.app.state.agent_board.snapshot.as_ref().unwrap().mode,
         ApprovalMode::RequireApproval
     );
-    w.app.activate_agent_board(Action::CheckBoard);
+    w.app.state.agent_board.refresh_queued = true;
+    w.app.state.agent_board.refresh_at = None;
+    w.app.poll_agent_board(std::time::Instant::now());
     let read = board_request(&w, id, Request::Board);
     w.app.activate_agent_board(save);
     assert!(w.idle(), "the reviewed write waits for the current read");
@@ -413,8 +439,11 @@ fn approval_policy_is_reviewed_before_desktop_saves_it() {
             ..Board::default()
         }),
     );
-    assert_eq!(save_action(&w), None);
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::Mode(mode)));
+    assert_eq!(save_action(&w), None, "a saved policy closes its popover");
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::Popover(Some(Popover::Policy)))
+    );
     assert_eq!(
         w.app
             .state
@@ -442,6 +471,8 @@ fn late_approval_keeps_a_new_task_detail_open() {
         done_when: "Checks pass".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let second = Task {
         id: uuid::Uuid::new_v4(),
@@ -484,7 +515,6 @@ fn late_approval_keeps_a_new_task_detail_open() {
 
 #[test]
 fn keyboard_focus_recovers_when_the_last_approval_disappears() {
-    use daedalus_ui::agent_board::Tab;
     use winit::keyboard::{Key, NamedKey};
 
     let mut w = Workbench::new();
@@ -503,25 +533,24 @@ fn keyboard_focus_recovers_when_the_last_approval_disappears() {
                 done_when: "Checks pass".into(),
                 artifacts: vec![],
                 claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
             }],
             ..Default::default()
         },
     );
-    assert!(
-        rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| { item.action == Some(Action::FocusApprovals) })
-    );
-    w.app.focus_agent_board(Action::FocusApprovals);
+    let review = rendered_board(&w)
+        .items
+        .iter()
+        .find(|item| item.label == "Review task")
+        .and_then(|item| item.action.clone())
+        .expect("the proposal waits in Needs you");
+    w.app.focus_agent_board(review);
     w.app.activate_agent_board(Action::CheckBoard);
     let ticket = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, ticket, Ok(Board::default()));
 
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
     w.app
         .agent_board_key(&Key::Named(NamedKey::Enter), None, false);
     assert!(daedalus_ui::agent_board::is_visible(&w.app.state));

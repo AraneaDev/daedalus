@@ -19,6 +19,8 @@ require("./browser/agent-board-accessibility.cjs");
 require("./browser/widget-results.cjs");
 require("./browser/pane-widgets.cjs");
 require("./browser/agent-board-workflows.cjs");
+require("./browser/agent-board-mission.cjs");
+require("./browser/agent-board-teams.cjs");
 require("./browser/workspace-terminal-actions.cjs");
 require("./browser/widget-persistence.cjs");
 require("./browser/compact-workbench.cjs");

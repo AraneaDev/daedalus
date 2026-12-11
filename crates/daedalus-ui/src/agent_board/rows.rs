@@ -1,26 +1,59 @@
-//! View-model row builders for the Agent Board tabs, plus the helpers they share.
+//! View-model row builders for the Agent Board regions, plus the helpers they share.
 
-mod activity;
+mod conversation;
 mod details;
 mod editor;
-mod inbox;
 mod participants;
-mod tasks;
+mod team;
+mod team_dialog;
+mod work;
+mod worktrees;
 
-pub(super) use activity::{activity_rows, event_participants};
-pub(super) use details::{details_header, details_rows};
+pub(super) use conversation::{compose_rows, conversation_feed_rows};
+pub(super) use details::task_drawer;
 pub(super) use editor::editor_rows;
-pub(super) use inbox::{inbox_compose, inbox_header, inbox_openers, inbox_rows};
-#[cfg(test)]
-pub(super) use participants::last_activity_label;
-pub(super) use participants::{
-    participant_action_width, participant_heading, participant_refresh_rows, participants_rows,
-};
-pub(super) use tasks::task_rows;
+pub(super) use participants::agent_drawer;
+pub(super) use team::{roster_rows, team_heading_row, team_rows};
+pub(super) use team_dialog::{TEAM_DIALOG_THREE_FIELDS, mode_switch, team_dialog};
+pub(super) use work::work_rows;
+pub use worktrees::removable_worktrees;
+pub(super) use worktrees::{listed_worktrees, removal_rows, worktree_rows};
 
 use super::label_layout::{board_label_width, with_board_label_layout};
-use super::{Appearance, Rows, label};
-use daedalus_proto::agent_bus::Task;
+use super::{AgentBoard, Appearance, Rows, label};
+use daedalus_proto::agent_bus::{Board, Event, Task};
+use daedalus_proto::agent_plan::Plan;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Now, in Unix milliseconds, for ages on the board.
+pub(in crate::agent_board) fn wall_clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// The board's events, oldest first: the loaded conversation, or the board's recent ones
+/// until it loads.
+pub(in crate::agent_board) fn board_events<'a>(
+    panel: &'a AgentBoard,
+    board: &'a Board,
+) -> &'a [Event] {
+    if panel.timeline.is_empty() {
+        &board.recent
+    } else {
+        &panel.timeline
+    }
+}
+
+/// The active plan, when the board reads plans.
+pub(in crate::agent_board) fn active_plan(panel: &AgentBoard) -> Option<&Plan> {
+    panel
+        .plans
+        .board
+        .as_ref()
+        .filter(|_| panel.plans_supported)
+        .and_then(|board| board.active.as_ref())
+}
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -38,9 +71,26 @@ pub(in crate::agent_board) fn append_wrapped_as(
     let mut columns = 0;
     for part in text.graphemes(true) {
         let part_width = part.width();
-        if part.contains('\n') || columns + part_width > width && !line.is_empty() {
+        if part.contains('\n') {
             rows.push(vec![label(std::mem::take(&mut line), appearance)]);
             columns = 0;
+        } else if columns + part_width > width && !line.is_empty() {
+            // Break at the last space when the line has one after its start, so a word moves
+            // down whole and no line is left empty.
+            let carried = match line.rfind(' ') {
+                Some(space) if part != " " && space > 0 => {
+                    let word = line.split_off(space + 1);
+                    line.truncate(space);
+                    word
+                }
+                _ => String::new(),
+            };
+            rows.push(vec![label(std::mem::take(&mut line), appearance)]);
+            columns = carried.width();
+            line = carried;
+            if part == " " {
+                continue;
+            }
         }
         if !part.contains('\n') {
             line.push_str(part);
@@ -84,4 +134,44 @@ pub(in crate::agent_board) fn append_brief_lines(
         }
         layout.retain_visible_labels();
     });
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    fn wrapped(text: &str, width: usize) -> Vec<String> {
+        let mut rows = Rows::new();
+        append_wrapped_as(&mut rows, text, width, Appearance::Muted);
+        rows.into_iter().map(|row| row[0].0.clone()).collect()
+    }
+
+    #[test]
+    fn wrapping_breaks_at_words() {
+        assert_eq!(
+            wrapped("Next · You review revision 2", 22),
+            ["Next · You review", "revision 2"]
+        );
+    }
+
+    #[test]
+    fn a_wrapped_line_never_starts_with_a_space() {
+        for width in 4..30 {
+            for line in wrapped("Team · Release crew · 4 agents · 0 of 2 extra used", width) {
+                assert!(!line.starts_with(' '), "{line:?} at width {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_longer_than_the_line_breaks_inside_it() {
+        assert_eq!(wrapped("abcdefgh", 3), ["abc", "def", "gh"]);
+    }
+
+    #[test]
+    fn a_space_at_the_start_never_leaves_an_empty_row() {
+        let lines = wrapped(" abcdef", 4);
+        assert!(lines.iter().all(|line| !line.is_empty()), "{lines:?}");
+        assert_eq!(lines.concat(), " abcdef");
+    }
 }

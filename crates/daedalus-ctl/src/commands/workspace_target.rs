@@ -6,9 +6,9 @@ use std::path::PathBuf;
 
 #[derive(Debug, Args)]
 pub(super) struct Target {
-    #[arg(long, conflicts_with = "dir")]
+    #[arg(long, global = true, conflicts_with = "dir")]
     workspace: Option<uuid::Uuid>,
-    #[arg(long, conflicts_with = "workspace")]
+    #[arg(long, global = true, conflicts_with = "workspace")]
     dir: Option<PathBuf>,
 }
 

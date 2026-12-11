@@ -1,17 +1,22 @@
 use super::*;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Request, Task};
-use daedalus_ui::agent_board::Action;
+use daedalus_ui::agent_board::{Action, Appearance, Drawer, Popover};
 
 mod activity_inbox;
 
 mod approvals;
 mod board_navigation;
+mod conversation;
 
 mod dispatch;
+mod drawers;
 mod managed_goals;
+mod mission;
 
 mod participants;
 mod task_inspector;
+mod team_and_work;
+mod teams;
 
 fn board_request(w: &Workbench, id: WorkspaceId, expected: Request) -> uuid::Uuid {
     let UiCommand::AgentBoard {
@@ -54,9 +59,67 @@ fn board_detail(
     });
 }
 
+/// Opens an agent's drawer and answers the inbox read it starts. The terminal read it
+/// starts for an online agent is taken and left unanswered.
+fn open_agent_drawer(w: &mut Workbench, id: WorkspaceId, name: &str, board: Board) {
+    w.app
+        .activate_agent_board(Action::OpenDrawer(Drawer::Agent(name.into())));
+    let inbox = board_request(
+        w,
+        id,
+        Request::Inbox {
+            name: name.into(),
+            after: 0,
+        },
+    );
+    board_reply(w, id, inbox, Ok(board));
+    for command in w.commands.try_iter() {
+        assert!(
+            matches!(
+                command,
+                UiCommand::AgentTerminalTail { .. } | UiCommand::RefreshRecentProjects { .. }
+            ),
+            "unexpected {command:?}"
+        );
+    }
+}
+
+/// The board at a desktop size, where every region sits side by side.
 fn rendered_board(w: &Workbench) -> daedalus_ui::agent_board::BoardLayout {
     use daedalus_ui::layout::Rect;
-    daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 440., 780.), 1.)
+    daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 1440., 900.), 1.)
+}
+
+/// The accessibility nodes of a 1440x900 window, as role and name.
+fn access_nodes(w: &Workbench) -> Vec<(accesskit::Role, String)> {
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(1440, 900),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    });
+    crate::accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1440.,
+        900.,
+        1.,
+        &mut Default::default(),
+        None,
+        Some(&layout),
+    )
+    .nodes
+    .iter()
+    .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_owned()))
+    .collect()
+}
+
+/// Opens the board on its first snapshot and returns the conversation read that follows it.
+fn open_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) -> uuid::Uuid {
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+    w.app.poll_agent_board(Instant::now());
+    let ticket = board_request(w, id, Request::Board);
+    board_reply(w, id, ticket, Ok(snapshot));
+    board_request(w, id, Request::Timeline { after: 0 })
 }
 
 fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
@@ -64,6 +127,68 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
     w.app.open_agent_board();
     w.app.poll_agent_board(Instant::now());
     let ticket = board_request(w, id, Request::Board);
+    board_reply(w, id, ticket, Ok(snapshot.clone()));
+    // The conversation loads with the first snapshot.
+    if w.app.state.agent_board.timeline_loading {
+        load_timeline(w, id, snapshot);
+    }
+}
+
+/// Takes a poll and returns its ticket. Once the conversation has loaded, polling reads it
+/// and its reply carries the board; an empty page answers that part here.
+fn poll_read(w: &mut Workbench, id: WorkspaceId) -> uuid::Uuid {
+    use daedalus_proto::agent_bus::{EventPage, Reply};
+    let UiCommand::AgentBoard {
+        workspace_id,
+        ticket,
+        request,
+        ..
+    } = w.command()
+    else {
+        panic!("expected an Agent Board poll");
+    };
+    assert_eq!(workspace_id, id);
+    match request {
+        Request::Board => {}
+        Request::Timeline { after } => board_detail(
+            w,
+            id,
+            ticket,
+            Reply::Timeline {
+                page: EventPage {
+                    cursor: after,
+                    gap: false,
+                    events: Vec::new(),
+                },
+            },
+        ),
+        other => panic!("expected a board or timeline poll, got {other:?}"),
+    }
+    ticket
+}
+
+/// Answers a poll with the board.
+fn answer_poll(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
+    let ticket = poll_read(w, id);
+    board_reply(w, id, ticket, Ok(snapshot));
+}
+
+/// Answers the conversation's first read, which follows the first board, with no events.
+fn load_timeline(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
+    use daedalus_proto::agent_bus::{EventPage, Reply};
+    let ticket = board_request(w, id, Request::Timeline { after: 0 });
+    board_detail(
+        w,
+        id,
+        ticket,
+        Reply::Timeline {
+            page: EventPage {
+                cursor: 0,
+                gap: false,
+                events: Vec::new(),
+            },
+        },
+    );
     board_reply(w, id, ticket, Ok(snapshot));
 }
 
@@ -124,6 +249,7 @@ fn managed_plan(
             attempts: Vec::new(),
             recoveries: Vec::new(),
         }],
+        previous_tasks: Vec::new(),
     }
 }
 

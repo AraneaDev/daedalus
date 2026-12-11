@@ -1,0 +1,1271 @@
+{
+  "derive_names": [
+    {
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": true
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "count": 3,
+          "orchestrator": false
+        }
+      ],
+      "taken": [
+        "builder-2"
+      ],
+      "names": [
+        "lead",
+        "builder-1",
+        "builder-3",
+        "builder-4"
+      ]
+    },
+    {
+      "rows": [
+        {
+          "role": "Code Review",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
+        }
+      ],
+      "taken": [],
+      "names": [
+        "code-review"
+      ]
+    },
+    {
+      "rows": [
+        {
+          "role": "Reviewer",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
+        }
+      ],
+      "taken": [
+        "reviewer"
+      ],
+      "names": [
+        "reviewer-1"
+      ]
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
+        }
+      ],
+      "taken": [],
+      "names": [
+        "builder",
+        "builder-1"
+      ]
+    },
+    {
+      "rows": [
+        {
+          "role": "Team",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": true
+        },
+        {
+          "role": "Person",
+          "client": "codex",
+          "count": 2,
+          "orchestrator": false
+        },
+        {
+          "role": "You",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
+        }
+      ],
+      "taken": [],
+      "names": [
+        "team-1",
+        "person-1",
+        "person-2",
+        "you-1"
+      ]
+    }
+  ],
+  "start_summary": [
+    {
+      "agents": [
+        {
+          "name": "lead",
+          "role": "lead",
+          "client": "claude",
+          "place": "shared"
+        },
+        {
+          "name": "builder-1",
+          "role": "builder-1",
+          "client": "claude",
+          "place": "shared"
+        },
+        {
+          "name": "builder-2",
+          "role": "builder-2",
+          "client": "claude",
+          "place": "shared"
+        },
+        {
+          "name": "reviewer",
+          "role": "reviewer",
+          "client": "claude",
+          "place": "worktree"
+        }
+      ],
+      "text": "Opens 4 agent terminals in this workspace, 1 in its own worktree"
+    },
+    {
+      "agents": [
+        {
+          "name": "lead",
+          "role": "lead",
+          "client": "claude",
+          "place": "shared"
+        }
+      ],
+      "text": "Opens 1 agent terminal in this workspace"
+    },
+    {
+      "agents": [
+        {
+          "name": "builder-1",
+          "role": "builder-1",
+          "client": "claude",
+          "place": "worktree"
+        },
+        {
+          "name": "builder-2",
+          "role": "builder-2",
+          "client": "claude",
+          "place": "worktree"
+        }
+      ],
+      "text": "Opens 2 agent terminals in this workspace, 2 in their own worktrees"
+    }
+  ],
+  "request_title": [
+    {
+      "request": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "from": "lead",
+        "role": "docs",
+        "client": "claude",
+        "reason": "r",
+        "requested_at_ms": 1,
+        "model": "haiku"
+      },
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "t",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "position": 0,
+      "text": "lead wants another agent: Claude \u00b7 haiku as docs (1 of 2 extra)"
+    },
+    {
+      "request": {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "from": "lead",
+        "role": "reviewer",
+        "client": "codex",
+        "reason": "r",
+        "requested_at_ms": 1
+      },
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "t",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "position": 1,
+      "text": "lead wants another agent: Codex as reviewer (2 of 2 extra)"
+    },
+    {
+      "request": {
+        "id": "00000000-0000-0000-0000-000000000003",
+        "from": "lead",
+        "role": "reviewer",
+        "client": "codex",
+        "reason": "r",
+        "requested_at_ms": 1
+      },
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "t",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 1,
+        "started_at_ms": 1
+      },
+      "position": 0,
+      "text": "lead wants another agent: Codex as reviewer (2 of 2 extra)"
+    }
+  ],
+  "worktree_detail": [
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": true,
+        "uncommitted": 3,
+        "changes": [],
+        "ahead": 1,
+        "merged": false
+      },
+      "text": "team/builder-1 \u00b7 builder-1 (on the board) \u00b7 3 uncommitted changes \u00b7 1 commit ahead of master"
+    },
+    {
+      "status": {
+        "path": "/w/builder-2",
+        "branch": "team/builder-2",
+        "base_branch": "master",
+        "agent": "builder-2",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": false
+      },
+      "text": "team/builder-2 \u00b7 builder-2 \u00b7 no uncommitted changes \u00b7 0 commits ahead of master"
+    },
+    {
+      "status": {
+        "path": "/w/builder-3",
+        "branch": "team/builder-3",
+        "base_branch": "master",
+        "agent": "builder-3",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": false,
+        "error": "git rev-list failed: fatal: bad revision 'master..HEAD'"
+      },
+      "text": "team/builder-3 \u00b7 builder-3 \u00b7 git rev-list failed: fatal: bad revision 'master..HEAD'"
+    }
+  ],
+  "max_row_count": 8,
+  "dialog_labels": {
+    "start_a_team": "Start a team",
+    "add_agents_to_the_team": "Add agents to the team",
+    "add_an_agent": "Add an agent",
+    "stop_team": "Stop team",
+    "stop_team_title": "Stop team?",
+    "new_goal": "New goal",
+    "shape": "Shape",
+    "role": "Role",
+    "client": "Client",
+    "model": "Model",
+    "model_suggestions": "Model suggestions",
+    "count": "Count",
+    "where": "Where",
+    "shared_checkout": "Shared checkout",
+    "own_worktree": "Own worktree",
+    "permissions": "Permissions",
+    "client_default": "Client default",
+    "auto_approve": "Auto-approve",
+    "lead": "Lead",
+    "name": "Name",
+    "goal": "Goal",
+    "extra_agents": "Extra agents the lead may request",
+    "shape_name": "Shape name",
+    "add_role": "Add role",
+    "remove_role": "Remove role",
+    "save_as_shape": "Save as shape",
+    "delete_shape": "Delete shape",
+    "start": "Start",
+    "retry_failed": "Retry failed",
+    "close": "Close",
+    "cancel": "Cancel",
+    "not_sent": "The team action could not be sent.",
+    "unexpected_reply": "Unexpected agent team reply.",
+    "timed_out": "The team action timed out. Refresh the board to see what changed.",
+    "failed": "The team action failed unexpectedly.",
+    "default_role": "Builder",
+    "delete_shape_confirm": "Delete Review pair"
+  },
+  "outcome_line": [
+    {
+      "outcome": {
+        "spec": {
+          "name": "builder-1",
+          "role": "Builder",
+          "client": "claude"
+        }
+      },
+      "started": true,
+      "text": "builder-1 \u00b7 Started"
+    },
+    {
+      "outcome": {
+        "spec": {
+          "name": "lead",
+          "role": "Builder",
+          "client": "claude"
+        },
+        "error": "lead started but is not the lead: no board"
+      },
+      "started": true,
+      "text": "lead \u00b7 Started \u00b7 lead started but is not the lead: no board"
+    },
+    {
+      "outcome": {
+        "spec": {
+          "name": "builder-2",
+          "role": "Builder",
+          "client": "claude"
+        },
+        "error": "the terminal did not open"
+      },
+      "started": false,
+      "text": "builder-2 \u00b7 Failed \u00b7 the terminal did not open"
+    },
+    {
+      "outcome": {
+        "spec": {
+          "name": "builder-3",
+          "role": "Builder",
+          "client": "claude"
+        }
+      },
+      "started": false,
+      "text": "builder-3 \u00b7 Failed"
+    }
+  ],
+  "goal_not_sent": [
+    {
+      "error": "the lead is offline",
+      "text": "The goal was not sent \u00b7 the lead is offline"
+    }
+  ],
+  "request_labels": {
+    "change": "Change\u2026",
+    "decline": "Decline",
+    "start_it": "Start it",
+    "decline_reason": "Reason (optional)"
+  },
+  "worktree_labels": {
+    "worktrees": "Worktrees",
+    "copy_path": "Copy path",
+    "path_copied": "Path copied.",
+    "remove": "Remove",
+    "remove_all_clean": "Remove all clean",
+    "also_delete_branch": "Also delete the branch",
+    "close_stops_team": "Stops the team and closes its terminals first."
+  },
+  "worktrees_heading": [
+    {
+      "count": 1,
+      "text": "Worktrees \u00b7 1"
+    },
+    {
+      "count": 3,
+      "text": "Worktrees \u00b7 3"
+    }
+  ],
+  "is_clean": [
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": true
+      },
+      "clean": true
+    },
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": true,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": true
+      },
+      "clean": true
+    },
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": false,
+        "uncommitted": 2,
+        "changes": [
+          "a.rs",
+          "b.rs"
+        ],
+        "ahead": 0,
+        "merged": true
+      },
+      "clean": false
+    },
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 1,
+        "merged": false
+      },
+      "clean": false
+    },
+    {
+      "status": {
+        "path": "/w/builder-1",
+        "branch": "team/builder-1",
+        "base_branch": "master",
+        "agent": "builder-1",
+        "agent_on_board": false,
+        "uncommitted": 0,
+        "changes": [],
+        "ahead": 0,
+        "merged": true,
+        "error": "git status failed"
+      },
+      "clean": false
+    }
+  ],
+  "remove_worktree_title": [
+    {
+      "agent": "builder-1",
+      "text": "Remove the worktree for builder-1?"
+    }
+  ],
+  "uncommitted_lost": [
+    {
+      "changes": [
+        "src/a.rs"
+      ],
+      "text": "It has 1 uncommitted change: src/a.rs. It will be lost."
+    },
+    {
+      "changes": [
+        "src/a.rs",
+        "notes.md"
+      ],
+      "text": "It has 2 uncommitted changes: src/a.rs, notes.md. They will be lost."
+    },
+    {
+      "changes": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g"
+      ],
+      "text": "It has 7 uncommitted changes: a, b, c, d, e and 2 more. They will be lost."
+    },
+    {
+      "changes": [
+        "safe\u202etxt.exe",
+        "zero\u200bwidth"
+      ],
+      "text": "It has 2 uncommitted changes: safetxt.exe, zerowidth. They will be lost."
+    },
+    {
+      "changes": [],
+      "text": ""
+    }
+  ],
+  "closes_agent_terminal": [
+    {
+      "agent": "builder-1",
+      "text": "builder-1 is still on the board. Its terminal will be closed first."
+    }
+  ],
+  "unmerged_branch": [
+    {
+      "branch": "team/builder-1",
+      "base": "master",
+      "text": "team/builder-1 is not merged into master. Delete it anyway?"
+    }
+  ],
+  "ignored_files_deleted": [
+    {
+      "count": 1,
+      "text": "Ignored files in it are deleted too."
+    },
+    {
+      "count": 2,
+      "text": "Ignored files in them are deleted too."
+    }
+  ],
+  "remove_clean_worktrees": [
+    {
+      "count": 1,
+      "text": "Remove 1 clean worktree"
+    },
+    {
+      "count": 2,
+      "text": "Remove 2 clean worktrees"
+    }
+  ],
+  "worktree_kept": [
+    {
+      "agent": "builder-1",
+      "uncommitted": 1,
+      "text": "builder-1's worktree has 1 uncommitted change and is kept."
+    },
+    {
+      "agent": "reviewer",
+      "uncommitted": 4,
+      "text": "reviewer's worktree has 4 uncommitted changes and is kept."
+    }
+  ],
+  "worktree_path": [
+    {
+      "path": "/w/builder-1",
+      "text": "/w/builder-1"
+    },
+    {
+      "path": "/w/evil\u202eexe.txt",
+      "text": "/w/evilexe.txt"
+    }
+  ],
+  "stop_confirmation": [
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": false,
+      "text": "Closes the terminals of no one and removes them from the board. Worktrees are kept."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": true,
+      "text": "Closes the terminals of no one and removes them from the board. Worktrees are kept. Agents on the active goal plan stay on the board, offline, until you cancel the plan."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": false,
+      "text": "Closes the terminals of lead and removes them from the board. Worktrees are kept."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [
+          "lead"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": true,
+      "text": "Closes the terminals of lead and removes them from the board. Worktrees are kept. Agents on the active goal plan stay on the board, offline, until you cancel the plan."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [
+          "lead",
+          "builder-1",
+          "builder-2"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": false,
+      "text": "Closes the terminals of lead, builder-1 and builder-2 and removes them from the board. Worktrees are kept."
+    },
+    {
+      "team": {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "name": "Lead + 2 builders",
+        "members": [
+          "lead",
+          "builder-1",
+          "builder-2"
+        ],
+        "extra_agents": 2,
+        "extra_used": 0,
+        "started_at_ms": 1
+      },
+      "plan_active": true,
+      "text": "Closes the terminals of lead, builder-1 and builder-2 and removes them from the board. Worktrees are kept. Agents on the active goal plan stay on the board, offline, until you cancel the plan."
+    }
+  ],
+  "reserved_names": [
+    "person",
+    "team",
+    "you"
+  ],
+  "reserved_name_error": [
+    {
+      "name": "person",
+      "text": "person is reserved. Choose another name."
+    },
+    {
+      "name": "Team",
+      "text": "Team is reserved. Choose another name."
+    },
+    {
+      "name": "YOU",
+      "text": "YOU is reserved. Choose another name."
+    }
+  ],
+  "client_labels": {
+    "claude": "Claude",
+    "codex": "Codex",
+    "agy": "Agy"
+  },
+  "model_suggestions": {
+    "claude": [
+      "opus",
+      "sonnet",
+      "haiku",
+      "fable"
+    ],
+    "codex": [
+      "gpt-6.2-sol"
+    ],
+    "agy": [
+      "gemini-4-neon-high",
+      "gemini-4-neon-medium"
+    ]
+  },
+  "max_extra_agents": 4,
+  "default_extra_agents": 2,
+  "builtin_shapes": [
+    {
+      "name": "Solo",
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ]
+    },
+    {
+      "name": "Lead + 2 builders",
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 2,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ]
+    },
+    {
+      "name": "Build + review",
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        },
+        {
+          "role": "Reviewer",
+          "client": "codex",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ]
+    }
+  ],
+  "validate_rows": [
+    {
+      "rows": [],
+      "error": "Add at least one role."
+    },
+    {
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 2,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": null
+    },
+    {
+      "rows": [
+        {
+          "role": "You",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": null
+    },
+    {
+      "rows": [
+        {
+          "role": "",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A role needs 1 to 32 characters."
+    },
+    {
+      "rows": [
+        {
+          "role": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A role needs 1 to 32 characters."
+    },
+    {
+      "rows": [
+        {
+          "role": "Build/er",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "The role \"Build/er\" may only use letters, digits, spaces, dots, dashes and underscores."
+    },
+    {
+      "rows": [
+        {
+          "role": " Builder",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "The role \" Builder\" may only use letters, digits, spaces, dots, dashes and underscores."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": "-x",
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A model name may only use letters, digits and . _ - : / @ + [ ], and cannot start with a dash."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": "a b",
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A model name may only use letters, digits and . _ - : / @ + [ ], and cannot start with a dash."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "A model name has at most 64 characters."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 0,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "The role \"Builder\" needs 1 to 8 agents."
+    },
+    {
+      "rows": [
+        {
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "count": 9,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": "The role \"Builder\" needs 1 to 8 agents."
+    },
+    {
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 2,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ],
+      "error": "The lead role is a single agent."
+    },
+    {
+      "rows": [
+        {
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "role": "Chief",
+          "client": "claude",
+          "model": null,
+          "count": 1,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ],
+      "error": "Only one role can be the lead."
+    }
+  ],
+  "validate_agents": [
+    {
+      "agents": [],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "Add at least one agent."
+    },
+    {
+      "agents": [
+        {
+          "name": "lead",
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "name": "builder-1",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 2,
+      "goal": "Ship it",
+      "error": null
+    },
+    {
+      "agents": [
+        {
+          "name": "lead",
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ],
+      "extra_agents": 5,
+      "goal": null,
+      "error": "A team may request at most 4 extra agents."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada lovelace",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"ada lovelace\" needs 1 to 64 letters, digits, dots, dashes or underscores."
+    },
+    {
+      "agents": [
+        {
+          "name": "",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"\" needs 1 to 64 letters, digits, dots, dashes or underscores."
+    },
+    {
+      "agents": [
+        {
+          "name": "Person",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "Person is reserved. Choose another name."
+    },
+    {
+      "agents": [
+        {
+          "name": "You",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "You is reserved. Choose another name."
+    },
+    {
+      "agents": [
+        {
+          "name": "-ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "worktree",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"-ada\" cannot be used as a worktree branch."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada.lock",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "worktree",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"ada.lock\" cannot be used as a worktree branch."
+    },
+    {
+      "agents": [
+        {
+          "name": "a..b",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "worktree",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"a..b\" cannot be used as a worktree branch."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada.",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": null
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        },
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The name \"ada\" is used twice."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Build/er",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "The role \"Build/er\" may only use letters, digits, spaces, dots, dashes and underscores."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": "-x",
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "A model name may only use letters, digits and . _ - : / @ + [ ], and cannot start with a dash."
+    },
+    {
+      "agents": [
+        {
+          "name": "a",
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        },
+        {
+          "name": "b",
+          "role": "Lead",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": true
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "Only one agent can be the lead."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": "Ship it",
+      "error": "A goal needs a lead. Mark one role as the lead."
+    },
+    {
+      "agents": [
+        {
+          "name": "ada",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": "   ",
+      "error": null
+    }
+  ]
+}

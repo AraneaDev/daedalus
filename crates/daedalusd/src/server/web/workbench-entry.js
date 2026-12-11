@@ -11,10 +11,15 @@ import {
 import { captureBoardVisit, leaveAgentBoard, showAgentBoard, startAgentBoard } from "./workbench-agent-board.js";
 import * as tasks from "./workbench-agent-tasks.js";
 import * as attention from "./workbench-agent-attention.js";
-import * as participants from "./workbench-agent-participants.js";
+import * as drawer from "./workbench-agent-drawer.js";
 import * as operations from "./workbench-agent-operations.js";
-import * as activity from "./workbench-agent-activity.js";
+import * as conversation from "./workbench-agent-conversation.js";
 import * as plans from "./workbench-agent-plans.js";
+import * as team from "./workbench-agent-team-column.js";
+import * as work from "./workbench-agent-work.js";
+import * as addTerminal from "./workbench-agent-add-terminal.js";
+import * as teams from "./workbench-agent-team.js";
+import * as firstRun from "./workbench-agent-first-run.js";
 import { startBrowserPreferences } from "./workbench-browser-preferences.js";
 import * as clipboard from "./workbench-client-local.js";
 import * as settings from "./workbench-settings.js";
@@ -22,7 +27,7 @@ import * as setup from "./workbench-setup.js";
 import { askWorkspace } from "./workbench-recent-projects.js";
 import { startSplitLayout } from "./workbench-split-layout.js";
 import { startWidgetResults } from "./workbench-widget-results.js";
-import { actionRpc, paneSummary, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
+import { paneSummary, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
 
 const coordination = {
   eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, syncWorkspaceRecap, updateAgentPicker,
@@ -39,11 +44,18 @@ settings.startSettings({
   resetStatusEditor,
   showAgentBoard,
 }, workspaceSurfaces, templateLibrary);
-startAgentBoard(plans, operations, activity, participants, tasks, attention);
-tasks.startAgentTasks(operations, { paneSummary });
-attention.startAgentAttention(plans, operations);
-participants.startAgentParticipants(operations, activity, { actionRpc, session });
-operations.startAgentOperations(plans, activity);
+startAgentBoard(plans, operations, conversation, drawer, tasks, attention, team, work, addTerminal, teams, firstRun);
+tasks.startAgentTasks(operations, { paneSummary }, attention);
+attention.startAgentAttention(plans, operations, conversation);
+drawer.startAgentDrawer(conversation, {
+  openReconnect: operations.openReconnect,
+  removalBlocker: team.removalBlocker,
+  renderTeamColumn: team.renderTeamColumn,
+  updateBoardPanel: tasks.updateBoardPanel,
+});
+teams.startAgentTeam(attention.forgetRequest);
+team.startTeamColumn(operations, drawer, addTerminal);
+operations.startAgentOperations(plans, conversation, attention.focusAttention);
 clipboard.startLocalClient();
-startWorkbench({ board: { captureBoardVisit, leaveAgentBoard }, clipboard, coordination, settings,
+startWorkbench({ board: { captureBoardVisit, leaveAgentBoard, teamCommands: teams.teamCommands }, clipboard, coordination, settings,
   setup: { ...setup, askWorkspace } });

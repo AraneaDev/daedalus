@@ -134,6 +134,9 @@ export function createCommandPalette({
         command("New workspace", features().setup.askWorkspace, true, "workspace.create_manual"),
         command("Workspace settings", () => byId("open-settings").click(), true, "settings.get"),
         command("Agent Board", () => byId("open-board").click(), hasWorkspace, "agent.board"),
+        // Start a team or Add agents to the team, Add an agent and Stop team, as the board's team allows.
+        ...(features().board.teamCommands?.() ?? []).map(({ label, run, available, action, icon }) =>
+          command(label, run, available, action, { icon })),
         command("Refresh workspace", refreshAll, true, "workspace.state"),
         command("Sharing", () => byId("open-sharing").click(), true, "sharing.repo_status"),
         command("Activity", () => byId("open-activity").click(), hasWorkspace, "workspace.activity", { keywords: "workspace activity" }),

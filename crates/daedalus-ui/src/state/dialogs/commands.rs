@@ -1,3 +1,4 @@
+use crate::agent_board::{DraftMode, TeamAction};
 use crate::input::UiAction;
 use crate::state::WorkspaceActivityRow;
 pub use crate::ui_commands::AgentReplacement;
@@ -154,6 +155,10 @@ impl CommandGroup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalCommand {
     AgentBoard,
+    /// "Start a team", or "Add agents to the team" while a team runs (`true`).
+    StartTeam(bool),
+    AddAgent,
+    StopTeam,
     Terminals,
     NewWorkspace,
     NewWorktree,
@@ -186,6 +191,10 @@ impl GlobalCommand {
     pub fn label(self) -> &'static str {
         match self {
             Self::AgentBoard => "Agent Board",
+            Self::StartTeam(false) => daedalus_proto::agent_team::START_A_TEAM,
+            Self::StartTeam(true) => daedalus_proto::agent_team::ADD_AGENTS_TO_THE_TEAM,
+            Self::AddAgent => daedalus_proto::agent_team::ADD_AN_AGENT,
+            Self::StopTeam => daedalus_proto::agent_team::STOP_TEAM,
             Self::Terminals => "Terminals",
             Self::NewWorkspace => "New workspace",
             Self::NewWorktree => "New Git worktree",
@@ -283,6 +292,7 @@ impl GlobalCommand {
             Self::StopWorkspace => Some(
                 "Stops the terminals and Compose containers of this workspace after confirmation.",
             ),
+
             _ => None,
         }
     }
@@ -290,6 +300,13 @@ impl GlobalCommand {
     pub fn ui_action(self) -> UiAction {
         match self {
             Self::AgentBoard | Self::Terminals => UiAction::ToggleAgentBoard,
+            Self::StartTeam(grow) => team_action(TeamAction::Open(if grow {
+                DraftMode::AddToTeam
+            } else {
+                DraftMode::Team
+            })),
+            Self::AddAgent => team_action(TeamAction::Open(DraftMode::AddAgent)),
+            Self::StopTeam => team_action(TeamAction::ConfirmStop(true)),
             Self::NewWorkspace => UiAction::NewWorkspace,
             Self::NewWorktree => UiAction::ToggleWorktreeModal,
             Self::WorkspaceSettings => UiAction::WorkspaceSettings,
@@ -316,4 +333,8 @@ impl GlobalCommand {
             Self::ForwardControlK => UiAction::SendBytes(vec![0x0b]),
         }
     }
+}
+
+fn team_action(action: TeamAction) -> UiAction {
+    UiAction::AgentBoard(crate::agent_board::Action::Team(action))
 }

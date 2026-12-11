@@ -1,34 +1,55 @@
 import {
-  boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, participantOptions, policyStatus,
-  proposalById, requireBoard, taskById,
+  DISPATCH_DESCRIPTION, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, SETUP_STEPS,
+  TEAM_REFRESHED, TEAM_REFRESHING, goalLine, teamRefreshFailed,
+} from "./workbench-agent-board-copy.js";
+import {
+  boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, proposalById,
+  requireBoard, taskById,
 } from "./workbench-agent-model.js";
-import { fillSelect } from "./workbench-agent-picker.js";
-import { readBrowserPreference, writeBrowserPreference } from "./workbench-browser-preferences.js";
 import { syncWidgetActionProgress } from "./workbench-settings.js";
 import { currentSplitValues, drawSplitValues, stopSplitDrag } from "./workbench-split-layout.js";
-import { byId, on, scrollViewportWithKey, valueOf } from "./workbench-ui.js";
+import { byId, on, scrollViewportWithKey } from "./workbench-ui.js";
 import {
   actionRpc, captureConnection, dialogs, execute, focusTerminalCapture, invalidateTerminalNavigation, paneSummary,
   request, rpc, session, setPane,
 } from "./workbench.js";
 
-const boardTabs = ["tasks", "participants", "inbox", "activity"];
-const boardDestinations = [...byId("board-sections").querySelectorAll("[data-board-section]")];
+// The region names and the drawer's name come from the board copy, like the native board's. Needs
+// you and Team head their regions with a count ("Needs you · 2", "Agents · 3"), so those two
+// regions carry their names themselves.
+for (const [id, label] of [["board-needs", REGION_NEEDS_YOU], ["board-team", REGION_TEAM]]) {
+  byId(id).setAttribute("aria-label", label);
+}
+for (const [id, label] of [
+  ["board-attention-heading", REGION_NEEDS_YOU], ["board-team-heading", REGION_TEAM],
+  ["board-work-heading", REGION_WORK], ["board-conversation-heading", REGION_CONVERSATION],
+]) byId(id).textContent = label;
+byId("board-drawer").setAttribute("aria-label", REGION_DRAWER);
 let boardView;
 let planActions;
 let operationActions;
-let activityActions;
-let participantActions;
+let conversationActions;
+let drawerActions;
 let taskActions;
 let attentionActions;
+let teamActions;
+let workActions;
+let addTerminalActions;
+let teamDialogActions;
+let firstRunActions;
 
-function startAgentBoard(plans, operations, activity, participants, tasks, attention) {
+function startAgentBoard(plans, operations, conversation, drawer, tasks, attention, team, work, addTerminal, teams, firstRun) {
   planActions = plans;
   operationActions = operations;
-  activityActions = activity;
-  participantActions = participants;
+  conversationActions = conversation;
+  drawerActions = drawer;
   taskActions = tasks;
   attentionActions = attention;
+  teamActions = team;
+  workActions = work;
+  addTerminalActions = addTerminal;
+  teamDialogActions = teams;
+  firstRunActions = firstRun;
 }
 
 function currentBoardView() {
@@ -79,8 +100,9 @@ function renderTerminalBoardContext() {
   cue.hidden = !text;
 }
 
+// The work region keeps its place while a task drawer or a terminal visit comes and goes.
 function boardListAnchor() {
-  const port = byId("board-destinations");
+  const port = byId("board-work");
   const top = port.getBoundingClientRect().top;
   const entry = [...port.querySelectorAll("[data-focus-group]")].find((item) => {
     const rect = item.getBoundingClientRect();
@@ -92,7 +114,7 @@ function boardListAnchor() {
 
 function restoreBoardListAnchor(anchor) {
   if (!anchor) return;
-  const port = byId("board-destinations");
+  const port = byId("board-work");
   const entry = [...port.querySelectorAll("[data-focus-group]")].find((item) =>
     item.dataset.focusGroup === anchor.key && item.getClientRects().length);
   port.scrollTop = entry
@@ -105,17 +127,17 @@ function restoreTerminalBoardVisit(view) {
   if (!visit || !isCurrentTerminalVisit(visit)) return;
   view.terminalReturn = null;
   restoreBoardListAnchor(visit.anchor);
-  const task = view.section === "tasks" && taskById(view, visit.task);
+  const task = taskById(view, visit.task);
   if (task && (proposalById(view, task.id) || !view.filter || view.filter === task.to)) {
     const origin = proposalById(view, task.id) ? visit.attentionOrigin : null;
     taskActions.showTaskDetails(view, task.id, origin);
     view.detailsAnchor = visit.anchor;
-    byId("board-detail").scrollTop = visit.inspectorScroll;
+    byId("board-drawer-body").scrollTop = visit.inspectorScroll;
     return;
   }
-  if (visit.task && view.section === "tasks") {
-    const filter = byId("board-task-filter");
-    (filter.parentElement.hidden ? boardDestination(view) : filter).focus({ preventScroll: true });
+  if (visit.task) {
+    const card = byId("board-agent-cards").querySelector(`[data-focus-group="${CSS.escape(view.filter)}"] .board-card-body`);
+    (view.filter && card ? card : boardRegionFocus()).focus({ preventScroll: true });
   }
 }
 
@@ -158,9 +180,8 @@ function showAgentBoard(focus = true) {
   const view = boardView = {
     terminalReturn,
     workspace: session.workspaceId, generation: session.workspaceGeneration, state: null,
-    inbox: new Map(), inboxSelection: readBrowserPreference("inbox." + session.workspaceId, ""),
-    timeline: emptyEventPage(), timelineResults: new Map(), activityType: "all", activityParticipant: "",
-    filter: terminalReturn?.filter ?? "", details: null, resultDetail: null, operation: null,
+    timeline: emptyEventPage(), timelineResults: new Map(), conversation: null,
+    filter: terminalReturn?.filter ?? "", details: null, resultDetail: null, operation: null, agentDrawer: null,
     plans: null, planError: "", planOverview: false, planSelection: planActions.planSelection(session.workspaceId),
   };
   if (stopSplitDrag()) drawSplitValues(currentSplitValues());
@@ -169,43 +190,41 @@ function showAgentBoard(focus = true) {
   invalidateTerminalNavigation();
   syncWidgetActionProgress();
   byId("board-lead").textContent = "";
-  byId("board-approval").textContent = "";
-  byId("board-guidance").hidden = true;
-  byId("board-standalone-heading").hidden = true;
-  byId("inbox-recipient-control").hidden = true;
-  byId("board-approval-summary").hidden = true;
+  byId("board-policy-chip").textContent = "";
+  for (const id of ["board-policy-popover", "board-more-actions", "board-first-run", "board-start-dialog"]) byId(id).hidden = true;
+  byId("board-content").removeAttribute("data-first-run");
+  teamDialogActions.resetTeamHeader();
   renderDispatchEntry(view);
-  for (const id of ["send-agent-message", "refresh-inbox"]) byId(id).disabled = true;
-  byId("send-agent-message").hidden = true;
-  byId("board-registration").hidden = true;
-  byId("board-registration-empty").hidden = true;
-  byId("board-start-agent").hidden = true;
+  for (const id of ["board-team-empty", "board-team-next", "board-add-terminal", "board-work-filter", "board-worktrees"]) {
+    byId(id).hidden = true;
+  }
+  byId("board-team-heading").textContent = REGION_TEAM;
   byId("reload-board").removeAttribute("aria-disabled");
-  byId("refresh-participants").removeAttribute("aria-disabled");
-  participantsStatus("");
-  for (const id of ["board-task-list", "board-registration", "board-agent-list", "board-claim-controls", "inbox-chooser", "inbox-tasks", "inbox-list", "board-timeline-list", "board-detail-content", "board-result-content"]) {
-    const list = byId(id);
+  teamStatus("");
+  const lists = [
+    "board-attention-list", "board-agent-cards", "board-conversation-agents", "board-feed",
+    "board-drawer-content", "board-drawer-footer", "board-drawer-actions", "board-worktrees",
+  ].map(byId);
+  for (const list of [...lists, ...byId("board-columns").querySelectorAll(".board-column-cards")]) {
     list.replaceChildren();
     delete list.dataset.signature;
   }
-  participantActions.renderApprovalPolicy(view);
-  byId("inbox-thread").hidden = true;
-  byId("inbox-status").textContent = "";
-  byId("board-activity-filters").hidden = true;
-  byId("timeline-status").textContent = "";
-  byId("board-task-filter").parentElement.hidden = true;
-  fillSelect(byId("board-task-filter"), [["", "All participants"]], "");
-  byId("board-detail").hidden = true;
-  byId("board-result-detail").hidden = true;
+  for (const heading of byId("board-columns").querySelectorAll("h4")) heading.textContent = "";
+  drawerActions.renderPolicy(view);
+  // Each workspace's conversation starts empty: no draft, no refusal, no status.
+  byId("board-compose-text").value = "";
+  for (const id of ["board-compose-error", "board-conversation-next"]) byId(id).hidden = true;
+  byId("board-conversation-status").textContent = "";
   byId("board-operation").hidden = true;
   byId("board-operation-fields").replaceChildren();
   byId("board-operation-submit").removeAttribute("aria-disabled");
   taskActions.updateBoardPanel();
   planActions.updatePlanBoard(view);
   boardStatus("Loading Agent Board…");
-  const saved = terminalReturn?.section ?? readBrowserPreference("board-section." + session.workspaceId, "tasks");
-  const section = saved === "agents" ? "participants" : saved === "timeline" ? "activity" : saved;
-  selectBoardSection(view, boardTabs.includes(section) ? section : "tasks", false);
+  byId("board-policy-chip").hidden = true;
+  renderGoalLine(view);
+  attentionActions.renderAttention(view, boardActions);
+  planActions.renderGoalEntry(view);
   if (focus) byId("board-heading").focus();
   void refreshBoard(view, { explicit: true });
 }
@@ -219,10 +238,10 @@ function leaveAgentBoard(pane, restoreFocus = true) {
     const participant = boardParticipants(view).find((member) => member.pane === pane)?.name;
     const task = taskById(view, view.details);
     terminalBoardVisit = {
-      workspace: view.workspace, generation: view.generation, pane, section: view.section,
+      workspace: view.workspace, generation: view.generation, pane,
       filter: view.filter, task: view.details, attentionOrigin: view.detailsAttentionOrigin,
       anchor: view.detailsAnchor ?? boardListAnchor(),
-      inspectorScroll: byId("board-detail").scrollTop,
+      inspectorScroll: byId("board-drawer-body").scrollTop,
       context: [participant, task?.to === participant ? task?.goal : ""].filter(Boolean).join(" · "),
     };
   }
@@ -235,58 +254,103 @@ function leaveAgentBoard(pane, restoreFocus = true) {
   else (session.activeWorkspace ? byId("back-to-terminals") : byId("new-workspace")).focus();
 }
 
-function boardDestination(view) {
-  return boardDestinations.find((control) => control.dataset.boardSection === view.section);
+// Where focus returns to when a dialog or confirmation closes: its opener when it is laid out,
+// or "More actions" when the opener waits in that closed menu. Null when neither shows.
+function openerFocus(opener) {
+  const shown = (node) => node?.isConnected && node.getClientRects().length > 0 && !node.disabled;
+  const more = byId("board-more-actions-button");
+  if (opener?.hasAttribute?.("data-overflow") && byId("board-header-actions").contains(opener) && shown(more)) return more;
+  return shown(opener) ? opener : null;
 }
-function selectBoardSection(view, section, load = true) {
-  if (view.planOverview && (view.section !== section || section === "tasks")) planActions.setPlanOverview(view, false, false);
-  if (view.section !== section) {
-    operationActions.closeBoardOperation(view, false);
-    taskActions.closeTaskDetails(view, false);
-    activityActions.closeResultDetails(view, false);
-    byId("board-destinations").scrollTop = 0;
-  }
-  view.section = section;
-  writeBrowserPreference("board-section." + view.workspace, section);
-  for (const name of boardTabs) byId("board-" + name).hidden = name !== section;
-  for (const control of boardDestinations) {
-    if (control.dataset.boardSection === section) control.setAttribute("aria-current", "true");
-    else control.removeAttribute("aria-current");
-  }
-  renderBoardSetup(view);
-  planActions.renderGoalEntry(view);
-  if (!load) return;
-  if (section === "participants") {
-    if (view.state) participantActions.renderMembers(view, boardActions);
-    void readAgentList(view);
-  }
-  if (section === "inbox") void activityActions.readInbox(view);
-  if (section === "activity") void activityActions.readTimeline(view);
+
+// Where focus goes when what held it goes away: the goal line when the board has goals,
+// otherwise Refresh board, like the native board's `region_focus`.
+function boardRegionFocus() {
+  const goal = byId("board-goal-line");
+  if (!goal.hidden) return goal;
+  // Refresh board, or More actions where a narrow board moved it there.
+  const reload = byId("reload-board");
+  return reload.hasAttribute("data-overflow") ? byId("board-more-actions-button") : reload;
 }
-for (const control of boardDestinations) {
-  control.addEventListener("click", () => selectBoardSection(boardView, control.dataset.boardSection));
+
+function renderGoalLine(view) {
+  const line = byId("board-goal-line");
+  const hadFocus = document.activeElement === line;
+  line.hidden = !view.plans;
+  line.textContent = goalLine(view.plans?.active ?? null);
+  line.setAttribute("aria-expanded", String(Boolean(view.planOverview)));
+  if (hadFocus && line.hidden) boardRegionFocus().focus({ preventScroll: true });
 }
+
+// One drawer at a time: opening one closes the others. The goal and agent drawers remember
+// their opener so closing returns there; the task and result drawers return to their rows.
+// The goal drawer opens on the active plan, or on the goals when there is none.
+function openDrawer(view, drawer, opener = null, goalView = null) {
+  if (!isCurrentBoard(view)) return;
+  // The goals come to the front of a New goal draft and keep it; other drawers replace the team dialog.
+  if (drawer !== "start" && view.startDialog?.mode !== "new_goal") teamDialogActions.closeStartDialog(view, false);
+  if (drawer !== "task") taskActions.closeTaskDetails(view, false);
+  if (drawer !== "result") conversationActions.closeResultDetails(view, false);
+  if (drawer !== "agent") drawerActions.closeAgentDrawer(view, false);
+  if (drawer !== "goal" && view.planOverview) planActions.setPlanOverview(view, false, false);
+  if (drawer === "goal") {
+    view.drawerOpener = opener;
+    const active = view.plans?.active;
+    view.goalView = goalView ?? (active ? { kind: "plan", planId: active.id } : { kind: "history" });
+    // The goals come to the front; an editor already open waits behind them, its draft kept.
+    view.drawerFront = "goal";
+    planActions.setPlanOverview(view, true);
+  }
+}
+on("board-goal-line", "click", (event) => {
+  const view = boardView;
+  if (!view || !isCurrentBoard(view)) return;
+  if (view.planOverview && (view.drawerFront === "goal" || !view.operation)) closeDrawer(view);
+  else openDrawer(view, "goal", event.currentTarget);
+});
+
+// Closes what the drawer shows in front and returns focus to what opened it.
+function closeDrawer(view) {
+  if (view.startDialog && !view.operation) teamDialogActions.closeStartDialog(view);
+  else if (view.planOverview && (view.drawerFront === "goal" || !view.operation)) {
+    const opener = view.drawerOpener;
+    const attention = view.drawerAttention;
+    view.drawerOpener = null;
+    view.drawerAttention = null;
+    view.drawerFront = view.operation ? "operation" : null;
+    planActions.setPlanOverview(view, false, false);
+    // A drawer opened from Needs you returns focus to that row, as native restore_attention_focus.
+    if (attention) attentionActions.focusAttention(view, attention);
+    else (opener?.isConnected && opener.getClientRects().length ? opener : boardRegionFocus()).focus();
+  } else if (view.operation) operationActions.backBoardOperation(view);
+  else if (view.resultDetail !== null) conversationActions.closeResultDetails(view);
+  else if (view.details) taskActions.closeTaskDetails(view);
+  else if (view.agentDrawer) drawerActions.closeAgentDrawer(view);
+}
+
 on("agent-board", "keydown", (event) => {
   const { key, target } = event;
   if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey ||
       event.metaKey || event.shiftKey || !["PageUp", "PageDown", "Home", "End"].includes(key)) return;
   if (!boardView || !isCurrentBoard(boardView) || target.isContentEditable ||
       target.closest("input, select, textarea")) return;
-  const destinations = byId("board-destinations");
-  const fallback = destinations.clientHeight ? destinations
-    : byId("board-content").querySelector(":is(#board-detail, #board-result-detail):not([hidden])");
+  // The nearest part of the board that scrolls: an editor's fields, a list, a region of its own
+  // or the column it shares. From the header, the work, or the drawer where it covers the board.
+  const board = byId("agent-board");
+  const scrolls = (node) => node.clientHeight && node.scrollHeight > node.clientHeight &&
+    /auto|scroll/.test(getComputedStyle(node).overflowY);
+  const nearest = (node) => {
+    while (node && node !== board && !scrolls(node)) node = node.parentElement;
+    return node === board ? null : node;
+  };
+  const work = byId("board-work");
   const viewport = target.closest("#board-operation") ? byId("board-operation-fields")
-    : target.closest("#board-detail, #board-result-detail, #inbox-chooser") ?? fallback;
-  if (!viewport?.clientHeight || viewport.scrollHeight <= viewport.clientHeight) return;
+    : target.closest("#board-drawer") ? nearest(target) ?? byId("board-drawer-body")
+      : nearest(target) ?? nearest(work.getClientRects().length ? work : byId("board-drawer-body"));
+  if (!viewport || !scrolls(viewport)) return;
   event.preventDefault();
   scrollViewportWithKey(viewport, key);
 });
-on("board-setup", "click", (event) => {
-  const view = boardView;
-  if (!view?.state || orchestrator(view)?.online) return;
-  openBoardSetup(view, event.currentTarget);
-});
-
 function openBoardSetup(view, opener, goal = false) {
   if (!isCurrentBoard(view)) return;
   const step = boardSetupStep(view, goal);
@@ -294,34 +358,55 @@ function openBoardSetup(view, opener, goal = false) {
     document.dispatchEvent(new CustomEvent("workbench:board-open-agent", { detail: opener }));
     return;
   }
-  selectBoardSection(view, "participants");
   if (step.kind === "register") {
-    participantActions.openRegistration(view, step.pane);
+    addTerminalActions.openAddTerminal(view, step.pane);
+  } else if (step.kind === "choose") {
+    // As natively, choosing makes the first online agent the orchestrator.
+    const name = onlineMembers(view)[0]?.name;
+    if (name) void writeBoard(view, "agent.select_orchestrator", () => {
+      requireBoard(member(view, name)?.online, "This agent is offline.");
+      return { name };
+    }, () => "Orchestrator selected.");
   } else {
-    const target = byId("board-agent-list").querySelector(step.kind === "choose"
-      ? 'button[data-agent-action="agent.select_orchestrator"]'
-      : 'button[data-agent-action="agent.join"]');
-    (target ?? boardDestination(view)).focus();
+    const target = byId("board-agent-cards").querySelector('button[data-agent-action="agent.join"]');
+    (target ?? boardRegionFocus()).focus();
   }
 }
 
-function showParticipantTasks(view, name) {
-  if (!isCurrentBoard(view) || view.section !== "participants" || !member(view, name)) return;
-  selectBoardSection(view, "tasks");
-  planActions.collapsePlanSelection(view);
-  const filter = byId("board-task-filter");
-  filter.value = view.filter = name;
-  taskActions.renderTasks(view, boardActions);
-  filter.focus();
+// Shows one agent's work, or everyone's with an empty name. Focus stays on that agent's card.
+function filterWork(view, name) {
+  if (!isCurrentBoard(view) || (name && !member(view, name))) return;
+  const previous = view.filter;
+  view.filter = name;
+  if (view.details && !view.operation) taskActions.closeTaskDetails(view, false);
+  renderBoardRegions(view);
+  const card = byId("board-agent-cards").querySelector(`[data-focus-group="${CSS.escape(name || previous)}"] .board-card-body`);
+  (card ?? boardRegionFocus()).focus({ preventScroll: true });
 }
+
+// The regions that read the board's events: the cards' state, the Needs you rows and the work.
+function renderBoardRegions(view) {
+  if (!isCurrentBoard(view) || !view.state) return;
+  attentionActions.renderAttention(view, boardActions);
+  teamActions.renderTeamColumn(view, boardActions);
+  workActions.renderWork(view, boardActions);
+}
+
+// The ages on cards and rows read in minutes, so the regions redraw once a minute while the
+// board is on screen, as the native board recomputes them on every frame.
+setInterval(() => {
+  if (boardView && !byId("agent-board").hidden && !document.hidden) renderBoardRegions(boardView);
+}, 60_000);
 
 // What the board views may do. Views call these; they never name the controller directly.
 const boardActions = {
-  leaveAgentBoard, showParticipantTasks, writeBoard,
+  boardRegionFocus, filterWork, leaveAgentBoard, writeBoard,
   closeTaskDetails: (view, focus) => taskActions.closeTaskDetails(view, focus),
   openAttention: (view, key, origin) => attentionActions.openAttention(view, key, origin),
-  openInbox: (view, name, options) => activityActions.openInbox(view, name, options),
-  openRegistration: (view, pane) => participantActions.openRegistration(view, pane),
+  openPlanTask: (view, plan, task, opener) => planActions.openPlanTask(view, plan, task, opener),
+  openResultDetails: (view, sequence) => conversationActions.openResultDetails(view, sequence),
+  openAgentDrawer: (view, name, opener) => drawerActions.openAgentDrawer(view, name, opener),
+  showConversationResults: (view, name) => conversationActions.showResults(view, name),
   showTaskDetails: (view, id, attentionOrigin) => taskActions.showTaskDetails(view, id, attentionOrigin),
 };
 
@@ -333,6 +418,7 @@ function readBoard(view) {
       view.state = state;
       renderBoard(view, boardActions);
       restoreTerminalBoardVisit(view);
+      teamActions.readTeamWorktrees(view);
     }
   }).finally(() => { view.read = null; });
   return view.read;
@@ -341,7 +427,7 @@ function readBoard(view) {
 async function refreshBoard(view, { explicit = false, fromButton = false } = {}) {
   if (!view || !isCurrentBoard(view) || view.writing) return;
   const checking = view.requireCheck;
-  const refreshingTasks = fromButton && view.section === "tasks";
+  const refreshingTasks = fromButton;
   const planRefresh = planActions.readPlanBoard(view).then(() => true, () => false);
   try {
     await readBoard(view);
@@ -354,21 +440,20 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
         if (fromButton) boardStatus("Could not refresh goal plans. Try Refresh board again.", true);
         return;
       }
-      if (!plansUpdated && !checking && view.section === "tasks") {
+      if (!plansUpdated && !checking) {
         boardStatus("Tasks refreshed. Could not refresh goal plans.", true, "plan-read");
         return;
       }
     }
     if (!isCurrentBoard(view) || view.writing) return;
-    if (view.section === "activity") {
-      const timeline = activityActions.readTimeline(view);
-      if (fromButton) {
-        const updated = await timeline;
-        if (!isCurrentBoard(view) || view.writing) return;
-        if (!updated && view.section === "activity") {
-          boardStatus("Could not refresh activity.", true, "timeline-read");
-          return;
-        }
+    // The conversation is always on screen, so its timeline refreshes with the board.
+    const timeline = conversationActions.readTimeline(view, { explicit: fromButton });
+    if (fromButton) {
+      const updated = await timeline;
+      if (!isCurrentBoard(view) || view.writing) return;
+      if (!updated) {
+        boardStatus("Could not refresh activity.", true, "timeline-read");
+        return;
       }
     }
     if (explicit) {
@@ -380,11 +465,12 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
         if (fromButton) fadeRoutineNotice("Board refreshed.");
       }
     }
-    if (view.section === "participants" && explicit) void readAgentList(view);
-    if (view.section === "inbox") void activityActions.readInbox(view);
+    if (explicit) void readAgentList(view);
   } catch (error) {
     if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
       boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true, "board-read");
+      // Without a board the Team column still fills from the roster, like the native board's.
+      if (fromButton && !view.state) await readTeam(view);
     }
   }
 }
@@ -405,8 +491,8 @@ on("reload-board", "click", async () => {
   }
 });
 
-function participantsStatus(message, failed = false) {
-  const notice = byId("participants-status");
+function teamStatus(message, failed = false) {
+  const notice = byId("board-team-status");
   notice.toggleAttribute("data-error", failed);
   notice.setAttribute("aria-live", failed ? "assertive" : "polite");
   if (notice.textContent !== message) notice.textContent = message;
@@ -416,42 +502,37 @@ function readAgentList(view, explicit = false) {
   if (view.writing || (!explicit && !view.state)) return;
   if (view.rosterRead) return view.rosterRead;
   const previous = view.state;
-  const current = () => isCurrentBoard(view) && !view.writing && view.section === "participants";
+  const current = () => isCurrentBoard(view) && !view.writing;
   view.rosterRead = agentRead(view, "agent.list").then((roster) => {
     if (!current() || view.state !== previous) return false;
     if (previous) {
       view.state = { ...previous, participants: roster.participants, orchestrator: roster.orchestrator };
       renderBoard(view, boardActions);
     } else {
-      participantActions.renderParticipantCards(view, roster, boardActions);
+      teamActions.renderTeamColumn(view, boardActions, roster);
     }
     clearBoardStatus("participants-read");
     return true;
   }).catch((error) => {
     if (current()) {
-      if (view.refreshingParticipants) participantsStatus("Could not refresh participants. " + error.message, true);
+      if (view.refreshingTeam) teamStatus(teamRefreshFailed(error.message), true);
       else boardStatus(error.message, true, "participants-read");
     }
     return false;
   }).finally(() => { view.rosterRead = null; });
   return view.rosterRead;
 }
-on("refresh-participants", "click", async () => {
-  const view = boardView;
-  if (!view || !isCurrentBoard(view) || view.section !== "participants" || view.writing || view.refreshingParticipants) return;
-  const control = byId("refresh-participants");
-  view.refreshingParticipants = true;
-  control.setAttribute("aria-disabled", "true");
-  participantsStatus("Refreshing participants…");
+// Reads the roster on its own, with its progress and outcome in the Team column.
+async function readTeam(view) {
+  if (view.refreshingTeam) return;
+  view.refreshingTeam = true;
+  teamStatus(TEAM_REFRESHING);
   const updated = await readAgentList(view, true);
-  view.refreshingParticipants = false;
-  if (isCurrentBoard(view)) {
-    control.removeAttribute("aria-disabled");
-    if (byId("participants-status").textContent === "Refreshing participants…") {
-      participantsStatus(updated && view.section === "participants" ? "Participants refreshed." : "");
-    }
+  view.refreshingTeam = false;
+  if (isCurrentBoard(view) && byId("board-team-status").textContent === TEAM_REFRESHING) {
+    teamStatus(updated ? TEAM_REFRESHED : "");
   }
-});
+}
 
 function boardWriteStatus(view, operation) {
   const operationStatus = byId("board-operation-status");
@@ -489,7 +570,7 @@ async function dispatchBoardWrite(view, action, values, planAction, operation) {
   }
 }
 
-async function refreshAfterWrite(view, action, reply, message, section, sameSelection) {
+async function refreshAfterWrite(view, action, reply, message, sameSelection) {
   const planAction = action === "agent.plan.apply";
   if (planAction) {
     planActions.applyPlanWriteReply(view, reply.board);
@@ -513,16 +594,17 @@ async function refreshAfterWrite(view, action, reply, message, section, sameSele
     return;
   }
   if (!isCurrentBoard(view)) return;
-  if (action === "agent.claim" && reply.task && section === "tasks" && !view.planOverview && sameSelection()) {
+  if (action === "agent.claim" && reply.task && !view.planOverview && sameSelection()) {
     taskActions.showTaskDetails(view, reply.task.id);
   }
-  if (view.section === "inbox") void activityActions.readInbox(view);
-  if (view.section === "activity") void activityActions.readTimeline(view);
+  void conversationActions.readTimeline(view);
 }
 
 function restoreWriteControls(view, operation, progress, showBoardProgress) {
+  const planWrite = view.writing === "plan";
   view.writing = false;
   if (isCurrentBoard(view)) {
+    if (planWrite && view.state) attentionActions.renderAttention(view, boardActions);
     if (showBoardProgress && byId("board-status").textContent === progress) boardStatus("");
     if (!showBoardProgress && view.operation === operation && byId("board-operation-status").textContent === progress) {
       boardWriteStatus(view, operation)("");
@@ -545,14 +627,16 @@ async function writeBoard(view, action, fields, success, operation = null) {
   const connection = captureConnection();
   const requireCurrentConnection = () => requireBoard(captureConnection() === connection,
     "The daemon connection changed. Review the current board and submit again.");
-  const { section, details, resultDetail, operation: startingOperation } = view;
-  const sameSelection = () => view.section === section && view.details === details &&
+  const { details, resultDetail, operation: startingOperation } = view;
+  const sameSelection = () => view.details === details &&
     view.resultDetail === resultDetail && view.operation === startingOperation;
   const submit = byId("board-operation-submit");
   const showBoardProgress = action === "agent.cancel" || !operation;
   const progress = action === "agent.cancel" ? "Canceling task…" :
     showBoardProgress ? "Applying change…" : "Submitting…";
-  view.writing = true;
+  // A pending plan write withdraws "Approve revision" from Needs you, as on the native board.
+  view.writing = planAction ? "plan" : true;
+  if (planAction && view.state) attentionActions.renderAttention(view, boardActions);
   submit.setAttribute("aria-disabled", "true");
   if (showBoardProgress) {
     if (operation) status("");
@@ -582,7 +666,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
     if (operation && selected && operation.shouldClose?.(reply) !== false) operationActions.closeBoardOperation(view);
     const message = success(reply, selected);
     boardStatus(message);
-    await refreshAfterWrite(view, action, reply, message, section, sameSelection);
+    await refreshAfterWrite(view, action, reply, message, sameSelection);
   } catch (error) {
     if (!dispatched && operation && view.operation !== operation) return;
     // Only the daemon rejecting the write rethrows an error with a code. An unconfirmed write throws a new one.
@@ -600,32 +684,11 @@ async function writeBoard(view, action, fields, success, operation = null) {
 }
 
 function boardSetupStep(view, goal = false) {
-  if (!goal && onlineMembers(view).length) return {
-    kind: "choose", label: "Choose an orchestrator", detail: "Select an online orchestrator in Participants.",
-  };
-  const pane = participantActions.availableAgentPanes(view)[0];
-  if (pane) return {
-    kind: "register", pane: pane.id, label: "Register a terminal", detail: "Register an open Agent terminal in Participants.",
-  };
-  if (view.state?.participants.length) return {
-    kind: "reconnect", label: "Reconnect a participant", detail: "Reconnect a participant or open an Agent terminal.",
-  };
-  return {
-    kind: "open", label: "Open an Agent", detail: "Open an Agent terminal, then register it in Participants.",
-  };
-}
-
-function renderBoardSetup(view) {
-  const guidance = byId("board-guidance");
-  const hadFocus = guidance.contains(document.activeElement);
-  guidance.hidden = !view.state || view.section === "participants" || Boolean(orchestrator(view)?.online);
-  if (guidance.hidden) {
-    if (hadFocus) boardDestination(view).focus({ preventScroll: true });
-    return;
-  }
-  const step = boardSetupStep(view);
-  byId("board-guidance-text").textContent = step.detail;
-  byId("board-setup").textContent = step.label;
+  if (!goal && onlineMembers(view).length) return { kind: "choose", ...SETUP_STEPS.choose };
+  const pane = drawerActions.availableAgentPanes(view)[0];
+  if (pane) return { kind: "register", pane: pane.id, ...SETUP_STEPS.register };
+  if (view.state?.participants.length) return { kind: "reconnect", ...SETUP_STEPS.reconnect };
+  return { kind: "open", ...SETUP_STEPS.open };
 }
 
 function renderDispatchEntry(view) {
@@ -633,10 +696,10 @@ function renderDispatchEntry(view) {
   const hadFocus = document.activeElement === entry;
   const drafting = view.operation?.action === "agent.dispatch";
   entry.textContent = dispatchLabel(view.state?.mode);
-  entry.title = "Send a standalone task to one participant.";
+  entry.title = DISPATCH_DESCRIPTION;
   entry.hidden = drafting || !orchestrator(view)?.online;
   entry.disabled = entry.hidden;
-  if (hadFocus && entry.hidden && !drafting) boardDestination(view)?.focus({ preventScroll: true });
+  if (hadFocus && entry.hidden && !drafting) boardRegionFocus().focus({ preventScroll: true });
 }
 
 function renderBoard(view, actions) {
@@ -646,22 +709,18 @@ function renderBoard(view, actions) {
   byId("board-lead").textContent = state.orchestrator
     ? "Orchestrator · " + state.orchestrator + " · " + (lead?.online ? "Online" : "Offline")
     : "No orchestrator selected";
-  byId("board-approval").textContent = policyStatus(state.mode);
-  renderBoardSetup(view);
-
-  const filter = byId("board-task-filter");
-  fillSelect(filter, [["", "All participants"], ...participantOptions(state.participants)], view.filter);
-  view.filter = filter.value;
+  // A filter on an agent that left the board shows everyone's work again, and its drawer closes.
+  if (view.filter && !member(view, view.filter)) view.filter = "";
+  if (view.agentDrawer && !member(view, view.agentDrawer)) {
+    const hadFocus = byId("board-drawer").contains(document.activeElement);
+    drawerActions.closeAgentDrawer(view, false);
+    if (hadFocus) boardRegionFocus().focus({ preventScroll: true });
+  }
   planActions.updatePlanBoard(view);
-  taskActions.renderTasks(view, actions);
-  participantActions.renderMembers(view, actions);
-  taskActions.renderTaskDetails(view, actions);
+  drawerActions.renderMembers(view, actions);
+  teamDialogActions.renderTeamHeader(view);
+  firstRunActions.renderFirstRun(view);
 }
-on("board-task-filter", "change", () => {
-  boardView.filter = valueOf("board-task-filter");
-  if (boardView.details && !boardView.operation) taskActions.closeTaskDetails(boardView, false);
-  else taskActions.renderTasks(boardView, boardActions);
-});
 
 document.addEventListener("keydown", (event) => {
   const view = boardView;
@@ -669,18 +728,21 @@ document.addEventListener("keydown", (event) => {
       !view || !event.target.closest?.("#agent-board") || dialogs.some((dialog) => dialog.open)) return;
   event.preventDefault();
   if (!isCurrentBoard(view)) leaveAgentBoard();
-  else if (view.operation) operationActions.backBoardOperation(view);
-  else if (view.resultDetail !== null) activityActions.closeResultDetails(view);
-  else if (view.details) taskActions.closeTaskDetails(view);
-  else if (view.attentionPlan && view.section === "tasks") planActions.closeAttentionPlan(view);
-  else if (view.planSelection.expandedPlan && view.section === "tasks") planActions.closePlanDetail(view);
-  else if (view.planOverview && view.section === "tasks") planActions.setPlanOverview(view, false);
+  // Stop team's confirmation, then a worktree's removal confirmation, then the dialog's layers.
+  else if (teamDialogActions.dismissStopConfirmation(view) || teamActions.dismissWorktreeRemoval(view) ||
+    teamDialogActions.dismissTeamOverlay(view) || drawerActions.dismissOverlay(view)) return;
+  else if (view.startDialog || view.operation || view.resultDetail !== null || view.details || view.agentDrawer) {
+    closeDrawer(view);
+  }
+  else if (view.planOverview) closeDrawer(view);
+  // A request's reason field, then Remove all clean's second step, wherever focus is.
+  else if (attentionActions.cancelDecline(view) || teamActions.dismissWorktreeOverlay(view)) return;
   else leaveAgentBoard();
 });
 document.addEventListener("workbench:events", ({ detail }) => {
   const view = boardView;
   if (!view || !isCurrentBoard(view)) return;
-  if (detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === view.workspace && action.startsWith("agent."))) {
+  if (detail.gap || detail.events.some(({ workspace_id: workspace, action }) => workspace === view.workspace && /^(agent|team)\./.test(action))) {
     void refreshBoard(view);
   }
 });
@@ -690,15 +752,15 @@ document.addEventListener("workbench:workspace", () => {
   if (!session.activeWorkspace) return leaveAgentBoard(null, false);
   if (!isCurrentBoard(view)) return showAgentBoard(false);
   if (view.state) {
-    renderBoardSetup(view);
-    participantActions.renderMembers(view, boardActions);
+    drawerActions.renderMembers(view, boardActions);
     planActions.updatePlanBoard(view);
   }
   if (Date.now() - view.lastRead > 4500) void refreshBoard(view);
 });
 
 export {
-  agentRead, boardActions, boardDestination, boardListAnchor, boardSetupStep, boardStatus, captureBoardVisit,
-  clearBoardStatus, currentBoardView, isCurrentBoard, leaveAgentBoard, openBoardSetup, renderDispatchEntry,
-  restoreBoardListAnchor, selectBoardSection, showAgentBoard, startAgentBoard, writeBoard,
+  agentRead, boardActions, boardListAnchor, boardRegionFocus, boardSetupStep, boardStatus, captureBoardVisit,
+  clearBoardStatus, closeDrawer, currentBoardView, isCurrentBoard, leaveAgentBoard, openBoardSetup, openDrawer,
+  openerFocus, refreshBoard, renderBoardRegions, renderDispatchEntry, renderGoalLine, restoreBoardListAnchor,
+  showAgentBoard, startAgentBoard, writeBoard,
 };

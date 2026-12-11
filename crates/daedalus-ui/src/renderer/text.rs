@@ -877,7 +877,6 @@ impl TextRenderer {
         } else {
             1
         };
-        buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         buffer.set_size(
             Some(spec.max_w.max(1.0)),
             Some(if wrap {
@@ -886,8 +885,23 @@ impl TextRenderer {
                 metrics.line_height * 1.5
             }),
         );
-        set_text(&mut buffer, &attrs, Shaping::Advanced);
-        buffer.shape_until_scroll(&mut self.font_system, false);
+        // Wrapped text that fits its lines is laid out without ellipsizing: cosmic-text keeps
+        // the breaking space at the start of the next line when it ellipsizes.
+        let fits = wrap && {
+            set_text(&mut buffer, &attrs, Shaping::Advanced);
+            buffer.shape_until_scroll(&mut self.font_system, false);
+            buffer
+                .lines
+                .iter()
+                .map(|line| line.layout_opt().map_or(0, Vec::len))
+                .sum::<usize>()
+                <= lines
+        };
+        if !fits {
+            buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
+            set_text(&mut buffer, &attrs, Shaping::Advanced);
+            buffer.shape_until_scroll(&mut self.font_system, false);
+        }
 
         // Some fallback fonts provide unusable advances. Retry with the primary
         // font before glyphon converts the shaped positions to integer pixels.

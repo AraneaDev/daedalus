@@ -115,6 +115,7 @@ mod tests {
             pane: PaneId(Uuid::from_u128(1)),
             outcome,
             result: None,
+            started_at_ms: 0,
         }
     }
 
@@ -143,6 +144,7 @@ mod tests {
                 attempts,
                 recoveries: vec![],
             }],
+            previous_tasks: vec![],
         }
     }
 
@@ -155,6 +157,8 @@ mod tests {
             done_when: "done".into(),
             artifacts: vec![],
             claimed,
+            created_at_ms: 0,
+            claimed_at_ms: None,
         }
     }
 

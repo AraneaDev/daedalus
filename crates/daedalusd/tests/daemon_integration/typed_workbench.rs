@@ -22,9 +22,9 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-struct TypedFixture {
-    directory: TempDir,
-    project: PathBuf,
+pub(super) struct TypedFixture {
+    pub(super) directory: TempDir,
+    pub(super) project: PathBuf,
     client: IpcStream,
     shutdown: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -34,11 +34,15 @@ struct TypedFixture {
 }
 
 impl TypedFixture {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         Self::bind(None, None, None).await
     }
 
-    async fn bind(shared: Option<&str>, human: Option<&str>, automation: Option<&str>) -> Self {
+    pub(super) async fn bind(
+        shared: Option<&str>,
+        human: Option<&str>,
+        automation: Option<&str>,
+    ) -> Self {
         let directory = TempDir::new().unwrap();
         let project = directory.path().join("project");
         std::fs::create_dir(&project).unwrap();
@@ -74,7 +78,7 @@ impl TypedFixture {
         }
     }
 
-    async fn wire(&mut self, payload: ClientMessage) -> Result<Reply, ProtoError> {
+    pub(super) async fn wire(&mut self, payload: ClientMessage) -> Result<Reply, ProtoError> {
         self.next_id += 1;
         tokio::time::timeout(
             Duration::from_secs(10),
@@ -84,7 +88,7 @@ impl TypedFixture {
         .expect("timed out waiting for the daemon")
     }
 
-    async fn call(&mut self, call: ActionCall) -> Result<ActionReply, ProtoError> {
+    pub(super) async fn call(&mut self, call: ActionCall) -> Result<ActionReply, ProtoError> {
         let action_id = call.request.id();
         let response = self
             .wire(ClientMessage::ExecuteActionV2(Box::new(call)))
@@ -98,7 +102,7 @@ impl TypedFixture {
         Ok(*reply)
     }
 
-    async fn action(&mut self, request: Action) -> Result<ActionValue, ProtoError> {
+    pub(super) async fn action(&mut self, request: Action) -> Result<ActionValue, ProtoError> {
         self.call(ActionCall {
             request_id: request.mutates().then(Uuid::new_v4),
             session_id: Some(self.session),
@@ -119,7 +123,7 @@ impl TypedFixture {
         page
     }
 
-    async fn rpc(&mut self, request: Action) -> Reply {
+    pub(super) async fn rpc(&mut self, request: Action) -> Reply {
         let action_id = request.id();
         let value = self.action(request).await.unwrap_or_else(|error| {
             panic!("{action_id} failed: {error:?}");
@@ -143,7 +147,27 @@ impl TypedFixture {
         workspace.id
     }
 
-    async fn state(&mut self, workspace_id: WorkspaceId) -> WorkspaceInfo {
+    /// A workspace on the fixture's project whose panes start with `env`, such as a `PATH`
+    /// that finds fake clients.
+    #[cfg(unix)]
+    pub(super) async fn workspace_with_env(
+        &mut self,
+        env: std::collections::HashMap<String, String>,
+    ) -> WorkspaceId {
+        let response = self
+            .rpc(Action::CreateWorkspaceOnly {
+                name: "Typed fixture".into(),
+                root_dir: self.project.clone(),
+                env,
+            })
+            .await;
+        let Reply::WorkspaceCreated(workspace) = response else {
+            panic!("expected workspace creation, got {response:?}");
+        };
+        workspace.id
+    }
+
+    pub(super) async fn state(&mut self, workspace_id: WorkspaceId) -> WorkspaceInfo {
         let reply = self.rpc(Action::WorkspaceState { workspace_id }).await;
         let Reply::WorkspaceResolved(state) = reply else {
             panic!("expected workspace state, got {reply:?}");
@@ -166,7 +190,7 @@ impl TypedFixture {
         )
     }
 
-    async fn agent(&mut self, request: Action) -> AgentReply {
+    pub(super) async fn agent(&mut self, request: Action) -> AgentReply {
         let reply = self.rpc(request).await;
         let Reply::AgentBus(result) = reply else {
             panic!("expected agent bus reply, got {reply:?}");
@@ -174,7 +198,7 @@ impl TypedFixture {
         result
     }
 
-    async fn finish(self) {
+    pub(super) async fn finish(self) {
         drop(self.client);
         self.shutdown.send(()).unwrap();
         self.task.await.unwrap().unwrap();

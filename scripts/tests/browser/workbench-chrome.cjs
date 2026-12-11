@@ -2,31 +2,7 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
-const { board_destination_baseline: boardBaseline } = require("../fixtures/workbench-ux-scenarios.json");
 const { assets, fixture, poll, replacementPane, secondPane, spawnedPane, start, userWorkspace } = require("./fixture.cjs");
-
-test("board_destination_baseline selects each supported destination and keeps its labels", async (t) => {
-  const { page, calls } = await start(t, userWorkspace, async (page, state) => {
-    await page.setViewportSize(boardBaseline.viewport.compact);
-    state.board.participants = boardBaseline.seed.participants.map((name, index) => ({
-      name, pane: userWorkspace.panes[index].id, online: true,
-    }));
-    state.board.orchestrator = boardBaseline.seed.participants[0];
-  }, { hasTouch: true });
-  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByText("Orchestrator · " + boardBaseline.seed.participants[0] + " · Online", { exact: true }).waitFor();
-  const nav = board.getByRole("navigation", { name: "Agent Board destinations" });
-  assert.deepEqual(await nav.getByRole("button").allTextContents(), boardBaseline.expected.destinations);
-  for (const name of boardBaseline.expected.destinations) {
-    const destination = nav.getByRole("button", { name, exact: true });
-    await destination.press("Enter");
-    assert.equal(await destination.getAttribute("aria-current"), "true");
-    await board.getByRole("region", { name, exact: true }).waitFor();
-  }
-  await poll(() => boardBaseline.expected.requiredReads.every((action) =>
-    calls.some(({ request }) => request.action === action)));
-});
 
 test("the workbench starts from one module with private application bindings", async (t) => {
   const { page, errors } = await start(t, userWorkspace, undefined, { exposeBindings: false });
@@ -62,7 +38,7 @@ test("Workbench scrollbars share the desktop thumb and track in both themes", as
       sample.style.backgroundColor = "var(--scrollbar-track)";
       document.body.append(sample);
       const expected = getComputedStyle(sample);
-      const surfaces = ["html", ".terminal-viewport", "#settings-content", "#board-destinations", "#widget-action-result"];
+      const surfaces = ["html", ".terminal-viewport", "#settings-content", "#board-work", "#widget-action-result"];
       const actual = surfaces.map((selector) => {
         const element = document.querySelector(selector);
         const sizing = getComputedStyle(element, "::-webkit-scrollbar");

@@ -402,8 +402,27 @@ fn expect_ok(payload: ResponsePayload) -> Result<(), Box<dyn std::error::Error>>
     }
 }
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
+/// The clap command tree and the command futures need more than the 1 MiB main-thread stack
+/// Windows gives a debug build, so the CLI runs on a thread with a stack of its own.
+const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+fn main() -> std::process::ExitCode {
+    std::thread::Builder::new()
+        .name("daedalus-ctl".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("build the tokio runtime")
+                .block_on(cli_main())
+        })
+        .expect("spawn the CLI thread")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+async fn cli_main() -> std::process::ExitCode {
     let mut args: Vec<_> = std::env::args_os().collect();
     let dae = args
         .first()

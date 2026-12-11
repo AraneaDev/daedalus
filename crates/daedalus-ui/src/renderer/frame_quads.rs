@@ -1,6 +1,6 @@
 use super::footer_widget::FooterWidget;
 use super::{
-    approval_style, banner_appearance, overlay_quads::collect_overlay_quads, paint_scrollbar, pane,
+    banner_appearance, overlay_quads::collect_overlay_quads, paint_scrollbar, pane,
     push_chrome_badge, push_control, push_focus_underline, quads::QuadInstance, sidebar,
     sidebar::SidebarCards,
 };
@@ -353,13 +353,38 @@ fn paint_board(
             board.bounds.height,
             theme.border_unfocused,
         ));
-        if let Some(inspector) = board.inspector {
-            quads.push(QuadInstance::new(inspector, theme.bg_sidebar));
+        // The side regions sit on the sidebar surface, a little wider than their rows.
+        let regions = &board.regions;
+        let pad = 8. * s;
+        if board.team_scroll.is_some() || board.conversation_scroll.is_some() {
+            for (region, scroll) in [
+                (Some(regions.team), board.team_scroll.as_ref()),
+                (regions.conversation, board.conversation_scroll.as_ref()),
+            ] {
+                if let (Some(rect), Some(_)) = (region, scroll) {
+                    quads.push(QuadInstance::from_xywh(
+                        rect.x - pad,
+                        rect.y - pad,
+                        rect.width + 2. * pad,
+                        rect.height + 2. * pad,
+                        theme.bg_sidebar,
+                    ));
+                }
+            }
+        }
+        if let Some(drawer) = regions.drawer {
             quads.push(QuadInstance::from_xywh(
-                inspector.x,
-                inspector.y,
+                drawer.x - pad,
+                drawer.y - pad,
+                drawer.width + 2. * pad,
+                drawer.height + 2. * pad,
+                theme.bg_sidebar,
+            ));
+            quads.push(QuadInstance::from_xywh(
+                drawer.x - pad,
+                drawer.y - pad,
                 border_w,
-                inspector.height,
+                drawer.height + 2. * pad,
                 theme.border_unfocused,
             ));
         }
@@ -384,10 +409,10 @@ fn paint_board(
                 clips.push((start..quads.len() as u32, clip));
             }
         }
-        for (track, thumb) in [board.list_scroll.as_ref(), board.inspector_scroll.as_ref()]
+        for (track, thumb) in board
+            .scrolls()
             .into_iter()
-            .flatten()
-            .filter_map(|scroll| scroll.scrollbar)
+            .filter_map(|(_, scroll)| scroll.and_then(|scroll| scroll.scrollbar))
         {
             paint_scrollbar(quads, track, thumb, theme, s);
         }
@@ -403,24 +428,50 @@ fn paint_board_item(
     border_w: f32,
 ) {
     use crate::agent_board::Appearance;
-    if let Some(style) = approval_style(item, state, s) {
-        if style.focused {
-            push_board_focus_ring(quads, style.rect, theme, s);
-        }
+    // The client mark is a small rounded square in the client's colour.
+    if let Appearance::ClientMark(letter) = item.appearance {
+        let colour = match letter {
+            'C' => Rgba::from_rgb_u8(0xd9, 0x77, 0x57),
+            'X' => Rgba::from_rgb_u8(0x9a, 0xa4, 0xff),
+            'A' => Rgba::from_rgb_u8(0x4f, 0xa3, 0xf7),
+            _ => theme.text_muted,
+        };
+        quads.push(QuadInstance::new(item.rect, colour).rounded(4. * s, 0.0, 0.0));
+        return;
+    }
+    if matches!(item.appearance, Appearance::StatePill(_) | Appearance::Pill) {
+        let colour = match item.appearance {
+            Appearance::StatePill(tone) => super::tone_color(theme, tone),
+            _ => theme.text_muted,
+        };
+        push_control(
+            quads,
+            item.rect,
+            colour.with_alpha(0.12),
+            colour.with_alpha(0.45),
+            border_w,
+            item.rect.height / 2.,
+        );
         return;
     }
 
-    if let Appearance::ParticipantHeading {
-        separated: true, ..
-    } = item.appearance
-    {
-        let divider = Rect {
-            height: border_w.min(item.rect.height),
-            ..item.rect
-        };
-        if let Some(divider) = divider.intersection(item.visible_rect()) {
-            quads.push(QuadInstance::new(divider, theme.border_unfocused));
-        }
+    // A result card: the plain card surface, edged on the left in its outcome's tone.
+    if let Appearance::ResultCard { tone } = item.appearance {
+        push_control(
+            quads,
+            item.rect,
+            theme.bg_header,
+            theme.border_unfocused,
+            border_w,
+            6. * s,
+        );
+        quads.push(QuadInstance::from_xywh(
+            item.rect.x,
+            item.rect.y + 6. * s,
+            (3. * s).min(item.rect.width),
+            (item.rect.height - 12. * s).max(0.),
+            super::tone_color(theme, tone),
+        ));
         return;
     }
 
@@ -466,6 +517,18 @@ fn paint_board_item(
     let (fill, stroke) = match item.appearance {
         Appearance::Card => (theme.bg_sidebar, theme.border_unfocused),
         Appearance::AttentionSurface => (theme.bg_header, theme.border_unfocused),
+        Appearance::AgentCard { selected } => (
+            if selected {
+                theme.border_focused.with_alpha(0.08)
+            } else {
+                theme.bg_header
+            },
+            if selected {
+                theme.border_focused.with_alpha(0.8)
+            } else {
+                theme.border_unfocused
+            },
+        ),
         Appearance::Task { selected } => (
             if selected {
                 theme.border_focused.with_alpha(0.12)
@@ -492,7 +555,16 @@ fn paint_board_item(
             theme.bg_header.with_alpha(0.64),
             theme.border_unfocused.with_alpha(0.64),
         ),
-        Appearance::Button | Appearance::Input => (theme.bg_header, theme.border_unfocused),
+        Appearance::Button | Appearance::Input | Appearance::Menu => {
+            (theme.bg_header, theme.border_unfocused)
+        }
+        // A header popover floats over the board on the picker surface.
+        Appearance::Popover => (theme.picker_bg.with_alpha(1.0), theme.border_unfocused),
+        // A plan table cell that opens its task only shows the focus ring.
+        Appearance::TableCell if focused => {
+            push_board_focus_ring(quads, item.rect, theme, s);
+            return;
+        }
         _ => return,
     };
     push_control(quads, item.rect, fill, stroke, border_w, 6. * s);

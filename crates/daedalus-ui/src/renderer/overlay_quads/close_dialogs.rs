@@ -1,9 +1,10 @@
 use super::super::{QuadInstance, Rect, Rgba, push_control, push_focus_underline};
 use super::{OverlayQuads, push_modal_frame};
 use crate::layout::overlays::{
-    close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
+    close_dialog_rect, close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
     close_modal_control_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
-    close_modal_metrics, close_modal_worktree_rect, close_workspace_modal_rect, modal_choice_box,
+    close_modal_metrics, close_modal_team_worktrees_rect, close_modal_worktree_rect,
+    modal_choice_box,
 };
 use crate::state::ConnectionState;
 
@@ -16,7 +17,7 @@ impl OverlayQuads<'_> {
         let s = self.s;
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
-        let modal = close_workspace_modal_rect(screen_w, screen_h, s);
+        let modal = close_dialog_rect(screen_w, screen_h, s, &state.close_modal);
         let metrics = close_modal_metrics(modal, s);
         push_modal_frame(
             quads,
@@ -88,6 +89,14 @@ impl OverlayQuads<'_> {
                 force_rect,
                 state.close_modal.force_remove_worktree,
                 theme.status_err,
+            );
+        }
+
+        if let Some(team_rect) = close_modal_team_worktrees_rect(modal, &state.close_modal, s) {
+            draw_checkbox(
+                team_rect,
+                state.close_modal.remove_clean_team_worktrees,
+                theme.border_focused,
             );
         }
 

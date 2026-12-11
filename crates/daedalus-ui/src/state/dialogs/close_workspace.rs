@@ -1,5 +1,7 @@
 use crate::state::WorkspaceView;
 use daedalus_proto::WorkspaceId;
+use daedalus_proto::agent_team::{self, WorktreeStatus};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CloseWorkspaceControl {
@@ -9,13 +11,17 @@ pub enum CloseWorkspaceControl {
     #[default]
     Cancel,
     Confirm,
+    /// "Remove {n} clean worktrees", for the team's worktrees. Numbered past the ids the
+    /// dialog's other nodes use.
+    TeamWorktrees = 7,
 }
 
 impl CloseWorkspaceControl {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Compose,
         Self::Worktree,
         Self::Force,
+        Self::TeamWorktrees,
         Self::Cancel,
         Self::Confirm,
     ];
@@ -27,6 +33,7 @@ impl CloseWorkspaceControl {
                 Self::Compose => !modal.compose_teardown_unavailable,
                 Self::Worktree => modal.is_worktree,
                 Self::Force => modal.is_worktree && modal.is_dirty && modal.remove_worktree,
+                Self::TeamWorktrees => modal.clean_team_worktrees() > 0,
                 Self::Cancel => true,
                 Self::Confirm => connected && modal.workspace_id.is_some(),
             }
@@ -51,6 +58,14 @@ pub struct CloseWorkspaceModalState {
     pub compose_down: bool,
     pub remove_worktree: bool,
     pub force_remove_worktree: bool,
+    /// The read of the workspace's team on its way, by ticket.
+    pub team_read: Option<Uuid>,
+    /// A team runs in the workspace; closing stops it first.
+    pub team_running: bool,
+    /// The worktrees the workspace's teams made.
+    pub team_worktrees: Vec<WorktreeStatus>,
+    /// Remove the clean team worktrees once the workspace is closed. On by default.
+    pub remove_clean_team_worktrees: bool,
 }
 
 impl CloseWorkspaceModalState {
@@ -161,6 +176,80 @@ impl CloseWorkspaceModalState {
         self.update_compose_availability(Self::can_stop_compose(ws));
         self.remove_worktree = false;
         self.force_remove_worktree = false;
+        self.team_read = None;
+        self.team_running = false;
+        self.team_worktrees.clear();
+        self.remove_clean_team_worktrees = true;
+    }
+
+    /// Takes in the read of the workspace's team, if it is the one this dialog asked for.
+    pub fn receive_team(
+        &mut self,
+        ticket: Uuid,
+        team_running: bool,
+        worktrees: Result<Vec<WorktreeStatus>, String>,
+    ) -> bool {
+        if !self.open || self.team_read != Some(ticket) {
+            return false;
+        }
+        self.team_read = None;
+        self.team_running = team_running;
+        // A list that could not be read offers nothing to remove.
+        self.team_worktrees = worktrees.unwrap_or_default();
+        true
+    }
+
+    /// How many team worktrees closing would remove: the clean ones.
+    pub fn clean_team_worktrees(&self) -> usize {
+        self.team_worktrees
+            .iter()
+            .filter(|status| agent_team::is_clean(status))
+            .count()
+    }
+
+    /// Whether the close removes the clean team worktrees: asked for, and there are some.
+    pub fn removes_clean_team_worktrees(&self) -> bool {
+        self.remove_clean_team_worktrees && self.clean_team_worktrees() > 0
+    }
+
+    /// The checkbox's label, when there are clean worktrees to remove.
+    pub fn team_worktrees_label(&self) -> Option<String> {
+        let clean = self.clean_team_worktrees();
+        (clean > 0).then(|| agent_team::remove_clean_worktrees(clean))
+    }
+
+    /// What the dialog says under the team checkbox: that ignored files go with the
+    /// worktrees it removes.
+    pub fn team_ignored_note(&self) -> Option<&'static str> {
+        let clean = self.clean_team_worktrees();
+        (clean > 0).then(|| agent_team::ignored_files_deleted(clean))
+    }
+
+    /// What the dialog says above the team checkbox: that the team stops first.
+    pub fn team_note(&self) -> Option<&'static str> {
+        self.team_running.then_some(agent_team::CLOSE_STOPS_TEAM)
+    }
+
+    /// One line per team worktree kept for its uncommitted changes.
+    pub fn kept_team_worktrees(&self) -> Vec<String> {
+        self.team_worktrees
+            .iter()
+            .filter(|status| status.uncommitted > 0)
+            .map(|status| agent_team::worktree_kept(&status.agent, status.uncommitted))
+            .collect()
+    }
+
+    /// How many rows the team part of the dialog takes.
+    pub fn team_rows(&self) -> usize {
+        usize::from(self.team_note().is_some())
+            + 2 * usize::from(self.clean_team_worktrees() > 0)
+            + self.kept_team_worktrees().len()
+    }
+
+    pub fn toggle_team_worktrees(&mut self) {
+        if !self.submitting && self.clean_team_worktrees() > 0 {
+            self.remove_clean_team_worktrees = !self.remove_clean_team_worktrees;
+        }
     }
 
     pub fn close(&mut self) {

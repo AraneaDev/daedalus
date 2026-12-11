@@ -22,6 +22,8 @@ mod ipc_endpoints;
 mod process_terminals;
 #[path = "daemon_integration/state_persistence.rs"]
 mod state_persistence;
+#[path = "daemon_integration/typed_teams.rs"]
+mod typed_teams;
 #[path = "daemon_integration/typed_workbench.rs"]
 mod typed_workbench;
 #[path = "daemon_integration/workbench_sessions.rs"]
@@ -596,7 +598,9 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
                     .map(|cell| cell.text.as_str())
                     .collect::<String>()
                     .trim_end()
-                    == "daedalus-parity"
+                    // A slow shell prints its prompt after the echoed input, so the output
+                    // can share the prompt's row. The echoed command ends in a quote instead.
+                    .ends_with("daedalus-parity")
             }) {
                 break snapshot;
             }
@@ -627,6 +631,7 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         })
         .await,
         ActionValue::from(ResponsePayload::Ok)

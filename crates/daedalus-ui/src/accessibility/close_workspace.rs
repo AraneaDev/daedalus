@@ -1,7 +1,7 @@
 use super::{CLOSE, TerminalControls, bounds, named};
 use accesskit::{Action, ActionRequest, Live, Node, NodeId, Role, Toggled};
 use daedalus_ui::input::UiAction;
-use daedalus_ui::layout::overlays::{close_modal_control_rect, close_workspace_modal_rect};
+use daedalus_ui::layout::overlays::{close_dialog_rect, close_modal_control_rect};
 use daedalus_ui::state::{
     AppState, CloseWorkspaceControl as Control, CloseWorkspaceModalState, ConnectionState,
 };
@@ -11,10 +11,12 @@ fn control_id(control: Control, base: NodeId) -> NodeId {
 }
 
 fn control_node(control: Control, modal: &CloseWorkspaceModalState, connected: bool) -> Node {
+    let team = modal.team_worktrees_label().unwrap_or_default();
     let (label, checked) = match control {
         Control::Compose => ("Stop Docker Compose", Some(modal.compose_down)),
         Control::Worktree => ("Remove Git worktree", Some(modal.remove_worktree)),
         Control::Force => ("Force removal", Some(modal.force_remove_worktree)),
+        Control::TeamWorktrees => (team.as_str(), Some(modal.remove_clean_team_worktrees)),
         Control::Cancel => ("Cancel", None),
         Control::Confirm if !connected => ("Reconnect to close", None),
         Control::Confirm => ("Close workspace", None),
@@ -45,7 +47,7 @@ pub(super) fn append_fields(
 ) -> NodeId {
     let modal = &state.close_modal;
     let base = controls.register_close_modal(modal.session());
-    let rect = close_workspace_modal_rect(width, height, scale);
+    let rect = close_dialog_rect(width, height, scale, modal);
     let connected = state.connection == ConnectionState::Connected;
     dialog.set_bounds(bounds(rect));
     let context = modal.target_context();
@@ -69,6 +71,17 @@ pub(super) fn append_fields(
         }
         dialog.push_child(id);
         nodes.push((id, node));
+    }
+    // What closing does to the team: it stops first, and worktrees with changes stay.
+    let team: Vec<String> = modal
+        .team_note()
+        .into_iter()
+        .chain(modal.team_ignored_note())
+        .map(str::to_string)
+        .chain(modal.kept_team_worktrees())
+        .collect();
+    if !team.is_empty() {
+        dialog.set_description(team.join(" "));
     }
     let impact_id = NodeId(base.0 + 6);
     let mut impact = named(Role::Status, modal.impact());
