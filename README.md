@@ -36,7 +36,8 @@ the desktop or browser to pick up the same terminals and workspace settings.
   open a shell, or supply your own executable and arguments.
 - **Agent Board** shows a workspace's agents on one screen: the team with each agent's state
   and last line, what needs your decision, the work in Queued, In progress and Done, and the
-  conversation between agents and you. Tasks, goals and agents open in a drawer beside it.
+  conversation between agents and you. Tasks, goals and agents open in a drawer that slides
+  over Work and Conversation.
 - **Agent teams** start a lead and its agents from a shape such as Lead + 2 builders, each in
   the shared checkout or in its own worktree. The lead proposes a plan for your goal, you
   approve it, and the lead can ask you for more agents within an allowance you set. The board

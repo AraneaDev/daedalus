@@ -781,6 +781,8 @@ settings_control "Lead + 2 builders" activate
 settings_control "Opens 3 agent terminals in this workspace"
 # The builders' row is the last one: give each builder its own worktree.
 settings_control "$(jq -r .dialog_labels.where "$team_copy")" activate-last
+# At 1440 the dialog puts a role's fields two to a row: scroll its choices into view.
+xdotool mousemove --window "$window" 1000 600 click --repeat 10 --delay 30 5
 settings_control "$(jq -r .dialog_labels.own_worktree "$team_copy")" activate
 settings_control "$(jq -r .dialog_labels.own_worktree "$team_copy")" hidden
 capture_board agent-board-start-team

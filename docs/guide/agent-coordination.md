@@ -201,7 +201,7 @@ That way leftover work always stays in reach. The panel goes as soon as an agent
 
 ## Start a team
 
-![Browser Start dialog on Lead + 2 builders with one builder in its own worktree](../screenshots/browser-agent-board-start-team.png)
+![Browser Start dialog on Lead + 2 builders with both builders in their own worktrees](../screenshots/browser-agent-board-start-team.png)
 
 **Start a team** opens the Start dialog. You also reach it from the command palette and the
 first-run panel. A switch at its top picks one of three modes:
@@ -282,7 +282,7 @@ Either way the lead hears about it, and the request leaves Needs you.
 
 ### Worktrees
 
-![Browser Worktrees list at the bottom of the Team column](../screenshots/browser-agent-board-worktrees.png)
+![Browser Worktrees list at the bottom of the Team column, asking before it removes a worktree with uncommitted changes](../screenshots/browser-agent-board-worktrees.png)
 
 An agent with its own worktree works on a `team/NAME` branch, made from the branch the workspace
 has checked out. **Worktrees · 2** at the bottom of the Team column lists every worktree a team
