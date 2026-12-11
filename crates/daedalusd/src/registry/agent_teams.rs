@@ -16,7 +16,7 @@ use daedalus_proto::agent_bus::{Board, Reply as BusReply, Request};
 use daedalus_proto::agent_plan::Command;
 use daedalus_proto::agent_team::{
     self, AgentOutcome, AgentSpec, BRANCH_PREFIX, Permissions, Place, RoleRow, StopOutcome, Team,
-    derive_names, validate_agents,
+    check_shape_name, derive_names, validate_agents,
 };
 use daedalus_proto::{PaneId, WorkspaceManifest};
 use std::ffi::OsString;
@@ -60,9 +60,14 @@ impl Registry {
             .filter(|goal| !goal.is_empty());
         validate_agents(&agents, extra_agents, goal.as_deref())
             .map_err(ProtoError::InvalidRequest)?;
+        // A team starts under its shape's name, so a shape saved before the name limit, or
+        // written by hand, is refused here rather than erased from the store.
         let name = match name.trim() {
             "" => "Team".to_owned(),
-            name => name.to_owned(),
+            name => {
+                check_shape_name(name).map_err(ProtoError::InvalidRequest)?;
+                name.to_owned()
+            }
         };
         if self.agent_board(id).await?.team.is_some() {
             return Err(ProtoError::InvalidRequest(

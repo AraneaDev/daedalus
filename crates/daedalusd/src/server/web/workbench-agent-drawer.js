@@ -6,7 +6,7 @@ import {
   AGENT_NO_TASKS, CANCEL, CLAIM_NEXT, CLOSE, COPY_BRIEF, KEEP, MAKE_ORCHESTRATOR, MORE_ACTIONS, OPEN_TERMINAL,
   PAUSE_NUDGES, POLICY_TITLE, RECONNECT, REMOVE_FROM_BOARD, RESUME_NUDGES, SAVE_APPROVAL_MODE, SECTION_TASKS,
   SECTION_TERMINAL, SECTION_THREAD, SEND_MESSAGE, TAIL_EMPTY, TAIL_LOADING, agentDrawerIdentity, cardState,
-  drawerTaskLine, messageHeader, outcomeLabel, policyChip, policyDescription, removeAgent, removeQuestion, tailFailed,
+  drawerTaskLine, messageHeader, messageText, outcomeLabel, policyChip, policyDescription, removeAgent, removeQuestion, tailFailed,
   tailOffline, taskPill, terminalTail, threadEmpty, threadPlaceholder,
 } from "./workbench-agent-board-copy.js";
 import {
@@ -416,7 +416,7 @@ function threadRows(view, messages, name) {
   if (!messages.length) thread.append(muted(threadEmpty(name)));
   for (const event of messages) {
     thread.append(Object.assign(element("p", messageHeader(event.at_ms ?? 0, event.from, event.to)),
-      { className: "board-message-meta" }), Object.assign(element("p", event.text), { className: "board-message-body" }));
+      { className: "board-message-meta" }), Object.assign(element("p", messageText(event.text)), { className: "board-message-body" }));
   }
   return view.threadError ? [thread, muted(view.threadError, true)] : [thread];
 }

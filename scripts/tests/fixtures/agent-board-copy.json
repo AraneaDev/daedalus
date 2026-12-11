@@ -2070,6 +2070,11 @@
    "message": "Ship it?",
    "at_ms": 0,
    "text": "Ship it?"
+  },
+  {
+   "message": "Ship\u202e?ti\u202c tonight\u200b",
+   "at_ms": 0,
+   "text": "Ship?ti tonight"
   }
  ],
  "live_line": [
@@ -2189,6 +2194,26 @@
    "text_in": "Agent joined · docs",
    "utc_offset_minutes": 0,
    "text": "Agent joined · docs"
+  },
+  {
+   "at_ms": 0,
+   "text_in": "Task blocked · builder · safe\u202eevil\u202c\u2066x\u2069\u00ad",
+   "utc_offset_minutes": 0,
+   "text": "Task blocked · builder · safeevilx"
+  }
+ ],
+ "message_text": [
+  {
+   "message": "Ship it tonight?",
+   "text": "Ship it tonight?"
+  },
+  {
+   "message": "Pay to \u202egnp.exe\u202c now",
+   "text": "Pay to gnp.exe now"
+  },
+  {
+   "message": "zero\u200bwidth\u2060\ufeff\u034f\u180e\u2028\u2029 text",
+   "text": "zerowidth text"
   }
  ],
  "fold_toggle": [

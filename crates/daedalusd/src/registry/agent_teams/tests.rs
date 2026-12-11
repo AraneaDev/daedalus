@@ -347,6 +347,29 @@ async fn a_team_starts_joined_briefed_and_led() {
 }
 
 #[tokio::test]
+async fn starting_from_a_shape_with_an_over_long_name_is_refused() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    assert_eq!(
+        fixture
+            .registry
+            .team_start(
+                fixture.workspace,
+                "x".repeat(65),
+                vec![lead()],
+                None,
+                2,
+                SIZE
+            )
+            .await,
+        Err(ProtoError::InvalidRequest(
+            "A shape name has at most 64 characters.".into()
+        ))
+    );
+    assert!(fixture.board().await.participants.is_empty());
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn an_agy_member_gets_the_planned_team_brief_typed() {
     let fixture = Fixture::new(&[AgentClient::Claude, AgentClient::Agy]).await;
     let agents = vec![

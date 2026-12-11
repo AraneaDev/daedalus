@@ -271,6 +271,19 @@ fn check_model(model: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks a shape's name, already trimmed: present, and no longer than an agent's name.
+pub fn check_shape_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Give the shape a name.".into());
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(format!(
+            "A shape name has at most {MAX_NAME_CHARS} characters."
+        ));
+    }
+    Ok(())
+}
+
 /// Checks the rows of a shape against the limits the daemon enforces.
 pub fn validate_rows(rows: &[RoleRow]) -> Result<(), String> {
     if rows.is_empty() {

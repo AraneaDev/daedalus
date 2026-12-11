@@ -397,6 +397,12 @@ pub(crate) fn visible(text: &str) -> String {
     text.chars().filter(|c| !hidden(*c)).collect()
 }
 
+/// A message's text as the board shows it: the hidden characters taken out, so a bidi
+/// override or a zero-width character cannot disguise what it says.
+pub fn message_text(text: &str) -> String {
+    visible(text)
+}
+
 /// "Reason: {reason}", with the Unicode bidirectional controls and zero-width
 /// characters taken out so a request cannot disguise what it says. Empty when
 /// nothing is left to show.
@@ -504,11 +510,12 @@ pub const CONVERSATION_NO_MATCH: &str = "No events match these filters.";
 pub const CONVERSATION_SHOW_EVERYTHING: &str = "Choose All and Everyone to see every event.";
 
 /// A quiet event line in the conversation: "20:34 · Agent left · docs"; without a
-/// time, the event alone.
+/// time, the event alone. The text loses its hidden characters, as a message does.
 pub fn event_line(at_ms: u64, text: &str, utc_offset_minutes: i32) -> String {
+    let text = visible(text);
     match clock(at_ms, utc_offset_minutes) {
         Some(time) => format!("{time} · {text}"),
-        None => text.to_string(),
+        None => text,
     }
 }
 
@@ -798,7 +805,8 @@ pub fn blocked_detail(at_ms: u64, now_ms: u64, result: &str) -> String {
 
 /// The detail of a question to the person: "Ship it tonight? · 2m ago".
 pub fn asks_detail(text: &str, at_ms: u64, now_ms: u64) -> String {
-    let line = first_line(text);
+    let text = visible(text);
+    let line = first_line(&text);
     match age(now_ms, at_ms) {
         Some(age) if line.is_empty() => format!("{age} ago"),
         Some(age) => format!("{line} · {age} ago"),
@@ -1486,6 +1494,10 @@ mod tests {
                 case["utc_offset_minutes"].as_i64().unwrap() as i32,
             );
             assert_eq!(line, text(&case));
+        }
+        for case in cases("message_text") {
+            let message = case["message"].as_str().unwrap();
+            assert_eq!(message_text(message), text(&case));
         }
         for case in cases("fold_toggle") {
             let more = case["more"].as_u64().unwrap() as usize;

@@ -5,7 +5,7 @@ import {
   CHECK_FOR_NEW_EVENTS, COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONVERSATION_EMPTY, CONVERSATION_GAP, CONVERSATION_LOADING,
   CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, EVERYONE, FILTER_ALL, FILTER_MESSAGES,
   FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_MESSAGE, TEAM, agentPickerLabel, clock, composeAddress, eventLine,
-  foldLine, foldToggle, isRoutine, messageHeader, outcomeLabel, resultCardLabel, resultOwner, taskPill, unknownAgent,
+  foldLine, foldToggle, isRoutine, messageHeader, messageText, outcomeLabel, resultCardLabel, resultOwner, taskPill, unknownAgent,
 } from "./workbench-agent-board-copy.js";
 import {
   agentRead, boardRegionFocus, boardStatus, clearBoardStatus, closeDrawer, currentBoardView, isCurrentBoard,
@@ -290,7 +290,7 @@ function feedItems(view, visible, briefs) {
         const item = element("li");
         item.className = "board-message";
         item.append(Object.assign(element("p", header), { className: "board-message-meta" }),
-          Object.assign(element("p", event.text), { className: "board-message-body" }));
+          Object.assign(element("p", messageText(event.text)), { className: "board-message-body" }));
         return item;
       }]];
     }

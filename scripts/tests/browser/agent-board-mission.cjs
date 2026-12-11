@@ -111,6 +111,7 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     check("conversation_labels", copy.conversationLabels, cases.conversation_labels);
     each("event_line", (entry, name) => check(name,
       copy.eventLine(entry.at_ms, entry.text_in, entry.utc_offset_minutes), entry.text));
+    each("message_text", (entry, name) => check(name, copy.messageText(entry.message), entry.text));
     each("fold_toggle", (entry, name) => check(name, copy.foldToggle(entry.more, entry.open), entry.text));
     each("compose_address", (entry, name) => check(name, copy.composeAddress(entry.draft),
       entry.to === null ? null : { to: entry.to, text: entry.text }));
@@ -871,6 +872,23 @@ test("Agent Board conversation reads messages as chat with times and parties", a
     return region.scrollHeight - region.clientHeight - region.scrollTop < 2;
   });
   assert.equal(await feed.getAttribute("aria-labelledby"), "board-conversation-heading");
+});
+
+test("Agent Board message text with bidi overrides and zero-width characters renders inert", async (t) => {
+  // "Pay to ‮gnp.exe‬" would read as "Pay to exe.png" with the override left in.
+  const spoof = "Pay to ‮gnp.exe‬ now​";
+  const { board, team, feed } = await openConversation(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+    state.board.recent = [{ sequence: 1, at_ms: minutesAgo(3), kind: "message", from: "builder", to: "lead", text: spoof }];
+  });
+  const body = feed.locator(".board-message-body");
+  await body.getByText("Pay to gnp.exe now", { exact: true }).waitFor();
+  assert.deepEqual(await body.allTextContents(), ["Pay to gnp.exe now"]);
+  await team.locator('[data-agent-card][data-focus-group="builder"]')
+    .getByRole("button", { name: copyFixture.conversation_labels.details + " · builder", exact: true }).click();
+  const thread = drawerOf(board).locator("[data-thread]");
+  await thread.getByText("Pay to gnp.exe now", { exact: true }).waitFor();
+  assert.deepEqual(await thread.locator(".board-message-body").allTextContents(), ["Pay to gnp.exe now"]);
 });
 
 test("Agent Board conversation folds routine events and never folds blocked results or undelivered briefs", async (t) => {

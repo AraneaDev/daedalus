@@ -2,7 +2,7 @@
 
 use crate::persistence;
 use daedalus_proto::ProtoError;
-use daedalus_proto::agent_team::{TeamShape, builtin_shapes, validate_rows};
+use daedalus_proto::agent_team::{TeamShape, builtin_shapes, check_shape_name, validate_rows};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -136,9 +136,7 @@ impl TeamsStore {
 
     pub(crate) fn save_shape(&self, shape: TeamShape) -> Result<(), ProtoError> {
         let name = shape.name.trim().to_string();
-        if name.is_empty() {
-            return Err(invalid("Give the shape a name."));
-        }
+        check_shape_name(&name).map_err(ProtoError::InvalidRequest)?;
         if builtin_shapes()
             .iter()
             .any(|builtin| builtin.name.eq_ignore_ascii_case(&name))
@@ -286,6 +284,31 @@ mod tests {
         empty.rows.clear();
         assert!(store.save_shape(empty).is_err());
         assert!(store.shapes().is_empty());
+    }
+
+    #[test]
+    fn an_over_long_shape_name_is_refused_on_save_and_kept_on_load() {
+        let long = "x".repeat(65);
+        let store = TeamsStore::new(None);
+        assert_eq!(
+            store.save_shape(shape(&long)).unwrap_err(),
+            ProtoError::InvalidRequest("A shape name has at most 64 characters.".into())
+        );
+        store.save_shape(shape(&"x".repeat(64))).unwrap();
+
+        // A shape saved before the limit, or written by hand, is never erased by the store:
+        // it loads, and a save of another shape writes it back unchanged.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agent-teams.json");
+        let data = serde_json::json!({ "shapes": [shape("Mine"), shape(&long)], "worktrees": {} });
+        std::fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
+        let loaded = TeamsStore::new(Some(file.clone()));
+        assert_eq!(loaded.shapes(), vec![shape("Mine"), shape(&long)]);
+        loaded.save_shape(shape("Other")).unwrap();
+        assert_eq!(
+            TeamsStore::new(Some(file)).shapes(),
+            vec![shape("Mine"), shape(&long), shape("Other")]
+        );
     }
 
     #[test]

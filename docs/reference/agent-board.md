@@ -455,7 +455,7 @@ name runs, so a Codex row in a Claude workspace still starts `codex`.
 | Client | Command |
 | --- | --- |
 | Claude | `claude --model M [--permission-mode auto] BRIEF` |
-| Codex | `codex --model M [--approve-for-me] BRIEF` |
+| Codex | `codex --model M [--approve-for-me] -- BRIEF` |
 | Agy | `agy --model M [--mode auto]`, with the brief typed into its terminal |
 
 `--model` is left out when the agent has no model, and the bracketed flag is added for an

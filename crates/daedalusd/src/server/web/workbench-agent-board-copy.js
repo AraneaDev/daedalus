@@ -202,6 +202,10 @@ const needsHeading = (count) => "Needs you · " + count;
 const youReviewRevision = (revision) => "You review revision " + revision;
 const YOU_REVIEW_RECOVERY = "You review task recovery";
 
+// A message's text as the board shows it: the hidden characters taken out, so a bidi override
+// or a zero-width character cannot disguise what it says.
+const messageText = (text) => text.replace(hiddenCharacters, "");
+
 // "Reason: {reason}" with the hidden characters taken out; empty when nothing is left to show.
 function requestReason(reason) {
   const clean = reason.replace(hiddenCharacters, "").trim();
@@ -364,7 +368,7 @@ function blockedDetail(atMs, nowMs, result) {
 
 // The detail of a question to the person: "Ship it tonight? · 2m ago".
 function asksDetail(text, atMs, nowMs) {
-  const line = firstLine(text);
+  const line = firstLine(messageText(text));
   const since = age(nowMs, atMs);
   if (since === null) return line;
   return line ? line + " · " + since + " ago" : since + " ago";
@@ -427,10 +431,12 @@ const conversationLabels = {
   show_everything: CONVERSATION_SHOW_EVERYTHING, compose_label: COMPOSE_LABEL,
 };
 
-// A quiet event line in the conversation: "20:34 · Agent left · docs"; without a time, the event alone.
+// A quiet event line in the conversation: "20:34 · Agent left · docs"; without a time, the event
+// alone. The text loses its hidden characters, as a message does.
 function eventLine(atMs, text, utcOffsetMinutes = localOffset()) {
   const time = clock(atMs, utcOffsetMinutes);
-  return time === null ? text : time + " · " + text;
+  const clean = messageText(text);
+  return time === null ? clean : time + " · " + clean;
 }
 
 // The toggle beside a folded run: "Show 2 more events" while folded, "Hide 2 events" once open.
@@ -626,7 +632,7 @@ export {
   SHOW_ALL_IN_CONVERSATION, START_AN_AGENT_TERMINAL, TEAM, TEAM_REFRESHED, TEAM_REFRESHING, WAITS_FOR_WRITER,
   activeAgo, afterTask, age, agentPickerLabel, approveRevision, asksDetail, asksTitle, blockedDetail, blockedTitle,
   cardLabel, cardState, clientLabels, clientMark, clock, columnEmpty, columnHeading, composeAddress, conversationLabels,
-  doneMeta, eventLine, foldLine, foldToggle, goalLine, identity, isBlocked, isRoutine, liveLine, messageHeader,
+  doneMeta, eventLine, foldLine, foldToggle, goalLine, identity, isBlocked, isRoutine, liveLine, messageHeader, messageText,
   needsHeading, youReviewRevision, YOU_REVIEW_RECOVERY, outcomeLabel, outcomeLabels, party, pills, proposalDetail, reconnectDetail, recoveryDetail,
   requestReason, resultCardLabel, resultOwner, revisionChanges, revisionTitle, roleLine, screenLine, showAllNeeds,
   showTasksFor, showingTasksFor, taskMeta, teamAndWorkLabels, teamHeading, teamRefreshFailed, unknownAgent,
