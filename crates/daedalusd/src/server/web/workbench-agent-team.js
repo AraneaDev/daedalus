@@ -7,7 +7,6 @@ import {
   boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard, openDrawer, openerFocus, refreshBoard,
   showAgentBoard,
 } from "./workbench-agent-board.js";
-import { forgetRequest } from "./workbench-agent-attention.js";
 import { beginGoalDraft, canCreateGoal, resumeGoalDraft } from "./workbench-agent-goal-draft.js";
 import { closeBoardOperation } from "./workbench-agent-operations.js";
 import { updateBoardPanel } from "./workbench-agent-tasks.js";
@@ -45,6 +44,13 @@ function holdRequest(workspace, request) {
 }
 
 // The shapes the daemon offers; the built-in ones until it answers. One read or change at a time.
+// Takes an answered request off the board; the attention band hands it over at start, so the
+// two modules need not import each other.
+let forgetRequest;
+function startAgentTeam(forget) {
+  forgetRequest = forget;
+}
+
 let shapes = null;
 let shapesQueue = Promise.resolve();
 const allShapes = () => [...(shapes?.builtin ?? BUILTIN_SHAPES), ...(shapes?.saved ?? [])];
@@ -959,5 +965,5 @@ function teamCommands() {
 
 export {
   answeringRequest, closeStartDialog, closeStop as dismissStopConfirmation, dismissTeamOverlay, holdRequest,
-  openFromRequest, openStartDialog, renderTeamHeader, requestWaits, resetTeamHeader, teamCommands, teamRequest,
+  openFromRequest, openStartDialog, renderTeamHeader, requestWaits, resetTeamHeader, startAgentTeam, teamCommands, teamRequest,
 };

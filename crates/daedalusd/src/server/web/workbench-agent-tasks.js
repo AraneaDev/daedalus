@@ -5,7 +5,6 @@ import {
 import {
   boardActions, boardListAnchor, boardRegionFocus, currentBoardView, isCurrentBoard, openDrawer, restoreBoardListAnchor,
 } from "./workbench-agent-board.js";
-import { focusAttention, renderAttention, syncSetupStep } from "./workbench-agent-attention.js";
 import { focusDrawerClose, paintDrawer, registerDrawer } from "./workbench-agent-drawer.js";
 import { boardEvents, member, proposalById, requireBoard, taskById } from "./workbench-agent-model.js";
 import { claimNext, renderWork } from "./workbench-agent-work.js";
@@ -15,9 +14,17 @@ import { button, byId, element, on } from "./workbench-ui.js";
 let operationActions;
 let paneSummary;
 
-function startAgentTasks(operations, workbench) {
+// The attention band imports the team dialog, which imports this module, so its functions
+// arrive at start.
+let attention;
+const focusAttention = (...args) => attention.focusAttention(...args);
+const renderAttention = (...args) => attention.renderAttention(...args);
+const syncSetupStep = (...args) => attention.syncSetupStep(...args);
+
+function startAgentTasks(operations, workbench, attentionActions) {
   operationActions = operations;
   paneSummary = workbench.paneSummary;
+  attention = attentionActions;
 }
 
 function boardBrief(task, { includeGoal = false, inspector = false } = {}) {

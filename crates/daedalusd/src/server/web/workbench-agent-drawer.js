@@ -12,16 +12,26 @@ import {
 import {
   boardActions, boardRegionFocus, boardStatus, closeDrawer, currentBoardView, isCurrentBoard, openDrawer, writeBoard,
 } from "./workbench-agent-board.js";
-import { readTimeline, renderConversation, sendToAgent } from "./workbench-agent-conversation.js";
 import { boardEvents, member, requireBoard } from "./workbench-agent-model.js";
-import { openReconnect } from "./workbench-agent-operations.js";
 import { eligibleAgentPanes } from "./workbench-agent-picker.js";
-import { removalBlocker, renderTeamColumn } from "./workbench-agent-team-column.js";
 import { claimNext, managedClaimBlocker, renderWork } from "./workbench-agent-work.js";
-import { updateBoardPanel } from "./workbench-agent-tasks.js";
 import { localClipboardWrite } from "./workbench-client-local.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
 import { actionRpc, session } from "./workbench.js";
+
+// What this module calls but cannot import, handed over at start: the conversation module
+// registers its result drawer here, and the operations, team column and tasks modules import
+// this one. `late` holds openReconnect, removalBlocker, renderTeamColumn and updateBoardPanel.
+let conversation;
+let late;
+function startAgentDrawer(conversationActions, hooks) {
+  conversation = conversationActions;
+  late = hooks;
+}
+const openReconnect = (...args) => late.openReconnect(...args);
+const removalBlocker = (...args) => late.removalBlocker(...args);
+const renderTeamColumn = (...args) => late.renderTeamColumn(...args);
+const updateBoardPanel = (...args) => late.updateBoardPanel(...args);
 
 // How often an open agent drawer reads its agent's terminal again, and how many finished
 // tasks and messages it lists, as natively.
@@ -122,7 +132,7 @@ function renderMembers(view, actions) {
   renderPolicy(view);
   renderTeamColumn(view, actions);
   renderWork(view, actions);
-  renderConversation(view);
+  conversation.renderConversation(view);
   updateBoardPanel();
 }
 
@@ -480,9 +490,9 @@ function agentDrawer(view) {
           event.preventDefault();
           const text = field.value.trim();
           if (!text) return;
-          sendToAgent(view, name, text, () => {
+          conversation.sendToAgent(view, name, text, () => {
             if (field.value.trim() === text) field.value = "";
-            void readTimeline(view);
+            void conversation.readTimeline(view);
           });
         });
         return [form];
@@ -697,5 +707,5 @@ function dismissOverlay(view) {
 
 export {
   availableAgentPanes, closeAgentDrawer, closePolicy, dismissOverlay, focusDrawerClose, openAgentDrawer, paintDrawer,
-  registerDrawer, registrationFields, renderMembers, renderPolicy, requireAvailablePane,
+  registerDrawer, registrationFields, renderMembers, renderPolicy, requireAvailablePane, startAgentDrawer,
 };

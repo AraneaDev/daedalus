@@ -830,9 +830,9 @@ queued builder-2 "Check the Windows installer"
 # The lead plans the goal; the person sent revision 1 back, so revision 2 waits for approval.
 plan=$(agent plan status | jq -er '.board.active.id')
 task_spec() {
-    jq -nc --arg id "$1" --arg assignee "$2" --arg goal "$3" --arg access "$4" --arg done "$5" \
+    jq -nc --arg id "$1" --arg assignee "$2" --arg goal "$3" --arg access "$4" --arg done_when "$5" \
         --argjson dependencies "$6" \
-        '{id: $id, assignee: $assignee, goal: $goal, access: $access, done_when: $done,
+        '{id: $id, assignee: $assignee, goal: $goal, access: $access, done_when: $done_when,
           dependencies: $dependencies, expected_outputs: []}'
 }
 jq -s . <(task_spec 1 builder-1 "Fix selection on resize" write "The suite passes" '[]') \

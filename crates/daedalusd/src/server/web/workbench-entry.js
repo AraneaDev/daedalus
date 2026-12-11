@@ -45,10 +45,17 @@ settings.startSettings({
   showAgentBoard,
 }, workspaceSurfaces, templateLibrary);
 startAgentBoard(plans, operations, conversation, drawer, tasks, attention, team, work, addTerminal, teams, firstRun);
-tasks.startAgentTasks(operations, { paneSummary });
+tasks.startAgentTasks(operations, { paneSummary }, attention);
 attention.startAgentAttention(plans, operations, conversation);
+drawer.startAgentDrawer(conversation, {
+  openReconnect: operations.openReconnect,
+  removalBlocker: team.removalBlocker,
+  renderTeamColumn: team.renderTeamColumn,
+  updateBoardPanel: tasks.updateBoardPanel,
+});
+teams.startAgentTeam(attention.forgetRequest);
 team.startTeamColumn(operations, drawer, addTerminal);
-operations.startAgentOperations(plans, conversation);
+operations.startAgentOperations(plans, conversation, attention.focusAttention);
 clipboard.startLocalClient();
 startWorkbench({ board: { captureBoardVisit, leaveAgentBoard, teamCommands: teams.teamCommands }, clipboard, coordination, settings,
   setup: { ...setup, askWorkspace } });

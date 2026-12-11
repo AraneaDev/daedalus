@@ -11,10 +11,10 @@ from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import ClassVar
 
 from Xlib import XK, X, display, protocol
 from Xlib.ext import xtest
-
 
 # The Agent Board copy native and browser share, so these steps follow it.
 BOARD_COPY = json.loads(
@@ -134,7 +134,11 @@ class Accessibility:
             actual = self.property(node, "Description")
             if matches and (
                 description is None
-                or (description(actual) if callable(description) else actual == description)
+                or (
+                    description(actual)
+                    if callable(description)
+                    else actual == description
+                )
             ):
                 yield node
             nodes.extend(self.children(node))
@@ -221,7 +225,7 @@ class Workbench:
         self.key("Control_L", "Shift_L", name)
 
     # Characters whose key needs a name, and Shift on a US layout.
-    TYPED_KEYS = {
+    TYPED_KEYS: ClassVar[dict[str, tuple[str, ...]]] = {
         " ": ("space",),
         "@": ("Shift_L", "at"),
         "-": ("minus",),
@@ -1150,7 +1154,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     lead_index = next(
         i for i, member in enumerate(participants) if member["pane"] != spare
     )
-    # An agent's Details opens its drawer, whose "More actions" makes it the orchestrator.
+    # An agent's Details opens its drawer; its "More actions" makes it the orchestrator.
     lead_name = participants[lead_index]["name"]
     ui.click_control("Details", description=lead_name)
     ui.click_control("More actions", description=lead_name)
@@ -1161,6 +1165,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     worker = next(
         member for member in agent("board")["participants"] if member["name"] != lead
     )
+
     def dispatch(action, goal):
         ui.activate_button(action)
         ui.click_control("Recipient · ", prefix=True)
@@ -1212,6 +1217,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     assert first["done_when"] == "checks pass"
     assert first["artifacts"] == ["report", "notes"]
     ui.wait_control("Needs you")
+
     def awaiting(task):
         # "{goal}. From {lead} → {worker} · proposed 3s ago"
         prefix = f"{task['goal']}. From {task['from']} → {task['to']} · proposed"
@@ -1378,7 +1384,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control(CONVERSATION["agent_picker"])
     ui.click_control(CONVERSATION["everyone"])
     ui.wait_absent(CONVERSATION["everyone"])
-    # The header's Refresh board, in "More actions" here, reads the board, team included.
+    # The header's Refresh board, in "More actions" here, reads the board and team.
     ui.click_control("More actions")
     ui.click_control("Refresh board")
     ui.wait_control("Board refreshed.")
@@ -1470,8 +1476,10 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.screen.sync()
     ui.click_control(
         "Review",
-        description=lambda text: text.startswith("Plan revision 1 · ")
-        and text.endswith(". review the workspace rollout"),
+        description=lambda text: (
+            text.startswith("Plan revision 1 · ")
+            and text.endswith(". review the workspace rollout")
+        ),
     )
     # The plan reads as a table: the reviewer's write task runs after task 1.
     ui.wait_control("Inspect rollout checks")

@@ -2,7 +2,6 @@ import {
   boardActions, boardRegionFocus, currentBoardView, openerFocus, renderDispatchEntry, writeBoard,
 } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
-import { focusAttention } from "./workbench-agent-attention.js";
 import {
   activeTask, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
   proposalById, requireBoard, taskById,
@@ -21,9 +20,14 @@ import { argumentLines, byId, element, labeledArea, on, valueOf } from "./workbe
 let planActions;
 let conversationActions;
 
-function startAgentOperations(plans, conversation) {
+// Moves focus back to the Needs you row an operation started from; handed over at start so
+// this module need not import the attention band, which imports the team dialog.
+let focusAttention;
+
+function startAgentOperations(plans, conversation, focusRow) {
   planActions = plans;
   conversationActions = conversation;
+  focusAttention = focusRow;
 }
 
 const boardOperationIcons = {
