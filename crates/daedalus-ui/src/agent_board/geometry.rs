@@ -280,6 +280,8 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
             let lines = wrapped_label_lines(text, available, scale, Appearance::BoardMeta);
             (lines as f32 * BOARD_META_LINE_HEIGHT + 8.) * scale
         }
+        // The lines of a wrapped event follow each other at the line height.
+        [(_, Appearance::BoardMetaWrapped, None)] => standard.min(BOARD_META_LINE_HEIGHT * scale),
         [(_, Appearance::BriefLine, None)] => standard.min(21. * scale),
         // A heading too long for its column takes a second line rather than clip.
         [(text, Appearance::Section, None)] => {

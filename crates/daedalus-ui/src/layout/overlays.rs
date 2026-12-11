@@ -17,6 +17,8 @@ const CLOSE_MODAL_LOGICAL_HEIGHT: f32 = 292.0;
 // Includes the dirty-worktree warning, three option rows, and the footer.
 const CLOSE_MODAL_COMPACT_MIN_HEIGHT: f32 = 206.0;
 const CLOSE_MODAL_PAD_LOGICAL: f32 = 16.0;
+/// The least pitch of a team row once a short window squeezes them, in logical pixels.
+const TEAM_ROW_MIN_PITCH: f32 = 14.0;
 const CLOSE_MODAL_ROW_LOGICAL_HEIGHT: f32 = 26.0;
 const CLOSE_MODAL_ROW_LOGICAL_GAP: f32 = 6.0;
 /// The option rows the dialog's base height holds.
@@ -177,10 +179,28 @@ pub fn close_modal_team_rows(
                 .into_iter()
                 .map(|line| (line, false)),
         );
+    let texts: Vec<(String, bool)> = texts.collect();
+    // A short window has less room than the rows want: they tighten their pitch down to a
+    // floor, and the rows past what fits are left out rather than drawn over the buttons.
+    let room = (close_modal_impact_rect(modal, scale_factor).y - start).max(0.);
+    let floor = TEAM_ROW_MIN_PITCH * metrics.scale;
+    let pitch = if texts.is_empty() {
+        step
+    } else {
+        step.min((room / texts.len() as f32).max(floor))
+    };
+    let fits = if pitch > 0. {
+        ((room / pitch).floor() as usize).max(1)
+    } else {
+        texts.len()
+    };
     texts
+        .into_iter()
+        .take(fits)
         .enumerate()
         .map(|(index, (text, checkbox))| {
-            let rect = close_modal_row_rect(modal, start + index as f32 * step, metrics);
+            let mut rect = close_modal_row_rect(modal, start + index as f32 * pitch, metrics);
+            rect.height = rect.height.min(pitch);
             (rect, text, checkbox)
         })
         .collect()
@@ -432,6 +452,37 @@ mod tests {
             let impact = close_modal_impact_rect(modal, 1.);
             assert!(force.bottom() <= impact.y);
             assert!(impact.bottom() <= cancel.y);
+        }
+    }
+
+    #[test]
+    fn team_rows_stay_above_the_impact_line_on_a_short_window() {
+        use daedalus_proto::agent_team::WorktreeStatus;
+        let kept = |n: usize| WorktreeStatus {
+            path: format!("/w/a{n}").into(),
+            branch: format!("team/a{n}"),
+            base_branch: "master".into(),
+            agent: format!("agent-{n}"),
+            agent_on_board: true,
+            uncommitted: 2,
+            changes: Vec::new(),
+            ahead: 0,
+            merged: true,
+            error: None,
+        };
+        let mut state = CloseWorkspaceModalState::default();
+        state.team_running = true;
+        state.team_worktrees = (0..12).map(kept).collect();
+        let modal = close_dialog_rect(1024., 600., 1., &state);
+        let impact = close_modal_impact_rect(modal, 1.);
+        let rows = close_modal_team_rows(modal, &state, 1.);
+        assert!(!rows.is_empty());
+        for (rect, ..) in &rows {
+            assert!(rect.bottom() <= impact.y, "{rect:?} overlaps {impact:?}");
+        }
+        // The rows keep their order and never overlap one another.
+        for pair in rows.windows(2) {
+            assert!(pair[0].0.bottom() <= pair[1].0.y + 0.01);
         }
     }
 }

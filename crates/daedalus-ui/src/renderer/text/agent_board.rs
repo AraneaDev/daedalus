@@ -66,6 +66,7 @@ fn label_style(item: &Item, theme: &Theme, s: f32) -> LabelStyle {
         | Appearance::DisabledAttention
         | Appearance::DisabledPicker => (13., theme.text_primary.with_alpha(0.64), false),
         Appearance::BoardMeta
+        | Appearance::BoardMetaWrapped
         | Appearance::BriefLine
         | Appearance::MessageMeta
         | Appearance::FoldLine => (BOARD_META_SIZE, theme.text_muted, false),
@@ -92,6 +93,7 @@ fn label_style(item: &Item, theme: &Theme, s: f32) -> LabelStyle {
         Appearance::ResultBody => BOARD_RESULT_LINE_HEIGHT,
         Appearance::MessageBody => MESSAGE_BODY_LINE_HEIGHT,
         Appearance::BoardMeta
+        | Appearance::BoardMetaWrapped
         | Appearance::BriefLine
         | Appearance::MessageMeta
         | Appearance::FoldLine => BOARD_META_LINE_HEIGHT,
@@ -337,7 +339,7 @@ impl TextRenderer {
                         top: rect.y,
                         ..spec
                     },
-                    ChromeText::WRAP,
+                    ChromeText::WRAP_TRIMMED,
                 );
                 self.chrome_items.extend(text);
             }
@@ -1549,6 +1551,49 @@ mod tests {
             lines.last().unwrap().glyphs.last().unwrap().end,
             explanation.label.len()
         );
+    }
+
+    #[test]
+    fn a_wrapped_attention_title_never_starts_a_line_with_a_space() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            390,
+            100,
+            1.,
+            14.,
+            None,
+        );
+        let theme = Theme::dark();
+        let state = AppState::new();
+        // Longer than its two lines, so the title is cut with an ellipsis.
+        let title = "lead wants another agent: Claude haiku as documentation reviewer \
+                     for the compact layout and the long tail of follow-up work items";
+        for width in [150., 180., 210., 240., 270.] {
+            renderer.chrome_items.clear();
+            let item = Item {
+                clip: None,
+                rect: Rect::new(0., 0., width, 2. * BOARD_CONTEXT_LINE_HEIGHT),
+                label: title.into(),
+                description: None,
+                appearance: Appearance::AttentionTitle,
+                action: None,
+            };
+            renderer.board_label(&item, &state, &theme, 390.);
+            let text = &renderer.chrome_items[0];
+            let runs: Vec<_> = text.buffer.layout_runs().collect();
+            assert!(runs.len() > 1, "the title wraps at {width}");
+            for run in runs {
+                let first = run.glyphs.first().unwrap();
+                assert!(
+                    !run.text[first.start..first.end].starts_with(char::is_whitespace),
+                    "a line leads with a space at {width}: {:?}",
+                    &run.text[first.start..]
+                );
+            }
+        }
     }
 
     #[test]

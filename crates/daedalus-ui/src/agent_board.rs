@@ -736,6 +736,9 @@ pub enum Appearance {
     },
     DisabledRemove(ParticipantRemovalBlocker),
     BoardMeta,
+    /// A line of an event that wraps: it follows the one before at the line's own height, where
+    /// a single event's line has room above and below.
+    BoardMetaWrapped,
     BriefLine,
     ResultBody,
     MessageBody,
@@ -813,6 +816,7 @@ impl Appearance {
                 | Self::Explanation
                 | Self::SectionStatus { .. }
                 | Self::BoardMeta
+                | Self::BoardMetaWrapped
                 | Self::BriefLine
                 | Self::ResultBody
                 | Self::MessageBody

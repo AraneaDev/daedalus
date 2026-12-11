@@ -282,6 +282,12 @@ impl BoardLabelLayout<'_> {
             cached.seen = true;
             &cached.lines
         };
+        // A wrapped event's lines sit one under the other, not a padded row each.
+        let appearance = if appearance == Appearance::BoardMeta && lines.len() > 1 {
+            Appearance::BoardMetaWrapped
+        } else {
+            appearance
+        };
         rows.extend(lines.iter().map(|line| vec![label(line, appearance)]));
     }
 
@@ -434,6 +440,37 @@ mod label_cache_tests {
                 Some(format!("Run 1 finished\n{}", "Build log ".repeat(20)).as_str())
             );
         });
+    }
+
+    #[test]
+    fn a_wrapped_event_keeps_its_lines_at_the_line_height() {
+        let mut state = state();
+        let name = "builder with a rather long name ".repeat(6);
+        state.agent_board.timeline.push(Event {
+            sequence: 1,
+            kind: EventKind::ParticipantLeft { name: name.clone() },
+            at_ms: 0,
+        });
+        let board = layout(&state, Rect::new(0., 0., 390., 900.), 1.);
+        let lines: Vec<_> = board
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.appearance,
+                    Appearance::BoardMeta | Appearance::BoardMetaWrapped
+                )
+            })
+            .collect();
+        // The line count depends on the platform font, so only that it wraps is checked.
+        assert!(lines.len() > 1, "the event wraps at 390 px: {lines:?}");
+        for pair in lines.windows(2) {
+            let pitch = pair[1].rect.y - pair[0].rect.y;
+            assert!(
+                (pitch - super::super::BOARD_META_LINE_HEIGHT).abs() < 0.01,
+                "wrapped lines sit {pitch} apart"
+            );
+        }
     }
 
     #[test]

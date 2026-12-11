@@ -439,7 +439,7 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
       const face = getComputedStyle(button, "::after");
       const faceHeight = face.content === "none" ? rect.height :
         parseFloat(face.height) + parseFloat(face.borderTopWidth) + parseFloat(face.borderBottomWidth);
-      return { top: rect.top, right: rect.right, width: rect.width, height: rect.height, faceHeight,
+      return { top: rect.top, left: rect.left, right: rect.right, width: rect.width, height: rect.height, faceHeight,
         text: range.getClientRects().length };
     }));
     assert.equal(geometry.length, 3);
@@ -451,6 +451,10 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
     assert(geometry.slice(0, 2).every(({ text, width }) =>
       text === 1 && width >= 110 && Math.abs(width - geometry[0].width) < 1));
     assert.equal(geometry[2].text, 1, "More actions shows its label");
+    // More actions ends the header's actions: after Propose task and New goal, never before them,
+    // and when it shares their row it sits to their right. At 320 px it wraps to a row below.
+    const [, second, more] = geometry;
+    assert(more.top > second.top || more.left >= second.right - 0.5, JSON.stringify(geometry));
   };
   await assertHeaderActions(29);
   const cdp = await page.context().newCDPSession(page);
