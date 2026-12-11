@@ -166,6 +166,11 @@ class Accessibility:
     def focused(self, node):
         return self.has_state(node, 12)  # ATSPI_STATE_FOCUSED
 
+    def text(self, node):
+        reply = self.call(node, "org.a11y.atspi.Text.GetText", "int32:0", "int32:-1")
+        match = re.search(r'string "([^"]*)"', reply)
+        return match[1] if match else None
+
     def checked(self, node):
         return self.has_state(node, 4)  # ATSPI_STATE_CHECKED
 
@@ -1114,10 +1119,20 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.key("Return")
     ui.wait_focus("Name")
 
+    def field_holds(label, value):
+        # Return only submits once every typed key has reached the field.
+        until(
+            f"{label} holding {value!r}",
+            lambda: any(
+                ui.a11y.text(node) == value for node in ui.a11y.find_all(ui.tree, label)
+            ),
+        )
+
     def edit(label, value):
         ui.click_control(label, button=False)
         ui.key("Control_L", "a")
         ui.type_text(value)
+        field_holds(label, value)
 
     def click_in_drawer(label):
         # The drawer comes last in the tree, after a Team button with the same label.
@@ -1140,6 +1155,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
         edit("Name", "x" + name)
         ui.key("Home")
         ui.key("Delete")
+        field_holds("Name", name)
         # Return submits the form; the Team button with the same label stays put.
         ui.key("Return")
         until(
