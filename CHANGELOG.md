@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.51](https://github.com/AraneaDev/daedalus/compare/v0.0.50...v0.0.51) (2026-12-11)
+
+
+### Features
+
+* start agent teams from a one-screen Agent Board ([#153](https://github.com/AraneaDev/daedalus/issues/153)) ([c686536](https://github.com/AraneaDev/daedalus/commit/c6865365ed611d73b605c330a75bd4101095e92c))
+
 ## [0.0.50](https://github.com/AraneaDev/daedalus/compare/v0.0.49...v0.0.50) (2026-12-10)
 
 
