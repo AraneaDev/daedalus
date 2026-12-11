@@ -562,6 +562,11 @@ pub fn bare_mention(draft: &str) -> Option<String> {
 /// way.
 pub const START_IN_PROGRESS: &str = "A start is already in progress. Wait for it to finish.";
 
+/// What the conversation box says when Send is pressed while another board action is still
+/// running. The browser board shows it; the message stays in the box.
+pub const SEND_IN_PROGRESS: &str =
+    "Another board action is still running. Send again when it finishes.";
+
 /// What the conversation box reads as to assistive technology; its placeholder says what
 /// to write.
 pub const COMPOSE_LABEL: &str = "Message";
@@ -915,6 +920,9 @@ pub const BACK_TO_PLAN: &str = "Back to plan";
 pub const SEND_BACK: &str = "Send back…";
 /// The goal drawer's plan table headings.
 pub const GOAL_TABLE: [&str; 5] = ["#", "Task", "Agent", "Access", "After"];
+/// The heading of the plan table's last column, where a task shows "new" or "changed". The
+/// browser table hides it visually; the native table draws the mark without a heading.
+pub const GOAL_MARK_COLUMN: &str = "Change";
 /// The agent drawer's menu and its items.
 pub const MORE_ACTIONS: &str = "More actions";
 pub const MAKE_ORCHESTRATOR: &str = "Make orchestrator";
@@ -1609,6 +1617,10 @@ mod tests {
             START_IN_PROGRESS,
             fixture["start_in_progress"].as_str().unwrap()
         );
+        assert_eq!(
+            SEND_IN_PROGRESS,
+            fixture["send_in_progress"].as_str().unwrap()
+        );
         for case in cases("unknown_agent") {
             let name = case["name"].as_str().unwrap();
             assert_eq!(unknown_agent(name), text(&case));
@@ -1678,6 +1690,10 @@ mod tests {
         }
         let table: Vec<String> = get(&labels["goal_table"]);
         assert_eq!(table, GOAL_TABLE);
+        assert_eq!(
+            GOAL_MARK_COLUMN,
+            fixture["goal_mark_column"].as_str().unwrap()
+        );
         for case in cases("task_pill") {
             let pill = if let Some(stage_id) = case["stage"].as_str() {
                 TaskPill::for_stage(stage(stage_id))

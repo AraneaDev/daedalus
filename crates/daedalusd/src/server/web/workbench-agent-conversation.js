@@ -4,7 +4,8 @@
 import {
   CHECK_FOR_NEW_EVENTS, COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONVERSATION_EMPTY, CONVERSATION_GAP, CONVERSATION_LOADING,
   CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, EVERYONE, FILTER_ALL, FILTER_MESSAGES,
-  FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_MESSAGE, TEAM, agentPickerLabel, clock, composeAddress, eventLine,
+  FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_IN_PROGRESS, SEND_MESSAGE, TEAM, agentPickerLabel, bareMention, clock,
+  composeAddress, eventLine,
   foldLine, foldToggle, isRoutine, messageHeader, messageText, outcomeLabel, resultCardLabel, resultOwner, taskPill, unknownAgent,
   COPY_BRIEF_FAILED, messageSent,
 } from "./workbench-agent-board-copy.js";
@@ -273,7 +274,17 @@ function feedItems(view, visible, briefs) {
         });
         toggle.dataset.focusKey = "fold";
         toggle.setAttribute("aria-expanded", String(open));
-        item.append(Object.assign(element("span", summary), { className: "board-fold-line" }), toggle);
+        // The run's count is its own aria-hidden node: the log would announce it each time it
+        // changes, and the toggle already says how many events it folds.
+        const line = Object.assign(element("span"), { className: "board-fold-line" });
+        const split = open ? -1 : summary.lastIndexOf(" · ");
+        if (split < 0) line.textContent = summary;
+        else {
+          const count = element("span", summary.slice(split));
+          count.setAttribute("aria-hidden", "true");
+          line.append(summary.slice(0, split), count);
+        }
+        item.append(line, toggle);
         return item;
       };
       const items = [[key, JSON.stringify([open, texts[0], rest.length]), render, sequences]];
@@ -439,9 +450,31 @@ function renderConversation(view) {
 function renderCompose(view) {
   const error = byId("board-compose-error");
   const text = conversationState(view).error;
-  error.hidden = !text;
-  if (error.textContent !== text) error.textContent = text;
+  if (!text) {
+    error.hidden = true;
+    if (error.textContent) error.textContent = "";
+    return;
+  }
+  if (!error.hidden) {
+    if (error.textContent !== text) error.textContent = text;
+    return;
+  }
+  // A live region announces text that appears in it after it is shown: show it empty first and
+  // fill it a frame later.
+  error.textContent = "";
+  error.hidden = false;
+  requestAnimationFrame(() => {
+    const now = conversationState(view).error;
+    if (!error.hidden && now && error.textContent !== now) error.textContent = now;
+  });
 }
+// Changing the draft ends the refusal the old one earned.
+on("board-compose-text", "input", () => {
+  const view = currentBoardView();
+  if (!view || !conversationState(view).error) return;
+  conversationState(view).error = "";
+  renderCompose(view);
+});
 
 // The feed, the result drawer and the regions that read the board's events.
 function renderTimeline(view) {
@@ -468,10 +501,13 @@ function closeResultDetails(view, focus = true) {
   view.resultDetail = null;
   renderResultDetails(view);
   if (focus) {
+    // Only a row that is rendered and shown takes focus: Done holds its newest results and the
+    // feed follows its filters, so the result may be in neither.
+    const shown = (node) => node?.isConnected && node.getClientRects().length > 0 ? node : null;
     const card = view.resultFromWork &&
-      byId("board-columns").querySelector(`[data-focus-group="result-${sequence}"] button`);
-    const result = [...byId("board-feed").querySelectorAll("[data-result-sequence]")]
-      .find((button) => button.dataset.resultSequence === String(sequence));
+      shown(byId("board-columns").querySelector(`[data-focus-group="result-${sequence}"] button`));
+    const result = shown([...byId("board-feed").querySelectorAll("[data-result-sequence]")]
+      .find((button) => button.dataset.resultSequence === String(sequence)));
     (card || result || boardRegionFocus())?.focus();
   }
 }
@@ -565,11 +601,26 @@ function renderResultDetails(view) {
 function sendConversation(view) {
   if (!isCurrentBoard(view) || !view.state) return;
   const state = conversationState(view);
-  if (state.sending || view.writing) return;
   const field = byId("board-compose-text");
   const address = composeAddress(field.value);
-  if (!address) return;
+  if (!address) {
+    // A draft that only names an agent says what is missing, as native.
+    const bare = bareMention(field.value);
+    if (bare && !state.sending) {
+      state.error = bare;
+      renderCompose(view);
+    }
+    return;
+  }
+  // A second press while this message is on its way sends nothing; another board write in
+  // progress says why the message waits.
+  if (state.sending) return;
   const { to, text } = address;
+  if (view.writing) {
+    state.error = SEND_IN_PROGRESS;
+    renderCompose(view);
+    return;
+  }
   if (to !== TEAM && !member(view, to)) {
     state.error = unknownAgent(to);
     renderCompose(view);
@@ -580,7 +631,15 @@ function sendConversation(view) {
   sendToAgent(view, to, text, () => {
     // A sent message leaves the box empty, unless the person already wrote something else.
     const now = composeAddress(field.value);
-    if (isCurrentBoard(view) && now?.to === to && now.text === text) field.value = "";
+    if (isCurrentBoard(view) && now?.to === to && now.text === text) {
+      field.value = "";
+      // A message the Agent filter would hide shows under Everyone instead, as native.
+      if (state.agent && state.agent !== to) {
+        state.agent = "";
+        state.pinned = true;
+        renderConversation(view);
+      }
+    }
   });
 }
 
@@ -589,7 +648,11 @@ function sendConversation(view) {
 function sendToAgent(view, to, text, sent) {
   if (!isCurrentBoard(view) || !view.state) return;
   const state = conversationState(view);
-  if (state.sending || view.writing) return;
+  if (state.sending) return;
+  if (view.writing) {
+    boardStatus(SEND_IN_PROGRESS, true);
+    return;
+  }
   state.sending = true;
   void writeBoard(view, "agent.send", () => ({ from: PERSON, to, text }), () => {
     sent();

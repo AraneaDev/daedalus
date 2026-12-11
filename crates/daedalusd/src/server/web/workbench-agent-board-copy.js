@@ -501,6 +501,9 @@ function bareMention(draft) {
 // What the Start dialog says when Start is pressed while an earlier start is still on its way.
 const START_IN_PROGRESS = "A start is already in progress. Wait for it to finish.";
 
+// What the conversation box says when Send is pressed while another board action is still running.
+const SEND_IN_PROGRESS = "Another board action is still running. Send again when it finishes.";
+
 // The Agent picker as it shows: "Agent · Everyone", or "Agent · builder-1".
 const agentPickerLabel = (agent) => AGENT_PICKER + " · " + (agent ?? EVERYONE);
 
@@ -535,6 +538,8 @@ const BACK_TO_PLAN = "Back to plan";
 // Opens the feedback field that sends a revision back to the lead.
 const SEND_BACK = "Send back…";
 const GOAL_TABLE = ["#", "Task", "Agent", "Access", "After"];
+// The heading of the plan table's last column, where a task shows "new" or "changed"; hidden visually.
+const GOAL_MARK_COLUMN = "Change";
 const MORE_ACTIONS = "More actions";
 const MAKE_ORCHESTRATOR = "Make orchestrator";
 const PAUSE_NUDGES = "Pause nudges";
@@ -651,7 +656,7 @@ const policyDescription = (mode) => mode === "auto_start"
 
 export {
   AGENT_NO_TASKS, ARTIFACTS, BACK_TO_PLAN, BACK_TO_TERMINALS, CANCEL, CANCEL_TASK, CLOSE, CONFIRM_CANCELLATION,
-  DONE_WHEN, GOAL_TABLE, HISTORY, KEEP, MAKE_ORCHESTRATOR, MORE_ACTIONS, NO_ARTIFACTS, OFFLINE_ASSIGNMENT, PAUSE_NUDGES,
+  DONE_WHEN, GOAL_MARK_COLUMN, GOAL_TABLE, HISTORY, KEEP, MAKE_ORCHESTRATOR, MORE_ACTIONS, NO_ARTIFACTS, OFFLINE_ASSIGNMENT, PAUSE_NUDGES,
   POLICY_TITLE, REDISPATCH, REFRESH_BOARD, REJECT_TASK, TASK_DETAILS, TASK_NO_LONGER_OPEN, REMOVE_BLOCKED_BY_GOAL, REMOVE_BLOCKED_BY_TASKS,
   REMOVE_FROM_BOARD, REPORT_RESULT, RESUME_NUDGES, SAVE_APPROVAL_MODE, SECTION_TERMINAL, SECTION_TASKS, SECTION_THREAD,
   SEND_BACK, TAIL_EMPTY, TAIL_LOADING, agentDrawerIdentity, drawerLabels, drawerTaskLine, goalPill, markLabel,
@@ -669,7 +674,7 @@ export {
   FILTER_MESSAGES, FILTER_RESULTS, FOLLOW_UP_TASK, GOAL_PILL, INTERRUPTED_PILL, NO_AGENTS, NOTHING_NEEDS_YOU,
   OPEN_TERMINAL, PERSON, RECONNECT, RECONNECT_PARTICIPANT, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU,
   REGION_TEAM, REGION_WORK, REPLY, REVIEW, REVIEW_RECOVERY, REVIEW_TASK, SEND_MESSAGE, SETUP_STEPS, SHOW_ALL,
-  SHOW_ALL_IN_CONVERSATION, START_AN_AGENT_TERMINAL, START_IN_PROGRESS, TEAM, TEAM_REFRESHED, TEAM_REFRESHING, WAITS_FOR_WRITER,
+  SHOW_ALL_IN_CONVERSATION, SEND_IN_PROGRESS, START_AN_AGENT_TERMINAL, START_IN_PROGRESS, TEAM, TEAM_REFRESHED, TEAM_REFRESHING, WAITS_FOR_WRITER,
   activeAgo, afterTask, age, agentPickerLabel, approveRevision, asksDetail, asksTitle, bareMention, blockedDetail, blockedTitle,
   cardLabel, cardState, clientLabels, clientMark, clock, columnEmpty, columnHeading, composeAddress, conversationLabels,
   doneMeta, eventLine, foldLine, foldToggle, goalLine, identity, isBlocked, isRoutine, liveLine, messageHeader, messageText,

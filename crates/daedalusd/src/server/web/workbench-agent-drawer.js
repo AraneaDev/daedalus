@@ -167,7 +167,11 @@ function closeAgentDrawer(view, focus = true) {
   view.tailTicket = (view.tailTicket ?? 0) + 1;
   clearTimeout(view.tailTimer);
   updateBoardPanel();
-  if (!focus) return;
+  // Replaced by another drawer: its opener is spent, not kept for the next drawer to inherit.
+  if (!focus) {
+    view.drawerOpener = null;
+    return;
+  }
   const opener = view.drawerOpener;
   view.drawerOpener = null;
   const card = byId("board-agent-cards").querySelector(`[data-focus-group="${CSS.escape(name)}"] [data-focus-key="details"]`);
@@ -184,11 +188,17 @@ function closeAgentDrawer(view, focus = true) {
 // starts as it settles.
 function pollTail(view, name) {
   clearTimeout(view.tailTimer);
+  view.tailPaused = false;
   const ticket = view.tailTicket = (view.tailTicket ?? 0) + 1;
   if (view.tailReading) return;
   const live = () => ticket === view.tailTicket && view.agentDrawer === name && isCurrentBoard(view);
   const again = () => {
-    if (live()) view.tailTimer = setTimeout(() => pollTail(view, name), TAIL_REFRESH_MS);
+    if (!live()) return;
+    view.tailTimer = setTimeout(() => {
+      // A hidden tab stops reading; it reads again as soon as the tab is shown.
+      if (document.hidden) view.tailPaused = true;
+      else pollTail(view, name);
+    }, TAIL_REFRESH_MS);
   };
   const entry = member(view, name);
   if (!entry?.online) {
@@ -213,6 +223,13 @@ function pollTail(view, name) {
     again();
   });
 }
+
+document.addEventListener("visibilitychange", () => {
+  const view = currentBoardView();
+  if (document.hidden || !view?.tailPaused) return;
+  view.tailPaused = false;
+  if (view.agentDrawer && isCurrentBoard(view)) pollTail(view, view.agentDrawer);
+});
 
 // The agent's inbox, read once as its drawer opens: what it was sent that the board's events
 // no longer hold.
@@ -658,13 +675,26 @@ function setHeaderMenu(open, focus = false) {
     if (moreMenu.childElementCount) moreMenu.replaceChildren();
     return;
   }
-  moreMenu.replaceChildren(...headerActions.filter((control) => control.hasAttribute("data-overflow")).map((control) =>
-    menuItem(actionLabel(control), () => {
+  moreMenu.replaceChildren(...headerActions.filter((control) => control.hasAttribute("data-overflow")).map((control) => {
+    const item = menuItem(actionLabel(control), () => {
       setHeaderMenu(false);
       moreButton.focus();
       control.click();
-    }, control.dataset.agentAction)));
+    }, control.dataset.agentAction);
+    item.disabled = control.disabled;
+    return item;
+  }));
   if (focus) moreMenu.querySelector("[role=menuitem]")?.focus();
+}
+
+// An open menu's items follow their controls: a control that is disabled while the menu is open
+// disables its item, and enables it again.
+function syncHeaderMenu() {
+  if (moreMenu.hidden) return;
+  headerActions.filter((control) => control.hasAttribute("data-overflow")).forEach((control, index) => {
+    const item = moreMenu.children[index];
+    if (item && item.disabled !== control.disabled) item.disabled = control.disabled;
+  });
 }
 
 function layoutHeaderActions() {
@@ -686,10 +716,11 @@ function layoutHeaderActions() {
     if (inMenu) boardRegionFocus().focus({ preventScroll: true });
   }
   if (hadFocus && moved.length) moreButton.focus({ preventScroll: true });
+  syncHeaderMenu();
 }
 new ResizeObserver(layoutHeaderActions).observe(byId("agent-board"));
 new MutationObserver(layoutHeaderActions).observe(byId("board-header-actions"), {
-  attributes: true, attributeFilter: ["hidden"], subtree: true,
+  attributes: true, attributeFilter: ["hidden", "disabled"], subtree: true,
 });
 moreButton.addEventListener("click", () => setHeaderMenu(moreMenu.hidden, true));
 
@@ -699,6 +730,14 @@ function dismissHeaderMenu() {
   moreButton.focus();
   return true;
 }
+
+// A press outside the header menu or the approval popover closes it. Focus stays where the press
+// put it: only Escape and the controls return to the opener.
+document.addEventListener("pointerdown", (event) => {
+  if (!moreMenu.hidden && !byId("board-more-anchor").contains(event.target)) setHeaderMenu(false);
+  const view = currentBoardView();
+  if (view?.policyOpen && !byId("board-policy-anchor").contains(event.target)) closePolicy(view, false);
+});
 
 // Escape closes what is open on top first: the popover, the header's menu, the agent drawer's
 // menu or removal question. Returns whether it closed something.

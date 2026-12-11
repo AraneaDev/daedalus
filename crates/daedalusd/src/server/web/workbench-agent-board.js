@@ -288,6 +288,9 @@ function renderGoalLine(view) {
 // The goal drawer opens on the active plan, or on the goals when there is none.
 function openDrawer(view, drawer, opener = null, goalView = null) {
   if (!isCurrentBoard(view)) return;
+  // A drawer that replaces the one Review opened ends that return: only the Review that opened
+  // the drawer in front is returned to (`openAttentionPlan` sets it again after this).
+  view.drawerAttention = null;
   // The goals come to the front of a New goal draft and keep it; other drawers replace the team dialog.
   if (drawer !== "start" && view.startDialog?.mode !== "new_goal") teamDialogActions.closeStartDialog(view, false);
   if (drawer !== "task") taskActions.closeTaskDetails(view, false);

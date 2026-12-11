@@ -2355,6 +2355,8 @@
   }
  ],
  "start_in_progress": "A start is already in progress. Wait for it to finish.",
+ "goal_mark_column": "Change",
+ "send_in_progress": "Another board action is still running. Send again when it finishes.",
  "unknown_agent": [
   {
    "name": "builder-9",

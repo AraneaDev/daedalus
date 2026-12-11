@@ -122,6 +122,8 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
       entry.to === null ? null : { to: entry.to, text: entry.text }));
     each("bare_mention", (entry, name) => check(name, copy.bareMention(entry.draft), entry.text));
     check("start_in_progress", copy.START_IN_PROGRESS, cases.start_in_progress);
+    check("goal_mark_column", copy.GOAL_MARK_COLUMN, cases.goal_mark_column);
+    check("send_in_progress", copy.SEND_IN_PROGRESS, cases.send_in_progress);
     each("unknown_agent", (entry, name) => check(name, copy.unknownAgent(entry.name), entry.text));
     each("agent_picker_label", (entry, name) => check(name, copy.agentPickerLabel(entry.agent), entry.text));
     each("result_card", (entry, name) => check(name,
@@ -1280,7 +1282,8 @@ test("Agent Board goal drawer marks new and changed tasks against the previous r
   assert.equal(await header.locator("[data-state-pill]").textContent(), "Revision 3 awaits you");
   await drawer.getByText("Changed since revision 2: task 1 changed, task 2 added.", { exact: true }).waitFor();
   const table = drawer.getByRole("table");
-  assert.deepEqual(await table.getByRole("columnheader").allTextContents(), drawerLabels.goal_table);
+  // The mark column's heading is visually hidden but present, so every cell has a header.
+  assert.deepEqual(await table.getByRole("columnheader").allTextContents(), [...drawerLabels.goal_table, copyFixture.goal_mark_column]);
   const row = (goal) => table.getByRole("row").filter({ has: page.getByRole("button", { name: goal, exact: true }) });
   assert.deepEqual(await row("Write the patch").getByRole("cell").allTextContents(),
     ["1", "Write the patch", "builder", "Write", "", "changed"]);
@@ -1628,6 +1631,36 @@ test("Agent Board header keeps its first two actions and moves the rest into Mor
   await shows(["New goal", drawerLabels.refresh_board]);
   release();
   await more.waitFor();
+});
+
+test("Agent Board header menu and popovers close on an outside click and mirror disabled actions", async (t) => {
+  const { board, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+  });
+  const actions = board.locator("#board-header-actions");
+  await page.setViewportSize({ width: 1240, height: 900 });
+  const more = actions.getByRole("button", { name: drawerLabels.more_actions, exact: true });
+  await more.waitFor();
+  // Item 50: the menu's items follow their controls' disabled state.
+  await page.evaluate(() => { document.getElementById("board-add-agent").disabled = true; });
+  await more.click();
+  const menu = actions.getByRole("menu");
+  const add = menu.getByRole("menuitem", { name: teamLabels.add_an_agent, exact: true });
+  await add.waitFor();
+  assert.equal(await add.isDisabled(), true);
+  assert.equal(await menu.getByRole("menuitem", { name: drawerLabels.refresh_board, exact: true }).isDisabled(), false);
+  // A click elsewhere closes it, without taking focus back from what was clicked.
+  await board.locator("#board-team-heading").click();
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await more.getAttribute("aria-expanded"), "false");
+  // The approval popover closes the same way.
+  const chip = board.locator("#board-policy-chip");
+  await chip.click();
+  const popover = board.locator("#board-policy-popover");
+  await popover.waitFor();
+  await board.locator("#board-team-heading").click();
+  await popover.waitFor({ state: "hidden" });
+  assert.equal(await chip.getAttribute("aria-expanded"), "false");
 });
 
 test("Agent Board mission control shows a running team, its decisions, its work and the conversation", async (t) => {
