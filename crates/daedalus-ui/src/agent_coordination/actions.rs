@@ -652,6 +652,13 @@ impl DaedalusApp {
             panel.team_draft = None;
         }
         panel.drawer_offset = 0.;
+        // The editor's own opener goes whichever way focus returns, so it never lingers over
+        // the opener of the drawer beneath. Plan editors other than New goal record none.
+        let opener = if plan_editor && !goal_editor {
+            None
+        } else {
+            panel.pop_drawer_opener()
+        };
         if plan_editor && panel.plans.view.is_some() {
             panel.focused = Some(back_action(panel));
         } else if !panel.restore_attention_focus() {
@@ -660,11 +667,9 @@ impl DaedalusApp {
             } else if panel.details.is_some() {
                 // The editor opened over the details: focus returns to the control that
                 // opened it (and the details' own opener comes back beneath).
-                panel.pop_drawer_opener().unwrap_or(Action::CloseDetails)
+                opener.unwrap_or(Action::CloseDetails)
             } else {
-                panel
-                    .pop_drawer_opener()
-                    .unwrap_or_else(|| panel.region_focus())
+                opener.unwrap_or_else(|| panel.region_focus())
             });
         }
         true

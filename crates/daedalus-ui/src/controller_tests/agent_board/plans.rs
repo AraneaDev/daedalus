@@ -1064,12 +1064,16 @@ fn attention_items_route_and_deduplicate() {
     click(&mut w, Action::CloseDetails);
     assert_eq!(w.app.state.agent_board.focused, Some(other));
 
-    click(&mut w, reconnect);
+    click(&mut w, reconnect.clone());
     assert_eq!(
         w.app.state.agent_board.editor.as_ref().unwrap().kind,
         EditorKind::Reconnect("builder".into())
     );
     click(&mut w, Action::CancelEdit);
+    // Cancelling an editor opened from Needs you returns focus there and leaves no opener behind.
+    assert_eq!(w.app.state.agent_board.focused, Some(reconnect.clone()));
+    assert_eq!(w.app.state.agent_board.drawer_return, None);
+    assert!(w.app.state.agent_board.drawer_return_below.is_empty());
     click(&mut w, revision.clone());
     assert_eq!(
         w.app.state.agent_board.plans.view,
@@ -2256,4 +2260,40 @@ fn goal_errors_read_as_failures_and_empty_tasks_name_the_next_step() {
         .unwrap();
     assert_eq!(node.role(), accesskit::Role::Alert);
     assert_eq!(node.live(), Some(accesskit::Live::Assertive));
+}
+
+#[test]
+fn cancelling_a_plan_editor_leaves_the_goal_line_as_the_goal_drawers_opener() {
+    let mut w = Workbench::new();
+    let plan = managed_plan(
+        PlanStatus::AwaitingApproval,
+        TaskStatus::WaitingOnPrerequisites,
+    );
+    let plan_id = plan.id;
+    let board = agent_plan::Board {
+        active: Some(plan),
+        ..Default::default()
+    };
+    start_managed_board(&mut w, workspace("Plan editor focus"), board);
+    let goal_line = w.app.state.agent_board.goal_line_action();
+    click(&mut w, goal_line.clone());
+    assert_eq!(
+        w.app.state.agent_board.plans.view,
+        Some(PlanView::Plan(plan_id))
+    );
+    click(
+        &mut w,
+        Action::Edit(EditorKind::SendPlanBack {
+            plan_id,
+            revision: 2,
+        }),
+    );
+    assert!(w.app.state.agent_board.editor.is_some());
+    w.app
+        .agent_board_key(&Key::Named(NamedKey::Escape), None, false);
+    assert!(w.app.state.agent_board.editor.is_none());
+    w.app
+        .agent_board_key(&Key::Named(NamedKey::Escape), None, false);
+    assert_eq!(w.app.state.agent_board.plans.view, None);
+    assert_eq!(w.app.state.agent_board.focused, Some(goal_line));
 }
