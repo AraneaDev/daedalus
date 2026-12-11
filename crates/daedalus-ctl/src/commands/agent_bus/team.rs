@@ -18,8 +18,15 @@ use std::time::Duration;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-/// What a read, start or change says when the daemon does not answer in time.
-const TIMED_OUT: &str = "Timed out reading the agent team.";
+/// What a call says when the daemon does not answer in time. A read changed nothing, so it only
+/// timed out. A start or change may have gone through, so the user checks before retrying.
+fn timed_out(mutates: bool) -> &'static str {
+    if mutates {
+        "The daemon did not answer in time. Run agent team to see what changed before retrying."
+    } else {
+        "Timed out reading the agent team."
+    }
+}
 /// A starting terminal's size. The app resizes it to fit as soon as it attaches.
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
@@ -163,8 +170,9 @@ async fn send(
     request: ActionRequest,
     budget: Duration,
 ) -> Result<ResponsePayload, ClientError> {
+    let mutates = request.mutates();
     let call = ActionCall {
-        request_id: request.mutates().then(Uuid::new_v4),
+        request_id: mutates.then(Uuid::new_v4),
         session_id: None,
         request,
     };
@@ -173,7 +181,7 @@ async fn send(
         client.request(ClientMessage::ExecuteActionV2(Box::new(call))),
     )
     .await
-    .map_err(|_| TIMED_OUT)??;
+    .map_err(|_| timed_out(mutates))??;
     match response {
         ResponsePayload::ActionV2(reply) => match reply.result {
             ActionValue::Rpc(value) => Ok(*value),
@@ -612,8 +620,20 @@ mod tests {
     }
 
     #[test]
-    fn a_timed_out_read_names_the_agent_team() {
-        assert_eq!(TIMED_OUT, "Timed out reading the agent team.");
+    fn a_timeout_tells_a_read_from_a_change() {
+        assert_eq!(timed_out(false), "Timed out reading the agent team.");
+        let change = timed_out(true);
+        assert!(
+            change.contains("Run agent team to see what changed"),
+            "{change}"
+        );
+        assert!(!ActionRequest::TeamShapes {}.mutates());
+        assert!(
+            ActionRequest::TeamStop {
+                workspace_id: WorkspaceId::new()
+            }
+            .mutates()
+        );
     }
 
     fn member(name: &str) -> Participant {

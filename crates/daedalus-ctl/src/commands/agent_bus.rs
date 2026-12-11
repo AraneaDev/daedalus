@@ -279,10 +279,12 @@ fn party(name: String) -> String {
 
 /// Where a message goes. A participant that already carries the name `team` or `person` would
 /// be shadowed by the team or the person, so that name gets the reserved-name error instead.
-fn send_target(to: String, participants: &[Participant]) -> Result<String, ClientError> {
+/// Without a board to check (`None`) the message goes to the team or the person as usual.
+fn send_target(to: String, participants: Option<&[Participant]>) -> Result<String, ClientError> {
     let shadowed = matches!(to.as_str(), "person" | "team")
         && participants
-            .iter()
+            .into_iter()
+            .flatten()
             .any(|participant| participant.name.eq_ignore_ascii_case(&to));
     if shadowed {
         return Err(reserved_name_error(&to).into());
@@ -442,10 +444,12 @@ impl Agent {
                 };
                 let to = args.next().unwrap_or_default();
                 let to = if matches!(to.as_str(), "person" | "team") {
-                    match request_bus(client, workspace, Request::List).await? {
-                        Reply::Members { participants, .. } => send_target(to, &participants)?,
-                        _ => party(to),
-                    }
+                    let lookup = request_bus(client, workspace, Request::List).await;
+                    let participants = match &lookup {
+                        Ok(Reply::Members { participants, .. }) => Some(participants.as_slice()),
+                        _ => None,
+                    };
+                    send_target(to, participants)?
                 } else {
                     to
                 };
@@ -875,13 +879,21 @@ mod tests {
         };
         let taken = [named("lead"), named("Team"), named("person")];
         for name in ["team", "person"] {
-            let error = send_target(name.into(), &taken).unwrap_err().to_string();
+            let error = send_target(name.into(), Some(&taken))
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("is reserved"), "{error}");
             assert!(error.contains(name), "{error}");
         }
-        assert_eq!(send_target("team".into(), &[named("lead")]).unwrap(), TEAM);
-        assert_eq!(send_target("person".into(), &[]).unwrap(), PERSON);
-        assert_eq!(send_target("lead".into(), &taken).unwrap(), "lead");
+        assert_eq!(
+            send_target("team".into(), Some(&[named("lead")])).unwrap(),
+            TEAM
+        );
+        assert_eq!(send_target("person".into(), Some(&[])).unwrap(), PERSON);
+        assert_eq!(send_target("lead".into(), Some(&taken)).unwrap(), "lead");
+        // A failed board lookup does not stop the message.
+        assert_eq!(send_target("team".into(), None).unwrap(), TEAM);
+        assert_eq!(send_target("person".into(), None).unwrap(), PERSON);
     }
 
     #[test]
