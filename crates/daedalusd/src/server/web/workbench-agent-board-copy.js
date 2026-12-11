@@ -7,7 +7,9 @@
 // `EventKind::describe` directly; passing it in keeps this module free of DOM code, so node
 // tests can import it. The fixture test passes the real describer.
 
-import { HIDDEN_CHARACTERS as hiddenCharacters, START_A_TEAM } from "./workbench-agent-team-model.js";
+// `board_copy::visible`: Unicode bidirectional controls and zero-width characters taken out.
+const HIDDEN_CHARACTERS = /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2028\u2029\u2060-\u2064\u2066-\u2069\uFEFF]/gu;
+const START_A_TEAM = "Start a team";
 
 const PERSON = "the person";
 const TEAM = "the team";
@@ -202,9 +204,13 @@ const needsHeading = (count) => "Needs you · " + count;
 const youReviewRevision = (revision) => "You review revision " + revision;
 const YOU_REVIEW_RECOVERY = "You review task recovery";
 
+// A message's text as the board shows it: the hidden characters taken out, so a bidi override
+// or a zero-width character cannot disguise what it says.
+const messageText = (text) => text.replace(HIDDEN_CHARACTERS, "");
+
 // "Reason: {reason}" with the hidden characters taken out; empty when nothing is left to show.
 function requestReason(reason) {
-  const clean = reason.replace(hiddenCharacters, "").trim();
+  const clean = reason.replace(HIDDEN_CHARACTERS, "").trim();
   return clean ? "Reason: " + clean : "";
 }
 
@@ -364,7 +370,7 @@ function blockedDetail(atMs, nowMs, result) {
 
 // The detail of a question to the person: "Ship it tonight? · 2m ago".
 function asksDetail(text, atMs, nowMs) {
-  const line = firstLine(text);
+  const line = firstLine(messageText(text));
   const since = age(nowMs, atMs);
   if (since === null) return line;
   return line ? line + " · " + since + " ago" : since + " ago";
@@ -386,6 +392,32 @@ function liveLine(lastLine) {
 
 // The Team column when reading the agents failed.
 const teamRefreshFailed = (error) => "Could not refresh the team. " + error;
+// The notice after a message went to an agent: `board_copy::message_sent`.
+const messageSent = (to) => "Message sent to " + to + ".";
+// A board read the person asked for that failed, and the Worktrees section's failed read; the daemon's
+// words follow as the detail: `board_copy::board_refresh_failed` and `worktrees_read_failed`.
+const boardRefreshFailed = (error) => "Could not refresh board. " + error;
+const worktreesReadFailed = (error) => "Could not read the worktrees. " + error;
+// Browser-only status lines; the native board has no clipboard brief or activity timeline read.
+const COPY_BRIEF_FAILED = "Could not copy the brief.";
+const COPY_LEAD_BRIEF_FAILED = "Could not copy the lead brief.";
+const ACTIVITY_REFRESH_FAILED = "Could not refresh activity.";
+
+// Remove all clean's reason for keeping a worktree whose agent is on the board of another
+// workspace open on the same folder.
+const ANOTHER_WORKSPACE_USES_IT = "Another workspace uses it.";
+
+// What Remove all clean kept and why, each worktree by its folder name, or null when it kept
+// nothing.
+function worktreesKept(kept) {
+  if (!kept?.length) return null;
+  const count = kept.length === 1 ? "1 worktree" : kept.length + " worktrees";
+  const reasons = kept.map(({ path, reason }) => {
+    const trimmed = path.replace(/[\\/]+$/u, "");
+    return trimmed.split(/[\\/]/u).pop() + ": " + reason;
+  });
+  return "Kept " + count + ". " + reasons.join(" ");
+}
 
 // The detail of a plan task that needs recovery: "Blocked · Ship 0.0.49", with a note when the
 // previous writer still holds the write slot.
@@ -427,10 +459,12 @@ const conversationLabels = {
   show_everything: CONVERSATION_SHOW_EVERYTHING, compose_label: COMPOSE_LABEL,
 };
 
-// A quiet event line in the conversation: "20:34 · Agent left · docs"; without a time, the event alone.
+// A quiet event line in the conversation: "20:34 · Agent left · docs"; without a time, the event
+// alone. The text loses its hidden characters, as a message does.
 function eventLine(atMs, text, utcOffsetMinutes = localOffset()) {
   const time = clock(atMs, utcOffsetMinutes);
-  return time === null ? text : time + " · " + text;
+  const clean = messageText(text);
+  return time === null ? clean : time + " · " + clean;
 }
 
 // The toggle beside a folded run: "Show 2 more events" while folded, "Hide 2 events" once open.
@@ -456,6 +490,16 @@ function composeAddress(draft) {
 
 // Refuses a message to a name the board does not have.
 const unknownAgent = (name) => "No agent named " + name + " is on the board.";
+
+// Why a draft that is only "@name" sends nothing: it names an agent and says nothing to it.
+// Null for any other draft.
+function bareMention(draft) {
+  const named = /^@(\S+)$/su.exec(draft.trim());
+  return named ? "Write a message after @" + named[1] + " to send it." : null;
+}
+
+// What the Start dialog says when Start is pressed while an earlier start is still on its way.
+const START_IN_PROGRESS = "A start is already in progress. Wait for it to finish.";
 
 // The Agent picker as it shows: "Agent · Everyone", or "Agent · builder-1".
 const agentPickerLabel = (agent) => AGENT_PICKER + " · " + (agent ?? EVERYONE);
@@ -491,6 +535,8 @@ const BACK_TO_PLAN = "Back to plan";
 // Opens the feedback field that sends a revision back to the lead.
 const SEND_BACK = "Send back…";
 const GOAL_TABLE = ["#", "Task", "Agent", "Access", "After"];
+// The heading of the plan table's last column, where a task shows "new" or "changed"; hidden visually.
+const GOAL_MARK_COLUMN = "Change";
 const MORE_ACTIONS = "More actions";
 const MAKE_ORCHESTRATOR = "Make orchestrator";
 const PAUSE_NUDGES = "Pause nudges";
@@ -594,7 +640,7 @@ const controlCharacters = /[\u0000-\u001F\u007F-\u009F]/gu;
 function terminalTail(rows) {
   const tail = [];
   for (let index = rows.length - 1; index >= 0 && tail.length < TAIL_ROWS; index -= 1) {
-    const line = screenLine(rows[index].replace(controlCharacters, "").replace(hiddenCharacters, ""));
+    const line = screenLine(rows[index].replace(controlCharacters, "").replace(HIDDEN_CHARACTERS, ""));
     if (line !== null) tail.push(line);
   }
   return tail.reverse();
@@ -607,7 +653,7 @@ const policyDescription = (mode) => mode === "auto_start"
 
 export {
   AGENT_NO_TASKS, ARTIFACTS, BACK_TO_PLAN, BACK_TO_TERMINALS, CANCEL, CANCEL_TASK, CLOSE, CONFIRM_CANCELLATION,
-  DONE_WHEN, GOAL_TABLE, HISTORY, KEEP, MAKE_ORCHESTRATOR, MORE_ACTIONS, NO_ARTIFACTS, OFFLINE_ASSIGNMENT, PAUSE_NUDGES,
+  DONE_WHEN, GOAL_MARK_COLUMN, GOAL_TABLE, HISTORY, KEEP, MAKE_ORCHESTRATOR, MORE_ACTIONS, NO_ARTIFACTS, OFFLINE_ASSIGNMENT, PAUSE_NUDGES,
   POLICY_TITLE, REDISPATCH, REFRESH_BOARD, REJECT_TASK, TASK_DETAILS, TASK_NO_LONGER_OPEN, REMOVE_BLOCKED_BY_GOAL, REMOVE_BLOCKED_BY_TASKS,
   REMOVE_FROM_BOARD, REPORT_RESULT, RESUME_NUDGES, SAVE_APPROVAL_MODE, SECTION_TERMINAL, SECTION_TASKS, SECTION_THREAD,
   SEND_BACK, TAIL_EMPTY, TAIL_LOADING, agentDrawerIdentity, drawerLabels, drawerTaskLine, goalPill, markLabel,
@@ -615,7 +661,9 @@ export {
   taskPill, terminalTail, threadEmpty, threadPlaceholder,
 };
 export {
-  ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_CHANGED, AGENT_PICKER, AGENT_RECONNECTED, APPROVE_TASK, BLOCKED_PILL,
+  ACTIVITY_REFRESH_FAILED, COPY_BRIEF_FAILED, COPY_LEAD_BRIEF_FAILED, HIDDEN_CHARACTERS, START_A_TEAM,
+  boardRefreshFailed, messageSent, worktreesReadFailed,
+  ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_CHANGED, ANOTHER_WORKSPACE_USES_IT, AGENT_PICKER, AGENT_RECONNECTED, APPROVE_TASK, BLOCKED_PILL,
   CHECK_FOR_NEW_EVENTS, CLAIM_GONE, CLAIM_NEXT, DISPATCH_DESCRIPTION, GOAL_AGENTS_CHANGED, REDISPATCH_RECONNECTED,
   COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONFIRM_TERMINAL_STOPPED, CONVERSATION_EMPTY, CONVERSATION_GAP,
   CONVERSATION_LOADING, CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, DISMISS, EVERYONE, FILTER_ALL,
@@ -623,12 +671,12 @@ export {
   FILTER_MESSAGES, FILTER_RESULTS, FOLLOW_UP_TASK, GOAL_PILL, INTERRUPTED_PILL, NO_AGENTS, NOTHING_NEEDS_YOU,
   OPEN_TERMINAL, PERSON, RECONNECT, RECONNECT_PARTICIPANT, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU,
   REGION_TEAM, REGION_WORK, REPLY, REVIEW, REVIEW_RECOVERY, REVIEW_TASK, SEND_MESSAGE, SETUP_STEPS, SHOW_ALL,
-  SHOW_ALL_IN_CONVERSATION, START_AN_AGENT_TERMINAL, TEAM, TEAM_REFRESHED, TEAM_REFRESHING, WAITS_FOR_WRITER,
-  activeAgo, afterTask, age, agentPickerLabel, approveRevision, asksDetail, asksTitle, blockedDetail, blockedTitle,
+  SHOW_ALL_IN_CONVERSATION, START_AN_AGENT_TERMINAL, START_IN_PROGRESS, TEAM, TEAM_REFRESHED, TEAM_REFRESHING, WAITS_FOR_WRITER,
+  activeAgo, afterTask, age, agentPickerLabel, approveRevision, asksDetail, asksTitle, bareMention, blockedDetail, blockedTitle,
   cardLabel, cardState, clientLabels, clientMark, clock, columnEmpty, columnHeading, composeAddress, conversationLabels,
-  doneMeta, eventLine, foldLine, foldToggle, goalLine, identity, isBlocked, isRoutine, liveLine, messageHeader,
+  doneMeta, eventLine, foldLine, foldToggle, goalLine, identity, isBlocked, isRoutine, liveLine, messageHeader, messageText,
   needsHeading, youReviewRevision, YOU_REVIEW_RECOVERY, outcomeLabel, outcomeLabels, party, pills, proposalDetail, reconnectDetail, recoveryDetail,
   requestReason, resultCardLabel, resultOwner, revisionChanges, revisionTitle, roleLine, screenLine, showAllNeeds,
   showTasksFor, showingTasksFor, taskMeta, teamAndWorkLabels, teamHeading, teamRefreshFailed, unknownAgent,
-  waitingTitle, workMeta,
+  waitingTitle, workMeta, worktreesKept,
 };

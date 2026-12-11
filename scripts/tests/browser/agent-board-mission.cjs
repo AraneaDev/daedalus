@@ -104,6 +104,11 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     each("screen_line", (entry, name) => check(name, copy.screenLine(entry.last_line), entry.text));
     each("approve_revision", (entry, name) => check(name, copy.approveRevision(entry.revision), entry.text));
     each("team_refresh_failed", (entry, name) => check(name, copy.teamRefreshFailed(entry.error), entry.text));
+    each("message_sent", (entry, name) => check(name, copy.messageSent(entry.to), entry.text));
+    each("board_refresh_failed", (entry, name) => check(name, copy.boardRefreshFailed(entry.error), entry.text));
+    each("worktrees_read_failed", (entry, name) => check(name, copy.worktreesReadFailed(entry.error), entry.text));
+    check("another_workspace_uses_it", copy.ANOTHER_WORKSPACE_USES_IT, cases.another_workspace_uses_it);
+    each("worktrees_kept", (entry, name) => check(name, copy.worktreesKept(entry.kept), entry.text));
     each("recovery_detail", (entry, name) => check(name,
       copy.recoveryDetail(entry.interrupted, entry.goal, entry.writer_hold), entry.text));
     each("reconnect_detail", (entry, name) => check(name, copy.reconnectDetail(entry.assignments), entry.text));
@@ -111,9 +116,13 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     check("conversation_labels", copy.conversationLabels, cases.conversation_labels);
     each("event_line", (entry, name) => check(name,
       copy.eventLine(entry.at_ms, entry.text_in, entry.utc_offset_minutes), entry.text));
+    each("message_text", (entry, name) => check(name, copy.messageText(entry.message), entry.text));
     each("fold_toggle", (entry, name) => check(name, copy.foldToggle(entry.more, entry.open), entry.text));
     each("compose_address", (entry, name) => check(name, copy.composeAddress(entry.draft),
       entry.to === null ? null : { to: entry.to, text: entry.text }));
+    each("bare_mention", (entry, name) => check(name, copy.bareMention(entry.draft), entry.text));
+    check("start_in_progress", copy.START_IN_PROGRESS, cases.start_in_progress);
+    check("goal_mark_column", copy.GOAL_MARK_COLUMN, cases.goal_mark_column);
     each("unknown_agent", (entry, name) => check(name, copy.unknownAgent(entry.name), entry.text));
     each("agent_picker_label", (entry, name) => check(name, copy.agentPickerLabel(entry.agent), entry.text));
     each("result_card", (entry, name) => check(name,
@@ -652,6 +661,46 @@ test("Agent Board Done shows results with outcomes, opens them and links to the 
   assert(await results.evaluate((node) => node === document.activeElement));
 });
 
+test("Agent Board returns focus to the region, not a hidden result row, when its row is not shown", async (t) => {
+  const { board, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+    state.board.recent = [
+      { sequence: 1, at_ms: minutesAgo(30), kind: "task_dispatched", task: standalone(1, "Collect evidence", "builder") },
+      { sequence: 2, at_ms: minutesAgo(12), kind: "task_finished", name: "builder",
+        task: standalone(1, "", "").id, outcome: "completed", result: "Evidence collected" },
+    ];
+  });
+  const row = board.locator("#board-feed [data-result-sequence]").first();
+  await row.waitFor();
+  await row.evaluate((node) => node.click());
+  const drawer = drawerOf(board);
+  await drawer.waitFor();
+  // The row leaves the layout while the drawer is open (the filter or the window dropped it).
+  await page.evaluate(() => { for (const node of document.querySelectorAll("#board-feed [data-result-sequence]")) node.hidden = true; });
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  const focus = await page.evaluate(() => ({
+    result: document.activeElement.hasAttribute("data-result-sequence"),
+    shown: document.activeElement.getClientRects().length > 0, board: document.getElementById("agent-board").contains(document.activeElement),
+  }));
+  assert.deepEqual(focus, { result: false, shown: true, board: true });
+});
+
+test("Agent Board does not return focus to a drawer opener a goal drawer replaced", async (t) => {
+  const { board, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+  });
+  const details = board.locator('#board-agent-cards [data-focus-group="builder"] [data-focus-key="details"]');
+  await details.click();
+  const drawer = drawerOf(board);
+  await drawer.waitFor();
+  // Replace the agent drawer with the goal drawer, opened with no opener (as from Review).
+  await board.locator("#board-goal-line").evaluate((node) => node.click());
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert.equal(await details.evaluate((node) => node === document.activeElement), false, "focus is not on the old opener");
+});
+
 test("Agent Board Reply and Show all beside an open drawer close it and keep the keyboard", async (t) => {
   const { board, team, work, needs, page } = await openTeamBoard(t, (state) => {
     state.board.participants = [agent("lead", 0), agent("docs", 1), agent("builder", 2)];
@@ -871,6 +920,23 @@ test("Agent Board conversation reads messages as chat with times and parties", a
     return region.scrollHeight - region.clientHeight - region.scrollTop < 2;
   });
   assert.equal(await feed.getAttribute("aria-labelledby"), "board-conversation-heading");
+});
+
+test("Agent Board message text with bidi overrides and zero-width characters renders inert", async (t) => {
+  // With the right-to-left override left in, "Pay to gnp.exe" would read as "Pay to exe.png".
+  const spoof = "Pay to \u202Egnp.exe\u202C now\u200B";
+  const { board, team, feed } = await openConversation(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+    state.board.recent = [{ sequence: 1, at_ms: minutesAgo(3), kind: "message", from: "builder", to: "lead", text: spoof }];
+  });
+  const body = feed.locator(".board-message-body");
+  await body.getByText("Pay to gnp.exe now", { exact: true }).waitFor();
+  assert.deepEqual(await body.allTextContents(), ["Pay to gnp.exe now"]);
+  await team.locator('[data-agent-card][data-focus-group="builder"]')
+    .getByRole("button", { name: copyFixture.conversation_labels.details + " · builder", exact: true }).click();
+  const thread = drawerOf(board).locator("[data-thread]");
+  await thread.getByText("Pay to gnp.exe now", { exact: true }).waitFor();
+  assert.deepEqual(await thread.locator(".board-message-body").allTextContents(), ["Pay to gnp.exe now"]);
 });
 
 test("Agent Board conversation folds routine events and never folds blocked results or undelivered briefs", async (t) => {
@@ -1255,7 +1321,8 @@ test("Agent Board goal drawer marks new and changed tasks against the previous r
   assert.equal(await header.locator("[data-state-pill]").textContent(), "Revision 3 awaits you");
   await drawer.getByText("Changed since revision 2: task 1 changed, task 2 added.", { exact: true }).waitFor();
   const table = drawer.getByRole("table");
-  assert.deepEqual(await table.getByRole("columnheader").allTextContents(), drawerLabels.goal_table);
+  // The mark column's heading is visually hidden but present, so every cell has a header.
+  assert.deepEqual(await table.getByRole("columnheader").allTextContents(), [...drawerLabels.goal_table, copyFixture.goal_mark_column]);
   const row = (goal) => table.getByRole("row").filter({ has: page.getByRole("button", { name: goal, exact: true }) });
   assert.deepEqual(await row("Write the patch").getByRole("cell").allTextContents(),
     ["1", "Write the patch", "builder", "Write", "", "changed"]);
@@ -1337,7 +1404,7 @@ test("Agent Board agent drawer claims next for an agent that already holds a tas
 test("Agent Board agent drawer shows the terminal tail, the thread and the actions menu", async (t) => {
   // Fifteen rows of output between blank ones, one with a bidi override in it.
   let rows = ["", "", "", ...Array.from({ length: 15 }, (_, index) => "line " + (index + 1)), "", "   "];
-  rows[10] = "line 8‮";
+  rows[10] = "line 8\u202E";
   let tailReads = 0;
   let sendDelay = null;
   const { board, team, page, state, calls } = await openTeamBoard(t, (state) => {
@@ -1605,6 +1672,36 @@ test("Agent Board header keeps its first two actions and moves the rest into Mor
   await more.waitFor();
 });
 
+test("Agent Board header menu and popovers close on an outside click and mirror disabled actions", async (t) => {
+  const { board, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+  });
+  const actions = board.locator("#board-header-actions");
+  await page.setViewportSize({ width: 1240, height: 900 });
+  const more = actions.getByRole("button", { name: drawerLabels.more_actions, exact: true });
+  await more.waitFor();
+  // Item 50: the menu's items follow their controls' disabled state.
+  await page.evaluate(() => { document.getElementById("board-add-agent").disabled = true; });
+  await more.click();
+  const menu = actions.getByRole("menu");
+  const add = menu.getByRole("menuitem", { name: teamLabels.add_an_agent, exact: true });
+  await add.waitFor();
+  assert.equal(await add.isDisabled(), true);
+  assert.equal(await menu.getByRole("menuitem", { name: drawerLabels.refresh_board, exact: true }).isDisabled(), false);
+  // A click elsewhere closes it, without taking focus back from what was clicked.
+  await board.locator("#board-team-heading").click();
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(await more.getAttribute("aria-expanded"), "false");
+  // The approval popover closes the same way.
+  const chip = board.locator("#board-policy-chip");
+  await chip.click();
+  const popover = board.locator("#board-policy-popover");
+  await popover.waitFor();
+  await board.locator("#board-team-heading").click();
+  await popover.waitFor({ state: "hidden" });
+  assert.equal(await chip.getAttribute("aria-expanded"), "false");
+});
+
 test("Agent Board mission control shows a running team, its decisions, its work and the conversation", async (t) => {
   const { board, team, work, needs, page } = await openTeamBoard(t, (state) => {
     missionScene(state, { panes: [agentPanes[0], agentPanes[1], agentPanes[2], offlinePane], now: NOW });
@@ -1657,4 +1754,15 @@ test("Agent Board mission control shows a running team, its decisions, its work 
   await board.getByRole("dialog", { name: drawerLabels.policy_title, exact: true }).waitFor();
   await captureBoardScene(page, "policy", [["1440", { width: 1440, height: 900 }]]);
   await page.keyboard.press("Escape");
+});
+
+// The client labels are written once, in the board copy; the team model imports them.
+test("clientLabels is defined once, in the board copy", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const web = path.join(__dirname, "../../../crates/daedalusd/src/server/web");
+  const definers = fs.readdirSync(web)
+    .filter((name) => name.startsWith("workbench-agent-") && name.endsWith(".js"))
+    .filter((name) => /^const clientLabels\s*=/m.test(fs.readFileSync(path.join(web, name), "utf8")));
+  assert.deepEqual(definers, ["workbench-agent-board-copy.js"]);
 });

@@ -292,7 +292,6 @@ impl GlobalCommand {
             Self::StopWorkspace => Some(
                 "Stops the terminals and Compose containers of this workspace after confirmation.",
             ),
-
             _ => None,
         }
     }

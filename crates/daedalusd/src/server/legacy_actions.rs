@@ -107,3 +107,21 @@ pub(super) fn bus_mutation_kind(request: &BusRequest) -> Option<ActionKind> {
     };
     Some(action)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_request_is_logged_as_the_agent_request_action() {
+        let request = BusRequest::RequestAgent {
+            from: "lead".into(),
+            role: "docs".into(),
+            client: daedalus_proto::agent_team::AgentClient::Claude,
+            model: None,
+            reason: "Docs need their own agent.".into(),
+        };
+        assert_eq!(bus_mutation_kind(&request), Some(ActionKind::AgentRequest));
+        assert_eq!(bus_mutation_kind(&BusRequest::Board), None);
+    }
+}

@@ -111,6 +111,8 @@ pub(super) fn reply(kind: ReplyShape) -> Value {
                     "recent": Vec::<Event>::shape()
                 }),
             );
+            // `tagged` builds `required` from the keys above, so these three, added after it, are
+            // properties but not required.
             schema["properties"]["managed_busy"] = Vec::<String>::shape();
             schema["properties"]["team"] = Team::shape();
             schema["properties"]["agent_requests"] = Vec::<AgentRequest>::shape();

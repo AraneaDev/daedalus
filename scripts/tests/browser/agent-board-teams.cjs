@@ -83,8 +83,9 @@ test("Agent team copy matches the shared fixture", async (t) => {
     each("closes_agent_terminal", (entry, name) => check(name, model.closesAgentTerminal(entry.agent), entry.text));
     each("unmerged_branch", (entry, name) => check(name, model.unmergedBranch(entry.branch, entry.base), entry.text));
     each("ignored_files_deleted", (entry, name) => check(name, model.ignoredFilesDeleted(entry.count), entry.text));
+    each("close_rows_hidden", (entry, name) => check(name, model.closeRowsHidden(entry.count), entry.text));
     each("remove_clean_worktrees", (entry, name) => check(name, model.removeCleanWorktrees(entry.count), entry.text));
-    each("worktree_kept", (entry, name) => check(name, model.worktreeKept(entry.agent, entry.uncommitted), entry.text));
+    each("worktree_kept", (entry, name) => check(name, model.worktreeKept(entry.agent, entry.uncommitted, entry.ahead, entry.base), entry.text));
     each("worktree_path", (entry, name) => check(name, model.worktreePath(entry.path), entry.text));
     return failures;
   }, teamCopy);
@@ -95,7 +96,7 @@ test("Agent team copy matches the shared fixture", async (t) => {
     "default_extra_agents", "reserved_names", "client_labels", "model_suggestions", "builtin_shapes",
     "validate_rows", "validate_agents", "request_labels", "worktree_labels", "worktrees_heading", "is_clean",
     "remove_worktree_title", "uncommitted_lost", "closes_agent_terminal", "unmerged_branch", "ignored_files_deleted",
-    "remove_clean_worktrees", "worktree_kept", "worktree_path",
+    "remove_clean_worktrees", "close_rows_hidden", "worktree_kept", "worktree_path",
   ];
   assert.deepEqual(Object.keys(teamCopy).sort(), [...mirrored].sort());
 });
@@ -162,6 +163,36 @@ test("Agent Board turns Start a team into Add agents to the team while one runs"
   assert.equal(teamCalls(calls, "team.start").length, 0);
 });
 
+test("Agent Board refuses a second Retry failed while the first is on its way", async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  const { board, header, calls, state } = await openBoard(t, (state) => {
+    state.teamFailures = new Map([["builder-2", "The terminal could not open."]]);
+    state.teamAfterRequest = async (request) => {
+      if (request.action === "agent.start") await gate;
+    };
+  });
+  await header.getByRole("button", { name: labels.start_a_team, exact: true }).click();
+  const dialog = dialogOf(board, labels.start_a_team);
+  await dialog.getByLabel(labels.shape, { exact: true }).selectOption(teamCopy.builtin_shapes[1].name);
+  await dialog.getByRole("button", { name: labels.start, exact: true }).click();
+  const grown = dialogOf(board, labels.add_agents_to_the_team);
+  await grown.getByText("builder-2 · Failed · The terminal could not open.", { exact: true }).waitFor();
+  const retry = grown.getByRole("button", { name: labels.retry_failed, exact: true });
+  await retry.click();
+  await poll(() => teamCalls(calls, "agent.start").length === 1);
+  // The retry is on its way: the button reads as unavailable and a second click sends nothing.
+  assert.equal(await retry.getAttribute("aria-disabled"), "true");
+  state.teamFailures = new Map();
+  await retry.dispatchEvent("click");
+  await retry.dispatchEvent("click");
+  assert.equal(teamCalls(calls, "agent.start").length, 1);
+  release();
+  await grown.getByText("builder-2 · Started", { exact: true }).waitFor();
+  assert.equal(teamCalls(calls, "agent.start").length, 1);
+});
+
 test("Agent Board stops a team after naming its agents", async (t) => {
   const { board, header, page, calls, state } = await openBoard(t, (state) => {
     state.board.participants = [lead(), { name: "builder-1", pane: secondPane, online: true }];
@@ -174,9 +205,9 @@ test("Agent Board stops a team after naming its agents", async (t) => {
   const popover = board.getByRole("dialog", { name: labels.stop_team_title, exact: true });
   await popover.waitFor();
   assert.equal(await board.getByRole("menu").count(), 0);
-  const [text] = teamCopy.stop_confirmation.filter(({ team, plan_active: active }) =>
-    team.members.length === 1 && !active);
-  const expected = text.text.replace("of lead ", "of lead and builder-1 ");
+  // The shared fixture holds this exact case, so the text is the copy module's, not a patched literal.
+  const { text: expected } = teamCopy.stop_confirmation.find(({ team, plan_active: active }) =>
+    !active && team.members.join() === "lead,builder-1");
   await popover.getByText(expected, { exact: true }).waitFor();
   assert(await focused(popover.getByRole("button", { name: labels.cancel, exact: true })));
   await page.keyboard.press("Escape");
@@ -445,6 +476,24 @@ test("Agent Board opens New goal from the goal drawer in the Start dialog and ke
   assert.equal(await page.evaluate(() => boardView.startDialog?.mode), "new_goal");
 });
 
+test("Agent Board gives a goal draft opened from the header the Start dialog's New goal mode", async (t) => {
+  const { board, header, page } = await openBoard(t, (state) => {
+    state.board.orchestrator = "lead";
+    state.board.participants = [lead()];
+  });
+  await header.getByRole("button", { name: labels.new_goal, exact: true }).click();
+  const goalDraft = dialogOf(board, labels.new_goal);
+  await goalDraft.getByLabel("Goal", { exact: true }).fill("Ship the release");
+  // Adding an open terminal leaves the draft and Back returns to it: the draft is still the dialog's mode.
+  await goalDraft.getByRole("button", { name: "Add an open terminal", exact: true }).click();
+  await board.getByRole("region", { name: "Add an open terminal", exact: true })
+    .getByRole("button", { name: "Back", exact: true }).click();
+  assert.equal(await goalDraft.getByLabel("Goal", { exact: true }).inputValue(), "Ship the release");
+  const modes = board.locator("#board-start-modes");
+  assert(await modes.getByRole("radio", { name: labels.new_goal, exact: true }).isChecked());
+  assert.equal(await page.evaluate(() => boardView.startDialog?.mode), "new_goal");
+});
+
 test("Agent Board shows the start's notes: goal not sent, team error and a started agent's reason", async (t) => {
   const lineFor = (name) => teamCopy.outcome_line.find(({ outcome, started }) => started && outcome.error &&
     outcome.spec.name === name);
@@ -504,7 +553,7 @@ const requestLabels = teamCopy.request_labels;
 const worktreeLabels = teamCopy.worktree_labels;
 const asked = (id, role, client, model, reason) => ({ id, from: "lead", role, client, model, reason, requested_at_ms: 1 });
 const docsRequest = asked("88888888-0000-4000-8000-000000000001", "docs", "claude", null,
-  "Need docs‮ written​");
+  "Need docs\u202e written\u200b");
 const reviewRequest = asked("88888888-0000-4000-8000-000000000002", "reviewer", "codex", "gpt-6.2-sol",
   "Second pair of eyes");
 const testRequest = asked("88888888-0000-4000-8000-000000000003", "tester", "claude", null, "");
@@ -519,6 +568,36 @@ const requestRows = (board) => board.locator('#board-attention-list > [data-atte
 const requestRow = (board, request) => requestRows(board).filter({ hasText: request.role + " (" });
 const titleOf = (request, position) => `lead wants another agent: ${
   request.model ? "Codex · " + request.model : "Claude"} as ${request.role} (${position + 1} of 2 extra)`;
+
+test("Agent Board says when a started request's team could not be recorded", async (t) => {
+  const { board, calls } = await openBoard(t, (state) => {
+    requestBoard([docsRequest])(state);
+    state.teamError = "The agents started, but the team was not recorded.";
+  });
+  await requestRow(board, docsRequest).getByRole("button", { name: requestLabels.start_it, exact: true }).click();
+  await poll(() => teamCalls(calls, "agent.request.start").length === 1);
+  // The agent runs, so the request leaves, but the team error is not dropped.
+  await requestRow(board, docsRequest).waitFor({ state: "detached" });
+  await board.locator("#board-status").getByText("The agents started, but the team was not recorded.", { exact: true })
+    .waitFor();
+});
+
+test("Agent Board does not count a same-named agent on another pane as the one a start ran", async (t) => {
+  const { page } = await start(t, userWorkspace);
+  const counted = await page.evaluate(async ([earlier, ours]) => {
+    const model = await import("/workbench-agent-team-model.js");
+    const draft = { members: [] };
+    const board = (pane) => ({ participants: [{ name: "docs", pane, online: true }] });
+    const spec = { name: "docs" };
+    // docs was on the board before the start, which failed: the start did not run it.
+    const failed = { spec, error: "docs could not join the board", pane: null };
+    // An agent that started but did not become the lead runs on the pane it reported.
+    const notLead = { spec, error: "docs started but is not the lead", pane: ours };
+    return [model.outcomeStarted(draft, failed, board(earlier)), model.outcomeStarted(draft, notLead, board(ours)),
+      model.outcomeStarted(draft, notLead, board(earlier))];
+  }, [fixture.pane, secondPane]);
+  assert.deepEqual(counted, [false, true, false]);
+});
 
 test("Agent Board shows a lead's agent request in Needs you and starts, changes or declines it", async (t) => {
   const { board, page, calls, state } = await openBoard(t, requestBoard([docsRequest, reviewRequest, testRequest]));
@@ -742,6 +821,9 @@ const worktree = (agent, values = {}) => ({
 });
 const worktreesSection = (board) => board.locator("#board-worktrees");
 
+// The daemon's words show as the detail under the heading from the board copy.
+const shownFailure = (detail) => "Could not read the worktrees. " + detail;
+
 test("Agent Board lists team worktrees and names uncommitted changes before removing one", async (t) => {
   const dirty = worktree("builder-1", {
     agent_on_board: true, uncommitted: 2, changes: ["src/a.rs", "notes.md"], ahead: 1, merged: false,
@@ -815,7 +897,7 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   // A failed read says so under the heading and keeps the list; the same failure again changes nothing.
   state.worktreesFailure = "Could not read the team's worktrees.";
   await refreshBoard(page);
-  const failure = section.getByText(state.worktreesFailure, { exact: true });
+  const failure = section.getByText(shownFailure(state.worktreesFailure), { exact: true });
   await failure.waitFor();
   await one.waitFor();
   await section.evaluate((node) => { node.firstElementChild.dataset.probe = "kept"; });
@@ -834,7 +916,7 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   state.worktreesFailure = "Could not read the team's worktrees.";
   await refreshBoard(page);
   await section.getByText(worktreeLabels.worktrees, { exact: true }).waitFor();
-  await section.getByText(state.worktreesFailure, { exact: true }).waitFor();
+  await section.getByText(shownFailure(state.worktreesFailure), { exact: true }).waitFor();
 });
 
 test("Agent Board removes all clean team worktrees", async (t) => {
@@ -876,6 +958,9 @@ test("Agent Board removes all clean team worktrees", async (t) => {
   await poll(() => teamCalls(calls, "team.worktrees").length > reads);
   await section.getByRole("button", { name: "Worktrees · 2", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => document.querySelectorAll("#board-worktrees [data-focus-group]").length), 2);
+  // What was kept, and why, is said rather than dropped.
+  await board.locator("#board-status").getByText("Kept 2 worktrees. lead: lead is still on the board. " +
+    "builder-3: The worktree for builder-3 has uncommitted changes.", { exact: true }).waitFor();
 });
 
 test("Agent Board sends one worktree removal at a time", async (t) => {
@@ -999,7 +1084,6 @@ test("Agent Board shows a lead's request and the team worktrees as the docs show
     worktree("builder-1", { agent_on_board: true, uncommitted: 2, changes: ["src/agent_board/geometry.rs", "CHANGELOG.md"],
       ahead: 1, merged: false }),
     worktree("builder-2", { agent_on_board: true }),
-    worktree("scout"),
   ];
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
@@ -1008,7 +1092,7 @@ test("Agent Board shows a lead's request and the team worktrees as the docs show
   await request.getByText("lead wants another agent: Claude · haiku as docs (1 of 2 extra)", { exact: true }).waitFor();
   await captureBoardScene(page, "request");
   const section = worktreesSection(board);
-  await section.getByRole("button", { name: "Worktrees · 3", exact: true }).waitFor();
+  await section.getByRole("button", { name: "Worktrees · 2", exact: true }).waitFor();
   // The worktrees scene shows the removal check for the worktree with changes, so it reads
   // apart from the request scene at every size.
   const dirty = section.locator("[data-focus-group]").filter({ hasText: "/builder-1" });

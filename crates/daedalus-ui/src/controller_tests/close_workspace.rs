@@ -198,3 +198,33 @@ fn one_clean_team_worktree_says_its_ignored_files_go_too() {
         ]
     );
 }
+
+#[test]
+fn close_dialog_lists_worktrees_ahead_of_base() {
+    let mut w = Workbench::new();
+    let ws = workspace("Ahead of base");
+    let id = ws.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    while !w.idle() {}
+    let ticket = open_close_dialog(&mut w, id);
+    let mut ahead = status("reviewer", 0);
+    ahead.ahead = 3;
+    answer(
+        &mut w,
+        id,
+        ticket,
+        false,
+        vec![status("builder-1", 0), ahead, status("builder-2", 1)],
+    );
+    let modal = &w.app.state.close_modal;
+    // Only the first is clean: it is the one the close removes.
+    assert_eq!(modal.clean_team_worktrees(), 1);
+    assert_eq!(
+        modal.kept_team_worktrees(),
+        [
+            "reviewer's worktree has 3 commits ahead of master and is kept.",
+            "builder-2's worktree has 1 uncommitted change and is kept.",
+        ]
+    );
+}

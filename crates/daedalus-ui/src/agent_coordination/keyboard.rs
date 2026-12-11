@@ -603,6 +603,17 @@ impl DaedalusApp {
         {
             return;
         }
+        let Some(metrics) = self.viewport_metrics() else {
+            return;
+        };
+        let viewport = (
+            metrics.size.width,
+            metrics.size.height,
+            metrics.scale_factor.to_bits(),
+        );
+        if !agent_board::header_focus_check_due(&mut self.state, viewport) {
+            return;
+        }
         if let Some(target) = self
             .compute_current_layout()
             .and_then(|layout| layout.agent_board)

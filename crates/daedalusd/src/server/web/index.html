@@ -183,7 +183,7 @@
           <div id="board-context" class="board-context-row">
             <p id="board-lead"></p>
             <button id="board-goal-line" type="button" aria-controls="board-drawer" hidden></button>
-            <span id="board-policy-anchor">
+            <div id="board-policy-anchor">
               <button id="board-policy-chip" type="button" aria-haspopup="dialog" aria-expanded="false"
                 aria-controls="board-policy-popover" hidden></button>
               <div id="board-policy-popover" role="dialog" aria-labelledby="board-policy-title" hidden>
@@ -199,7 +199,7 @@
                   <button id="save-approval-mode" class="primary dialog-icon" data-icon="save" type="button" data-agent-action="agent.set_approval_mode"></button>
                 </div>
               </div>
-            </span>
+            </div>
             <div id="board-header-actions" class="controls">
               <div id="board-task-actions">
                 <button id="dispatch-task" class="primary dialog-icon" data-icon="forward" type="button" data-agent-action="agent.dispatch" hidden disabled>Propose task</button>
@@ -207,7 +207,7 @@
               </div>
               <button id="board-start-team" class="dialog-icon" data-icon="add" type="button" data-agent-action="team.start" hidden></button>
               <button id="board-add-agent" class="dialog-icon" data-icon="add" type="button" data-agent-action="agent.start" hidden></button>
-              <span id="board-stop-anchor">
+              <div id="board-stop-anchor">
                 <button id="board-stop-team" class="dialog-icon" data-icon="interrupt" type="button" data-agent-action="team.stop"
                   aria-haspopup="dialog" aria-expanded="false" aria-controls="board-stop-popover" hidden></button>
                 <div id="board-stop-popover" role="dialog" aria-labelledby="board-stop-title" aria-describedby="board-stop-text" hidden>
@@ -218,16 +218,16 @@
                     <button id="board-stop-confirm" class="danger" type="button" data-agent-action="team.stop"></button>
                   </div>
                 </div>
-              </span>
+              </div>
               <button id="reload-board" class="dialog-icon board-refresh" data-icon="refresh" type="button"
                 aria-label="Refresh board" title="Refresh board" data-agent-action="agent.board">
                 <span class="board-refresh-tooltip" aria-hidden="true">Refresh board</span>
               </button>
-              <span id="board-more-anchor">
+              <div id="board-more-anchor">
                 <button id="board-more-actions-button" class="dialog-icon" data-icon="chevron-down" type="button"
                   aria-haspopup="menu" aria-expanded="false" aria-controls="board-more-actions" hidden></button>
                 <div id="board-more-actions" role="menu" hidden></div>
-              </span>
+              </div>
             </div>
           </div>
         </header>

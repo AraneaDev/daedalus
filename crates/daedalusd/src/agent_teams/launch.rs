@@ -20,6 +20,10 @@ pub(crate) struct ClientFlags {
     pub model: &'static str,
     pub auto_approve: &'static [&'static str],
     pub prompt: PromptArg,
+    /// Whether the client takes `--` to end its options, so a positional brief that starts
+    /// with a dash still reads as the prompt. Codex does (clap says so); Claude was not
+    /// confirmed to, and its brief always starts with "[daedalus]" instead.
+    pub end_of_options: bool,
 }
 
 pub(crate) fn client_flags(client: AgentClient) -> ClientFlags {
@@ -28,16 +32,19 @@ pub(crate) fn client_flags(client: AgentClient) -> ClientFlags {
             model: "--model",
             auto_approve: &["--permission-mode", "auto"],
             prompt: PromptArg::Positional,
+            end_of_options: false,
         },
         AgentClient::Codex => ClientFlags {
             model: "--model",
             auto_approve: &["--approve-for-me"],
             prompt: PromptArg::Positional,
+            end_of_options: true,
         },
         AgentClient::Agy => ClientFlags {
             model: "--model",
             auto_approve: &["--mode", "auto"],
             prompt: PromptArg::Typed,
+            end_of_options: false,
         },
     }
 }
@@ -91,6 +98,9 @@ pub(crate) fn launch(
         PromptArg::Typed => Some(brief),
         _ if !brief_on_command_line => Some(brief),
         PromptArg::Positional => {
+            if flags.end_of_options {
+                argv.push("--".to_owned());
+            }
             argv.push(brief);
             None
         }
@@ -174,6 +184,7 @@ pub(crate) fn cmd_inert(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_bus::brief::{Roster, RosterMember, brief_for};
     use daedalus_proto::agent_team::Place;
 
     const BRIEF: &str = "[daedalus] the brief";
@@ -213,7 +224,11 @@ mod tests {
             Some("gpt-6.2-sol"),
             Permissions::ClientDefault,
         );
-        assert_eq!(argv(&codex), ["codex", "--model", "gpt-6.2-sol", BRIEF]);
+        // Codex ends its options with `--`, so its brief is never read as one.
+        assert_eq!(
+            argv(&codex),
+            ["codex", "--model", "gpt-6.2-sol", "--", BRIEF]
+        );
         let agy = spec(
             AgentClient::Agy,
             Some("gemini-4-neon-high"),
@@ -225,7 +240,10 @@ mod tests {
         let agy_auto = spec(AgentClient::Agy, None, Permissions::AutoApprove);
         assert_eq!(argv(&agy_auto), ["agy", "--mode", "auto"]);
         let codex_auto = spec(AgentClient::Codex, None, Permissions::AutoApprove);
-        assert_eq!(argv(&codex_auto), ["codex", "--approve-for-me", BRIEF]);
+        assert_eq!(
+            argv(&codex_auto),
+            ["codex", "--approve-for-me", "--", BRIEF]
+        );
         let plain = spec(AgentClient::Claude, Some("  "), Permissions::ClientDefault);
         assert_eq!(argv(&plain), ["claude", BRIEF]);
         for client in AgentClient::ALL {
@@ -239,6 +257,41 @@ mod tests {
             // Agy's brief is typed into its terminal, the others take it as an argument.
             let typed = (client == AgentClient::Agy).then(|| BRIEF.to_owned());
             assert_eq!(launched.typed_brief, typed);
+        }
+    }
+
+    #[test]
+    fn a_brief_on_the_command_line_is_never_read_as_an_option() {
+        // Codex takes `--`, so even a dash-led brief reaches it unchanged.
+        let codex = spec(AgentClient::Codex, None, Permissions::ClientDefault);
+        assert_eq!(
+            launch(&codex, None, "--help me".into(), true).argv,
+            ["codex", "--", "--help me"]
+        );
+        // Claude is not confirmed to take `--`: its brief goes bare, and every brief starts
+        // with the fixed "[daedalus]" prefix, whatever the agent, role, model or goal.
+        let roster = Roster {
+            lead: Some("-lead".into()),
+            members: vec![RosterMember {
+                name: "-x".into(),
+                client: Some("claude".into()),
+                model: Some("-m".into()),
+            }],
+            goal: Some("--goal".into()),
+            extra_agents: 1,
+        };
+        for name in ["-x", "-lead", "--help"] {
+            let brief = brief_for(&roster, name);
+            assert!(brief.starts_with("[daedalus] "), "{brief}");
+            for client in [AgentClient::Claude, AgentClient::Codex] {
+                let launched = launch(
+                    &spec(client, None, Permissions::ClientDefault),
+                    None,
+                    brief.clone(),
+                    true,
+                );
+                assert_eq!(launched.argv.last(), Some(&brief));
+            }
         }
     }
 

@@ -53,7 +53,9 @@ pub(super) fn focused_extent<'a>(
         .unwrap_or(offsets[row + 1]);
     // A card taller than the view keeps its buttons, at its foot, in view.
     let line = &rows[row];
-    let in_card = super::cards::is_agent_card(line) || super::cards::is_attention(line);
+    let in_card = super::cards::is_agent_card(line)
+        || super::cards::is_attention(line)
+        || super::cards::is_result_card(line);
     if in_card
         && end - start > height
         && line.first().and_then(|cell| cell.2.as_ref()) != Some(action)
@@ -105,5 +107,46 @@ pub(super) fn board_scroll(
         scrollbar: (maximum > 0. && viewport.height > 0.).then(|| {
             crate::geometry::vertical_scrollbar(viewport, scale, content_height, offset / maximum)
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_board::Appearance;
+
+    fn cell(
+        label: &str,
+        appearance: Appearance,
+        action: Option<Action>,
+    ) -> crate::agent_board::Cell {
+        (label.into(), appearance, action)
+    }
+
+    #[test]
+    fn a_result_card_taller_than_the_view_keeps_its_buttons_in_view() {
+        let details = Action::ResultDetails(7);
+        let rows: Rows = vec![vec![
+            cell(
+                "Completed · builder-1 · Patch",
+                Appearance::ResultCard {
+                    tone: daedalus_proto::board_copy::Tone::Working,
+                },
+                None,
+            ),
+            cell("Details", Appearance::Button, Some(details.clone())),
+        ]];
+        let offsets = [0., 400.];
+        let panel = AgentBoard {
+            focused: Some(details.clone()),
+            ..AgentBoard::default()
+        };
+        let (action, extent) = focused_extent(&panel, &rows, &offsets, 120.).unwrap();
+        assert_eq!(*action, details);
+        assert_eq!(
+            extent,
+            280.0..400.0,
+            "the foot of the card, where its buttons are"
+        );
     }
 }

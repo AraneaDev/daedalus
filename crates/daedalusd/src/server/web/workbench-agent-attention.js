@@ -9,7 +9,7 @@ import {
 } from "./workbench-agent-board.js";
 import { boardEvents, boardParticipants, member, orchestrator, proposalById, requireBoard } from "./workbench-agent-model.js";
 import { answeringRequest, holdRequest, openFromRequest, requestWaits, teamRequest } from "./workbench-agent-team.js";
-import { dialogLabels, outcomeLine, requestLabels, requestTitle } from "./workbench-agent-team-model.js";
+import { dialogLabels, goalNotSent, outcomeLine, requestLabels, requestTitle } from "./workbench-agent-team-model.js";
 import { button, byId, element, stableList, storageGet, storageSet } from "./workbench-ui.js";
 
 // The Needs you band: the setup step while no orchestrator is online, then every decision
@@ -334,10 +334,17 @@ async function answerRequest(view, request, action, fields) {
   rowAnswers.set(workspace, request);
   const release = holdRequest(workspace, request);
   let failure = null;
+  let note = null;
   try {
     const reply = await teamRequest(action, { workspace_id: workspace, request, ...fields });
     const failed = reply.kind === "started" ? reply.outcomes.find(({ error }) => error != null) : null;
     if (failed) failure = outcomeLine(failed, false);
+    // One that started but could not record the team or send the goal still says so.
+    else if (reply.kind === "started") {
+      const notes = [reply.goal_error != null ? goalNotSent(reply.goal_error) : null, reply.team_error ?? null]
+        .filter((text) => text != null);
+      if (notes.length) note = notes.join(" ");
+    }
   } catch (error) {
     failure = error.message;
   } finally {
@@ -347,7 +354,10 @@ async function answerRequest(view, request, action, fields) {
   const current = currentBoardView();
   if (!current || !isCurrentBoard(current) || current.workspace !== workspace) return;
   if (failure) boardStatus(failure, true);
-  else forgetRequest(current, request);
+  else {
+    forgetRequest(current, request);
+    if (note) boardStatus(note, true);
+  }
   void refreshBoard(current);
 }
 

@@ -319,7 +319,7 @@ test("workspace tools use compact modal chrome and keep touch controls reachable
   const tools = page.getByRole("dialog", { name: "Terminal actions" });
   assert.equal(await tools.getByRole("button", { name: "Preview workspace PNG", exact: true }).count(), 0);
   await page.keyboard.press("Escape");
-  await poll(() => terminalTools.evaluate((node) => node === document.activeElement));
+  await page.waitForFunction(() => document.activeElement?.id === "terminal-tools");
 
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   const journal = page.getByRole("dialog", { name: "Workspace activity" });
@@ -638,7 +638,7 @@ test("switching pane closes the image preview and ignores its late reply", async
   await output.press("Enter");
   await poll(() => received);
   await page.getByTestId("terminal-" + secondPane).click();
-  await poll(async () => (await page.locator("#pane-id").textContent()) === secondPane);
+  await page.waitForFunction((pane) => document.querySelector("#pane-id")?.textContent === pane, secondPane);
   const reply = page.waitForResponse((response) => response.url().endsWith("/terminal.preview_image"));
   release();
   await afterBrowserReply(page, await reply);

@@ -307,14 +307,17 @@ fn outcomes_are_listed_and_retry_failed_resends_only_the_failed_agents() {
                 AgentOutcome {
                     spec: spec("lead", "Lead", true),
                     error: Some(not_lead.into()),
+                    pane: None,
                 },
                 AgentOutcome {
                     spec: spec("builder-1", "Builder", false),
                     error: None,
+                    pane: None,
                 },
                 AgentOutcome {
                     spec: spec("builder-2", "Builder", false),
                     error: Some("the terminal did not open".into()),
+                    pane: None,
                 },
             ],
             goal_error: Some("the lead is offline".into()),
@@ -348,6 +351,7 @@ fn outcomes_are_listed_and_retry_failed_resends_only_the_failed_agents() {
             outcomes: vec![AgentOutcome {
                 spec: spec("builder-2", "Builder", false),
                 error: None,
+                pane: None,
             }],
             goal_error: None,
             team_error: Some("The team record could not be saved.".into()),
@@ -787,6 +791,7 @@ fn started_reply(failed: Option<&str>) -> Reply {
             .map(|name| AgentOutcome {
                 spec: spec(name, "Builder", name == "lead"),
                 error: (Some(name) == failed).then(|| "the terminal did not open".into()),
+                pane: None,
             })
             .collect(),
         goal_error: None,
@@ -1149,6 +1154,7 @@ fn retry_from_an_agent_request_answers_the_request() {
             outcomes: vec![AgentOutcome {
                 spec: spec("reviewer", "Reviewer", false),
                 error: Some("the terminal did not open".into()),
+                pane: None,
             }],
             goal_error: None,
             team_error: None,

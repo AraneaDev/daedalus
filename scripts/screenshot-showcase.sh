@@ -751,6 +751,11 @@ git -C "$scratch/release" -c user.name=Example -c user.email=demo@example.invali
 release_workspace=$("$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace")
 board_copy="$test_helpers/fixtures/agent-board-copy.json"
 team_copy="$test_helpers/fixtures/agent-team-copy.json"
+shape_name=$(jq -r '.builtin_shapes[1].name' "$team_copy")
+# The summary the Start dialog shows for the shape before anyone picks a worktree.
+shape_summary=$(jq -r '[.start_summary[] | select((.agents | length) == 3 and all(.agents[]; .place == "shared"))][0].text' "$team_copy")
+request_line=$(jq -r '.request_title[0].text' "$team_copy")
+copy_path_label=$(jq -r .worktree_labels.copy_path "$team_copy")
 agent() { "$bin/daedalus-ctl" agent "$@" --workspace "$release_workspace"; }
 # Runs an agent command from the named agent's own terminal, as `dae` does there.
 as_agent() {
@@ -758,6 +763,18 @@ as_agent() {
     pane=$(agent board | jq -er --arg name "$1" '.participants[] | select(.name == $name) | .pane')
     shift
     DAEDALUS_PANE_ID=$pane agent "$@"
+}
+# Waits until the control's centre lies inside the first `$2` pixels of the window, such as after a scroll.
+in_view() {
+    local position y attempt
+    for ((attempt=0; attempt<100; attempt++)); do
+        position=$(settings_control "$1" center)
+        y=${position##* }
+        if (( y > 0 && y < $2 )); then return 0; fi
+        sleep .1
+    done
+    echo "$1 never came into view." >&2
+    return 1
 }
 # Captures the board scene at 1440x900 and 2560x1440, then returns to 1440x900.
 capture_board() {
@@ -777,8 +794,8 @@ settings_control "$(jq -r .first_run.title "$board_copy")"
 capture_board agent-board-first-run
 settings_control "$(jq -r .first_run.start "$board_copy")" activate
 settings_control "$(jq -r .dialog_labels.shape "$team_copy")" activate
-settings_control "Lead + 2 builders" activate
-settings_control "Opens 3 agent terminals in this workspace"
+settings_control "$shape_name" activate
+settings_control "$shape_summary"
 # The builders' row is the last one: give each builder its own worktree.
 settings_control "$(jq -r .dialog_labels.where "$team_copy")" activate-last
 # At 1440 the dialog puts a role's fields two to a row: scroll its choices into view.
@@ -790,20 +807,17 @@ xdotool key Escape
 settings_control "$(jq -r .first_run.title "$board_copy")"
 
 # The team: a Claude lead, a Claude and a Codex builder in worktrees of their own and an Agy
-# reviewer whose terminal is gone. The typed team.start names each agent, as the Start dialog does.
-member() {
-    jq -nc --arg name "$1" --arg role "$2" --arg client "$3" --arg model "$4" --arg place "$5" \
-        '{name: $name, role: $role, client: $client, model: (if $model == "" then null else $model end), place: $place,
-          orchestrator: ($name == "lead")}'
-}
-jq -nc --arg workspace "$release_workspace" --arg id "$(python3 -c 'import uuid; print(uuid.uuid4())')" \
-    --argjson lead "$(member lead Lead claude opus shared)" \
-    --argjson builder "$(member builder-1 Builder claude sonnet worktree)" \
-    --argjson codex "$(member builder-2 Builder codex '' worktree)" \
-    --argjson reviewer "$(member reviewer Reviewer agy '' shared)" \
-    '{request_id: $id, request: {action: "team.start", workspace_id: $workspace, name: "Release crew",
-      agents: [$lead, $builder, $codex, $reviewer], goal: "Ship 0.0.49", extra_agents: 2, cols: 100, rows: 30}}' |
-    "$bin/daedalus-ctl" rpc run >"$scratch/team-start.json"
+# reviewer whose terminal is gone. `agent team start --file` names each agent from its role, so
+# the builders' roles carry their numbers, as the browser scene's do.
+cat >"$scratch/release-crew.json" <<'SHAPE'
+{"name": "Release crew", "rows": [
+  {"role": "Lead", "client": "claude", "model": "opus", "count": 1, "place": "shared", "orchestrator": true},
+  {"role": "Builder 1", "client": "claude", "model": "sonnet", "count": 1, "place": "worktree"},
+  {"role": "Builder 2", "client": "codex", "count": 1, "place": "worktree"},
+  {"role": "Reviewer", "client": "agy", "count": 1, "place": "shared"}
+]}
+SHAPE
+agent team start --file "$scratch/release-crew.json" --goal "Ship 0.0.49" --extra 2 >"$scratch/team-start.txt"
 for ((i=0; i<100; i++)); do
     if agent board | jq -e '[.participants[] | select(.online)] | length == 3' >/dev/null; then break; fi
     sleep .1
@@ -845,6 +859,8 @@ jq --argjson notes "$(task_spec 4 builder-2 "Write the release notes" write "The
     "$scratch/revision-1.json" >"$scratch/revision-2.json"
 agent plan propose "$plan" 1 lead --file "$scratch/revision-2.json" >/dev/null
 agent send person team "Ship 0.0.49 tonight if the suite is green." >/dev/null
+# A question to the whole team, from a team pane: `dae ask team` reaches every other agent.
+as_agent builder-2 ask team "Is anyone else touching the installer scripts?" >/dev/null
 as_agent builder-1 ask lead "Selection survives the resize now. Running the full suite." >/dev/null
 agent dispatch lead builder-2 "Update the changelog for 0.0.49" --done-when "The suite passes" >/dev/null
 settings_control "Plan revision 2 · 4 tasks from lead"
@@ -865,7 +881,7 @@ xdotool key Escape
 # The compact board stacks the cards under Needs you: open the drawer on the wide one.
 xdotool windowsize --sync "$window" 2560 1440
 settings_control "Details" activate "builder-1"
-settings_control "Running the full suite" 
+settings_control "Running the full suite"
 capture_board agent-board-agent-drawer
 xdotool key Escape
 settings_control "$(jq -r '.policy_chip[0].text' "$board_copy")" activate
@@ -876,7 +892,7 @@ xdotool key Escape
 # The lead asks for another agent from its terminal; it waits in Needs you.
 as_agent lead request-agent --role docs --client claude --model haiku \
     --reason "The release notes need a writer while the builders finish." >/dev/null
-settings_control "lead wants another agent: Claude · haiku as docs (1 of 2 extra)"
+settings_control "$request_line"
 capture_board agent-board-request
 # builder-1 has uncommitted work in its worktree, so the section opens by itself.
 builder_worktree=$(agent team worktrees --json | jq -er '.worktrees[] | select(.agent == "builder-1") | .path')
@@ -890,7 +906,8 @@ capture agent-board-worktrees-2560 2560x1440+0+0
 # The compact board stacks the Team column under Needs you: bring the worktrees into view.
 xdotool windowsize --sync "$window" 1440 900
 xdotool mousemove --window "$window" 940 600 click --repeat 12 --delay 50 5
-sleep 1
+# Wait for the scroll to bring the worktree rows into the window rather than for a fixed time.
+in_view "$copy_path_label" 900
 capture agent-board-worktrees-1440 1440x900+0+0
 # Back to terminals sits in More actions on the compact board: leave from the wide one.
 xdotool windowsize --sync "$window" 2560 1440

@@ -1229,3 +1229,33 @@ test("Agent Board shows goals in the goal drawer, not in Work", async (t) => {
   await drawer.waitFor({ state: "hidden" });
   assert(await goalLineButton(board, "Write release notes").evaluate((node) => node === document.activeElement));
 });
+
+test("Agent Board keeps a replaced Review drawer from returning focus to Needs you", async (t) => {
+  const { page, state } = await start(t);
+  setupAttentionFixture(state);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).press("Enter");
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const drawer = board.getByRole("dialog", { name: "Details", exact: true });
+  await board.getByRole("button", { name: "Review", exact: true }).press("Enter");
+  await drawer.waitFor();
+  // Item 49: the goal table's mark column has a header of its own.
+  const table = drawer.locator(".board-goal-table");
+  const columns = await table.evaluate((node) => ({
+    headers: node.tHead.rows[0].cells.length, row: node.tBodies[0].rows[0].cells.length,
+    last: node.tHead.rows[0].cells[node.tHead.rows[0].cells.length - 1].textContent,
+  }));
+  assert.equal(columns.headers, columns.row);
+  assert.equal(columns.last, "Change");
+  // Another goal drawer replaces it (here through an agent's details), and closing that one
+  // returns to the control that opened it.
+  await board.locator('#board-agent-cards [data-focus-group="lead"] [data-focus-key="details"]').evaluate((node) => node.click());
+  await drawer.waitFor();
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  const goalLine = goalLineButton(board, state.plans.active.goal);
+  await goalLine.press("Enter");
+  await drawer.waitFor();
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert(await goalLine.evaluate((node) => node === document.activeElement));
+});

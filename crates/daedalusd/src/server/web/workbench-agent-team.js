@@ -881,6 +881,11 @@ stopButton.addEventListener("click", () => {
   else openStop(view);
 });
 on("board-stop-cancel", "click", () => closeStop(currentBoardView()));
+// A press outside the confirmation cancels it; focus stays where the press put it.
+document.addEventListener("pointerdown", (event) => {
+  const view = currentBoardView();
+  if (view?.stopOpen && !byId("board-stop-anchor").contains(event.target)) closeStop(view, false);
+});
 on("board-stop-confirm", "click", () => void stopTeam(currentBoardView()));
 // Tab stays inside the open confirmation.
 stopPopover.addEventListener("keydown", (event) => {

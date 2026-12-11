@@ -471,7 +471,7 @@ test("stopping a workspace keeps its rail card marked stopped until Start brings
   const startCall = calls.find(({ request }) => request.action === "workspace.start");
   assert.equal(startCall.request.workspace_id, userWorkspace.id);
   assert.equal(startCall.request.options.launch_project_commands, true, "Start launches the saved setup");
-  await poll(async () => await card.getByText("Stopped", { exact: true }).count() === 0);
+  await card.getByText("Stopped", { exact: true }).waitFor({ state: "detached" });
   assert.deepEqual(await powerCommands(), ["Stop workspace"]);
 });
 

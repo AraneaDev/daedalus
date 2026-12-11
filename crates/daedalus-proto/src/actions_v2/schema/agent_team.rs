@@ -33,7 +33,7 @@ record!(WorktreeStatus {
     path: std::path::PathBuf, branch: String, base_branch: String, agent: String,
     agent_on_board: bool, uncommitted: u32, changes: Vec<String>, ahead: u32, merged: bool
 } optional { error: Option<String> });
-record!(AgentOutcome { spec: AgentSpec } optional { error: Option<String> });
+record!(AgentOutcome { spec: AgentSpec } optional { error: Option<String>, pane: Option<crate::PaneId> });
 record!(StopOutcome { name: String } optional { kept_on_board: Option<String> });
 record!(KeptWorktree {
     path: std::path::PathBuf,

@@ -123,7 +123,7 @@ impl LaneFailure {
             } => UiEvent::AgentTerminalTail {
                 workspace_id,
                 ticket,
-                result: Err("The terminal read failed unexpectedly.".into()),
+                result: Err(daedalus_proto::board_copy::TERMINAL_READ_FAILED.into()),
             },
             Self::Worktrees { session } => UiEvent::WorktreesDiscovered {
                 session,

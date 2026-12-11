@@ -3,13 +3,14 @@
 // `agent_board::first_run`.
 import { openAddTerminal } from "./workbench-agent-add-terminal.js";
 import {
-  ADD_AN_OPEN_TERMINAL, FIRST_RUN_ALREADY, FIRST_RUN_BODY, FIRST_RUN_STEPS, FIRST_RUN_TITLE, START_AN_AGENT_TERMINAL,
+  ADD_AN_OPEN_TERMINAL, FIRST_RUN_ALREADY, FIRST_RUN_BODY, FIRST_RUN_STEPS, FIRST_RUN_TITLE, START_A_TEAM,
+  START_AN_AGENT_TERMINAL,
   firstRunStep,
 } from "./workbench-agent-board-copy.js";
 import { boardRegionFocus, currentBoardView, isCurrentBoard } from "./workbench-agent-board.js";
 import { availableAgentPanes } from "./workbench-agent-drawer.js";
 import { openStartDialog } from "./workbench-agent-team.js";
-import { MODES, START_A_TEAM } from "./workbench-agent-team-model.js";
+import { MODES } from "./workbench-agent-team-model.js";
 import { button, byId, element, stableList } from "./workbench-ui.js";
 
 // Whether the board shows the panel: it has been read, nobody is on it, no team runs, and no

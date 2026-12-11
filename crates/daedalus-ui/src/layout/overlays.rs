@@ -17,6 +17,8 @@ const CLOSE_MODAL_LOGICAL_HEIGHT: f32 = 292.0;
 // Includes the dirty-worktree warning, three option rows, and the footer.
 const CLOSE_MODAL_COMPACT_MIN_HEIGHT: f32 = 206.0;
 const CLOSE_MODAL_PAD_LOGICAL: f32 = 16.0;
+/// The least pitch of a team row once a short window squeezes them, in logical pixels.
+const TEAM_ROW_MIN_PITCH: f32 = 14.0;
 const CLOSE_MODAL_ROW_LOGICAL_HEIGHT: f32 = 26.0;
 const CLOSE_MODAL_ROW_LOGICAL_GAP: f32 = 6.0;
 /// The option rows the dialog's base height holds.
@@ -177,13 +179,58 @@ pub fn close_modal_team_rows(
                 .into_iter()
                 .map(|line| (line, false)),
         );
-    texts
+    let texts: Vec<(String, bool)> = texts.collect();
+    // A short window has less room than the rows want: they tighten their pitch down to a
+    // floor, and the rows past what fits give way to a line that counts them, rather than being
+    // drawn over the buttons.
+    let room = (close_modal_impact_rect(modal, scale_factor).y - start).max(0.);
+    let floor = TEAM_ROW_MIN_PITCH * metrics.scale;
+    let pitch = if texts.is_empty() {
+        step
+    } else {
+        step.min((room / texts.len() as f32).max(floor))
+    };
+    let fits = if pitch > 0. {
+        ((room / pitch).floor() as usize).max(1)
+    } else {
+        texts.len()
+    };
+    let shown = fit_team_rows(&texts, fits);
+    shown
+        .into_iter()
         .enumerate()
         .map(|(index, (text, checkbox))| {
-            let rect = close_modal_row_rect(modal, start + index as f32 * step, metrics);
+            let mut rect = close_modal_row_rect(modal, start + index as f32 * pitch, metrics);
+            rect.height = rect.height.min(pitch);
             (rect, text, checkbox)
         })
         .collect()
+}
+
+/// The rows of the dialog's team part that `fits` lines can hold. Rows that do not fit give
+/// their last place to one line saying how many are left out. The checkbox is a control, so it
+/// stays in view ahead of the cut: it takes the place of the last row shown, or, when only one
+/// line fits, the hint's.
+fn fit_team_rows(texts: &[(String, bool)], fits: usize) -> Vec<(String, bool)> {
+    let total = texts.len();
+    let mut shown: Vec<(String, bool)> = if total > fits {
+        texts.iter().take(fits.saturating_sub(1)).cloned().collect()
+    } else {
+        texts.to_vec()
+    };
+    if let Some(checkbox) = texts.iter().find(|(_, checkbox)| *checkbox)
+        && !shown.contains(checkbox)
+    {
+        match shown.last_mut() {
+            Some(last) => *last = checkbox.clone(),
+            None => shown.push(checkbox.clone()),
+        }
+    }
+    let hidden = total - shown.len();
+    if hidden > 0 && shown.len() < fits {
+        shown.push((daedalus_proto::agent_team::close_rows_hidden(hidden), false));
+    }
+    shown
 }
 
 /// Rectangle for the "Remove {n} clean worktrees" checkbox, when there are clean team
@@ -433,5 +480,117 @@ mod tests {
             assert!(force.bottom() <= impact.y);
             assert!(impact.bottom() <= cancel.y);
         }
+    }
+
+    #[test]
+    fn team_rows_stay_above_the_impact_line_on_a_short_window() {
+        use daedalus_proto::agent_team::WorktreeStatus;
+        let kept = |n: usize| WorktreeStatus {
+            path: format!("/w/a{n}").into(),
+            branch: format!("team/a{n}"),
+            base_branch: "master".into(),
+            agent: format!("agent-{n}"),
+            agent_on_board: true,
+            uncommitted: 2,
+            changes: Vec::new(),
+            ahead: 0,
+            merged: true,
+            error: None,
+        };
+        let mut state = CloseWorkspaceModalState::default();
+        state.team_running = true;
+        state.team_worktrees = (0..40).map(kept).collect();
+        let modal = close_dialog_rect(1024., 600., 1., &state);
+        let impact = close_modal_impact_rect(modal, 1.);
+        let rows = close_modal_team_rows(modal, &state, 1.);
+        assert!(!rows.is_empty());
+        for (rect, ..) in &rows {
+            assert!(rect.bottom() <= impact.y, "{rect:?} overlaps {impact:?}");
+        }
+        // Forty worktrees do not fit even tightened: the last line counts the rows left out.
+        let (_, last, _) = rows.last().unwrap();
+        let shown = rows.len() - 1;
+        assert_eq!(
+            *last,
+            daedalus_proto::agent_team::close_rows_hidden(state.team_rows() - shown)
+        );
+        // The rows keep their order and never overlap one another.
+        for pair in rows.windows(2) {
+            assert!(pair[0].0.bottom() <= pair[1].0.y + 0.01);
+        }
+    }
+
+    fn team_state(kept: usize, clean: usize) -> CloseWorkspaceModalState {
+        use daedalus_proto::agent_team::WorktreeStatus;
+        let status = |n: usize, uncommitted: u32| WorktreeStatus {
+            path: format!("/w/a{n}").into(),
+            branch: format!("team/a{n}"),
+            base_branch: "master".into(),
+            agent: format!("agent-{n}"),
+            agent_on_board: true,
+            uncommitted,
+            changes: Vec::new(),
+            ahead: 0,
+            merged: true,
+            error: None,
+        };
+        let mut state = CloseWorkspaceModalState::default();
+        state.team_running = true;
+        state.team_worktrees = (0..kept)
+            .map(|n| status(n, 2))
+            .chain((kept..kept + clean).map(|n| status(n, 0)))
+            .collect();
+        state
+    }
+
+    #[test]
+    fn a_short_window_says_how_many_team_rows_it_leaves_out() {
+        let state = team_state(40, 0);
+        for height in (120..=600).step_by(2) {
+            let modal = close_dialog_rect(1024., height as f32, 1., &state);
+            let rows = close_modal_team_rows(modal, &state, 1.);
+            let shown = rows.len() - 1;
+            assert_eq!(
+                rows.last().unwrap().1,
+                daedalus_proto::agent_team::close_rows_hidden(state.team_rows() - shown),
+                "height {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_clean_worktrees_checkbox_stays_in_view_at_every_window_height() {
+        let state = team_state(30, 3);
+        for height in (120..=900).step_by(2) {
+            let modal = close_dialog_rect(1024., height as f32, 1., &state);
+            let rows = close_modal_team_rows(modal, &state, 1.);
+            assert!(
+                rows.iter().any(|(_, _, checkbox)| *checkbox),
+                "no checkbox at {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_line_of_room_holds_the_hint_or_the_checkbox() {
+        let row = |text: &str, checkbox| (text.to_string(), checkbox);
+        let plain = [row("a", false), row("b", false), row("c", false)];
+        assert_eq!(
+            fit_team_rows(&plain, 1),
+            [row(
+                &daedalus_proto::agent_team::close_rows_hidden(3),
+                false
+            )]
+        );
+        let with_checkbox = [row("note", false), row("box", true), row("c", false)];
+        assert_eq!(fit_team_rows(&with_checkbox, 1), [row("box", true)]);
+        assert_eq!(
+            fit_team_rows(&with_checkbox, 2),
+            [
+                row("box", true),
+                row(&daedalus_proto::agent_team::close_rows_hidden(2), false)
+            ]
+        );
+        assert_eq!(fit_team_rows(&with_checkbox, 3), with_checkbox);
     }
 }

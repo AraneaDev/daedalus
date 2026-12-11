@@ -4,6 +4,7 @@
 use super::DaedalusApp;
 use daedalus_proto::actions_v2::ActionRequest;
 use daedalus_proto::agent_team::{self, Reply, WorktreeStatus};
+use daedalus_proto::board_copy;
 use daedalus_ui::agent_board::{
     self, Action, ComposeBox, Popover, RequestAction, WorktreeAction, WorktreeRemoval,
 };
@@ -254,8 +255,15 @@ impl DaedalusApp {
         }
         if panel.worktree_write == Some(ticket) {
             panel.worktree_write = None;
-            if let Err(error) = result {
-                panel.notice = Some((error.clone(), true));
+            match result {
+                Err(error) => panel.notice = Some((error.clone(), true)),
+                // Remove all clean says what it kept, and why.
+                Ok(Reply::Removed { kept, .. }) => {
+                    if let Some(kept) = board_copy::worktrees_kept(kept) {
+                        panel.notice = Some((kept, false));
+                    }
+                }
+                Ok(_) => {}
             }
             // Removed or refused, the list and the board may have changed.
             self.read_team_worktrees();
@@ -267,18 +275,40 @@ impl DaedalusApp {
             return false;
         };
         panel.request_answer = None;
-        // A start that failed leaves the request waiting, with why.
-        let failed = match result {
-            Ok(Reply::Started { outcomes, .. }) => outcomes
-                .iter()
-                .find(|outcome| outcome.error.is_some())
-                .map(|outcome| agent_team::outcome_line(outcome, false)),
-            Ok(_) => None,
-            Err(error) => Some(error.clone()),
+        // A start that failed leaves the request waiting, with why. One that started but
+        // could not record the team or send the goal still says so.
+        let (failed, note) = match result {
+            Ok(Reply::Started {
+                outcomes,
+                goal_error,
+                team_error,
+                ..
+            }) => (
+                outcomes
+                    .iter()
+                    .find(|outcome| outcome.error.is_some())
+                    .map(|outcome| agent_team::outcome_line(outcome, false)),
+                {
+                    let notes: Vec<String> = goal_error
+                        .as_deref()
+                        .map(agent_team::goal_not_sent)
+                        .into_iter()
+                        .chain(team_error.clone())
+                        .collect();
+                    (!notes.is_empty()).then(|| notes.join(" "))
+                },
+            ),
+            Ok(_) => (None, None),
+            Err(error) => (Some(error.clone()), None),
         };
         match failed {
             Some(error) => panel.notice = Some((error, true)),
-            None => self.forget_request(request),
+            None => {
+                self.forget_request(request);
+                if let Some(note) = note {
+                    self.state.agent_board.notice = Some((note, true));
+                }
+            }
         }
         // Answered or not, the late reply still brings the board up to date.
         self.refresh_after_team_change();

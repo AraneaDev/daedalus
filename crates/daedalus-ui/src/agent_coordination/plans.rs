@@ -321,15 +321,14 @@ impl DaedalusApp {
                 if !panel.restore_attention_focus() {
                     panel.focused = Some(
                         panel
-                            .drawer_return
-                            .take()
+                            .pop_drawer_opener()
                             .unwrap_or_else(|| panel.goal_line_action()),
                     );
                 }
             }
             PlanAction::NewGoal => {
                 if panel.plans.view.is_none() {
-                    panel.drawer_return = Some(Action::Plan(PlanAction::NewGoal));
+                    panel.push_drawer_opener(Action::Plan(PlanAction::NewGoal));
                 }
                 self.open_plan_editor(EditorKind::NewGoal);
             }

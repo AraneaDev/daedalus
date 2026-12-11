@@ -345,7 +345,8 @@ fn thread_rows(rows: &mut Rows, panel: &AgentBoard, events: &[Event], name: &str
                 board_copy::message_header(event.at_ms, from, to, offset),
                 Appearance::MessageMeta,
             )]);
-            append_wrapped_as(rows, text, width, Appearance::MessageBody);
+            let text = board_copy::message_text(text);
+            append_wrapped_as(rows, &text, width, Appearance::MessageBody);
         }
     }
 }

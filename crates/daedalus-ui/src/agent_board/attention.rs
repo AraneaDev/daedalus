@@ -134,15 +134,6 @@ impl AgentBoard {
         }
     }
 
-    pub fn first_task_approval(&self) -> Option<Action> {
-        let board = self.snapshot.as_ref()?;
-        let target = AttentionTarget {
-            workspace: self.workspace?,
-            kind: Target::Task(board.proposals.first()?.id),
-        };
-        Some(Action::Attention(target))
-    }
-
     pub fn restore_attention_focus(&mut self) -> bool {
         let Some(target) = self.attention_return.take() else {
             return false;

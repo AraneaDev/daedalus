@@ -3,9 +3,10 @@ import { openStartDialog } from "./workbench-agent-team.js";
 import { MODES } from "./workbench-agent-team-model.js";
 import { closeResultDetails } from "./workbench-agent-conversation.js";
 import {
-  BACK_TO_PLAN, CONFIRM_TERMINAL_STOPPED, GOAL_AGENTS_CHANGED, GOAL_TABLE, HISTORY, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, SEND_BACK,
+  BACK_TO_PLAN, CONFIRM_TERMINAL_STOPPED, GOAL_AGENTS_CHANGED, GOAL_MARK_COLUMN, GOAL_TABLE, HISTORY, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, SEND_BACK,
   YOU_REVIEW_RECOVERY, approveRevision, goalPill, markLabel, recoveryDetail, revisionChanges, revisionTitle,
   youReviewRevision,
+  COPY_LEAD_BRIEF_FAILED,
 } from "./workbench-agent-board-copy.js";
 import {
   boardActions, boardSetupStep, boardStatus, clearBoardStatus, isCurrentBoard, leaveAgentBoard, openBoardSetup,
@@ -477,7 +478,9 @@ function planTable(view, plan) {
   if (summary) nodes.push(Object.assign(element("p", summary), { className: "board-drawer-note" }));
   const table = element("table");
   table.className = "board-goal-table";
-  table.createTHead().insertRow().append(...GOAL_TABLE.map((text) => Object.assign(element("th", text), { scope: "col" })));
+  const headings = [...GOAL_TABLE, GOAL_MARK_COLUMN].map((text) => Object.assign(element("th", text), { scope: "col" }));
+  headings.at(-1).className = "sr-only";
+  table.createTHead().insertRow().append(...headings);
   const body = table.createTBody();
   const reviewing = plan.status === "awaiting_approval";
   plan.tasks.forEach((task, index) => {
@@ -662,7 +665,7 @@ function planHandoff(view, plan) {
       await localClipboardWrite(brief);
       if (isCurrentBoard(view)) boardStatus("Lead brief copied.");
     } catch {
-      if (isCurrentBoard(view)) boardStatus("Could not copy the lead brief.", true);
+      if (isCurrentBoard(view)) boardStatus(COPY_LEAD_BRIEF_FAILED, true);
     }
   });
   controls.append(open, copy);

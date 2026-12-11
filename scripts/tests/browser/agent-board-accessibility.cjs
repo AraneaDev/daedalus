@@ -3,6 +3,7 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { afterBrowserReply, fixture, poll, replacementPane, secondPane, start, userWorkspace } = require("./fixture.cjs");
 const { refreshAttentionFixture } = require("./board-fixture.cjs");
+const copyFixture = require("../fixtures/agent-board-copy.json");
 
 test("Workbench buttons inherit a shared size, icon, and keyboard focus", async (t) => {
   const { page } = await start(t);
@@ -440,3 +441,129 @@ for (const outcome of ["success", "failure"]) {
     assert.equal(request.document.name, "Unsaved new draft");
   });
 }
+
+async function openComposeBoard(t) {
+  const panes = [...userWorkspace.panes, { ...userWorkspace.panes[0], id: replacementPane }]
+    .map((pane) => ({ ...pane, role: "agent" }));
+  const started = await start(t, { ...userWorkspace, panes });
+  started.state.board.orchestrator = "lead";
+  started.state.board.participants = [
+    { name: "lead", pane: secondPane, online: true },
+    { name: "builder", pane: replacementPane, online: true },
+  ];
+  await started.page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = started.page.getByRole("region", { name: "Agent Board", exact: true });
+  await board.locator('[data-agent-card][data-focus-group="lead"]').waitFor();
+  const message = board.getByRole("textbox", { name: "Message", exact: true });
+  const send = board.getByRole("button", { name: "Send message", exact: true });
+  return { ...started, board, message, send, error: board.locator("#board-compose-error") };
+}
+
+test("Agent Board compose refusals announce late and clear when the draft changes", async (t) => {
+  const { page, message, send, error } = await openComposeBoard(t);
+  // Item 31: the live region is shown empty first and filled a frame later, so it is announced.
+  await page.evaluate(() => {
+    const node = document.getElementById("board-compose-error");
+    window.composeErrorLog = [];
+    new MutationObserver(() => window.composeErrorLog.push({ hidden: node.hidden, text: node.textContent }))
+      .observe(node, { attributes: true, childList: true, characterData: true, subtree: true });
+  });
+  await message.fill("@nobody hello");
+  await send.click();
+  await error.getByText("No agent named nobody is on the board.", { exact: true }).waitFor();
+  const log = await page.evaluate(() => window.composeErrorLog);
+  const shown = log.findIndex(({ hidden }) => !hidden);
+  assert(shown >= 0, JSON.stringify(log));
+  assert.equal(log[shown].text, "", "the region is empty when it is shown: " + JSON.stringify(log));
+  // Item 29: typing clears the refusal.
+  await message.pressSequentially("!");
+  await error.waitFor({ state: "hidden" });
+  // Item 26: a draft that is only a mention says what is missing.
+  await message.fill("@lead");
+  await send.click();
+  await error.getByText("Write a message after @lead to send it.", { exact: true }).waitFor();
+  await message.pressSequentially("x");
+  await error.waitFor({ state: "hidden" });
+});
+
+test("Agent Board send during another board write waits and then sends once", async (t) => {
+  const { page, board, state, calls, message, send, error } = await openComposeBoard(t);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.agentBeforeRequest = (request) => request.action === "agent.set_approval_mode" ? held : undefined;
+  await board.locator("#board-policy-chip").click();
+  await board.getByRole("button", { name: "Direct dispatch", exact: true }).click();
+  await board.getByRole("button", { name: "Save approval mode" }).click();
+  await board.getByText("Applying change…", { exact: true }).waitFor();
+  await message.fill("@lead hello");
+  // Enter, not a click: a press outside the open popover would dismiss it and move the button.
+  await message.press("Enter");
+  await message.press("Enter");
+  await page.waitForTimeout(200);
+  assert(!calls.some(({ request }) => request.action === "agent.send"), "nothing is sent during the write");
+  assert.equal(await message.inputValue(), "@lead hello", "the draft stays in the box");
+  assert(await error.isHidden());
+  release();
+  await poll(() => calls.some(({ request }) => request.action === "agent.send"));
+  await page.waitForFunction(() => document.getElementById("board-compose-text")?.value === "");
+  await page.waitForTimeout(300);
+  assert.equal(calls.filter(({ request }) => request.action === "agent.send").length, 1, "queued once, sent once");
+  void send;
+});
+
+test("Agent Board shows a team message the Agent filter would hide", async (t) => {
+  const { board, message, send } = await openComposeBoard(t);
+  const picker = board.locator("#board-conversation-agent");
+  await picker.click();
+  await board.locator("#board-conversation-agents").getByRole("button", { name: "builder", exact: true }).click();
+  assert.equal((await picker.textContent()).trim(), "Agent · builder");
+  await message.fill("Status please");
+  await send.click();
+  await board.locator("#board-feed").getByText("Status please", { exact: true }).waitFor();
+  assert.equal((await picker.textContent()).trim(), "Agent · Everyone");
+});
+
+test("Agent Board pauses the agent tail while the tab is hidden", async (t) => {
+  const { page, board, calls } = await openComposeBoard(t);
+  const snapshots = () => calls.filter(({ request }) => request.action === "terminal.snapshot").length;
+  await board.getByRole("button", { name: "Details · lead", exact: true }).click();
+  await poll(() => snapshots() >= 1);
+  const visibility = (hidden) => page.evaluate((value) => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await visibility(true);
+  await page.waitForTimeout(400);
+  const before = snapshots();
+  await page.waitForTimeout(4500);
+  assert.equal(snapshots(), before, "no snapshot is read while the tab is hidden");
+  await visibility(false);
+  await poll(() => snapshots() > before);
+});
+
+test("Agent Board keeps its run count out of the live log and its popover anchors valid", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page } = await start(t, workspace);
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const register = board.getByRole("region", { name: "Add an open terminal", exact: true });
+  for (const [pane, name] of [[fixture.pane, "custom-lead"], [secondPane, "reviewer"]]) {
+    await board.getByRole("button", { name: "Add an open terminal", exact: true }).click();
+    await register.getByLabel("Agent terminal").selectOption(pane);
+    await register.getByLabel("Name", { exact: true }).fill(name);
+    await register.getByRole("button", { name: "Add to board", exact: true }).click();
+    await board.locator(`[data-agent-card][data-focus-group="${name}"]`).waitFor();
+  }
+  const fold = board.locator("#board-feed .board-fold-line").first();
+  await fold.waitFor();
+  // Item 37: the count is its own aria-hidden node, so a change in it is not announced.
+  assert.match(await fold.locator('[aria-hidden="true"]').textContent(), /\d+ more events?$/);
+  assert.doesNotMatch(await fold.evaluate((node) =>
+    [...node.childNodes].filter((child) => child.nodeType === 3 || !child.matches('[aria-hidden="true"]'))
+      .map((child) => child.textContent).join("")), /more event/);
+  // Item 51: a div popover does not sit inside a span.
+  for (const id of ["board-policy-anchor", "board-stop-anchor", "board-more-anchor"]) {
+    assert.equal(await page.locator("#" + id).evaluate((node) => node.tagName), "DIV", id);
+  }
+});

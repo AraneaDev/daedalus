@@ -31,6 +31,15 @@ pub struct ConversationFilter {
     pub agent: Option<String>,
 }
 
+/// What a check of header focus looked at: the focused header action, the window, and the
+/// header's buttons. The same inputs give the same answer, so they are not looked at twice.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeaderFocusCheck {
+    pub(crate) focused: Action,
+    pub(crate) viewport: (u32, u32, u32),
+    pub(crate) buttons: Vec<(String, Option<Action>)>,
+}
+
 /// Which goal page the goal drawer shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GoalView {
@@ -253,6 +262,12 @@ pub struct AgentBoard {
     pub popover: Option<Popover>,
     /// Where focus returns when the drawer or the popover closes.
     pub drawer_return: Option<Action>,
+    /// The openers of the drawers beneath the open one, innermost last.
+    pub drawer_return_below: Vec<Action>,
+    /// What the last check of header focus looked at; see [`header_focus_check_due`].
+    ///
+    /// [`header_focus_check_due`]: crate::agent_board::header_focus_check_due
+    pub header_focus_check: Option<HeaderFocusCheck>,
     pub conversation: ConversationFilter,
     /// Scroll offsets of the Needs you band and the regions, in logical pixels.
     pub needs_you_offset: f32,

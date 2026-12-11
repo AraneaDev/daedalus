@@ -1,6 +1,7 @@
 import {
   DISPATCH_DESCRIPTION, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, SETUP_STEPS,
   TEAM_REFRESHED, TEAM_REFRESHING, goalLine, teamRefreshFailed,
+  ACTIVITY_REFRESH_FAILED, boardRefreshFailed,
 } from "./workbench-agent-board-copy.js";
 import {
   boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, proposalById,
@@ -287,6 +288,9 @@ function renderGoalLine(view) {
 // The goal drawer opens on the active plan, or on the goals when there is none.
 function openDrawer(view, drawer, opener = null, goalView = null) {
   if (!isCurrentBoard(view)) return;
+  // A drawer that replaces the one Review opened ends that return: only the Review that opened
+  // the drawer in front is returned to (`openAttentionPlan` sets it again after this).
+  view.drawerAttention = null;
   // The goals come to the front of a New goal draft and keep it; other drawers replace the team dialog.
   if (drawer !== "start" && view.startDialog?.mode !== "new_goal") teamDialogActions.closeStartDialog(view, false);
   if (drawer !== "task") taskActions.closeTaskDetails(view, false);
@@ -452,7 +456,7 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
       const updated = await timeline;
       if (!isCurrentBoard(view) || view.writing) return;
       if (!updated) {
-        boardStatus("Could not refresh activity.", true, "timeline-read");
+        boardStatus(ACTIVITY_REFRESH_FAILED, true, "timeline-read");
         return;
       }
     }
@@ -468,7 +472,7 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
     if (explicit) void readAgentList(view);
   } catch (error) {
     if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
-      boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true, "board-read");
+      boardStatus(fromButton ? boardRefreshFailed(error.message) : error.message, true, "board-read");
       // Without a board the Team column still fills from the roster, like the native board's.
       if (fromButton && !view.state) await readTeam(view);
     }
@@ -603,6 +607,8 @@ async function refreshAfterWrite(view, action, reply, message, sameSelection) {
 function restoreWriteControls(view, operation, progress, showBoardProgress) {
   const planWrite = view.writing === "plan";
   view.writing = false;
+  const waiting = view.afterWrite;
+  view.afterWrite = null;
   if (isCurrentBoard(view)) {
     if (planWrite && view.state) attentionActions.renderAttention(view, boardActions);
     if (showBoardProgress && byId("board-status").textContent === progress) boardStatus("");
@@ -612,6 +618,8 @@ function restoreWriteControls(view, operation, progress, showBoardProgress) {
     if (view.requireCheck) taskActions.setBoardDraftControls(true);
     byId("board-operation-submit").removeAttribute("aria-disabled");
   }
+  // A send that waited for this write goes out now.
+  waiting?.();
 }
 
 async function writeBoard(view, action, fields, success, operation = null) {

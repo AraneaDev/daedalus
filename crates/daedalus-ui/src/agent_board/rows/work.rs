@@ -12,6 +12,36 @@ use daedalus_proto::board_copy::{self, StageColumn, Tone};
 /// How many results the Done column shows.
 const DONE_SHOWN: usize = 20;
 
+/// The events the Done column shows, newest first: finished tasks and reported plan tasks of
+/// the agent the work filter names, up to [`DONE_SHOWN`].
+fn done_events<'a>(
+    events: &'a [Event],
+    filter: Option<&'a str>,
+) -> impl Iterator<Item = &'a Event> {
+    events
+        .iter()
+        .rev()
+        .filter(move |event| match &event.kind {
+            EventKind::TaskFinished { name: agent, .. }
+            | EventKind::PlanTaskReported {
+                assignee: agent, ..
+            } => filter.is_none_or(|filter| filter == agent),
+            _ => false,
+        })
+        .take(DONE_SHOWN)
+}
+
+/// Whether the Done column shows the result with this sequence.
+pub(in crate::agent_board) fn result_row_shown(panel: &AgentBoard, sequence: u64) -> bool {
+    panel.snapshot.as_ref().is_some_and(|board| {
+        done_events(
+            super::board_events(panel, board),
+            panel.work_filter.as_deref(),
+        )
+        .any(|event| event.sequence == sequence)
+    })
+}
+
 pub(super) fn outcome_tone(outcome: Outcome) -> Tone {
     match outcome {
         Outcome::Completed => Tone::Working,
@@ -203,16 +233,14 @@ fn columns(
         }),
     );
 
-    let done: Rows = events
-        .iter()
-        .rev()
+    let done: Rows = done_events(events, panel.work_filter.as_deref())
         .filter_map(|event| match &event.kind {
             EventKind::TaskFinished {
                 name,
                 task,
                 outcome,
                 result,
-            } if wanted(name) => {
+            } => {
                 let title = retained_brief(panel, *task)
                     .map_or_else(|| first_line(result), |brief| first_line(&brief.goal));
                 Some(vec![
@@ -239,7 +267,7 @@ fn columns(
                 assignee,
                 outcome,
                 ..
-            } if wanted(assignee) => {
+            } => {
                 let goal = plan_goal(panel, *plan, task_id);
                 let title = (
                     goal.unwrap_or(task_id),
@@ -267,7 +295,6 @@ fn columns(
             }
             _ => None,
         })
-        .take(DONE_SHOWN)
         .collect();
 
     let dispatch = board.mode.submit_label();

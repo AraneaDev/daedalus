@@ -209,7 +209,7 @@ impl AgentBoard {
                     panel.plans.view = Some(PlanView::Plan(id));
                     // New goal goes away with an active goal; closing the plan focuses the
                     // goal line in its place.
-                    panel.drawer_return = None;
+                    panel.clear_drawer_openers();
                     panel.plans.error = None;
                     panel.plans.write_error = false;
                     closed_editor = true;

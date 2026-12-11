@@ -216,9 +216,18 @@ pub struct Registry {
     /// One lock per workspace for starting, growing and stopping its team. Always taken before
     /// the workspace lifecycle lock, never while holding it.
     team_locks: std::sync::Mutex<HashMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>,
+    /// One lock per canonical folder for the team worktrees every workspace open on it shares:
+    /// held by an agent's start from creating its worktree until it is on the board, and by
+    /// Remove all clean. Always taken after a team lock, never before one. Entries are kept,
+    /// so two callers on one folder can never hold different locks.
+    worktree_locks: std::sync::Mutex<HashMap<std::path::PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Tests make the next team op that matches fail, as a failed save would.
     #[cfg(test)]
     team_op_fault: std::sync::Mutex<Option<TeamOpFault>>,
+    /// Tests pause the next agent start once its worktree is recorded: it says so on the
+    /// first channel and waits for the second.
+    #[cfg(test)]
+    start_pause: std::sync::Mutex<Option<StartPause>>,
     /// What the nudger still has to type into agent panes.
     agent_nudges: std::sync::Mutex<crate::agent_nudge::Nudges>,
     workbench_store: WorkbenchStore,
@@ -272,8 +281,11 @@ impl Registry {
             agent_bus,
             team_store: crate::agent_teams::store::TeamsStore::new(teams_path),
             team_locks: Default::default(),
+            worktree_locks: Default::default(),
             #[cfg(test)]
             team_op_fault: Default::default(),
+            #[cfg(test)]
+            start_pause: Default::default(),
             agent_nudges: Default::default(),
             workbench_store: WorkbenchStore::new(workbench_directory),
             runner_completions: Default::default(),
@@ -469,6 +481,11 @@ impl Registry {
 /// Picks the team op a test makes fail.
 #[cfg(test)]
 type TeamOpFault = fn(&crate::agent_bus::TeamOp) -> bool;
+#[cfg(test)]
+type StartPause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
 
 #[cfg(test)]
 mod tests;

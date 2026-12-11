@@ -333,12 +333,20 @@ impl TeamDraft {
     }
 
     /// Whether `outcome`'s agent is running: it started cleanly, or it is in the team or on
-    /// the board even though something went wrong (such as not becoming the lead).
+    /// the board, on the pane the start reported, even though something went wrong (such as
+    /// not becoming the lead). A participant of the same name on another pane is not it.
     pub fn started(&self, outcome: &AgentOutcome, board: Option<&Board>) -> bool {
         let name = &outcome.spec.name;
         outcome.error.is_none()
             || self.members.contains(name)
-            || board.is_some_and(|board| board.participants.iter().any(|m| &m.name == name))
+            || outcome.pane.is_some_and(|pane| {
+                board.is_some_and(|board| {
+                    board
+                        .participants
+                        .iter()
+                        .any(|m| &m.name == name && m.pane == pane)
+                })
+            })
     }
 
     /// The agents whose start failed, for Retry failed.
@@ -463,5 +471,59 @@ impl TeamDraft {
             name: name.trim().to_string(),
             rows,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daedalus_proto::PaneId;
+
+    fn on_board(name: &str, pane: PaneId) -> Board {
+        Board {
+            participants: vec![
+                serde_json::from_value(serde_json::json!({
+                    "name": name, "pane": pane, "online": true,
+                }))
+                .unwrap(),
+            ],
+            ..Board::default()
+        }
+    }
+
+    fn outcome(name: &str, error: Option<&str>, pane: Option<PaneId>) -> AgentOutcome {
+        AgentOutcome {
+            spec: AgentSpec {
+                name: name.into(),
+                role: "Docs".into(),
+                client: AgentClient::Claude,
+                model: None,
+                place: Place::Shared,
+                permissions: Permissions::ClientDefault,
+                orchestrator: false,
+            },
+            error: error.map(str::to_owned),
+            pane,
+        }
+    }
+
+    #[test]
+    fn a_same_named_participant_on_another_pane_is_not_the_started_agent() {
+        let draft = TeamDraft::new(
+            DraftMode::AddAgent,
+            &agent_team::builtin_shapes()[0],
+            &|_| false,
+        );
+        let earlier = PaneId::new();
+        let board = on_board("docs", earlier);
+        // docs was on the board before the start, which failed: the start did not run it.
+        let failed = outcome("docs", Some("docs could not join the board"), None);
+        assert!(!draft.started(&failed, Some(&board)));
+
+        // An agent that started but did not become the lead runs on the pane it reported.
+        let ours = PaneId::new();
+        let not_lead = outcome("docs", Some("docs started but is not the lead"), Some(ours));
+        assert!(draft.started(&not_lead, Some(&on_board("docs", ours))));
+        assert!(!draft.started(&not_lead, Some(&board)));
     }
 }

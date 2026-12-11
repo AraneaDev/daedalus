@@ -6,6 +6,7 @@ const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { chromium } = require(process.env.DAEDALUS_PLAYWRIGHT_MODULE || "playwright");
 const { captureScreenshot, screenshotPath } = require("./docs-screenshot.cjs");
+const { clickRefresh } = require("./browser/fixture.cjs");
 
 const bin = process.env.DAEDALUS_TEST_BIN_DIR || join(__dirname, "..", "..", "target", "debug");
 const directory = mkdtempSync(join(tmpdir(), "ddweb-"));
@@ -504,14 +505,6 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await board.waitFor({ state: "hidden" });
   assert.equal(await page.locator("#pane-id").textContent(), terminal);
   await page.waitForFunction(() => document.activeElement?.id === "terminal-capture");
-}
-
-// Refresh board sits in the header, or in its More actions on a board under 1200 px.
-async function clickRefresh(board) {
-  const button = board.locator("#reload-board");
-  if (await button.isVisible()) return button.click();
-  await board.locator("#board-more-actions-button").click();
-  await board.getByRole("menuitem", { name: "Refresh board", exact: true }).click();
 }
 
 async function fillGoalDraft(board, title, reviewerPane) {
