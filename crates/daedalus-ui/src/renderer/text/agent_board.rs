@@ -2,7 +2,7 @@ use super::{AppState, ChromeLineSpec, ChromeText, Rect, TextRenderer, Theme, Wor
 use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
-    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE,
+    BOARD_EXPLANATION_LINE_HEIGHT, BOARD_META_EVENT_PAD, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE,
     BOARD_RESULT_LINE_HEIGHT, BOARD_RESULT_SIZE, BOARD_TEXT_INSET, ComposeBox, Editor, EditorKind,
     Field, Item, MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, PlanAction, TeamAction,
 };
@@ -66,7 +66,7 @@ fn label_style(item: &Item, theme: &Theme, s: f32) -> LabelStyle {
         | Appearance::DisabledAttention
         | Appearance::DisabledPicker => (13., theme.text_primary.with_alpha(0.64), false),
         Appearance::BoardMeta
-        | Appearance::BoardMetaWrapped
+        | Appearance::BoardMetaWrapped { .. }
         | Appearance::BriefLine
         | Appearance::MessageMeta
         | Appearance::FoldLine => (BOARD_META_SIZE, theme.text_muted, false),
@@ -93,7 +93,7 @@ fn label_style(item: &Item, theme: &Theme, s: f32) -> LabelStyle {
         Appearance::ResultBody => BOARD_RESULT_LINE_HEIGHT,
         Appearance::MessageBody => MESSAGE_BODY_LINE_HEIGHT,
         Appearance::BoardMeta
-        | Appearance::BoardMetaWrapped
+        | Appearance::BoardMetaWrapped { .. }
         | Appearance::BriefLine
         | Appearance::MessageMeta
         | Appearance::FoldLine => BOARD_META_LINE_HEIGHT,
@@ -287,7 +287,14 @@ impl TextRenderer {
         let spec = ChromeLineSpec {
             text: &item.label,
             left: rect.x + padding,
-            top: rect.y + ((rect.height - line * s) / 2.).max(0.),
+            top: match item.appearance {
+                // A wrapped event's lines sit at the top of their row, under the room its first
+                // line keeps above.
+                Appearance::BoardMetaWrapped { first, .. } => {
+                    rect.y + if first { BOARD_META_EVENT_PAD * s } else { 0. }
+                }
+                _ => rect.y + ((rect.height - line * s) / 2.).max(0.),
+            },
             max_w: (rect.width - padding - trailing_padding).max(1.),
             bounds: rect,
             font_size_logical: font,

@@ -1,11 +1,11 @@
 use super::drawer::{DrawerContent, FooterStyle, drawer_content, is_drawer_header};
 use super::{
     Action, AgentBoard, Appearance, BOARD_EXPLANATION_LINE_HEIGHT, BOARD_ITEM_GAP,
-    BOARD_META_LINE_HEIGHT, BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER, BOARD_SECTION_SPACE,
-    BOARD_TEXT_INSET, Board, Cell, Details, DraftMode, Drawer, EditorKind, GoalView,
-    MESSAGE_BODY_LINE_HEIGHT, PlanAction, Popover, Rows, TeamAction, WorktreeAction, active_plan,
-    attention, board_events, button, compose_rows, control, conversation_feed_rows, feedback,
-    first_run, label,
+    BOARD_META_EVENT_PAD, BOARD_META_LINE_HEIGHT, BOARD_RESULT_LINE_HEIGHT, BOARD_SCROLLBAR_GUTTER,
+    BOARD_SECTION_SPACE, BOARD_TEXT_INSET, Board, Cell, Details, DraftMode, Drawer, EditorKind,
+    GoalView, MESSAGE_BODY_LINE_HEIGHT, PlanAction, Popover, Rows, TeamAction, WorktreeAction,
+    active_plan, attention, board_events, button, compose_rows, control, conversation_feed_rows,
+    feedback, first_run, label,
     label_layout::{finish_layout, measure_board_label, wrapped_label_lines},
     mission::{self, FrameMode, Region, Regions},
     plans, roster_rows, setup_step, team_heading_row, team_rows, work_rows,
@@ -267,7 +267,7 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
         [(_, Appearance::ResultBody, None)] => standard.min(BOARD_RESULT_LINE_HEIGHT * scale),
         [(_, Appearance::MessageBody, None)] => standard.min(MESSAGE_BODY_LINE_HEIGHT * scale),
         [(_, Appearance::BoardMeta | Appearance::MessageMeta, None)] => {
-            standard.min((BOARD_META_LINE_HEIGHT + 8.) * scale)
+            standard.min((BOARD_META_LINE_HEIGHT + 2. * BOARD_META_EVENT_PAD) * scale)
         }
         [(text, Appearance::FoldLine, None), rest @ ..] => {
             let toggle = match rest {
@@ -280,8 +280,12 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
             let lines = wrapped_label_lines(text, available, scale, Appearance::BoardMeta);
             (lines as f32 * BOARD_META_LINE_HEIGHT + 8.) * scale
         }
-        // The lines of a wrapped event follow each other at the line height.
-        [(_, Appearance::BoardMetaWrapped, None)] => standard.min(BOARD_META_LINE_HEIGHT * scale),
+        // The lines of a wrapped event follow each other at the line height; its first line has
+        // the room above that a single line has, its last the room below.
+        [(_, Appearance::BoardMetaWrapped { first, last }, None)] => {
+            let lead = f32::from(u8::from(*first)) + f32::from(u8::from(*last));
+            (BOARD_META_LINE_HEIGHT + lead * BOARD_META_EVENT_PAD) * scale
+        }
         [(_, Appearance::BriefLine, None)] => standard.min(21. * scale),
         // A heading too long for its column takes a second line rather than clip.
         [(text, Appearance::Section, None)] => {

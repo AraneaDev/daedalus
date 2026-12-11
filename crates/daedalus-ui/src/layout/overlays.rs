@@ -195,19 +195,9 @@ pub fn close_modal_team_rows(
     } else {
         texts.len()
     };
-    // Rows that do not fit give their last place to one line saying how many are left out.
-    let hidden = texts.len().saturating_sub(fits);
-    let (shown, hint) = if hidden > 0 && fits > 1 {
-        let hidden = hidden + 1;
-        let hint = daedalus_proto::agent_team::close_rows_hidden(hidden);
-        (fits - 1, Some((hint, false)))
-    } else {
-        (fits, None)
-    };
-    texts
+    let shown = fit_team_rows(&texts, fits);
+    shown
         .into_iter()
-        .take(shown)
-        .chain(hint)
         .enumerate()
         .map(|(index, (text, checkbox))| {
             let mut rect = close_modal_row_rect(modal, start + index as f32 * pitch, metrics);
@@ -215,6 +205,32 @@ pub fn close_modal_team_rows(
             (rect, text, checkbox)
         })
         .collect()
+}
+
+/// The rows of the dialog's team part that `fits` lines can hold. Rows that do not fit give
+/// their last place to one line saying how many are left out. The checkbox is a control, so it
+/// stays in view ahead of the cut: it takes the place of the last row shown, or, when only one
+/// line fits, the hint's.
+fn fit_team_rows(texts: &[(String, bool)], fits: usize) -> Vec<(String, bool)> {
+    let total = texts.len();
+    let mut shown: Vec<(String, bool)> = if total > fits {
+        texts.iter().take(fits.saturating_sub(1)).cloned().collect()
+    } else {
+        texts.to_vec()
+    };
+    if let Some(checkbox) = texts.iter().find(|(_, checkbox)| *checkbox)
+        && !shown.contains(checkbox)
+    {
+        match shown.last_mut() {
+            Some(last) => *last = checkbox.clone(),
+            None => shown.push(checkbox.clone()),
+        }
+    }
+    let hidden = total - shown.len();
+    if hidden > 0 && shown.len() < fits {
+        shown.push((daedalus_proto::agent_team::close_rows_hidden(hidden), false));
+    }
+    shown
 }
 
 /// Rectangle for the "Remove {n} clean worktrees" checkbox, when there are clean team
@@ -502,5 +518,79 @@ mod tests {
         for pair in rows.windows(2) {
             assert!(pair[0].0.bottom() <= pair[1].0.y + 0.01);
         }
+    }
+
+    fn team_state(kept: usize, clean: usize) -> CloseWorkspaceModalState {
+        use daedalus_proto::agent_team::WorktreeStatus;
+        let status = |n: usize, uncommitted: u32| WorktreeStatus {
+            path: format!("/w/a{n}").into(),
+            branch: format!("team/a{n}"),
+            base_branch: "master".into(),
+            agent: format!("agent-{n}"),
+            agent_on_board: true,
+            uncommitted,
+            changes: Vec::new(),
+            ahead: 0,
+            merged: true,
+            error: None,
+        };
+        let mut state = CloseWorkspaceModalState::default();
+        state.team_running = true;
+        state.team_worktrees = (0..kept)
+            .map(|n| status(n, 2))
+            .chain((kept..kept + clean).map(|n| status(n, 0)))
+            .collect();
+        state
+    }
+
+    #[test]
+    fn a_short_window_says_how_many_team_rows_it_leaves_out() {
+        let state = team_state(40, 0);
+        for height in (120..=600).step_by(2) {
+            let modal = close_dialog_rect(1024., height as f32, 1., &state);
+            let rows = close_modal_team_rows(modal, &state, 1.);
+            let shown = rows.len() - 1;
+            assert_eq!(
+                rows.last().unwrap().1,
+                daedalus_proto::agent_team::close_rows_hidden(state.team_rows() - shown),
+                "height {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_clean_worktrees_checkbox_stays_in_view_at_every_window_height() {
+        let state = team_state(30, 3);
+        for height in (120..=900).step_by(2) {
+            let modal = close_dialog_rect(1024., height as f32, 1., &state);
+            let rows = close_modal_team_rows(modal, &state, 1.);
+            assert!(
+                rows.iter().any(|(_, _, checkbox)| *checkbox),
+                "no checkbox at {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_line_of_room_holds_the_hint_or_the_checkbox() {
+        let row = |text: &str, checkbox| (text.to_string(), checkbox);
+        let plain = [row("a", false), row("b", false), row("c", false)];
+        assert_eq!(
+            fit_team_rows(&plain, 1),
+            [row(
+                &daedalus_proto::agent_team::close_rows_hidden(3),
+                false
+            )]
+        );
+        let with_checkbox = [row("note", false), row("box", true), row("c", false)];
+        assert_eq!(fit_team_rows(&with_checkbox, 1), [row("box", true)]);
+        assert_eq!(
+            fit_team_rows(&with_checkbox, 2),
+            [
+                row("box", true),
+                row(&daedalus_proto::agent_team::close_rows_hidden(2), false)
+            ]
+        );
+        assert_eq!(fit_team_rows(&with_checkbox, 3), with_checkbox);
     }
 }

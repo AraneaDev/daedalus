@@ -283,12 +283,19 @@ impl BoardLabelLayout<'_> {
             &cached.lines
         };
         // A wrapped event's lines sit one under the other, not a padded row each.
-        let appearance = if appearance == Appearance::BoardMeta && lines.len() > 1 {
-            Appearance::BoardMetaWrapped
-        } else {
-            appearance
-        };
-        rows.extend(lines.iter().map(|line| vec![label(line, appearance)]));
+        let wrapped = appearance == Appearance::BoardMeta && lines.len() > 1;
+        let count = lines.len();
+        rows.extend(lines.iter().enumerate().map(|(index, line)| {
+            let appearance = if wrapped {
+                Appearance::BoardMetaWrapped {
+                    first: index == 0,
+                    last: index + 1 == count,
+                }
+            } else {
+                appearance
+            };
+            vec![label(line, appearance)]
+        }));
     }
 
     pub(super) fn retain_visible_labels(&mut self) {
@@ -442,34 +449,62 @@ mod label_cache_tests {
         });
     }
 
-    #[test]
-    fn a_wrapped_event_keeps_its_lines_at_the_line_height() {
-        let mut state = state();
-        let name = "builder with a rather long name ".repeat(6);
-        state.agent_board.timeline.push(Event {
-            sequence: 1,
-            kind: EventKind::ParticipantLeft { name: name.clone() },
-            at_ms: 0,
-        });
-        let board = layout(&state, Rect::new(0., 0., 390., 900.), 1.);
-        let lines: Vec<_> = board
+    /// The top and bottom of the text of each event line, in the order drawn, with whether the
+    /// line starts and ends its event.
+    fn event_lines(board: &super::super::BoardLayout) -> Vec<(f32, f32, bool, bool)> {
+        use super::super::{BOARD_META_EVENT_PAD, BOARD_META_LINE_HEIGHT};
+        board
             .items
             .iter()
-            .filter(|item| {
-                matches!(
-                    item.appearance,
-                    Appearance::BoardMeta | Appearance::BoardMetaWrapped
-                )
+            .filter_map(|item| match item.appearance {
+                Appearance::BoardMeta => Some((
+                    item.rect.y + BOARD_META_EVENT_PAD,
+                    item.rect.y + BOARD_META_EVENT_PAD + BOARD_META_LINE_HEIGHT,
+                    true,
+                    true,
+                )),
+                Appearance::BoardMetaWrapped { first, last } => {
+                    let top = item.rect.y + if first { BOARD_META_EVENT_PAD } else { 0. };
+                    Some((top, top + BOARD_META_LINE_HEIGHT, first, last))
+                }
+                _ => None,
             })
-            .collect();
-        // The line count depends on the platform font, so only that it wraps is checked.
-        assert!(lines.len() > 1, "the event wraps at 390 px: {lines:?}");
+            .collect()
+    }
+
+    #[test]
+    fn wrapped_events_keep_their_lines_tight_and_the_gap_between_events() {
+        let mut state = state();
+        let long = "builder with a rather long name ".repeat(6);
+        let events = [long.clone(), long, "short".to_string()];
+        for (sequence, by) in events.into_iter().enumerate() {
+            state.agent_board.timeline.push(Event {
+                sequence: sequence as u64 + 1,
+                kind: EventKind::TaskCancelled {
+                    by,
+                    task: Uuid::new_v4(),
+                    to: "worker".into(),
+                },
+                at_ms: 0,
+            });
+        }
+        let board = layout(&state, Rect::new(0., 0., 390., 1400.), 1.);
+        let lines = event_lines(&board);
+        // The line count depends on the platform font, so only that two events wrap is checked.
+        assert!(
+            lines.iter().filter(|line| line.2 && !line.3).count() >= 2,
+            "two events wrap at 390 px: {lines:?}"
+        );
+        assert!(lines.last().is_some_and(|line| line.2 && line.3));
         for pair in lines.windows(2) {
-            let pitch = pair[1].rect.y - pair[0].rect.y;
-            assert!(
-                (pitch - super::super::BOARD_META_LINE_HEIGHT).abs() < 0.01,
-                "wrapped lines sit {pitch} apart"
-            );
+            let gap = pair[1].0 - pair[0].1;
+            if pair[0].3 {
+                // Between events: what two single-line events keep apart.
+                assert!((gap - 8.).abs() < 0.01, "events sit {gap} apart: {lines:?}");
+            } else {
+                // Within one event the lines follow each other.
+                assert!(gap.abs() < 0.01, "wrapped lines sit {gap} apart: {lines:?}");
+            }
         }
     }
 

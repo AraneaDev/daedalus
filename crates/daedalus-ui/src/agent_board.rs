@@ -738,7 +738,10 @@ pub enum Appearance {
     BoardMeta,
     /// A line of an event that wraps: it follows the one before at the line's own height, where
     /// a single event's line has room above and below.
-    BoardMetaWrapped,
+    BoardMetaWrapped {
+        first: bool,
+        last: bool,
+    },
     BriefLine,
     ResultBody,
     MessageBody,
@@ -816,7 +819,7 @@ impl Appearance {
                 | Self::Explanation
                 | Self::SectionStatus { .. }
                 | Self::BoardMeta
-                | Self::BoardMetaWrapped
+                | Self::BoardMetaWrapped { .. }
                 | Self::BriefLine
                 | Self::ResultBody
                 | Self::MessageBody
@@ -979,6 +982,8 @@ pub(crate) const BOARD_EXPLANATION_FONT_SIZE: f32 = 12.;
 pub(crate) const BOARD_EXPLANATION_LINE_HEIGHT: f32 = 16.;
 pub(crate) const BOARD_META_SIZE: f32 = 12.;
 pub(crate) const BOARD_META_LINE_HEIGHT: f32 = 16.;
+/// The room a single-line event keeps above and below its text, in logical pixels.
+pub(crate) const BOARD_META_EVENT_PAD: f32 = 4.;
 pub(crate) const BOARD_RESULT_SIZE: f32 = 13.;
 pub(crate) const BOARD_RESULT_LINE_HEIGHT: f32 = 18.;
 pub(crate) const MESSAGE_BODY_SIZE: f32 = 13.;
