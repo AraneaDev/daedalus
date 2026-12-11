@@ -504,7 +504,7 @@ const requestLabels = teamCopy.request_labels;
 const worktreeLabels = teamCopy.worktree_labels;
 const asked = (id, role, client, model, reason) => ({ id, from: "lead", role, client, model, reason, requested_at_ms: 1 });
 const docsRequest = asked("88888888-0000-4000-8000-000000000001", "docs", "claude", null,
-  "Need docs‮ written​");
+  "Need docs\u202e written\u200b");
 const reviewRequest = asked("88888888-0000-4000-8000-000000000002", "reviewer", "codex", "gpt-6.2-sol",
   "Second pair of eyes");
 const testRequest = asked("88888888-0000-4000-8000-000000000003", "tester", "claude", null, "");
@@ -519,6 +519,36 @@ const requestRows = (board) => board.locator('#board-attention-list > [data-atte
 const requestRow = (board, request) => requestRows(board).filter({ hasText: request.role + " (" });
 const titleOf = (request, position) => `lead wants another agent: ${
   request.model ? "Codex · " + request.model : "Claude"} as ${request.role} (${position + 1} of 2 extra)`;
+
+test("Agent Board says when a started request's team could not be recorded", async (t) => {
+  const { board, calls } = await openBoard(t, (state) => {
+    requestBoard([docsRequest])(state);
+    state.teamError = "The agents started, but the team was not recorded.";
+  });
+  await requestRow(board, docsRequest).getByRole("button", { name: requestLabels.start_it, exact: true }).click();
+  await poll(() => teamCalls(calls, "agent.request.start").length === 1);
+  // The agent runs, so the request leaves, but the team error is not dropped.
+  await requestRow(board, docsRequest).waitFor({ state: "detached" });
+  await board.locator("#board-status").getByText("The agents started, but the team was not recorded.", { exact: true })
+    .waitFor();
+});
+
+test("Agent Board does not count a same-named agent on another pane as the one a start ran", async (t) => {
+  const { page } = await start(t, userWorkspace);
+  const counted = await page.evaluate(async ([earlier, ours]) => {
+    const model = await import("/workbench-agent-team-model.js");
+    const draft = { members: [] };
+    const board = (pane) => ({ participants: [{ name: "docs", pane, online: true }] });
+    const spec = { name: "docs" };
+    // docs was on the board before the start, which failed: the start did not run it.
+    const failed = { spec, error: "docs could not join the board", pane: null };
+    // An agent that started but did not become the lead runs on the pane it reported.
+    const notLead = { spec, error: "docs started but is not the lead", pane: ours };
+    return [model.outcomeStarted(draft, failed, board(earlier)), model.outcomeStarted(draft, notLead, board(ours)),
+      model.outcomeStarted(draft, notLead, board(earlier))];
+  }, [fixture.pane, secondPane]);
+  assert.deepEqual(counted, [false, true, false]);
+});
 
 test("Agent Board shows a lead's agent request in Needs you and starts, changes or declines it", async (t) => {
   const { board, page, calls, state } = await openBoard(t, requestBoard([docsRequest, reviewRequest, testRequest]));
@@ -876,6 +906,9 @@ test("Agent Board removes all clean team worktrees", async (t) => {
   await poll(() => teamCalls(calls, "team.worktrees").length > reads);
   await section.getByRole("button", { name: "Worktrees · 2", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => document.querySelectorAll("#board-worktrees [data-focus-group]").length), 2);
+  // What was kept, and why, is said rather than dropped.
+  await board.locator("#board-status").getByText("Kept 2 worktrees. lead: lead is still on the board. " +
+    "builder-3: The worktree for builder-3 has uncommitted changes.", { exact: true }).waitFor();
 });
 
 test("Agent Board sends one worktree removal at a time", async (t) => {

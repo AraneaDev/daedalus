@@ -2,12 +2,16 @@
 //! whose team still runs.
 
 use super::message;
+use crate::agent_teams::invalid;
 use crate::agent_teams::store::TeamWorktree;
-use crate::agent_teams::worktrees::{delete_branch as delete_team_branch, detached, status};
+use crate::agent_teams::worktrees::{
+    delete_branch as delete_team_branch, status, unbranched_commits,
+};
 use crate::registry::{ProtoError, Registry, WorkspaceId, WorktreeRemoval};
 use crate::worktree::remove_worktree;
 use daedalus_proto::agent_bus::Request;
 use daedalus_proto::agent_team::{KeptWorktree, Reply, TeamShape, WorktreeStatus, builtin_shapes};
+use daedalus_proto::board_copy::ANOTHER_WORKSPACE_USES_IT;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -139,7 +143,7 @@ impl Registry {
         let _team = self.team_lock(id).await;
         let root = self.team_workspace(id).await?.canonical_root;
         let on_board = self.board_names(id).await?;
-        self.remove_clean(&root, &on_board).await
+        self.remove_clean(id, &root, &on_board).await
     }
 
     pub(crate) fn team_shapes(&self) -> Reply {
@@ -194,7 +198,7 @@ impl Registry {
             && let Some(root) = root
         {
             // The board went with the workspace, so no agent holds a worktree any more.
-            match self.remove_clean(&root, &HashSet::new()).await {
+            match self.remove_clean(id, &root, &HashSet::new()).await {
                 Ok(Reply::Removed { kept, .. }) => {
                     for kept in kept {
                         tracing::info!(path = %kept.path.display(), reason = %kept.reason, "Kept a team worktree of a closed workspace");
@@ -217,11 +221,16 @@ impl Registry {
             .remove(&id);
     }
 
+    /// Removes the clean worktrees of `root` that workspace `id` may remove. The records of a
+    /// folder are shared by every workspace open on it, so one whose agent is on another such
+    /// workspace's board stays.
     async fn remove_clean(
         &self,
+        id: WorkspaceId,
         root: &Path,
         on_board: &HashSet<String>,
     ) -> Result<Reply, ProtoError> {
+        let elsewhere = self.board_names_elsewhere(id, root).await?;
         let mut removed = Vec::new();
         let mut kept = Vec::new();
         for (record, status) in self.read_worktrees(root, on_board).await? {
@@ -230,6 +239,8 @@ impl Registry {
                 Some(error)
             } else if status.agent_on_board {
                 Some(format!("{agent} is still on the board."))
+            } else if elsewhere.contains(agent) {
+                Some(ANOTHER_WORKSPACE_USES_IT.to_owned())
             } else if status.uncommitted > 0 {
                 Some(format!("The worktree for {agent} has uncommitted changes."))
             } else if status.ahead > 0 {
@@ -323,10 +334,11 @@ impl Registry {
         if let Some(refusal) = unconfirmed_changes(agent, &status.changes, removal.confirmed) {
             return Err(invalid(refusal));
         }
-        // Commits on a detached HEAD are on no branch, so removing the worktree loses them.
+        // Commits on a detached HEAD that no branch has are lost with the worktree. Ones a
+        // branch has, such as the kept team branch, survive the removal.
         if status.ahead > 0 && !removal.confirm_unmerged {
             let path = record.path.clone();
-            let detached = tokio::task::spawn_blocking(move || detached(&path))
+            let unbranched = tokio::task::spawn_blocking(move || unbranched_commits(&path))
                 .await
                 .map_err(|error| ProtoError::Internal(error.to_string()))?
                 .map_err(|error| {
@@ -334,14 +346,14 @@ impl Registry {
                         "The worktree for {agent} could not be read: {error}"
                     ))
                 })?;
-            if detached {
-                let commits = match status.ahead {
+            if unbranched > 0 {
+                let commits = match unbranched {
                     1 => "1 commit".to_owned(),
                     count => format!("{count} commits"),
                 };
                 return Err(invalid(format!(
                     "The worktree for {agent} has {commits} on no branch that {} not in {}. Confirm to remove the worktree anyway.",
-                    if status.ahead == 1 { "is" } else { "are" },
+                    if unbranched == 1 { "is" } else { "are" },
                     status.base_branch
                 )));
             }
@@ -363,6 +375,32 @@ impl Registry {
             .into_iter()
             .map(|member| member.name)
             .collect())
+    }
+
+    /// Everyone on the board of another workspace open on the folder `root`.
+    async fn board_names_elsewhere(
+        &self,
+        id: WorkspaceId,
+        root: &Path,
+    ) -> Result<HashSet<String>, ProtoError> {
+        let others: Vec<WorkspaceId> = self
+            .workspaces
+            .read()
+            .await
+            .iter()
+            .filter(|(other, workspace)| **other != id && workspace.canonical_root_dir == root)
+            .map(|(other, _)| *other)
+            .collect();
+        let mut names = HashSet::new();
+        for other in others {
+            match self.board_names(other).await {
+                Ok(board) => names.extend(board),
+                // A workspace that closed meanwhile holds nothing any more.
+                Err(ProtoError::WorkspaceNotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(names)
     }
 
     fn forget(&self, root: &Path, path: &Path) {
@@ -429,8 +467,4 @@ fn unreadable(record: &TeamWorktree, on_board: bool, error: String) -> WorktreeS
         merged: false,
         error: Some(error),
     }
-}
-
-fn invalid(text: String) -> ProtoError {
-    ProtoError::InvalidRequest(text)
 }

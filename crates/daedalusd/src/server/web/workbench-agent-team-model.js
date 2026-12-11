@@ -260,11 +260,12 @@ function nameError(draft, index) {
   return name !== undefined && isReservedName(name) ? reservedNameError(name) : "";
 }
 
-// Whether an outcome's agent runs: it started cleanly, or it is in the team or on the board.
+// Whether an outcome's agent runs: it started cleanly, or it is in the team or on the board, on
+// the pane the start reported. A participant of the same name on another pane is not it.
 function outcomeStarted(draft, outcome, board) {
   const { name } = outcome.spec;
-  return outcome.error == null || draft.members.includes(name) ||
-    Boolean(board?.participants.some((member) => member.name === name));
+  return outcome.error == null || draft.members.includes(name) || (outcome.pane != null &&
+    Boolean(board?.participants.some((member) => member.name === name && member.pane === outcome.pane)));
 }
 
 const failedAgents = (draft, board) =>

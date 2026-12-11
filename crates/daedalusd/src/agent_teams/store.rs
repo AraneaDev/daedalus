@@ -1,5 +1,6 @@
 //! Saved team shapes and the worktrees teams left behind, kept in `agent-teams.json`.
 
+use super::invalid;
 use crate::persistence;
 use daedalus_proto::ProtoError;
 use daedalus_proto::agent_team::{TeamShape, builtin_shapes, check_shape_name, validate_rows};
@@ -39,10 +40,6 @@ pub(crate) struct TeamsStore {
 
 fn key(root: &Path) -> String {
     root.to_string_lossy().into_owned()
-}
-
-fn invalid(message: &str) -> ProtoError {
-    ProtoError::InvalidRequest(message.into())
 }
 
 fn unix_ms() -> u128 {
@@ -161,11 +158,13 @@ impl TeamsStore {
     }
 
     pub(crate) fn delete_shape(&self, name: &str) -> Result<(), ProtoError> {
+        // Saved names are trimmed, so the name to delete is too.
+        let name = name.trim();
         self.update(|data| {
             let before = data.shapes.len();
             data.shapes.retain(|saved| saved.name != name);
             if data.shapes.len() == before {
-                return Err(ProtoError::InvalidRequest(format!(
+                return Err(invalid(format!(
                     "There is no saved shape named \"{name}\"."
                 )));
             }
@@ -262,6 +261,55 @@ mod tests {
         reloaded.delete_shape("Mine").unwrap();
         assert!(TeamsStore::new(Some(file)).shapes().is_empty());
         assert!(reloaded.delete_shape("Mine").is_err());
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_store_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("state");
+        std::fs::create_dir(&parent).unwrap();
+        let file = parent.join("agent-teams.json");
+        let root = Path::new("/work/project");
+        let store = TeamsStore::new(Some(file));
+        store.save_shape(shape("Mine")).unwrap();
+        store.record_worktree(root, record("/wt/a")).unwrap();
+
+        // A file where the folder was makes every later write fail.
+        std::fs::remove_dir_all(&parent).unwrap();
+        std::fs::write(&parent, b"").unwrap();
+        assert!(matches!(
+            store.save_shape(shape("Other")),
+            Err(ProtoError::IoError(_))
+        ));
+        assert!(store.record_worktree(root, record("/wt/b")).is_err());
+        assert!(store.forget_worktree(root, Path::new("/wt/a")).is_err());
+        assert!(store.delete_shape("Mine").is_err());
+        assert_eq!(store.shapes(), vec![shape("Mine")]);
+        assert_eq!(store.worktrees(root), vec![record("/wt/a")]);
+    }
+
+    #[test]
+    fn a_record_for_the_same_path_replaces_the_earlier_one() {
+        let store = TeamsStore::new(None);
+        let root = Path::new("/work/project");
+        store.record_worktree(root, record("/wt/a")).unwrap();
+        store.record_worktree(root, record("/wt/b")).unwrap();
+        let again = TeamWorktree {
+            agent: "builder-2".into(),
+            created_at_ms: 9,
+            ..record("/wt/a")
+        };
+        store.record_worktree(root, again.clone()).unwrap();
+        assert_eq!(store.worktrees(root), vec![record("/wt/b"), again]);
+    }
+
+    #[test]
+    fn a_shape_is_deleted_by_its_trimmed_name() {
+        let store = TeamsStore::new(None);
+        store.save_shape(shape("  Mine ")).unwrap();
+        assert_eq!(store.shapes(), vec![shape("Mine")]);
+        store.delete_shape(" Mine  ").unwrap();
+        assert!(store.shapes().is_empty());
     }
 
     #[test]

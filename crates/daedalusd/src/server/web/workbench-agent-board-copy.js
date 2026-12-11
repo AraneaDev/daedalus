@@ -391,6 +391,22 @@ function liveLine(lastLine) {
 // The Team column when reading the agents failed.
 const teamRefreshFailed = (error) => "Could not refresh the team. " + error;
 
+// Remove all clean's reason for keeping a worktree whose agent is on the board of another
+// workspace open on the same folder.
+const ANOTHER_WORKSPACE_USES_IT = "Another workspace uses it.";
+
+// What Remove all clean kept and why, each worktree by its folder name, or null when it kept
+// nothing.
+function worktreesKept(kept) {
+  if (!kept?.length) return null;
+  const count = kept.length === 1 ? "1 worktree" : kept.length + " worktrees";
+  const reasons = kept.map(({ path, reason }) => {
+    const trimmed = path.replace(/[\\/]+$/u, "");
+    return trimmed.split(/[\\/]/u).pop() + ": " + reason;
+  });
+  return "Kept " + count + ". " + reasons.join(" ");
+}
+
 // The detail of a plan task that needs recovery: "Blocked · Ship 0.0.49", with a note when the
 // previous writer still holds the write slot.
 function recoveryDetail(interrupted, goal, writerHold) {
@@ -621,7 +637,7 @@ export {
   taskPill, terminalTail, threadEmpty, threadPlaceholder,
 };
 export {
-  ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_CHANGED, AGENT_PICKER, AGENT_RECONNECTED, APPROVE_TASK, BLOCKED_PILL,
+  ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_CHANGED, ANOTHER_WORKSPACE_USES_IT, AGENT_PICKER, AGENT_RECONNECTED, APPROVE_TASK, BLOCKED_PILL,
   CHECK_FOR_NEW_EVENTS, CLAIM_GONE, CLAIM_NEXT, DISPATCH_DESCRIPTION, GOAL_AGENTS_CHANGED, REDISPATCH_RECONNECTED,
   COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONFIRM_TERMINAL_STOPPED, CONVERSATION_EMPTY, CONVERSATION_GAP,
   CONVERSATION_LOADING, CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, DISMISS, EVERYONE, FILTER_ALL,
@@ -636,5 +652,5 @@ export {
   needsHeading, youReviewRevision, YOU_REVIEW_RECOVERY, outcomeLabel, outcomeLabels, party, pills, proposalDetail, reconnectDetail, recoveryDetail,
   requestReason, resultCardLabel, resultOwner, revisionChanges, revisionTitle, roleLine, screenLine, showAllNeeds,
   showTasksFor, showingTasksFor, taskMeta, teamAndWorkLabels, teamHeading, teamRefreshFailed, unknownAgent,
-  waitingTitle, workMeta,
+  waitingTitle, workMeta, worktreesKept,
 };

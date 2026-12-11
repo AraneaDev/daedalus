@@ -4,6 +4,7 @@
 // half of `agent_coordination::team_answers`. Display text comes only from
 // workbench-agent-team-model.js.
 import { boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard, refreshBoard } from "./workbench-agent-board.js";
+import { worktreesKept } from "./workbench-agent-board-copy.js";
 import { renderFirstRun } from "./workbench-agent-first-run.js";
 import { teamRequest } from "./workbench-agent-team.js";
 import {
@@ -84,9 +85,12 @@ async function write(view, action, fields) {
   if (writes.has(workspace)) return;
   writes.add(workspace);
   let failure = null;
+  let kept = null;
   try {
     const reply = await teamRequest(action, { workspace_id: workspace, ...fields });
     if (reply.kind !== "removed") throw new Error(dialogLabels.unexpected_reply);
+    // Remove all clean says what it kept, and why.
+    kept = worktreesKept(reply.kept);
   } catch (error) {
     failure = error.message;
   } finally {
@@ -95,6 +99,7 @@ async function write(view, action, fields) {
   const current = currentView(workspace);
   if (!current) return;
   if (failure) boardStatus(failure, true);
+  else if (kept) boardStatus(kept);
   void readWorktrees(current);
   void refreshBoard(current);
 }

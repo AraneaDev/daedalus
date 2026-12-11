@@ -19,6 +19,8 @@ const MAX_UPDATE_CELLS: usize = 64 * 1024;
 const MAX_DIRECT_TRACE_ROWS: u64 = 200;
 /// The wall-clock output time is refreshed at most this often, so busy panes do not churn it.
 const OUTPUT_WALL_THROTTLE_MS: u64 = 5_000;
+/// A pane's last line is read from the screen at most this often.
+const LAST_LINE_THROTTLE: Duration = Duration::from_millis(OUTPUT_WALL_THROTTLE_MS);
 const RUNNER_EXIT_DEDUP: Duration = Duration::from_millis(250);
 /// A pane's last line is cut to this many characters.
 const LAST_LINE_CHARS: usize = 160;
@@ -57,8 +59,9 @@ pub(super) struct PaneOutput {
     pub(super) last_output: Option<Instant>,
     pub(super) last_output_wall_ms: Option<u64>,
     last_line: Option<String>,
-    /// When `last_line` was read from the screen, in Unix milliseconds.
-    last_line_at_ms: Option<u64>,
+    /// When `last_line` was read from the screen. Monotonic, so a wall clock set back does
+    /// not hold the line.
+    last_line_at: Option<Instant>,
     /// Output arrived since `last_line` was read.
     last_line_stale: bool,
     events: EventPublisher,
@@ -125,7 +128,7 @@ impl PaneOutput {
             last_output: None,
             last_output_wall_ms: None,
             last_line: None,
-            last_line_at_ms: None,
+            last_line_at: None,
             last_line_stale: false,
             events,
         }
@@ -179,21 +182,21 @@ impl PaneOutput {
 
     /// The last non-blank row of the visible screen, as of the last capture. Output that came
     /// within the throttle window after a capture is caught up once the window has passed.
-    pub(super) fn last_line(&mut self, wall_ms: u64) -> Option<String> {
-        self.capture_last_line(wall_ms);
+    pub(super) fn last_line(&mut self, now: Instant) -> Option<String> {
+        self.capture_last_line(now);
         self.last_line.clone()
     }
 
-    fn capture_last_line(&mut self, wall_ms: u64) {
+    fn capture_last_line(&mut self, now: Instant) {
         if !self.last_line_stale
             || self
-                .last_line_at_ms
-                .is_some_and(|last| wall_ms.saturating_sub(last) < OUTPUT_WALL_THROTTLE_MS)
+                .last_line_at
+                .is_some_and(|last| now.saturating_duration_since(last) < LAST_LINE_THROTTLE)
         {
             return;
         }
         self.last_line_stale = false;
-        self.last_line_at_ms = Some(wall_ms);
+        self.last_line_at = Some(now);
         let screen = self.tracker.engine().snapshot(self.pane_id, self.seq);
         self.last_line = screen.rows_data.iter().rev().find_map(|row| {
             let text: String = row.cells.iter().map(|cell| cell.text.as_str()).collect();
@@ -215,7 +218,7 @@ impl PaneOutput {
         let outcome = self.tracker.feed(bytes);
         if !bytes.is_empty() {
             self.last_line_stale = true;
-            self.capture_last_line(wall_ms);
+            self.capture_last_line(now);
         }
         if !outcome.terminal_replies.is_empty() {
             let (reply, _) = oneshot::channel();

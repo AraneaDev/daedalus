@@ -692,6 +692,14 @@ fn remove_all_clean_sends_one_request() {
             }],
         },
     );
+    // What was kept, and why, is said rather than dropped.
+    assert_eq!(
+        w.app.state.agent_board.notice,
+        Some((
+            "Kept 1 worktree. reviewer: The worktree for reviewer has uncommitted changes.".into(),
+            false
+        ))
+    );
     answer_worktrees(
         &mut w,
         id,
@@ -701,4 +709,33 @@ fn remove_all_clean_sends_one_request() {
         ],
     );
     assert!(shown(&w, "Worktrees · 2"));
+}
+
+#[test]
+fn a_started_request_that_could_not_be_recorded_says_so() {
+    let asked = request("docs", "Docs lag");
+    let (mut w, id, _) = board_with_requests(std::slice::from_ref(&asked));
+    w.app
+        .activate_agent_board(Action::AgentRequest(RequestAction::Start(asked.id)));
+    let (ticket, _) = team_command(&w);
+    team_reply(
+        &mut w,
+        id,
+        ticket,
+        Reply::Started {
+            team: None,
+            outcomes: Vec::new(),
+            goal_error: None,
+            team_error: Some("The agents started, but the team was not recorded.".into()),
+        },
+    );
+    // The agent runs, so the request leaves, but the team error is not dropped.
+    assert!(!shown(&w, "Reason: Docs lag"));
+    assert_eq!(
+        w.app.state.agent_board.notice,
+        Some((
+            "The agents started, but the team was not recorded.".into(),
+            true
+        ))
+    );
 }

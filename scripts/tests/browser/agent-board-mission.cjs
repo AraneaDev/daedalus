@@ -104,6 +104,8 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     each("screen_line", (entry, name) => check(name, copy.screenLine(entry.last_line), entry.text));
     each("approve_revision", (entry, name) => check(name, copy.approveRevision(entry.revision), entry.text));
     each("team_refresh_failed", (entry, name) => check(name, copy.teamRefreshFailed(entry.error), entry.text));
+    check("another_workspace_uses_it", copy.ANOTHER_WORKSPACE_USES_IT, cases.another_workspace_uses_it);
+    each("worktrees_kept", (entry, name) => check(name, copy.worktreesKept(entry.kept), entry.text));
     each("recovery_detail", (entry, name) => check(name,
       copy.recoveryDetail(entry.interrupted, entry.goal, entry.writer_hold), entry.text));
     each("reconnect_detail", (entry, name) => check(name, copy.reconnectDetail(entry.assignments), entry.text));

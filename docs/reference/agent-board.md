@@ -488,8 +488,8 @@ Removing one worktree follows these rules:
 - Uncommitted changes are removed only when you confirm them by name. The CLI lists them and
   sends the list back. If the set has grown since you looked, for instance because the agent
   wrote more before its terminal closed, the removal is refused and names the unconfirmed paths.
-- Commits on a detached HEAD are on no branch, so removing the worktree loses them. That needs
-  `--confirm-unmerged`.
+- Commits on a detached HEAD that no branch has are lost with the worktree. That needs
+  `--confirm-unmerged`. Commits a branch has, such as the kept team branch, need no confirmation.
 - The branch is kept unless you pass `--delete-branch`. It is deleted only when it is merged
   into its base branch, or when you also pass `--confirm-unmerged`.
 - Ignored files in the worktree, such as `.env` files or build output, are deleted with it and
@@ -497,7 +497,10 @@ Removing one worktree follows these rules:
 
 Remove all clean (`remove-clean`) is stricter. It removes only worktrees whose agent is off
 the board and that have no uncommitted changes and no commits beyond the base branch, and it
-keeps their branches. Every other worktree stays, with the reason.
+keeps their branches. Every other worktree stays, with the reason. A worktree whose agent is on
+the board of another workspace open on the same folder stays with **Another workspace uses it.**
+Both clients show what was kept: **Kept 2 worktrees. team-two: The worktree for two has
+uncommitted changes. team-four: four is still on the board.**
 
 On the board, the **Worktrees** list sits at the bottom of the Team column, read with
 `team.worktrees` after each board read, one read at a time. Its heading, **Worktrees · {n}**,

@@ -121,17 +121,42 @@ async fn activity_reports_the_last_non_blank_screen_line() {
         Default::default(),
     );
     let wall = 1_700_000_000_000;
-    assert_eq!(output.last_line(wall), None);
+    // The throttle runs on the monotonic clock: `at(ms)` is that long after the start.
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    assert_eq!(output.last_line(at(0)), None);
 
-    output.feed_at(b"a\r\nb  \r\n\r\n", &writer, Instant::now(), wall);
-    assert_eq!(output.last_line(wall).as_deref(), Some("b"));
+    output.feed_at(b"a\r\nb  \r\n\r\n", &writer, at(0), wall);
+    assert_eq!(output.last_line(at(0)).as_deref(), Some("b"));
 
     // Within the throttle window the line waits, then catches up when asked.
-    output.feed_at(b"c\r\n", &writer, Instant::now(), wall + 1_000);
-    assert_eq!(output.last_line(wall + 4_999).as_deref(), Some("b"));
-    assert_eq!(output.last_line(wall + 5_000).as_deref(), Some("c"));
+    output.feed_at(b"c\r\n", &writer, at(1_000), wall + 1_000);
+    assert_eq!(output.last_line(at(4_999)).as_deref(), Some("b"));
+    assert_eq!(output.last_line(at(5_000)).as_deref(), Some("c"));
 
-    output.feed_at(&[b'x'; 300], &writer, Instant::now(), wall + 10_000);
-    let long = output.last_line(wall + 10_000).unwrap();
+    output.feed_at(&[b'x'; 300], &writer, at(10_000), wall + 10_000);
+    let long = output.last_line(at(10_000)).unwrap();
     assert_eq!(long, "x".repeat(160));
+}
+
+#[tokio::test]
+async fn a_wall_clock_step_back_does_not_hold_the_last_line() {
+    let (writer, _) = mpsc::channel(1);
+    let mut output = PaneOutput::new(
+        WorkspaceId::new(),
+        PaneId::new(),
+        PaneRole::Agent,
+        80,
+        6,
+        EventPublisher::new(broadcast::channel(1).0),
+        Default::default(),
+    );
+    let start = Instant::now();
+    let wall = 1_700_000_000_000;
+    output.feed_at(b"a\r\n", &writer, start, wall);
+    // The wall clock is set back an hour while 6 s pass: the capture throttle runs on the
+    // monotonic clock, so the new line is read at once.
+    let later = start + Duration::from_secs(6);
+    output.feed_at(b"b\r\n", &writer, later, wall - 3_600_000);
+    assert_eq!(output.last_line(later).as_deref(), Some("b"));
 }

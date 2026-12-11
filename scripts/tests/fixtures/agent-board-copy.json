@@ -2133,6 +2133,35 @@
    "text": "Could not refresh the team. Roster unavailable"
   }
  ],
+ "another_workspace_uses_it": "Another workspace uses it.",
+ "worktrees_kept": [
+  {
+   "kept": [],
+   "text": null
+  },
+  {
+   "kept": [
+    {
+     "path": "/home/me/.daedalus/worktrees/repo/team-scout",
+     "reason": "Another workspace uses it."
+    }
+   ],
+   "text": "Kept 1 worktree. team-scout: Another workspace uses it."
+  },
+  {
+   "kept": [
+    {
+     "path": "/w/team-two/",
+     "reason": "The worktree for two has uncommitted changes."
+    },
+    {
+     "path": "C:\\Users\\me\\worktrees\\team-four",
+     "reason": "four is still on the board."
+    }
+   ],
+   "text": "Kept 2 worktrees. team-two: The worktree for two has uncommitted changes. team-four: four is still on the board."
+  }
+ ],
  "recovery_detail": [
   {
    "interrupted": false,

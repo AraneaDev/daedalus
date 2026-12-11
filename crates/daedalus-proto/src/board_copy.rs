@@ -714,6 +714,33 @@ pub fn team_refresh_failed(error: &str) -> String {
     format!("Could not refresh the team. {error}")
 }
 
+/// Remove all clean's reason for keeping a worktree whose agent is on the board of another
+/// workspace open on the same folder.
+pub const ANOTHER_WORKSPACE_USES_IT: &str = "Another workspace uses it.";
+
+/// What Remove all clean kept and why, each worktree by its folder name, or `None` when it
+/// kept nothing.
+pub fn worktrees_kept(kept: &[crate::agent_team::KeptWorktree]) -> Option<String> {
+    if kept.is_empty() {
+        return None;
+    }
+    let count = match kept.len() {
+        1 => "1 worktree".to_owned(),
+        count => format!("{count} worktrees"),
+    };
+    let reasons = kept
+        .iter()
+        .map(|kept| {
+            let path = kept.path.to_string_lossy();
+            let path = path.trim_end_matches(['/', '\\']);
+            let folder = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            format!("{folder}: {}", kept.reason)
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(format!("Kept {count}. {reasons}"))
+}
+
 /// The detail of a plan task that needs recovery: "Blocked · Ship 0.0.49", with a note when
 /// the previous writer still holds the write slot.
 pub fn recovery_detail(interrupted: bool, goal: &str, writer_hold: bool) -> String {
@@ -1442,6 +1469,14 @@ mod tests {
                 approve_revision(case["revision"].as_u64().unwrap()),
                 text(&case)
             );
+        }
+        assert_eq!(
+            ANOTHER_WORKSPACE_USES_IT,
+            fixture["another_workspace_uses_it"].as_str().unwrap()
+        );
+        for case in cases("worktrees_kept") {
+            let kept: Vec<crate::agent_team::KeptWorktree> = get(&case["kept"]);
+            assert_eq!(worktrees_kept(&kept), optional_text(&case, "text"));
         }
         for case in cases("team_refresh_failed") {
             let error = case["error"].as_str().unwrap();

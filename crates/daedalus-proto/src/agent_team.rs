@@ -156,6 +156,10 @@ pub struct AgentOutcome {
     pub spec: AgentSpec,
     #[serde(default)]
     pub error: Option<String>,
+    /// The terminal the agent runs in, when it started and was kept. A participant of the
+    /// same name on another pane is someone else.
+    #[serde(default)]
+    pub pane: Option<crate::PaneId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1221,6 +1225,7 @@ mod tests {
             outcomes: vec![AgentOutcome {
                 spec: agent("lead"),
                 error: Some("No terminal".into()),
+                pane: None,
             }],
             goal_error: None,
             team_error: None,
