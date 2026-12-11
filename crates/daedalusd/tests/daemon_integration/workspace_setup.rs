@@ -669,6 +669,7 @@ command = "echo SVC_ACTION_OK"
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;
@@ -685,6 +686,7 @@ async fn close_ws(client: &mut IpcStream, id: u64, ws: daedalus_proto::Workspace
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;

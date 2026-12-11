@@ -2,10 +2,10 @@ use super::{DaedalusApp, ViewportMetrics};
 use daedalus_ui::input::{StopWorkspaceAction, TerminalCloseAction, UiAction};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::layout::overlays::{
-    WorktreeListLayout, close_modal_cancel_rect, close_modal_compose_rect,
-    close_modal_confirm_rect, close_modal_force_rect, close_modal_worktree_rect,
-    close_workspace_modal_rect, search_control_rect, worktree_branch_intents,
-    worktree_button_rects, worktree_input_rect,
+    WorktreeListLayout, close_dialog_rect, close_modal_cancel_rect, close_modal_compose_rect,
+    close_modal_confirm_rect, close_modal_force_rect, close_modal_team_worktrees_rect,
+    close_modal_worktree_rect, search_control_rect, worktree_branch_intents, worktree_button_rects,
+    worktree_input_rect,
 };
 use daedalus_ui::layout::picker::{
     ChoicePickerLayout, PickerRow, action_palette_choices_layout, choice_picker_layout,
@@ -119,7 +119,7 @@ fn handle_overlay_click(
             OverlayClick::Action(worktree_click(state, (x, y), width, height, scale))
         }
         ActiveOverlay::CloseWorkspace => {
-            let modal = close_workspace_modal_rect(width, height, scale);
+            let modal = close_dialog_rect(width, height, scale, &state.close_modal);
             OverlayClick::Action(close_modal_click(modal, &state.close_modal, scale, x, y))
         }
         ActiveOverlay::CloseTerminal => {
@@ -293,6 +293,9 @@ fn close_modal_click(
         UiAction::CloseModalToggleWorktree
     } else if close_modal_force_rect(modal, state, scale).is_some_and(|r| r.contains(x, y)) {
         UiAction::CloseModalToggleForce
+    } else if close_modal_team_worktrees_rect(modal, state, scale).is_some_and(|r| r.contains(x, y))
+    {
+        UiAction::CloseModalToggleTeamWorktrees
     } else {
         UiAction::Ignore
     }
@@ -335,6 +338,7 @@ impl DaedalusApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use daedalus_ui::layout::overlays::close_workspace_modal_rect;
     use daedalus_ui::{input::translate_key, state::ConnectionState};
     use winit::keyboard::ModifiersState;
 

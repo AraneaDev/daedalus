@@ -1,4 +1,3 @@
-use crate::agent_board::Tab;
 use crate::{agent_preset::AgentPreset, config::clamp_font_size, theme::ThemePreference};
 use daedalus_proto::WorkspaceId;
 use serde::{Deserialize, Serialize};
@@ -28,10 +27,13 @@ pub struct ViewPreferences {
 pub struct WorkspaceViewPreferences {
     pub sidebar: Option<bool>,
     pub board: Option<bool>,
-    pub board_tab: Tab,
-    pub board_inbox: Option<String>,
     pub search_case: bool,
+    /// Questions to the person dismissed on this device, by event sequence, newest last.
+    pub dismissed_asks: Vec<u64>,
 }
+
+/// How many dismissed questions a workspace remembers.
+pub const DISMISSED_ASKS_KEPT: usize = 200;
 
 impl ViewPreferences {
     pub fn new(profile: &Path, endpoint: &Path) -> Self {
@@ -71,6 +73,15 @@ impl ViewPreferences {
             &self.profile.join("default-agent.json"),
             &preset.short_name(),
         )
+    }
+
+    /// The shape the Start dialog last started a team with, on this device.
+    pub fn last_team_shape(&self) -> Option<String> {
+        read::<String>(&self.profile.join("team-shape.json"))
+    }
+
+    pub fn save_last_team_shape(&self, shape: &str) -> Result<(), String> {
+        write(&self.profile.join("team-shape.json"), &shape)
     }
 
     pub fn terminal_font_size(&self) -> Option<f32> {
@@ -140,9 +151,8 @@ mod tests {
         let view = WorkspaceViewPreferences {
             sidebar: Some(false),
             board: Some(true),
-            board_tab: Tab::Inbox,
-            board_inbox: Some("reviewer".into()),
             search_case: true,
+            dismissed_asks: vec![7],
         };
         a.save_workspace(id, &view).unwrap();
         assert_eq!(
@@ -158,6 +168,8 @@ mod tests {
         a.save_theme(theme).unwrap();
         a.save_default_agent(AgentPreset::Claude).unwrap();
         a.save_terminal_font_size(15.5).unwrap();
+        a.save_last_team_shape("Build + review").unwrap();
+        assert_eq!(b.last_team_shape().as_deref(), Some("Build + review"));
         assert_eq!(b.theme(), Some(theme));
         assert_eq!(b.default_agent(), Some(AgentPreset::Claude));
         assert_eq!(b.terminal_font_size(), Some(15.5));
@@ -166,5 +178,6 @@ mod tests {
         assert_eq!(other_profile.theme(), None);
         assert_eq!(other_profile.default_agent(), None);
         assert_eq!(other_profile.terminal_font_size(), None);
+        assert_eq!(other_profile.last_team_shape(), None);
     }
 }

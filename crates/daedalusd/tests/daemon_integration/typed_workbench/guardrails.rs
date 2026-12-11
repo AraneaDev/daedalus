@@ -235,6 +235,7 @@ async fn typed_worktree_lifecycle_provisions_once_and_removes_the_checkout() {
         compose_down: false,
         remove_worktree,
         force_remove_worktree,
+        remove_clean_team_worktrees: false,
     };
     assert!(matches!(daemon.action(close(false, true)).await,
         Err(ProtoError::InvalidRequest(message)) if message.contains("Force removal requires")));

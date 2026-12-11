@@ -1,14 +1,13 @@
 {
-  "board_destination_baseline": {
-    "id": "board_destination_baseline",
+  "board_mission_regions": {
+    "id": "board_mission_regions",
     "seed": { "participants": ["lead", "worker"] },
-    "expected": {
-      "destinations": ["Tasks", "Participants", "Inbox", "Activity"],
-      "requiredReads": ["agent.board", "agent.list", "agent.timeline"]
-    },
+    "regions": ["Needs you", "Team", "Work", "Conversation"],
+    "goalLineEmpty": "No active goal",
     "viewport": {
-      "compact": { "width": 390, "height": 780 },
-      "wide": { "boardWidth": 980, "height": 850 }
+      "wide": { "width": 1440, "height": 900 },
+      "large": { "width": 2560, "height": 1440 },
+      "compact": { "width": 390, "height": 780 }
     }
   },
   "board_decision_queue": {
@@ -22,9 +21,7 @@
     },
     "expected": {
       "decisionSection": "Needs you",
-      "standaloneSection": "Standalone tasks",
-      "recipientLabel": "Standalone tasks for",
-      "goalsEntry": "View goals"
+      "workColumns": ["Queued", "In progress", "Done"]
     }
   },
   "board_participants_and_inbox": {
@@ -41,7 +38,6 @@
       "selectedMessage": "For the reviewer only"
     },
     "expected": {
-      "recipientLabel": "Inbox recipient",
       "primaryOnline": "Open terminal",
       "primaryOffline": "Reconnect"
     }

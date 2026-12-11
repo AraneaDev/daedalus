@@ -1,4 +1,4 @@
-use super::super::{State, invalid, require_text};
+use super::super::{State, invalid, now_ms, require_text};
 use super::check_team;
 use super::validation::{validate_graph, validate_result};
 use crate::agent_bus::PaneAvailability;
@@ -190,6 +190,7 @@ impl State {
             feedback: None,
             cancellation_reason: None,
             tasks: Vec::new(),
+            previous_tasks: Vec::new(),
         });
         Ok(Transition::applied(0))
     }
@@ -227,6 +228,7 @@ impl State {
         }
         plan.revision += 1;
         plan.status = PlanStatus::AwaitingApproval;
+        plan.previous_tasks = plan.tasks.iter().map(|task| task.spec.clone()).collect();
         plan.tasks = tasks
             .into_iter()
             .map(|spec| Task {
@@ -444,6 +446,7 @@ impl State {
             pane,
             outcome: None,
             result: None,
+            started_at_ms: now_ms(),
         };
         let claim = make_claim(plan, &plan.tasks[index], &attempt);
         let task = &mut plan.tasks[index];

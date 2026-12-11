@@ -171,6 +171,46 @@ fn identical_replay_after_restart_returns_accepted_reply_and_stale_approval_chan
 }
 
 #[test]
+fn a_new_revision_keeps_the_previous_tasks() {
+    let f = Fixture::new(None);
+    f.plan(f.create()).unwrap();
+    let first = vec![task("patch", "builder", TaskAccess::Write, &[])];
+    f.plan(f.proposal(0, first.clone())).unwrap();
+    assert!(f.board().board.active.unwrap().previous_tasks.is_empty());
+    f.plan(Command::SendBack {
+        plan_id: f.id,
+        revision: 1,
+        note: "Include review".into(),
+    })
+    .unwrap();
+    let second = vec![
+        task("patch", "builder", TaskAccess::Write, &[]),
+        task("review", "reviewer", TaskAccess::Read, &["patch"]),
+    ];
+    f.plan(f.proposal(1, second.clone())).unwrap();
+    let active = f.board().board.active.unwrap();
+    assert_eq!(active.revision, 2);
+    assert_eq!(active.previous_tasks, first);
+    let current: Vec<_> = active.tasks.iter().map(|task| task.spec.clone()).collect();
+    assert_eq!(current, second);
+}
+
+#[test]
+fn an_attempt_carries_the_time_it_started() {
+    let f = Fixture::new(None);
+    f.start(vec![task("patch", "builder", TaskAccess::Write, &[])]);
+    let claim = f.claim("builder").unwrap();
+    let active = f.board().board.active.unwrap();
+    let attempt = active.tasks[0].attempts.last().unwrap();
+    assert_eq!(attempt.id, claim.attempt_id);
+    assert!(attempt.started_at_ms > 0);
+    // Claiming again resumes the attempt and keeps its start.
+    f.claim("builder").unwrap();
+    let again = f.board().board.active.unwrap();
+    assert_eq!(again.tasks[0].attempts.last().unwrap(), attempt);
+}
+
+#[test]
 fn invalid_graphs_cannot_replace_the_pending_proposal() {
     let f = Fixture::new(None);
     f.plan(f.create()).unwrap();

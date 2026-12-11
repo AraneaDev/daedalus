@@ -7,14 +7,19 @@ use std::time::Instant;
 use uuid::Uuid;
 
 mod attention;
+mod drawer;
 mod editor;
+mod first_run;
 mod geometry;
 mod label_layout;
+mod local_time;
+mod mission;
 pub(crate) mod model;
 mod plan_editor;
 pub mod plan_queries;
 pub mod reply;
 mod requests;
+pub mod team_draft;
 pub(crate) use label_layout::BoardLabelCaches;
 pub mod plans;
 mod rows;
@@ -22,17 +27,25 @@ mod rows;
 mod tests;
 pub use attention::AttentionTarget;
 pub use editor::{Editor, EditorKind, Field};
-pub use geometry::{BoardLayout, BoardScroll, Item, layout};
+pub use geometry::{
+    BoardLayout, BoardScroll, HeaderMenu, Item, header_menu, header_menu_actions, is_header_action,
+    layout, needs_you_controls, needs_you_first_hidden, needs_you_neighbour,
+};
+pub use mission::{FrameMode, Region, Regions, regions};
 pub use model::{
-    Action, ActivityType, AgentBoard, ApprovalDraft, Details, Inbox, InboxReceipt,
-    ParticipantRoster, Tab, TerminalVisit,
+    Action, ActivityType, AgentBoard, ApprovalDraft, ComposeCursor, ConversationFilter, Details,
+    Drawer, GoalView, ParticipantRoster, Popover, RequestAction, TerminalVisit, WorktreeAction,
+    WorktreeRemoval,
 };
 pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
+pub use rows::removable_worktrees;
 use rows::{
-    activity_rows, append_wrapped, details_header, details_rows, editor_rows, event_participants,
-    inbox_compose, inbox_header, inbox_openers, inbox_rows, participant_action_width,
-    participant_heading, participant_refresh_rows, participants_rows, task_rows,
+    active_plan, board_events, compose_rows, conversation_feed_rows, roster_rows, team_heading_row,
+    team_rows, wall_clock_ms, work_rows,
+};
+pub use team_draft::{
+    DraftMode, RowField, StartResult, TeamAction, TeamDraft, TeamField, TeamPicker, TeamShapes,
 };
 
 impl ActivityType {
@@ -45,10 +58,11 @@ impl ActivityType {
     }
 
     fn label(self) -> &'static str {
+        use daedalus_proto::board_copy::{FILTER_ALL, FILTER_MESSAGES, FILTER_RESULTS};
         match self {
-            Self::All => "All",
-            Self::Results => "Results",
-            Self::Messages => "Messages",
+            Self::All => FILTER_ALL,
+            Self::Results => FILTER_RESULTS,
+            Self::Messages => FILTER_MESSAGES,
         }
     }
 }
@@ -66,19 +80,24 @@ pub fn cancellation_blocker(
             .task(id)
             .is_some_and(|task| board.participant_online(&task.to))
     {
-        Some("The participant reconnected. Review the current assignment.")
+        Some(daedalus_proto::board_copy::REDISPATCH_RECONNECTED)
     } else if !board
         .orchestrator
         .as_ref()
         .is_some_and(|name| board.participant_online(name))
     {
-        Some("Select an online orchestrator in Participants before canceling.")
+        Some("Select an online orchestrator in Team before canceling.")
     } else {
         None
     }
 }
 
 impl AgentBoard {
+    /// Now, for the board's ages: the fixed clock when one is set, else the wall clock.
+    pub fn now_ms(&self) -> u64 {
+        self.clock.unwrap_or_else(wall_clock_ms)
+    }
+
     pub fn participant_refresh_pending(&self) -> bool {
         self.active_request == Some(Request::List) || self.deferred == Some(Request::List)
     }
@@ -102,50 +121,228 @@ impl AgentBoard {
             && (self.supported || self.plans.pending.is_none())
     }
 
-    pub fn select_default_inbox(&mut self) -> bool {
-        if self.tab != Tab::Inbox || self.inbox_member.is_some() {
-            return false;
-        }
-        self.inbox_member = self
-            .snapshot
-            .as_ref()
-            .and_then(|board| board.participants.first())
-            .map(|member| member.name.clone());
-        self.inbox_member.is_some()
+    /// The UTC offset, in minutes, the conversation shows `at_ms` in.
+    pub fn utc_offset_at(&self, at_ms: u64) -> i32 {
+        self.utc_offset
+            .unwrap_or_else(|| local_time::utc_offset_minutes(at_ms))
     }
 
-    pub fn inbox_request(&self) -> Option<Request> {
-        let name = self.inbox_member.as_ref()?;
-        Some(Request::Inbox {
-            name: name.clone(),
-            after: self.inboxes.get(name).map_or(0, |inbox| inbox.cursor),
+    /// The box `which` names: its draft, its caret and why it last refused to send. `None`
+    /// for a team field that is gone.
+    fn compose_box(
+        &mut self,
+        which: ComposeBox,
+    ) -> Option<(&mut String, &mut model::ComposeCursor, &mut Option<String>)> {
+        match which {
+            ComposeBox::Conversation => Some((
+                &mut self.conversation_draft,
+                &mut self.conversation_cursor,
+                &mut self.conversation_error,
+            )),
+            ComposeBox::Thread => Some((
+                &mut self.thread_draft,
+                &mut self.thread_cursor,
+                &mut self.thread_error,
+            )),
+            ComposeBox::Team(field) => {
+                let draft = self.team_draft.as_mut()?;
+                // The caret belongs to one field; another field starts at its end.
+                if draft.cursor_field != Some(field) {
+                    let text = draft.text(field);
+                    draft.cursor =
+                        model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(text));
+                    draft.cursor_field = Some(field);
+                }
+                let TeamDraft {
+                    cursor,
+                    error,
+                    rows,
+                    names,
+                    goal,
+                    shape_name,
+                    ..
+                } = draft;
+                let text = match field {
+                    TeamField::Role(index) => rows.get_mut(index).map(|row| &mut row.role),
+                    TeamField::Model(index) => rows
+                        .get_mut(index)
+                        .map(|row| row.model.get_or_insert_with(String::new)),
+                    TeamField::Name(index) => names.get_mut(index),
+                    TeamField::Goal => Some(goal),
+                    TeamField::ShapeName => Some(shape_name),
+                }?;
+                Some((text, cursor, error))
+            }
+            ComposeBox::Decline => {
+                let (_, reason) = self.decline_draft.as_mut()?;
+                Some((reason, &mut self.decline_cursor, &mut self.decline_error))
+            }
+        }
+    }
+
+    fn compose_text(&self, which: ComposeBox) -> (&str, model::ComposeCursor) {
+        match which {
+            ComposeBox::Conversation => (&self.conversation_draft, self.conversation_cursor),
+            ComposeBox::Thread => (&self.thread_draft, self.thread_cursor),
+            ComposeBox::Team(field) => match self.team_draft.as_ref() {
+                Some(draft) => {
+                    let text = draft.text(field);
+                    let cursor = if draft.cursor_field == Some(field) {
+                        draft.cursor
+                    } else {
+                        model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(text))
+                    };
+                    (text, cursor)
+                }
+                None => ("", model::ComposeCursor::default()),
+            },
+            ComposeBox::Decline => match self.decline_draft.as_ref() {
+                Some((_, reason)) => (reason, self.decline_cursor),
+                None => ("", model::ComposeCursor::default()),
+            },
+        }
+    }
+
+    /// Where a box's selection runs, in bytes of its draft.
+    pub fn compose_selection(&self, which: ComposeBox) -> std::ops::Range<usize> {
+        let (draft, cursor) = self.compose_text(which);
+        cursor.0.selection_endpoints(draft)
+    }
+
+    /// The text a box holds.
+    pub fn compose_value(&self, which: ComposeBox) -> &str {
+        self.compose_text(which).0
+    }
+
+    /// Replaces the conversation draft, with the caret at its end.
+    pub fn set_compose(&mut self, text: String) {
+        self.set_box(ComposeBox::Conversation, text);
+    }
+
+    /// Replaces a box's draft, with the caret at its end.
+    pub fn set_box(&mut self, which: ComposeBox, text: String) {
+        if let Some((draft, cursor, error)) = self.compose_box(which) {
+            *cursor = model::ComposeCursor(crate::state::line_cursor::LineCursor::at_end(&text));
+            *draft = text;
+            *error = None;
+        }
+        self.team_text_changed(which);
+    }
+
+    /// Types into a box, replacing its selection. A box holds one line.
+    pub fn compose_insert(&mut self, which: ComposeBox, text: &str) {
+        // Pasted lines join with a space rather than running together.
+        let text = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        if let Some(text) = crate::text_edit::filter_modal_text(&text, true)
+            && let Some((draft, cursor, error)) = self.compose_box(which)
+        {
+            cursor.0.push_text(draft, &text);
+            *error = None;
+            self.team_text_changed(which);
+        }
+    }
+
+    pub fn compose_backspace(&mut self, which: ComposeBox) {
+        if let Some((draft, cursor, error)) = self.compose_box(which)
+            && cursor.0.pop_char(draft)
+        {
+            *error = None;
+            self.team_text_changed(which);
+        }
+    }
+
+    pub fn compose_delete(&mut self, which: ComposeBox) {
+        if let Some((draft, cursor, error)) = self.compose_box(which)
+            && cursor.0.delete_char(draft)
+        {
+            *error = None;
+            self.team_text_changed(which);
+        }
+    }
+
+    pub fn compose_move(
+        &mut self,
+        which: ComposeBox,
+        movement: crate::text_edit::SearchMove,
+        select: bool,
+    ) {
+        if let Some((draft, cursor, _)) = self.compose_box(which) {
+            cursor.0.move_cursor(draft, movement, select);
+        }
+    }
+
+    pub fn compose_select_all(&mut self, which: ComposeBox) {
+        if let Some((draft, cursor, _)) = self.compose_box(which) {
+            cursor.0.select_all(draft);
+        }
+    }
+
+    /// The selected text of a box.
+    pub fn compose_selected(&self, which: ComposeBox) -> &str {
+        let (draft, cursor) = self.compose_text(which);
+        &draft[cursor.0.selection(draft)]
+    }
+
+    /// Sets why a box refused something, such as a failed copy.
+    pub fn set_compose_error(&mut self, which: ComposeBox, message: String) {
+        if let Some((_, _, error)) = self.compose_box(which) {
+            *error = Some(message);
+        }
+    }
+
+    /// A role edit names the untouched agents again; a name edit stands as typed.
+    fn team_text_changed(&mut self, which: ComposeBox) {
+        match which {
+            ComposeBox::Team(TeamField::Role(_)) => self.refresh_team_names(),
+            ComposeBox::Team(TeamField::Name(index)) => {
+                if let Some(draft) = self.team_draft.as_mut() {
+                    draft.name_typed(index);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Derives the Start dialog's names from its rows again, keeping clear of the agents on
+    /// the board.
+    pub fn refresh_team_names(&mut self) {
+        let board = self.snapshot.as_ref();
+        if let Some(draft) = self.team_draft.as_mut() {
+            let taken = |name: &str| {
+                board.is_some_and(|board| board.participants.iter().any(|m| m.name == name))
+            };
+            draft.refresh_names(&taken);
+        }
+    }
+
+    /// The message the agent drawer's box would send: from the person, to that agent.
+    pub fn thread_request(&self) -> Option<Request> {
+        let to = self.agent_drawer.as_ref()?;
+        let text = self.thread_draft.trim();
+        (!text.is_empty()).then(|| Request::Send {
+            from: daedalus_proto::agent_bus::PERSON.into(),
+            to: to.clone(),
+            text: text.into(),
         })
     }
 
-    pub fn schedule_inbox_read(&mut self) -> Option<Request> {
-        let request = self.inbox_request()?;
-        if self
-            .inbox_member
-            .as_ref()
-            .is_some_and(|name| self.reading_inbox(name))
+    /// The message the box would send: from the person, to the agent a leading `@name`
+    /// names or to the team. An unknown name is refused with the reason.
+    pub fn compose_request(&self) -> Option<Result<Request, String>> {
+        let (to, text) = daedalus_proto::board_copy::compose_address(&self.conversation_draft)?;
+        if to != daedalus_proto::agent_bus::TEAM
+            && !self
+                .snapshot
+                .as_ref()
+                .is_some_and(|board| board.participants.iter().any(|member| member.name == to))
         {
-            self.inbox_load_pending = false;
-            return None;
+            return Some(Err(daedalus_proto::board_copy::unknown_agent(to)));
         }
-        self.inbox_load_pending = true;
-        self.pending.is_none().then_some(request)
-    }
-
-    fn reading_inbox(&self, name: &str) -> bool {
-        self.inbox_receipt.is_none()
-            && matches!(&self.active_request, Some(Request::Inbox { name: pending, .. }) if pending == name)
-    }
-
-    pub fn fail_inbox(&mut self, name: &str, error: &str) {
-        self.inbox_load_pending = false;
-        self.inbox_roster_refresh = true;
-        self.inboxes.entry(name.into()).or_default().error =
-            Some(format!("Could not refresh inbox. {error}"));
+        Some(Ok(Request::Send {
+            from: daedalus_proto::agent_bus::PERSON.into(),
+            to: to.into(),
+            text: text.into(),
+        }))
     }
 
     pub fn participant_removal_blocker(&self, name: &str) -> Option<ParticipantRemovalBlocker> {
@@ -171,7 +368,7 @@ impl AgentBoard {
     }
 
     pub fn sync_participant_removal_focus(&mut self) {
-        if self.tab != Tab::Participants || self.editor.is_some() || self.plans.view.is_some() {
+        if self.editor.is_some() || self.plans.view.is_some() {
             return;
         }
         // The open question belongs to one participant; a blocker or departure closes it.
@@ -193,7 +390,15 @@ impl AgentBoard {
                 self.focused,
                 Some(Action::Request(Request::Leave { .. }) | Action::ConfirmLeave(_))
             ) {
-                self.focused = Some(Action::Tab(Tab::Participants));
+                // Back to the drawer's menu while the agent is still there, else the board.
+                let present = self.snapshot.as_ref().is_some_and(|board| {
+                    board.participants.iter().any(|member| member.name == name)
+                });
+                self.focused = Some(if present && self.agent_drawer.as_ref() == Some(&name) {
+                    Action::AgentMenu(name.clone())
+                } else {
+                    self.region_focus()
+                });
             }
             self.confirm_leave = None;
         }
@@ -202,34 +407,129 @@ impl AgentBoard {
     pub fn dismiss_details(&mut self, restore_entry: bool) {
         let details = self.details.take();
         self.reveal_inspected_entry = false;
+        let opener = self.drawer_return.take();
         if restore_entry && self.restore_attention_focus() {
             return;
         }
         self.attention_return = None;
+        let workspace = self.workspace;
+        let board = self.snapshot.as_ref();
+        let work_row = |id: Uuid| {
+            board
+                .and_then(|board| board.tasks.iter().find(|task| task.id == id))
+                .is_some_and(|task| {
+                    self.work_filter
+                        .as_ref()
+                        .is_none_or(|name| task.to == *name)
+                })
+        };
+        let proposal = |id: Uuid| {
+            board.is_some_and(|board| board.proposals.iter().any(|proposal| proposal.id == id))
+        };
         self.focused = Some(if restore_entry {
-            match details {
-                Some(Details::Task(id) | Details::Cancel { task: id, .. })
-                    if self.tab == Tab::Tasks
-                        && self
-                            .snapshot
-                            .as_ref()
-                            .and_then(|board| board.task(id))
-                            .is_some_and(|task| {
-                                self.filter.as_ref().is_none_or(|name| task.to == *name)
-                            }) =>
-                {
+            match (details, workspace) {
+                (Some(Details::Task(id) | Details::Cancel { task: id, .. }), _) if work_row(id) => {
                     Action::TaskDetails(id)
                 }
-                Some(Details::Result(sequence))
-                    if self.tab == Tab::Activity && result_event(self, sequence).is_some() =>
+                // A proposal is not a Work row; its decision card in Needs you is.
+                (Some(Details::Task(id) | Details::Cancel { task: id, .. }), Some(workspace))
+                    if proposal(id) =>
                 {
+                    Action::Attention(AttentionTarget {
+                        workspace,
+                        kind: model::Target::Task(id),
+                    })
+                }
+                (Some(Details::Result(sequence)), _) if result_event(self, sequence).is_some() => {
                     Action::ResultDetails(sequence)
                 }
-                _ => Action::Tab(self.tab),
+                _ => opener.unwrap_or_else(|| self.region_focus()),
             }
         } else {
-            Action::Tab(self.tab)
+            self.region_focus()
         });
+    }
+
+    /// What the drawer shows, if one is open. The drawer's content lives in `details`,
+    /// `plans.view` and `editor`; this names it.
+    pub fn drawer(&self) -> Option<Drawer> {
+        if let Some(editor) = &self.editor {
+            return Some(Drawer::Edit(editor.kind.clone()));
+        }
+        if self.team_dialog().is_some() {
+            return Some(Drawer::Team);
+        }
+        match &self.plans.view {
+            Some(PlanView::Overview) => return Some(Drawer::Goal(GoalView::History)),
+            Some(PlanView::Plan(id) | PlanView::Task(id, _)) => {
+                return Some(Drawer::Goal(GoalView::Plan(*id)));
+            }
+            None => {}
+        }
+        if let Some(details) = self.details {
+            return Some(match details {
+                Details::Task(id) | Details::Cancel { task: id, .. } => Drawer::Task(id),
+                Details::Result(sequence) => Drawer::Result(sequence),
+            });
+        }
+        self.agent_drawer.clone().map(Drawer::Agent)
+    }
+
+    /// The Start dialog's draft while it shows a team mode.
+    pub fn team_dialog(&self) -> Option<&TeamDraft> {
+        self.team_draft
+            .as_ref()
+            .filter(|draft| draft.mode != DraftMode::NewGoal)
+    }
+
+    /// The team running in the board's workspace.
+    pub fn running_team(&self) -> Option<&daedalus_proto::agent_team::Team> {
+        self.snapshot.as_ref()?.team.as_ref()
+    }
+
+    /// Closes the agent drawer and forgets what it read.
+    pub fn close_agent_drawer(&mut self) {
+        self.agent_drawer = None;
+        self.more_actions_open = None;
+        self.confirm_leave = None;
+        self.tail = None;
+        self.tail_refresh_at = None;
+        self.tail_pending = None;
+        self.agent_inbox = None;
+        self.thread_error = None;
+    }
+
+    /// The header control focus falls back to when what held it goes away: the goal line
+    /// when the board has goals, otherwise the board refresh.
+    pub fn region_focus(&self) -> Action {
+        if self.plans_supported {
+            self.goal_line_action()
+        } else {
+            Action::CheckBoard
+        }
+    }
+
+    /// Where focus goes once an editor of `kind` has done its work: the region the editor
+    /// changed.
+    pub fn editor_region_focus(&self, kind: &EditorKind) -> Action {
+        match kind {
+            // The agent's card.
+            EditorKind::Reconnect(name) => Action::FilterWork(Some(name.clone())),
+            EditorKind::Rebind { name, .. } => Action::FilterWork(Some(name.clone())),
+            EditorKind::Join(_) => Action::CheckBoard,
+            _ => self.region_focus(),
+        }
+    }
+
+    /// The goal line's action: the active goal's plan, or the goal history.
+    pub fn goal_line_action(&self) -> Action {
+        let view = self
+            .plans
+            .board
+            .as_ref()
+            .and_then(|board| board.active.as_ref())
+            .map_or(GoalView::History, |plan| GoalView::Plan(plan.id));
+        Action::OpenDrawer(Drawer::Goal(view))
     }
 
     pub fn editor_submitting(&self) -> bool {
@@ -244,12 +544,30 @@ impl AgentBoard {
     pub fn escape_action(&self, multiple_workspaces: bool) -> Action {
         if multiple_workspaces && self.workspace_picker_return.is_some() {
             Action::WorkspacePicker
-        } else if self.activity_participant_open {
-            Action::ActivityParticipantPicker
-        } else if self.inbox_picker_open {
-            Action::InboxPicker
-        } else if self.task_filter_open {
-            Action::TaskFilter
+        } else if self.popover == Some(Popover::StopTeam) {
+            Action::Team(TeamAction::ConfirmStop(false))
+        } else if self.popover == Some(Popover::RemoveWorktree) {
+            Action::Worktree(WorktreeAction::Cancel)
+        } else if self.popover.is_some() {
+            Action::Popover(None)
+        } else if let Some(draft) = self.team_dialog() {
+            match draft.picker {
+                Some(picker) => Action::Team(TeamAction::Picker(picker)),
+                None => Action::Team(TeamAction::Close),
+            }
+        } else if self.agent_picker_open {
+            Action::ConversationAgentPicker
+        } else if let Some(name) = self
+            .more_actions_open
+            .as_ref()
+            .filter(|_| self.editor.is_none())
+        {
+            Action::AgentMenu(name.clone())
+        } else if self.confirm_leave.is_some()
+            && self.agent_drawer.is_some()
+            && self.editor.is_none()
+        {
+            Action::ConfirmLeave(None)
         } else if let Some(editor) = self.editor.as_ref() {
             if editor.plan_lead_open {
                 Action::Plan(PlanAction::GoalLeadPicker(editor.session))
@@ -260,10 +578,25 @@ impl AgentBoard {
             } else {
                 Action::CancelEdit
             }
+        } else if matches!(self.plans.view, Some(PlanView::Plan(_)))
+            && matches!(
+                self.drawer_return,
+                Some(Action::OpenDrawer(Drawer::Goal(GoalView::Plan(_))))
+            )
+        {
+            // The goal line opened this plan; Escape closes the drawer rather than paging
+            // back through the history.
+            Action::CloseDrawer
         } else if self.plans.view.is_some() {
             plans::back_action(self)
         } else if self.details.is_some() {
             Action::CloseDetails
+        } else if self.agent_drawer.is_some() {
+            Action::CloseDrawer
+        } else if self.decline_draft.is_some() {
+            Action::AgentRequest(RequestAction::CancelDecline)
+        } else if self.confirm_remove_clean {
+            Action::Worktree(WorktreeAction::Cancel)
         } else {
             Action::Toggle
         }
@@ -296,9 +629,43 @@ impl AgentBoard {
         }
         self.focused = Some(Action::Field(Field::Goal, goal.session));
         self.editor = self.suspended_goal.take();
-        self.list_offset = 0.;
-        self.inspector_offset = 0.;
+        self.work_offset = 0.;
+        self.drawer_offset = 0.;
         true
+    }
+}
+
+/// The board's text boxes: the conversation's, the agent drawer's, and the Start dialog's
+/// team fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposeBox {
+    Conversation,
+    Thread,
+    Team(TeamField),
+    /// The reason a Decline on an agent request sends.
+    Decline,
+}
+
+impl ComposeBox {
+    /// The box a focused control is, if it is one.
+    pub fn of(action: &Action) -> Option<Self> {
+        match action {
+            Action::ComposeField => Some(Self::Conversation),
+            Action::ThreadField => Some(Self::Thread),
+            Action::Team(TeamAction::Field(field)) => Some(Self::Team(*field)),
+            Action::AgentRequest(RequestAction::ReasonField) => Some(Self::Decline),
+            _ => None,
+        }
+    }
+
+    /// The control that focuses the box.
+    pub fn field(self) -> Action {
+        match self {
+            Self::Conversation => Action::ComposeField,
+            Self::Thread => Action::ThreadField,
+            Self::Team(field) => Action::Team(TeamAction::Field(field)),
+            Self::Decline => Action::AgentRequest(RequestAction::ReasonField),
+        }
     }
 }
 
@@ -311,10 +678,8 @@ pub enum ParticipantRemovalBlocker {
 impl ParticipantRemovalBlocker {
     pub fn message(self) -> &'static str {
         match self {
-            Self::ActiveGoal => "Close the active goal before removing this participant.",
-            Self::Assignments => {
-                "Finish or cancel this participant’s assignments before removing them."
-            }
+            Self::ActiveGoal => daedalus_proto::board_copy::REMOVE_BLOCKED_BY_GOAL,
+            Self::Assignments => daedalus_proto::board_copy::REMOVE_BLOCKED_BY_TASKS,
         }
     }
 }
@@ -326,10 +691,6 @@ pub enum Appearance {
     Muted,
     EditorFeedback,
     Section,
-    ParticipantHeading {
-        name_len: usize,
-        separated: bool,
-    },
     Context,
     ContextPolicy,
     Explanation,
@@ -344,6 +705,14 @@ pub enum Appearance {
     BriefLine,
     ResultBody,
     MessageBody,
+    /// A message's "{HH:MM} · {from} → {to}" line over its text.
+    MessageMeta,
+    /// A result in the conversation: a card edged in its outcome's tone.
+    ResultCard {
+        tone: daedalus_proto::board_copy::Tone,
+    },
+    /// The quiet line a run of routine events folds into.
+    FoldLine,
     Card,
     AttentionSurface,
     AttentionTitle,
@@ -359,11 +728,40 @@ pub enum Appearance {
     Primary,
     /// A control that removes something; drawn in the error colour.
     Danger,
-    Approval,
     Checkbox {
         checked: bool,
     },
     Input,
+    /// An agent card's surface; pressing it filters the work to that agent.
+    AgentCard {
+        selected: bool,
+    },
+    /// The client's letter on a coloured square; the label names the client.
+    ClientMark(char),
+    /// An agent's state, or a result's outcome, coloured by its tone.
+    StatePill(daedalus_proto::board_copy::Tone),
+    /// A quiet badge such as "Nudges off" or "Goal".
+    Pill,
+    /// The heading of a work column.
+    ColumnHeading,
+    /// A pane's last line, in the terminal font.
+    LastLine,
+    /// Splits a row into equal columns; each column's cells follow it.
+    ColumnBreak,
+    /// Leads a row whose controls keep their labels' width, side by side from the start.
+    LabelSized,
+    /// The drawer's title, beside its status pill.
+    DrawerTitle,
+    /// A row of an agent's terminal, in the terminal font.
+    Mono,
+    /// The surface of a header popover or menu.
+    Popover,
+    /// An item of a "More actions" menu.
+    Menu,
+    /// A heading of the goal drawer's plan table.
+    TableHeading,
+    /// A cell of the goal drawer's plan table.
+    TableCell,
 }
 
 impl Appearance {
@@ -377,7 +775,6 @@ impl Appearance {
                 | Self::Muted
                 | Self::EditorFeedback
                 | Self::Section
-                | Self::ParticipantHeading { .. }
                 | Self::Context
                 | Self::Explanation
                 | Self::SectionStatus { .. }
@@ -385,6 +782,13 @@ impl Appearance {
                 | Self::BriefLine
                 | Self::ResultBody
                 | Self::MessageBody
+                | Self::MessageMeta
+                | Self::FoldLine
+                | Self::ColumnHeading
+                | Self::LastLine
+                | Self::DrawerTitle
+                | Self::Mono
+                | Self::TableHeading
         )
     }
 }
@@ -477,22 +881,22 @@ pub enum SetupStep {
 }
 
 impl SetupStep {
-    pub fn label(&self) -> &'static str {
+    fn copy(&self) -> daedalus_proto::board_copy::SetupStep {
+        use daedalus_proto::board_copy::SetupStep as Copy;
         match self {
-            Self::ChooseOrchestrator(_) => "Choose an orchestrator",
-            Self::Register(_) => "Register a terminal",
-            Self::Reconnect(_) => "Reconnect a participant",
-            Self::OpenAgent => "Open an Agent",
+            Self::ChooseOrchestrator(_) => Copy::Choose,
+            Self::Register(_) => Copy::Register,
+            Self::Reconnect(_) => Copy::Reconnect,
+            Self::OpenAgent => Copy::Open,
         }
     }
 
+    pub fn label(&self) -> &'static str {
+        self.copy().label()
+    }
+
     fn detail(&self) -> &'static str {
-        match self {
-            Self::ChooseOrchestrator(_) => "Select an online orchestrator in Participants.",
-            Self::Register(_) => "Register an open Agent terminal in Participants.",
-            Self::Reconnect(_) => "Reconnect a participant or open an Agent terminal.",
-            Self::OpenAgent => "Open an Agent terminal, then register it in Participants.",
-        }
+        self.copy().detail()
     }
 }
 
@@ -521,40 +925,14 @@ pub fn pane_name(state: &AppState, pane: PaneId) -> String {
         .unwrap_or_else(|| pane.to_string())
 }
 
-fn navigation_row(tab: Tab) -> Vec<Cell> {
-    [
-        (Tab::Tasks, "Tasks"),
-        (Tab::Participants, "Participants"),
-        (Tab::Inbox, "Inbox"),
-        (Tab::Activity, "Activity"),
-    ]
-    .into_iter()
-    .map(|(destination, text)| {
-        control(
-            text,
-            Action::Tab(destination),
-            if tab == destination {
-                Appearance::Selected
-            } else {
-                Appearance::Button
-            },
-        )
-    })
-    .collect()
-}
-
 pub(crate) const BOARD_TEXT_INSET: f32 = 9.;
 /// How long "Board refreshed." stays before it gives its row back.
 pub const ROUTINE_NOTICE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 /// Extra space above a section heading in the board body, so sections read as groups.
 const BOARD_SECTION_SPACE: f32 = 10.;
-/// Outer margin of the board on desktop-width layouts, in logical pixels.
-pub(crate) const BOARD_WIDE_MARGIN: f32 = 24.;
-/// Widest the board grows before it centres, in logical pixels.
-pub(crate) const BOARD_MAX_WIDTH: f32 = 1680.;
 /// Room for a list scrollbar, which sits in the margin when there is one.
 pub(crate) const BOARD_SCROLLBAR_GUTTER: f32 = 10.;
-pub(crate) const ACTIVITY_REFRESH_LABEL: &str = "Check for new events";
+pub(crate) const ACTIVITY_REFRESH_LABEL: &str = daedalus_proto::board_copy::CHECK_FOR_NEW_EVENTS;
 pub(crate) const BOARD_CONTEXT_FONT_SIZE: f32 = 14.;
 pub(crate) const BOARD_CONTEXT_LINE_HEIGHT: f32 = 19.6;
 pub(crate) const BOARD_CONTEXT_POLICY_FONT_SIZE: f32 = 13.;
@@ -565,26 +943,9 @@ pub(crate) const BOARD_META_SIZE: f32 = 12.;
 pub(crate) const BOARD_META_LINE_HEIGHT: f32 = 16.;
 pub(crate) const BOARD_RESULT_SIZE: f32 = 13.;
 pub(crate) const BOARD_RESULT_LINE_HEIGHT: f32 = 18.;
-pub(crate) const INBOX_MESSAGE_SIZE: f32 = 13.;
-pub(crate) const INBOX_MESSAGE_LINE_HEIGHT: f32 = 18.;
+pub(crate) const MESSAGE_BODY_SIZE: f32 = 13.;
+pub(crate) const MESSAGE_BODY_LINE_HEIGHT: f32 = 18.;
 const BOARD_ITEM_GAP: f32 = 4.;
-
-pub fn has_activity_participant(panel: &AgentBoard, name: &str) -> bool {
-    panel
-        .timeline
-        .iter()
-        .chain(panel.snapshot.iter().flat_map(|board| &board.recent))
-        .any(|event| event_participants(&event.kind).contains(&Some(name)))
-        || panel
-            .snapshot
-            .as_ref()
-            .is_some_and(|board| board.participants.iter().any(|member| member.name == name))
-}
-
-pub(crate) const COMPACT_NAVIGATION_WIDTH: f32 = 400.;
-pub(crate) const COMPACT_CONTEXT_WIDTH: f32 = 630.;
-// Keep the tab strip’s compact layout in step with the browser’s 460 px breakpoint.
-pub(crate) const COMPACT_TAB_STRIP_WIDTH: f32 = 460.;
 
 pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
     let panel = &state.agent_board;
@@ -604,7 +965,7 @@ pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
         return Some((message, *failed));
     }
     if panel.snapshot.is_none() && panel.supported {
-        Some(("Loading workspace participants…", false))
+        Some((daedalus_proto::board_copy::LOADING_AGENTS, false))
     } else if !panel.supported && !panel.plans_supported {
         Some(("Update the daemon to use the Agent Board.", false))
     } else {

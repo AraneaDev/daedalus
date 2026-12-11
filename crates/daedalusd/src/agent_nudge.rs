@@ -6,7 +6,7 @@
 
 pub(crate) mod runner;
 
-use daedalus_proto::agent_bus::{Board, Event, EventKind, Outcome};
+use daedalus_proto::agent_bus::{Board, Event, EventKind, Outcome, PERSON, TEAM};
 use daedalus_proto::{AgentState, PaneId, WorkspaceId};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -212,7 +212,7 @@ pub(crate) fn shell_quotable(text: &str) -> String {
 }
 
 /// One line of at most `GOAL_LIMIT` characters, in double quotes, with [`shell_quotable`] text.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let safe = shell_quotable(text);
     let flat = safe.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("\"{}\"", cut(&flat, GOAL_LIMIT))
@@ -261,6 +261,18 @@ impl Nudges {
                         from: lead.unwrap_or("lead").to_owned(),
                         title: task_id.clone(),
                     }),
+                // The person reads messages on the board; nobody is nudged for them.
+                EventKind::Message { to, .. } if to == PERSON => {}
+                EventKind::Message { from, to, .. } if to == TEAM => {
+                    for member in &board.participants {
+                        if &member.name != from {
+                            self.agent(workspace, &member.name)
+                                .pending
+                                .messages
+                                .push(from.clone());
+                        }
+                    }
+                }
                 EventKind::Message { from, to, .. } if from != to => {
                     self.agent(workspace, to)
                         .pending
@@ -484,6 +496,19 @@ impl Nudges {
     fn agent(&mut self, workspace: WorkspaceId, name: &str) -> &mut Agent {
         self.agents.entry((workspace, name.to_owned())).or_default()
     }
+
+    /// The brief waiting to be typed for `name`, and the pane it goes to.
+    #[cfg(all(test, unix))]
+    pub(crate) fn queued_brief(
+        &self,
+        workspace: WorkspaceId,
+        name: &str,
+    ) -> Option<(PaneId, &str)> {
+        self.agents
+            .get(&(workspace, name.to_owned()))
+            .and_then(|agent| agent.brief.as_ref())
+            .map(|brief| (brief.pane, brief.text.as_str()))
+    }
 }
 
 #[cfg(test)]
@@ -508,6 +533,11 @@ mod tests {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
+                    agent_state: None,
+                    last_line: None,
                 })
                 .collect(),
             ..Board::default()
@@ -520,6 +550,7 @@ mod tests {
             .enumerate()
             .map(|(index, kind)| Event {
                 sequence: index as u64 + 1,
+                at_ms: 0,
                 kind,
             })
             .collect()
@@ -534,6 +565,8 @@ mod tests {
             done_when: "done".into(),
             artifacts: Vec::new(),
             claimed: false,
+            created_at_ms: 0,
+            claimed_at_ms: None,
         }
     }
 
@@ -650,6 +683,53 @@ mod tests {
             }]
         );
         assert!(bench.due(t0 + secs(600), quiet(bench.builder)).is_empty());
+    }
+
+    #[test]
+    fn a_team_message_nudges_every_idle_agent_but_the_sender() {
+        let mut bench = Bench::new();
+        let [lead, reviewer] = ["lead", "reviewer"].map(|name| {
+            bench
+                .board
+                .participants
+                .iter()
+                .find(|member| member.name == name)
+                .unwrap()
+                .pane
+        });
+        bench.note(vec![message("lead", TEAM)]);
+        let mut nudged: Vec<_> = bench
+            .nudges
+            .due(
+                Instant::now(),
+                &views(&[
+                    ("lead", quiet(lead)),
+                    ("builder", quiet(bench.builder)),
+                    ("reviewer", quiet(reviewer)),
+                ]),
+            )
+            .into_iter()
+            .map(|delivery| match delivery {
+                Delivery::Nudge { name, line, .. } => (name, line),
+                other => panic!("expected a nudge, got {other:?}"),
+            })
+            .collect();
+        nudged.sort();
+        assert_eq!(
+            nudged,
+            [
+                ("builder".to_owned(), ONE_MESSAGE.to_owned()),
+                ("reviewer".to_owned(), ONE_MESSAGE.to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_to_the_person_nudges_nobody() {
+        let mut bench = Bench::new();
+        bench.note(vec![message("builder", PERSON), message("lead", PERSON)]);
+        assert!(bench.nudges.waiting(Instant::now()).is_empty());
+        assert!(bench.due(Instant::now(), quiet(bench.builder)).is_empty());
     }
 
     #[test]
@@ -896,6 +976,11 @@ mod tests {
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
         });
         bench.note(vec![EventKind::Joined {
             name: "reviewer-2".into(),

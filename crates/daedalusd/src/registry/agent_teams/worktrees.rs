@@ -1,0 +1,436 @@
+//! The worktrees teams leave behind, the team shapes the person saved, and closing a workspace
+//! whose team still runs.
+
+use super::message;
+use crate::agent_teams::store::TeamWorktree;
+use crate::agent_teams::worktrees::{delete_branch as delete_team_branch, detached, status};
+use crate::registry::{ProtoError, Registry, WorkspaceId, WorktreeRemoval};
+use crate::worktree::remove_worktree;
+use daedalus_proto::agent_bus::Request;
+use daedalus_proto::agent_team::{KeptWorktree, Reply, TeamShape, WorktreeStatus, builtin_shapes};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+/// How many changed paths a refusal names before it counts the rest.
+const NAMED_CHANGES: usize = 5;
+
+impl Registry {
+    /// Every worktree a team made for this workspace's folder, as git sees it now. A record
+    /// git no longer lists is forgotten; one git cannot read is listed with its error.
+    pub(crate) async fn team_worktrees(&self, id: WorkspaceId) -> Result<Reply, ProtoError> {
+        let root = self.team_workspace(id).await?.canonical_root;
+        let on_board = self.board_names(id).await?;
+        let worktrees = self
+            .read_worktrees(&root, &on_board)
+            .await?
+            .into_iter()
+            .map(|(_, status)| status)
+            .collect();
+        Ok(Reply::Worktrees { worktrees })
+    }
+
+    /// Removes one team worktree. Every check runs before anything is closed or removed, and
+    /// again after the agent's terminal closed, since the agent may have written more by then.
+    /// A forced removal happens only when the person confirmed every change there is.
+    pub(crate) async fn team_worktree_remove(
+        &self,
+        id: WorkspaceId,
+        path: PathBuf,
+        confirmed_changes: Vec<String>,
+        close_agent: bool,
+        delete_branch: bool,
+        confirm_unmerged: bool,
+    ) -> Result<Reply, ProtoError> {
+        let _team = self.team_lock(id).await;
+        let root = self.team_workspace(id).await?.canonical_root;
+        let Some(record) = self
+            .team_store
+            .worktrees(&root)
+            .into_iter()
+            .find(|record| record.path == path)
+        else {
+            return Err(invalid(format!(
+                "{} is not a team worktree of this workspace.",
+                path.display()
+            )));
+        };
+        let agent = record.agent.clone();
+        let board = self.agent_board(id).await?;
+        let member = board
+            .participants
+            .iter()
+            .find(|member| member.name == agent);
+        if member.is_some() && !close_agent {
+            return Err(invalid(format!(
+                "{agent} is still on the board. Confirm closing its terminal first."
+            )));
+        }
+        let removal = Removal {
+            confirmed: &confirmed_changes,
+            delete_branch,
+            confirm_unmerged,
+        };
+        let mut checked = self
+            .check_removal(&root, &record, member.is_some(), &removal)
+            .await?;
+        if let Some(member) = member {
+            match self.close_pane(member.pane).await {
+                Ok(()) | Err(ProtoError::PaneNotFound(_)) => {}
+                Err(error) => {
+                    return Err(invalid(format!(
+                        "The terminal of {agent} did not close: {}",
+                        message(error)
+                    )));
+                }
+            }
+            if let Err(error) = self
+                .agent_bus(
+                    id,
+                    Request::Leave {
+                        name: agent.clone(),
+                    },
+                )
+                .await
+            {
+                return Err(invalid(format!(
+                    "The terminal of {agent} was closed, but {agent} stays on the board: {}",
+                    message(error)
+                )));
+            }
+            checked = self.check_removal(&root, &record, false, &removal).await?;
+        }
+
+        let force = !checked.changes.is_empty();
+        let (target, repo, branch) = (record.path.clone(), root.clone(), record.branch.clone());
+        let removed = tokio::task::spawn_blocking(move || {
+            remove_worktree(&target, force).map_err(|error| Failed::Worktree(error.to_string()))?;
+            // The merge was checked above against the recorded base, which need not be the
+            // branch the folder has checked out now, so git's own `-d` check does not apply.
+            if delete_branch {
+                delete_team_branch(&repo, &branch, true).map_err(Failed::Branch)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?;
+        if let Err(Failed::Worktree(error)) = removed {
+            return Err(invalid(format!(
+                "The worktree for {agent} was not removed: {error}"
+            )));
+        }
+        self.forget(&root, &record.path);
+        if let Err(Failed::Branch(error)) = removed {
+            return Err(invalid(format!(
+                "The worktree for {agent} was removed. {error}"
+            )));
+        }
+        Ok(Reply::Removed {
+            removed: vec![record.path],
+            kept: Vec::new(),
+        })
+    }
+
+    /// Remove all clean: every worktree with no uncommitted changes and no commits beyond its
+    /// base whose agent is off the board. Nothing is forced and branches are kept.
+    pub(crate) async fn team_worktree_remove_clean(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<Reply, ProtoError> {
+        let _team = self.team_lock(id).await;
+        let root = self.team_workspace(id).await?.canonical_root;
+        let on_board = self.board_names(id).await?;
+        self.remove_clean(&root, &on_board).await
+    }
+
+    pub(crate) fn team_shapes(&self) -> Reply {
+        Reply::Shapes {
+            builtin: builtin_shapes(),
+            saved: self.team_store.shapes(),
+        }
+    }
+
+    pub(crate) fn team_shape_save(&self, shape: TeamShape) -> Result<Reply, ProtoError> {
+        self.team_store.save_shape(shape)?;
+        Ok(self.team_shapes())
+    }
+
+    pub(crate) fn team_shape_delete(&self, name: &str) -> Result<Reply, ProtoError> {
+        self.team_store.delete_shape(name)?;
+        Ok(self.team_shapes())
+    }
+
+    /// Closes a workspace the way every close does, stopping its team first. With
+    /// `remove_clean`, the clean team worktrees of its folder go too once it is closed.
+    pub(crate) async fn close_workspace_with_team(
+        &self,
+        id: WorkspaceId,
+        compose_down: bool,
+        worktree: WorktreeRemoval,
+        remove_clean: bool,
+    ) -> (Result<(), ProtoError>, bool) {
+        // Taken before the close takes the lifecycle lock, and held so no team starts meanwhile.
+        let _team = self.team_lock(id).await;
+        // A close that would be refused must not stop the team first.
+        if let Err(error) = self.validate_close(id, compose_down, worktree).await {
+            return (Err(error), false);
+        }
+        let running = self
+            .agent_board(id)
+            .await
+            .is_ok_and(|board| board.team.is_some());
+        if running && let Err(error) = self.stop_team_locked(id).await {
+            tracing::warn!(workspace = %id, %error, "Could not stop the team of a closing workspace");
+        }
+        let root = self
+            .team_workspace(id)
+            .await
+            .ok()
+            .map(|workspace| workspace.canonical_root);
+        let (result, committed) = self
+            .close_workspace_tracked(id, compose_down, worktree)
+            .await;
+        if result.is_ok()
+            && remove_clean
+            && let Some(root) = root
+        {
+            // The board went with the workspace, so no agent holds a worktree any more.
+            match self.remove_clean(&root, &HashSet::new()).await {
+                Ok(Reply::Removed { kept, .. }) => {
+                    for kept in kept {
+                        tracing::info!(path = %kept.path.display(), reason = %kept.reason, "Kept a team worktree of a closed workspace");
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(workspace = %id, %error, "Could not remove the clean team worktrees of a closed workspace");
+                }
+            }
+        }
+        (result, committed)
+    }
+
+    /// Drops the team lock of a workspace that closed.
+    pub(in crate::registry) fn forget_team_lock(&self, id: WorkspaceId) {
+        self.team_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
+    }
+
+    async fn remove_clean(
+        &self,
+        root: &Path,
+        on_board: &HashSet<String>,
+    ) -> Result<Reply, ProtoError> {
+        let mut removed = Vec::new();
+        let mut kept = Vec::new();
+        for (record, status) in self.read_worktrees(root, on_board).await? {
+            let agent = &record.agent;
+            let reason = if let Some(error) = status.error {
+                Some(error)
+            } else if status.agent_on_board {
+                Some(format!("{agent} is still on the board."))
+            } else if status.uncommitted > 0 {
+                Some(format!("The worktree for {agent} has uncommitted changes."))
+            } else if status.ahead > 0 {
+                // Commits made on a detached HEAD live only in the worktree.
+                Some(format!(
+                    "The worktree for {agent} has commits that are not in {}.",
+                    status.base_branch
+                ))
+            } else {
+                let target = record.path.clone();
+                tokio::task::spawn_blocking(move || remove_worktree(&target, false))
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result.map_err(|error| error.to_string()))
+                    .err()
+                    .map(|error| format!("The worktree for {agent} was not removed: {error}"))
+            };
+            match reason {
+                Some(reason) => kept.push(KeptWorktree {
+                    path: record.path,
+                    reason,
+                }),
+                None => {
+                    self.forget(root, &record.path);
+                    removed.push(record.path);
+                }
+            }
+        }
+        Ok(Reply::Removed { removed, kept })
+    }
+
+    /// The records for `root`, each with what git says about it now.
+    async fn read_worktrees(
+        &self,
+        root: &Path,
+        on_board: &HashSet<String>,
+    ) -> Result<Vec<(TeamWorktree, WorktreeStatus)>, ProtoError> {
+        let records = self.team_store.worktrees(root);
+        let on_board = on_board.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            records
+                .into_iter()
+                .map(|record| {
+                    let here = on_board.contains(&record.agent);
+                    let status = status(&record, here);
+                    (record, here, status)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?;
+        let mut listed = Vec::with_capacity(read.len());
+        for (record, here, status) in read {
+            match status {
+                Ok(Some(status)) => listed.push((record, status)),
+                Ok(None) => self.forget(root, &record.path),
+                Err(error) => {
+                    let status = unreadable(&record, here, error);
+                    listed.push((record, status));
+                }
+            }
+        }
+        Ok(listed)
+    }
+
+    /// Reads the worktree again and refuses the removal when it would lose anything the
+    /// person did not confirm.
+    async fn check_removal(
+        &self,
+        root: &Path,
+        record: &TeamWorktree,
+        on_board: bool,
+        removal: &Removal<'_>,
+    ) -> Result<WorktreeStatus, ProtoError> {
+        let agent = &record.agent;
+        let read = record.clone();
+        let status = tokio::task::spawn_blocking(move || status(&read, on_board))
+            .await
+            .map_err(|error| ProtoError::Internal(error.to_string()))?
+            .map_err(|error| {
+                invalid(format!(
+                    "The worktree for {agent} could not be read: {error}"
+                ))
+            })?;
+        let Some(status) = status else {
+            self.forget(root, &record.path);
+            return Err(invalid(format!(
+                "The worktree for {agent} is gone already. It was taken off the list."
+            )));
+        };
+        if let Some(refusal) = unconfirmed_changes(agent, &status.changes, removal.confirmed) {
+            return Err(invalid(refusal));
+        }
+        // Commits on a detached HEAD are on no branch, so removing the worktree loses them.
+        if status.ahead > 0 && !removal.confirm_unmerged {
+            let path = record.path.clone();
+            let detached = tokio::task::spawn_blocking(move || detached(&path))
+                .await
+                .map_err(|error| ProtoError::Internal(error.to_string()))?
+                .map_err(|error| {
+                    invalid(format!(
+                        "The worktree for {agent} could not be read: {error}"
+                    ))
+                })?;
+            if detached {
+                let commits = match status.ahead {
+                    1 => "1 commit".to_owned(),
+                    count => format!("{count} commits"),
+                };
+                return Err(invalid(format!(
+                    "The worktree for {agent} has {commits} on no branch that {} not in {}. Confirm to remove the worktree anyway.",
+                    if status.ahead == 1 { "is" } else { "are" },
+                    status.base_branch
+                )));
+            }
+        }
+        if removal.delete_branch && !status.merged && !removal.confirm_unmerged {
+            return Err(invalid(format!(
+                "{} is not merged into {}. Confirm to delete it anyway.",
+                status.branch, status.base_branch
+            )));
+        }
+        Ok(status)
+    }
+
+    async fn board_names(&self, id: WorkspaceId) -> Result<HashSet<String>, ProtoError> {
+        Ok(self
+            .agent_board(id)
+            .await?
+            .participants
+            .into_iter()
+            .map(|member| member.name)
+            .collect())
+    }
+
+    fn forget(&self, root: &Path, path: &Path) {
+        if let Err(error) = self.team_store.forget_worktree(root, path) {
+            tracing::warn!(path = %path.display(), %error, "Could not forget a team worktree");
+        }
+    }
+}
+
+/// The step of a removal that failed.
+enum Failed {
+    Worktree(String),
+    Branch(String),
+}
+
+/// What the person confirmed for one removal.
+struct Removal<'a> {
+    confirmed: &'a [String],
+    delete_branch: bool,
+    confirm_unmerged: bool,
+}
+
+/// The refusal for changes the confirmation did not name, or `None` when it named them all.
+/// Paths the person has not seen are named first, so the refusal always shows them.
+fn unconfirmed_changes(agent: &str, changes: &[String], confirmed: &[String]) -> Option<String> {
+    let seen = |path: &String| confirmed.contains(path);
+    if changes.iter().all(seen) {
+        return None;
+    }
+    let indices = 0..changes.len();
+    let mut named: Vec<usize> = indices
+        .clone()
+        .filter(|&index| !seen(&changes[index]))
+        .take(NAMED_CHANGES)
+        .collect();
+    let room = NAMED_CHANGES - named.len();
+    named.extend(indices.filter(|&index| seen(&changes[index])).take(room));
+    named.sort_unstable();
+    let list = named
+        .iter()
+        .map(|&index| changes[index].as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = match changes.len() - named.len() {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    };
+    Some(format!(
+        "The worktree for {agent} has uncommitted changes: {list}{more}. Confirm to remove them."
+    ))
+}
+
+/// A listed worktree git could not read: its error, and counts that claim nothing.
+fn unreadable(record: &TeamWorktree, on_board: bool, error: String) -> WorktreeStatus {
+    WorktreeStatus {
+        path: record.path.clone(),
+        branch: record.branch.clone(),
+        base_branch: record.base_branch.clone(),
+        agent: record.agent.clone(),
+        agent_on_board: on_board,
+        uncommitted: 0,
+        changes: Vec::new(),
+        ahead: 0,
+        merged: false,
+        error: Some(error),
+    }
+}
+
+fn invalid(text: String) -> ProtoError {
+    ProtoError::InvalidRequest(text)
+}

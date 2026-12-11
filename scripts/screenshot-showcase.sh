@@ -24,6 +24,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 export XDG_RUNTIME_DIR="$scratch/runtime" XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state"
+# Team worktrees go under XDG_DATA_HOME, so keep them in the scratch directory too.
+export XDG_DATA_HOME="$scratch/data"
 export DAEDALUS_SOCKET="$scratch/daemon.sock" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export WINIT_X11_SCALE_FACTOR=1.5
 unset WAYLAND_DISPLAY DAEDALUS_AUTH_TOKEN
@@ -322,7 +324,56 @@ style = "badge"
 TOML
 done
 sed -i "s/DEMO_PORT/$demo_port/" "$scratch/workspace.toml"
-"$bin/daedalusd" --runtime-dir "$scratch/daemon" --state-file "$scratch/state.json" \
+# Fake agent clients for the Agent Board's team. Each prints a believable screen for its seat
+# and waits; the Agy reviewer leaves once it has joined, so its terminal is gone.
+mkdir -p "$scratch/agent-bin"
+cat > "$scratch/agent-bin/agent-client" <<'SH'
+#!/bin/sh
+client=${0##*/}
+model=
+previous=
+for argument do
+    case $previous in --model|-m) model=$argument ;; esac
+    previous=$argument
+done
+printf '\033[2J\033[H'
+# Output keeps coming, so the board reads the agent as thinking.
+working() {
+    while :; do printf '\r\033[2K%s' "$1"; sleep .5; done
+}
+case $client:$model in
+    claude:opus)
+        printf '\033[38;5;173m✻ Claude Code\033[0m  opus · lead of Release crew\n\n'
+        printf '> Goal: Ship 0.0.49\n\n'
+        printf '● builder-1, builder-2 and reviewer are on the team.\n'
+        printf '● Proposed revision 1 with three tasks.\n'
+        printf '● Revision 1 came back: add the release notes.\n\n'
+        working 'Revising the plan for Ship 0.0.49' ;;
+    claude:sonnet)
+        printf '\033[38;5;173m✻ Claude Code\033[0m  sonnet · builder-1\n\n'
+        printf '> Fix selection on resize\n\n'
+        printf '● The selection kept the old column count after a resize.\n'
+        printf '● Updated agent_board::geometry and added a regression test.\n\n'
+        printf '$ cargo test -p daedalus-ui agent_board\n'
+        printf 'running 214 tests\n'
+        printf 'test agent_board::geometry::selection_survives_resize ... ok\n\n'
+        working 'Running the full suite' ;;
+    codex:*)
+        printf '\033[1mCodex\033[0m  builder-2\n\n'
+        printf '> Check the Windows installer\n\n'
+        printf '• The installer check needs the packaging script.\n\n'
+        printf '  $ cargo xtask package --target x86_64-pc-windows-msvc\n\n'
+        printf 'Allow this command? (y/n) '
+        exec cat >/dev/null ;;
+    *)
+        # Stay long enough to join the board, then leave: the reviewer reads as offline.
+        printf 'Agy  reviewer\n'
+        sleep 2 ;;
+esac
+SH
+chmod +x "$scratch/agent-bin/agent-client"
+for client in claude codex agy; do ln -s agent-client "$scratch/agent-bin/$client"; done
+PATH="$scratch/agent-bin:$PATH" "$bin/daedalusd" --runtime-dir "$scratch/daemon" --state-file "$scratch/state.json" \
     --events-socket "$scratch/events.sock" >"$scratch/daemon.log" 2>&1 &
 daemon_pid=$!
 for ((i=0; i<150; i++)); do
@@ -483,8 +534,12 @@ elif actions in (["scroll"], ["end"]):
 
     until(f"scroll to {label}", reveal)
 elif actions:
+    # "activate-last" picks the last of several controls with one label, such as a row's field.
+    last = actions == ["activate-last"]
+
     def activate():
-        for node in a11y.find_all(tree, label, description=description):
+        nodes = list(a11y.find_all(tree, label, description=description))
+        for node in reversed(nodes) if last else nodes:
             if a11y.center(node, button=True):
                 return "boolean true" in a11y.call(
                     node, "org.a11y.atspi.Action.DoAction", "int32:0"
@@ -583,132 +638,6 @@ xdotool key Return
 settings_control "Check for new activity"
 capture desktop-workspace-activity 1200x650+0+0
 xdotool key Escape
-xdotool key ctrl+shift+g
-xdotool windowsize --sync "$window" 1560 820
-settings_control "Back to terminals"
-capture agent-coordination 1560x820+0+0
-xdotool windowsize --sync "$window" 1440 900
-settings_control "View goals" activate
-settings_control "No goals yet."
-capture agent-board-plans-empty 1440x900+0+0
-xdotool key Escape
-xdotool windowsize --sync "$window" 1560 820
-settings_control "Participants" activate
-settings_control "Tasks · 0"
-settings_control "reviewer · Participant · Online( · active [0-9]+[smh] ago)? · 1 in progress · 1 awaiting approval" pattern
-capture agent-board-participants 1560x820+0+0
-xdotool windowsize --sync "$window" 480 900
-capture agent-board-participants-compact 480x900+0+0
-settings_control "Open inbox" activate "reviewer"
-settings_control "Inbox recipient"
-settings_control "Inbox for reviewer"
-settings_control "Participants" activate
-settings_control "Leave participant" focus "lead"
-"$bin/daedalus-ctl" agent dispatch lead lead "Check the release notes" \
-    --done-when "Notes reviewed" --workspace "$workspace"
-settings_control "Remove participant lead"
-settings_control "Participants" focused
-capture agent-board-participant-removal-focus 480x900+0+0
-settings_control "Activity" activate
-settings_control "Check for new events"
-capture agent-board-activity 480x900+0+0
-xdotool windowsize --sync "$window" 1560 820
-settings_control "Tasks" activate
-settings_control "Review task" activate "Check service restart handling. To reviewer · Awaiting approval"
-settings_control "Approve task" activate
-settings_control "Task approved."
-settings_control "Needs you"
-capture agent-board-task-approved 1560x820+0+0
-settings_control "Standalone tasks for · All participants" activate
-settings_control "reviewer" activate
-settings_control "Standalone tasks for · reviewer" focused
-capture agent-board-task-filter 1560x820+0+0
-settings_control "Standalone tasks for · reviewer" activate
-settings_control "All participants" activate
-"$bin/daedalus-ctl" agent dispatch lead reviewer "Review deployment notes" \
-    --done-when "Check reviewer notes" --workspace "$workspace" >/dev/null
-"$bin/daedalus-ctl" agent dispatch lead lead "Review deployment notes" \
-    --done-when "Check lead notes" --workspace "$workspace" >/dev/null
-settings_control "Refresh board" activate
-settings_control "Review deployment notes"
-capture agent-board-task-recipients 1560x820+0+0
-xdotool windowsize --sync "$window" 480 1020
-settings_control "Review task"
-capture agent-board-attention 480x1020+0+0
-printf -v long_brief 'Check each deployment note in the release log. %.0s' {1..35}
-"$bin/daedalus-ctl" agent dispatch lead reviewer "Review the full release log" \
-    --done-when "$long_brief" --workspace "$workspace" >/dev/null
-xdotool windowsize --sync "$window" 1560 1020
-settings_control "Refresh board" activate
-settings_control "Review task" activate "Review the full release log. To reviewer · Awaiting approval"
-settings_control "Review the full release log"
-xdotool windowsize --sync "$window" 564 720
-settings_control "Participants"
-settings_control "Propose task"
-settings_control "Back" focus
-xdotool key Home
-xdotool mousemove --window "$window" 282 410 click 5
-capture agent-board-inspector-partial 564x720+0+0
-xdotool windowsize --sync "$window" 562 720
-# X11 can report the new window size before the resized inspector is ready for End.
-settings_control "Refresh board" focus
-settings_control "Approve task" end
-settings_control "Refresh board" focused
-settings_control "Back"
-capture agent-board-inspector-back 562x720+0+0
-settings_control "Back" activate
-xdotool windowsize --sync "$window" 562 720
-xdotool key End
-settings_control "Review the readiness endpoint"
-capture agent-board-list-scroll 562x720+0+0
-xdotool windowsize --sync "$window" 1440 900
-xdotool key Home
-settings_control "New goal" activate
-settings_control "Goal" focused
-xdotool key Tab
-settings_control "Lead" focused
-xdotool key space
-settings_control "Lead · reviewer"
-xdotool key Escape
-settings_control "Lead" focused
-xdotool key shift+Tab
-settings_control "Goal" focused
-xdotool type 'Review the platform build'
-xdotool key Home
-xdotool key --repeat 6 shift+Right
-capture agent-board-draft-selection 1440x900+0+0
-xdotool key Escape
-settings_control "View goals" activate
-settings_control "No goals yet."
-settings_control "Refresh board" activate
-settings_control "Board refreshed."
-capture agent-board-plans-feedback 1440x900+0+0
-xdotool key Escape
-# Keep the queued task on screen: the board needs its 1200px width for one action row.
-xdotool windowsize --sync "$window" 1500 900
-settings_control "Tasks" activate
-settings_control "Check service restart handling" activate
-settings_control "Open terminal" activate
-settings_control "Check service restart handling" hidden
-xdotool key ctrl+shift+g
-settings_control "Goal · Check service restart handling"
-settings_control "Cancel task" activate
-# Settle the background Board read before freezing the cancellation reply.
-settings_control "Refresh board" activate
-settings_control "Board refreshed."
-settings_control "Confirm cancellation" focus
-kill -STOP "$daemon_pid"
-xdotool key Return
-settings_control "Canceling task…"
-capture agent-board-cancel-pending 1440x900+0+0
-read -r activity_x activity_y < <(settings_control "Activity" center)
-kill -CONT "$daemon_pid"
-settings_control "Task canceled."
-# Use the Activity target captured before the confirmation arrived.
-xdotool mousemove "$activity_x" "$activity_y" click 1
-settings_control "Task cancelled · lead → reviewer"
-capture agent-board-cancel-activity 1440x900+0+0
-xdotool key ctrl+shift+g
 xdotool windowsize "$window" "$width" "$height"
 xdotool key ctrl+shift+p
 xdotool key Up
@@ -812,28 +741,161 @@ capture_settings widget-standalone-preview 852
 
 settings_control "Back to Settings" activate
 settings_control "Close" activate
+# The Agent Board scenes run in a workspace of their own: a team of fake agent clients (the
+# claude, codex and agy on the daemon's PATH) works on one goal there.
 mkdir -p "$scratch/staging" "$scratch/release"
 "$bin/daedalus-ctl" workspace create --dir "$scratch/staging" "Staging workspace" >/dev/null
+git -C "$scratch/release" init -q -b main
+git -C "$scratch/release" -c user.name=Example -c user.email=demo@example.invalid -c commit.gpgsign=false \
+    commit -q --allow-empty -m 'Start the release'
 release_workspace=$("$bin/daedalus-ctl" workspace create --dir "$scratch/release" "Release workspace")
-release_agent=$("$bin/daedalus-ctl" pane spawn "$release_workspace" --role agent --cols 80 --rows 24 -- sh)
+board_copy="$test_helpers/fixtures/agent-board-copy.json"
+team_copy="$test_helpers/fixtures/agent-team-copy.json"
+agent() { "$bin/daedalus-ctl" agent "$@" --workspace "$release_workspace"; }
+# Runs an agent command from the named agent's own terminal, as `dae` does there.
+as_agent() {
+    local pane
+    pane=$(agent board | jq -er --arg name "$1" '.participants[] | select(.name == $name) | .pane')
+    shift
+    DAEDALUS_PANE_ID=$pane agent "$@"
+}
+# Captures the board scene at 1440x900 and 2560x1440, then returns to 1440x900.
+capture_board() {
+    local size
+    for size in 1440x900 2560x1440; do
+        xdotool windowsize --sync "$window" "${size%x*}" "${size#*x}"
+        capture "$1-${size%x*}" "$size+0+0"
+    done
+    xdotool windowsize --sync "$window" 1440 900
+}
 xdotool windowsize --sync "$window" 1440 900
 xdotool key ctrl+shift+g
 settings_control "Orbit · Switch workspace" activate
 settings_control "Release workspace" activate
 settings_control "Release workspace · Switch workspace" focused
-settings_control "No orchestrator selected"
-settings_control "Tasks" activate
-settings_control "Register a terminal"
-settings_control "Propose task" hidden
-capture agent-board-workspace 1440x900+0+0
-"$bin/daedalus-ctl" agent join lead "$release_agent" --workspace "$release_workspace"
-"$bin/daedalus-ctl" agent orchestrator lead --workspace "$release_workspace"
-settings_control "Refresh board" activate
-settings_control "Orchestrator · lead · Online"
-settings_control "Propose task"
-capture agent-board-orchestrator 1440x900+0+0
+settings_control "$(jq -r .first_run.title "$board_copy")"
+capture_board agent-board-first-run
+settings_control "$(jq -r .first_run.start "$board_copy")" activate
+settings_control "$(jq -r .dialog_labels.shape "$team_copy")" activate
+settings_control "Lead + 2 builders" activate
+settings_control "Opens 3 agent terminals in this workspace"
+# The builders' row is the last one: give each builder its own worktree.
+settings_control "$(jq -r .dialog_labels.where "$team_copy")" activate-last
+# At 1440 the dialog puts a role's fields two to a row: scroll its choices into view.
+xdotool mousemove --window "$window" 1000 600 click --repeat 10 --delay 30 5
+settings_control "$(jq -r .dialog_labels.own_worktree "$team_copy")" activate
+settings_control "$(jq -r .dialog_labels.own_worktree "$team_copy")" hidden
+capture_board agent-board-start-team
+xdotool key Escape
+settings_control "$(jq -r .first_run.title "$board_copy")"
 
+# The team: a Claude lead, a Claude and a Codex builder in worktrees of their own and an Agy
+# reviewer whose terminal is gone. The typed team.start names each agent, as the Start dialog does.
+member() {
+    jq -nc --arg name "$1" --arg role "$2" --arg client "$3" --arg model "$4" --arg place "$5" \
+        '{name: $name, role: $role, client: $client, model: (if $model == "" then null else $model end), place: $place,
+          orchestrator: ($name == "lead")}'
+}
+jq -nc --arg workspace "$release_workspace" --arg id "$(python3 -c 'import uuid; print(uuid.uuid4())')" \
+    --argjson lead "$(member lead Lead claude opus shared)" \
+    --argjson builder "$(member builder-1 Builder claude sonnet worktree)" \
+    --argjson codex "$(member builder-2 Builder codex '' worktree)" \
+    --argjson reviewer "$(member reviewer Reviewer agy '' shared)" \
+    '{request_id: $id, request: {action: "team.start", workspace_id: $workspace, name: "Release crew",
+      agents: [$lead, $builder, $codex, $reviewer], goal: "Ship 0.0.49", extra_agents: 2, cols: 100, rows: 30}}' |
+    "$bin/daedalus-ctl" rpc run >"$scratch/team-start.json"
+for ((i=0; i<100; i++)); do
+    if agent board | jq -e '[.participants[] | select(.online)] | length == 3' >/dev/null; then break; fi
+    sleep .1
+done
+# Earlier work: two results, then a task in progress, two queued and a proposal.
+finished() {
+    local id
+    id=$(agent dispatch lead "$1" "$2" --done-when "The suite passes" | jq -er '.task.id')
+    agent approve "$id" >/dev/null
+    agent next "$1" >/dev/null
+    agent finish "$1" "$id" completed "$3" >/dev/null
+}
+queued() {
+    local id
+    id=$(agent dispatch lead "$1" "$2" --done-when "The suite passes" | jq -er '.task.id')
+    agent approve "$id" >/dev/null
+}
+finished builder-2 "Bump the version to 0.0.49" "Version set to 0.0.49 in Cargo.toml and the lock file."
+finished builder-1 "Collect the failing tests" "Three tests fail in agent_board::geometry after a resize."
+agent send lead builder-1 "Take the resize fix next. The failing tests are in geometry." >/dev/null
+queued builder-1 "Fix selection on resize"
+agent next builder-1 >/dev/null
+queued builder-2 "Check the Windows installer"
+# The lead plans the goal; the person sent revision 1 back, so revision 2 waits for approval.
+plan=$(agent plan status | jq -er '.board.active.id')
+task_spec() {
+    jq -nc --arg id "$1" --arg assignee "$2" --arg goal "$3" --arg access "$4" --arg done_when "$5" \
+        --argjson dependencies "$6" \
+        '{id: $id, assignee: $assignee, goal: $goal, access: $access, done_when: $done_when,
+          dependencies: $dependencies, expected_outputs: []}'
+}
+jq -s . <(task_spec 1 builder-1 "Fix selection on resize" write "The suite passes" '[]') \
+    <(task_spec 2 builder-2 "Check the Windows installer" read "The suite passes" '[]') \
+    <(task_spec 3 reviewer "Review the copy changes" read "The suite passes" '["1"]') >"$scratch/revision-1.json"
+agent plan propose "$plan" 0 lead --file "$scratch/revision-1.json" >/dev/null
+agent plan send-back "$plan" 1 "Add the release notes." >/dev/null
+jq --argjson notes "$(task_spec 4 builder-2 "Write the release notes" write "The suite passes" '["1","3"]')" \
+    '.[0].done_when = "The full suite passes on Linux and Windows" | . + [$notes]' \
+    "$scratch/revision-1.json" >"$scratch/revision-2.json"
+agent plan propose "$plan" 1 lead --file "$scratch/revision-2.json" >/dev/null
+agent send person team "Ship 0.0.49 tonight if the suite is green." >/dev/null
+as_agent builder-1 ask lead "Selection survives the resize now. Running the full suite." >/dev/null
+agent dispatch lead builder-2 "Update the changelog for 0.0.49" --done-when "The suite passes" >/dev/null
+settings_control "Plan revision 2 · 4 tasks from lead"
+settings_control "Update the changelog for 0.0.49"
+capture_board agent-board-mission
+xdotool windowsize --sync "$window" 390 780
+capture agent-board-compact-390 390x780+0+0
+xdotool windowsize --sync "$window" 1440 900
+
+settings_control "Review task" activate
+settings_control "Approve task"
+capture_board agent-board-task-drawer
+xdotool key Escape
+settings_control "Goal · Ship 0.0.49 · 0 of 4 tasks done" activate
+settings_control "Changed since revision 1: task 1 changed, task 4 added."
+capture_board agent-board-goal-drawer
+xdotool key Escape
+# The compact board stacks the cards under Needs you: open the drawer on the wide one.
+xdotool windowsize --sync "$window" 2560 1440
+settings_control "Details" activate "builder-1"
+settings_control "Running the full suite" 
+capture_board agent-board-agent-drawer
+xdotool key Escape
+settings_control "$(jq -r '.policy_chip[0].text' "$board_copy")" activate
+settings_control "Require approval"
+capture agent-board-policy-1440 1440x900+0+0
+xdotool key Escape
+
+# The lead asks for another agent from its terminal; it waits in Needs you.
+as_agent lead request-agent --role docs --client claude --model haiku \
+    --reason "The release notes need a writer while the builders finish." >/dev/null
+settings_control "lead wants another agent: Claude · haiku as docs (1 of 2 extra)"
+capture_board agent-board-request
+# builder-1 has uncommitted work in its worktree, so the section opens by itself.
+builder_worktree=$(agent team worktrees --json | jq -er '.worktrees[] | select(.agent == "builder-1") | .path')
+printf '// Keep the selection across a resize.\n' >"$builder_worktree/geometry.rs"
+printf '## 0.0.49\n' >"$builder_worktree/CHANGELOG.md"
+# Refresh board sits in More actions on the compact board.
+xdotool windowsize --sync "$window" 2560 1440
+settings_control "Refresh board" activate
+settings_control "Worktrees · 2"
+capture agent-board-worktrees-2560 2560x1440+0+0
+# The compact board stacks the Team column under Needs you: bring the worktrees into view.
+xdotool windowsize --sync "$window" 1440 900
+xdotool mousemove --window "$window" 940 600 click --repeat 12 --delay 50 5
+sleep 1
+capture agent-board-worktrees-1440 1440x900+0+0
+# Back to terminals sits in More actions on the compact board: leave from the wide one.
+xdotool windowsize --sync "$window" 2560 1440
 settings_control "Back to terminals" activate
+xdotool windowsize --sync "$window" 1440 900
 for number in {01..14}; do
     mkdir -p "$scratch/rail-$number"
     "$bin/daedalus-ctl" workspace create --dir "$scratch/rail-$number" "Rail workspace $number" >/dev/null
@@ -845,6 +907,8 @@ xdotool mousemove --window "$window" 369 125 mousedown 1 sleep .1 \
     mousemove --window "$window" 369 137
 capture workspace-rail-scrollbar-partial 1440x900+0+0
 xdotool mousemove --window "$window" 369 810 sleep .1 mouseup 1
+# The release workspace's team worktrees lengthen the rail: finish the way down with the wheel.
+xdotool mousemove --window "$window" 200 600 click --repeat 20 --delay 30 5
 settings_control "Rail workspace 14" center >/dev/null
 capture workspace-rail-scrollbar 1440x900+0+0
 

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn standalone_claim_control_explains_managed_work_until_it_is_released() {
+fn agent_drawer_claim_explains_managed_work_until_it_is_released() {
     use daedalus_proto::agent_bus::{Participant, Reply};
 
     let mut w = Workbench::new();
@@ -17,6 +17,11 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         tasks: vec![Task {
             id: uuid::Uuid::new_v4(),
@@ -26,6 +31,8 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
             done_when: "Record checks".into(),
             artifacts: vec![],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         }],
         managed_busy: vec!["builder".into()],
         ..Board::default()
@@ -35,6 +42,8 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
     });
     let blocker = "builder has a managed task to finish or recover.";
     show_board(&mut w, id, snapshot.clone());
+    // The agent's drawer says why Claim next is missing.
+    open_agent_drawer(&mut w, id, "builder", snapshot.clone());
     let layout = rendered_board(&w);
     assert!(layout.items.iter().any(|item| item.label == blocker));
     assert!(
@@ -47,7 +56,7 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
     snapshot.managed_busy.clear();
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let ticket = board_request(&w, id, Request::Board);
+    let ticket = poll_read(&mut w, id);
     board_reply(&mut w, id, ticket, Ok(snapshot.clone()));
     let layout = rendered_board(&w);
     assert!(layout.items.iter().all(|item| item.label != blocker));
@@ -91,7 +100,7 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
 #[test]
 fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
     use daedalus_proto::agent_bus::{Outcome, Participant};
-    use daedalus_ui::agent_board::{EditorKind, Field, Tab};
+    use daedalus_ui::agent_board::{EditorKind, Field};
 
     let mut w = Workbench::new();
     let ws = workspace("Finish review");
@@ -106,6 +115,8 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
             done_when: "Result recorded".into(),
             artifacts: Vec::new(),
             claimed: true,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         }],
         participants: vec![Participant {
             name: "builder".into(),
@@ -115,6 +126,11 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         ..Board::default()
     };
@@ -207,7 +223,7 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
 
     let due = w.app.agent_board_deadline().unwrap();
     w.app.poll_agent_board(due);
-    let refresh = board_request(&w, id, Request::Board);
+    let refresh = poll_read(&mut w, id);
     board_reply(&mut w, id, refresh, Ok(initial.clone()));
     assert!(w.app.state.agent_board.needs_review);
     assert!(w.app.state.agent_board.error.is_some());
@@ -215,7 +231,9 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
     assert!(w.idle());
     w.app.activate_agent_board(Action::CheckBoard);
     let check = board_request(&w, id, Request::Board);
-    board_reply(&mut w, id, check, Ok(initial));
+    board_reply(&mut w, id, check, Ok(initial.clone()));
+    // A refresh reads the conversation too.
+    answer_poll(&mut w, id, initial);
     assert!(w.app.state.agent_board.error.is_none());
     assert_eq!(
         w.app.state.agent_board.editor.as_ref().unwrap().session,
@@ -226,10 +244,7 @@ fn failed_agent_write_keeps_the_editor_and_drops_the_waiting_action() {
     assert_ne!(retry, mutation);
     board_reply(&mut w, id, retry, Ok(Board::default()));
     assert!(w.app.state.agent_board.editor.is_none());
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
     assert!(
         w.app
             .state
@@ -259,6 +274,8 @@ fn stale_painted_agent_board_controls_cannot_apply_to_a_new_draft_or_removed_pro
         done_when: "Review recorded".into(),
         artifacts: Vec::new(),
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let metrics = ViewportMetrics {
         size: (1450, 840).into(),
@@ -290,7 +307,7 @@ fn stale_painted_agent_board_controls_cannot_apply_to_a_new_draft_or_removed_pro
     paint(&mut w, Action::Reject(proposal.id));
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let refresh = board_request(&w, id, Request::Board);
+    let refresh = poll_read(&mut w, id);
     let replacement = Task {
         id: uuid::Uuid::new_v4(),
         goal: "Review the new proposal".into(),
@@ -353,6 +370,7 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
     let bootstrap = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, bootstrap, Ok(Board::default()));
+    load_timeline(&mut w, id, Board::default());
     let claim = Request::Claim {
         name: "builder".into(),
     };
@@ -387,7 +405,8 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
 
     w.app.handle_daemon_event(UiEvent::Connected);
     w.app.poll_agent_board(Instant::now());
-    let recovered = board_request(&w, id, Request::Board);
+    // The conversation stays loaded across the reconnect, so the poll reads it.
+    let recovered = poll_read(&mut w, id);
     assert_ne!(recovered, pending);
     board_reply(&mut w, id, recovered, Ok(Board::default()));
     assert!(w.app.state.agent_board.needs_review);
@@ -403,6 +422,7 @@ fn unavailable_bridge_releases_the_board_and_disconnect_retires_pending_actions(
     w.app.activate_agent_board(Action::CheckBoard);
     let check = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, check, Ok(Board::default()));
+    answer_poll(&mut w, id, Board::default());
     assert!(w.app.state.agent_board.error.is_none());
     assert!(w.idle());
 }
@@ -423,6 +443,8 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
         done_when: "Checks pass".into(),
         artifacts: vec!["report".into()],
         claimed: true,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     w.app
         .state
@@ -501,7 +523,7 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     let session = w.app.state.agent_board.editor.as_ref().unwrap().session;
     let bounds = Rect::new(0., 0., 820., 300.);
     let first = layout(&w.app.state, bounds, 2.);
-    assert!(first.list_scroll.as_ref().unwrap().scrollbar.is_some());
+    assert!(first.drawer_scroll.as_ref().unwrap().scrollbar.is_some());
     assert!(
         first
             .items
@@ -532,7 +554,7 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
     w.app.focus_agent_board(Action::CancelEdit);
     loop {
         let current = layout(&w.app.state, bounds, 2.);
-        let scroll = current.list_scroll.as_ref().unwrap();
+        let scroll = current.drawer_scroll.as_ref().unwrap();
         assert_eq!(action_bounds(&current, Action::Submit), submit);
         assert_eq!(action_bounds(&current, Action::CancelEdit), cancel);
         assert_eq!(current.editor_footer, Some(footer));
@@ -546,14 +568,14 @@ fn the_short_scaled_report_form_exposes_every_control_within_its_board() {
         if scroll.offset >= scroll.max_offset {
             break;
         }
-        w.app.state.agent_board.list_offset = scroll.offset + scroll.page_step();
+        w.app.state.agent_board.drawer_offset = scroll.offset + scroll.page_step();
     }
     assert!(reached.contains(&Action::Field(Field::Result, session)));
     assert!(reached.contains(&Action::SetOutcome(
         daedalus_proto::agent_bus::Outcome::Blocked
     )));
     assert!(reached.contains(&Action::Submit));
-    w.app.state.agent_board.list_offset = 0.;
+    w.app.state.agent_board.drawer_offset = 0.;
     w.app.activate_agent_board(Action::Submit);
     let invalid = layout(&w.app.state, bounds, 2.);
     assert!(
@@ -585,6 +607,11 @@ fn submitted_standalone_board_editor_pauses_edits_until_failure() {
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         ..Default::default()
     };
@@ -703,11 +730,18 @@ fn dispatch_form_uses_shared_bounds_and_editable_accesskit_fields() {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
+                    agent_state: None,
+                    last_line: None,
                 })
                 .collect(),
             ..Default::default()
         }),
     );
+    let opened = w.app.state.agent_board.snapshot.clone().unwrap();
+    load_timeline(&mut w, id, opened);
     w.app
         .activate_agent_board(Action::Edit(EditorKind::Dispatch));
     let metrics = ViewportMetrics {
@@ -985,6 +1019,11 @@ fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
         };
@@ -1027,7 +1066,9 @@ fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
         w.app.activate_agent_board(Action::CheckBoard);
         let refresh = board_request(&w, id, Request::Board);
         board.mode = after;
-        board_reply(&mut w, id, refresh, Ok(board));
+        board_reply(&mut w, id, refresh, Ok(board.clone()));
+        // A refresh reads the conversation too.
+        answer_poll(&mut w, id, board);
         let editor = w.app.state.agent_board.editor.as_ref().unwrap();
         assert_eq!(editor.session, session);
         assert_eq!(editor.mode, after);
@@ -1052,7 +1093,7 @@ fn rejected_checked_dispatch_preserves_the_draft_until_the_operator_retries() {
 #[test]
 fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::{EditorKind, Field, Tab, is_visible};
+    use daedalus_ui::agent_board::{EditorKind, Field, is_visible};
     use winit::keyboard::{KeyCode, ModifiersState};
 
     let mut w = Workbench::new();
@@ -1073,8 +1114,8 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
     w.app.poll_agent_board(Instant::now());
     let opened = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, opened, Ok(Board::default()));
+    load_timeline(&mut w, id, Board::default());
 
-    w.app.activate_agent_board(Action::Tab(Tab::Participants));
     w.app
         .activate_agent_board(Action::Edit(EditorKind::Join(pane)));
     let initial_session = w.app.state.agent_board.editor.as_ref().unwrap().session;
@@ -1088,7 +1129,7 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
     assert!(w.app.state.agent_board.editor.is_none());
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Participants))
+        Some(Action::Edit(EditorKind::Join(pane)))
     );
     w.app
         .activate_agent_board(Action::Edit(EditorKind::Join(pane)));
@@ -1171,7 +1212,7 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
         Some(&layout),
     );
     let (_, field) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
-    assert_eq!(field.label(), Some("Participant name"));
+    assert_eq!(field.label(), Some("Name"));
     let selection = field.text_selection().unwrap();
     assert_eq!(
         (
@@ -1251,14 +1292,20 @@ fn agent_board_keyboard_edits_a_join_request_and_escape_returns_terminal_focus()
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Board::default()
         }),
     );
     assert!(w.app.state.agent_board.editor.is_none());
+    // Focus lands on the new agent's card.
     assert_eq!(
         w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Participants))
+        Some(Action::FilterWork(Some("reviewer".into())))
     );
     w.app.key_pressed(
         KeyCode::Escape.into(),
@@ -1303,6 +1350,11 @@ fn compact_accessible_dispatch_shows_its_validation_error() {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
+                    agent_state: None,
+                    last_line: None,
                 })
                 .collect(),
             ..Default::default()

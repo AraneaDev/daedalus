@@ -99,15 +99,17 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
         ClientMessage::CloseWorkspace {
             compose_down,
             remove_worktree,
+            remove_clean_team_worktrees,
             ..
-        } => *compose_down || *remove_worktree,
+        } => *compose_down || *remove_worktree || *remove_clean_team_worktrees,
         ClientMessage::ExecuteActionV2(call) => match &call.request {
             ActionRequest::CreateWorktree { .. } => true,
             ActionRequest::CloseWorkspace {
                 compose_down,
                 remove_worktree,
+                remove_clean_team_worktrees,
                 ..
-            } => *compose_down || *remove_worktree,
+            } => *compose_down || *remove_worktree || *remove_clean_team_worktrees,
             _ => false,
         },
         _ => false,
@@ -298,9 +300,11 @@ async fn dispatch_connection_message(
         && !matches!(payload, ClientMessage::Authenticate { .. })
         && !agent_scope_allows(&payload, workspace)
     {
-        return Err(ProtoError::Unauthorized(
-            "This agent token only reaches agent and plan actions in its own workspace.".into(),
-        ));
+        return Err(ProtoError::Unauthorized(if sends_as_person(&payload) {
+            "Only the person can send as the person.".into()
+        } else {
+            "This agent token only reaches agent and plan actions in its own workspace.".into()
+        }));
     }
     match payload {
         ClientMessage::Authenticate { token } => state.credentials.grant_ipc(&token).map(|grant| {
@@ -353,8 +357,11 @@ pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId
                     request,
                     Bus::Approve { .. } | Bus::Reject { .. } | Bus::SetApprovalMode { .. }
                 )
+                && !sends_as_person(payload)
         }
         ClientMessage::ExecuteActionV2(call) => match &call.request {
+            // An agent speaks under its own name, never as the person.
+            Action::AgentSend { .. } if sends_as_person(payload) => false,
             Action::AgentJoin { workspace_id, .. }
             | Action::AgentLeave { workspace_id, .. }
             | Action::AgentSelectOrchestrator { workspace_id, .. }
@@ -369,11 +376,28 @@ pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId
             | Action::AgentCancel { workspace_id, .. }
             | Action::AgentSend { workspace_id, .. }
             | Action::AgentSetNudges { workspace_id, .. }
+            | Action::AgentRequest { workspace_id, .. }
             | Action::AgentReadInbox { workspace_id, .. }
             | Action::AgentInbox { workspace_id, .. }
             | Action::AgentTimeline { workspace_id, .. } => *workspace_id == workspace,
             _ => false,
         },
+        _ => false,
+    }
+}
+
+/// Whether `payload` sends a message as the person, on the agent bus or as `agent.send`.
+fn sends_as_person(payload: &ClientMessage) -> bool {
+    use daedalus_proto::actions_v2::ActionRequest as Action;
+    use daedalus_proto::agent_bus::{PERSON, Request as Bus};
+    match payload {
+        ClientMessage::AgentBus {
+            request: Bus::Send { from, .. },
+            ..
+        } => from == PERSON,
+        ClientMessage::ExecuteActionV2(call) => {
+            matches!(&call.request, Action::AgentSend { from, .. } if from == PERSON)
+        }
         _ => false,
     }
 }
@@ -404,6 +428,45 @@ mod tests {
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::agent_bus::Request as Bus;
+
+    #[test]
+    fn an_agent_token_cannot_send_as_the_person() {
+        use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
+        use daedalus_proto::agent_bus::{PERSON, TEAM};
+        let own = WorkspaceId::new();
+        let bus = |from: &str, to: &str| ClientMessage::AgentBus {
+            workspace_id: own,
+            request: Bus::Send {
+                from: from.into(),
+                to: to.into(),
+                text: "hello".into(),
+            },
+        };
+        let action = |from: &str, to: &str| {
+            ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                session_id: None,
+                request_id: None,
+                request: ActionRequest::AgentSend {
+                    workspace_id: own,
+                    from: from.into(),
+                    to: to.into(),
+                    text: "hello".into(),
+                },
+            }))
+        };
+        for message in [bus(PERSON, "builder"), action(PERSON, "builder")] {
+            assert!(!agent_scope_allows(&message, own), "{message:?}");
+        }
+        // An agent still reaches the person and the team under its own name.
+        for message in [
+            bus("builder", PERSON),
+            bus("builder", TEAM),
+            action("builder", PERSON),
+            action("builder", TEAM),
+        ] {
+            assert!(agent_scope_allows(&message, own), "{message:?}");
+        }
+    }
 
     #[tokio::test]
     async fn an_agent_token_connection_is_refused_outside_its_scope_until_it_reauthenticates() {

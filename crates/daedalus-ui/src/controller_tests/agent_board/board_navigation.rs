@@ -1,9 +1,7 @@
 use super::*;
 
 #[test]
-fn empty_agent_board_opens_registration_for_the_available_terminal() {
-    use daedalus_ui::agent_board::Tab;
-
+fn add_an_open_terminal_offers_the_available_terminal() {
     let mut w = Workbench::new();
     let ws = workspace("Setup guidance");
     let id = ws.id;
@@ -11,20 +9,16 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
     w.app.state.set_workspaces(vec![ws]);
     show_board(&mut w, id, Board::default());
 
-    let rendered = rendered_board(&w);
-    assert!(
-        rendered
+    // An empty board is the first-run panel, which offers the open Agent terminal.
+    let join = Action::Edit(daedalus_ui::agent_board::EditorKind::Join(pane));
+    let offered = |w: &Workbench| {
+        rendered_board(w)
             .items
             .iter()
-            .any(|item| item.label == "Register an open Agent terminal in Participants.")
-    );
-    let setup = rendered
-        .items
-        .into_iter()
-        .find(|item| item.label == "Register a terminal")
-        .unwrap();
-    w.app.activate_agent_board(setup.action.unwrap());
-    assert_eq!(w.app.state.agent_board.tab, Tab::Participants);
+            .any(|item| item.action.as_ref() == Some(&join))
+    };
+    assert!(offered(&w));
+    w.app.activate_agent_board(join.clone());
     assert!(
         w.app
             .state
@@ -34,12 +28,8 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
             .is_some_and(|editor| editor.kind == daedalus_ui::agent_board::EditorKind::Join(pane))
     );
     w.app.activate_agent_board(Action::CancelEdit);
-    assert!(
-        !rendered_board(&w)
-            .items
-            .iter()
-            .any(|item| item.label == "Register a terminal")
-    );
+    // The offer stays until a terminal is on the board.
+    assert!(offered(&w));
     let compact = daedalus_ui::agent_board::layout(
         &w.app.state,
         daedalus_ui::layout::Rect::new(0., 0., 320., 640.),
@@ -48,37 +38,27 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
     let registration = compact
         .items
         .iter()
-        .find(|item| {
-            item.action
-                == Some(Action::Edit(daedalus_ui::agent_board::EditorKind::Join(
-                    pane,
-                )))
-        })
+        .find(|item| item.action.as_ref() == Some(&join))
         .unwrap();
     assert!(registration.rect.width >= 168. && registration.rect.right() <= 320.);
-    assert!(
-        compact
-            .items
-            .iter()
-            .any(|item| item.label == "No participants are registered.")
+    assert_eq!(
+        registration.label,
+        daedalus_proto::board_copy::ADD_AN_OPEN_TERMINAL
     );
     assert!(
         compact
             .items
             .iter()
-            .all(|item| item.label != "Start an Agent terminal to register a participant.")
+            .all(|item| item.label != daedalus_proto::board_copy::START_AN_AGENT_TERMINAL)
     );
 
-    w.app.activate_agent_board(Action::Tab(Tab::Tasks));
-    w.app.focus_agent_board(Action::SetupNext);
+    w.app.focus_agent_board(join);
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let ticket = board_request(&w, id, Request::Board);
-    board_reply(
+    answer_poll(
         &mut w,
         id,
-        ticket,
-        Ok(Board {
+        Board {
             orchestrator: Some("builder".into()),
             participants: vec![daedalus_proto::agent_bus::Participant {
                 name: "builder".into(),
@@ -88,20 +68,22 @@ fn empty_agent_board_opens_registration_for_the_available_terminal() {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             ..Default::default()
-        }),
+        },
     );
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
 }
 
 #[test]
 fn task_creation_returns_focus_to_the_board_when_the_orchestrator_goes_offline() {
     use daedalus_proto::agent_bus::Participant;
-    use daedalus_ui::agent_board::{EditorKind, Tab};
+    use daedalus_ui::agent_board::EditorKind;
 
     let mut w = Workbench::new();
     let ws = workspace("Orchestrator status");
@@ -117,6 +99,11 @@ fn task_creation_returns_focus_to_the_board_when_the_orchestrator_goes_offline()
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         orchestrator: Some("lead".into()),
         ..Default::default()
@@ -133,18 +120,14 @@ fn task_creation_returns_focus_to_the_board_when_the_orchestrator_goes_offline()
     snapshot.participants[0].online = false;
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
-    let ticket = board_request(&w, id, Request::Board);
-    board_reply(&mut w, id, ticket, Ok(snapshot));
+    answer_poll(&mut w, id, snapshot);
     assert!(
         rendered_board(&w)
             .items
             .iter()
             .all(|item| item.action.as_ref() != Some(&dispatch))
     );
-    assert_eq!(
-        w.app.state.agent_board.focused,
-        Some(Action::Tab(Tab::Tasks))
-    );
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::CheckBoard));
 }
 
 #[test]
@@ -252,7 +235,6 @@ fn desktop_agent_board_keeps_the_workbench_header_and_workspace_rail() {
 
 #[test]
 fn workspace_shortcut_keeps_agent_board_open_in_the_destination() {
-    use daedalus_ui::agent_board::Tab;
     use daedalus_ui::view_preferences::WorkspaceViewPreferences;
 
     let mut w = Workbench::new();
@@ -270,7 +252,7 @@ fn workspace_shortcut_keeps_agent_board_open_in_the_destination() {
         .save_workspace(
             destination,
             &WorkspaceViewPreferences {
-                board_tab: Tab::Participants,
+                board: Some(true),
                 ..Default::default()
             },
         )
@@ -283,7 +265,6 @@ fn workspace_shortcut_keeps_agent_board_open_in_the_destination() {
     w.app.switch_workspace_by(1);
     assert_eq!(w.app.state.active_workspace_id, Some(destination));
     assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
-    assert_eq!(w.app.state.agent_board.tab, Tab::Participants);
     assert_eq!(
         w.app.state.agent_board.focused,
         Some(Action::WorkspacePicker)
@@ -382,6 +363,8 @@ fn workspace_terminal_focus_and_board_return_restores_the_task_and_filter_after_
         done_when: "Collect the evidence".into(),
         artifacts: vec![],
         claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
     };
     let snapshot = Board {
         orchestrator: Some(name.into()),
@@ -393,6 +376,11 @@ fn workspace_terminal_focus_and_board_return_restores_the_task_and_filter_after_
             model: None,
             nudges: true,
             last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
         }],
         tasks: vec![queued.clone()],
         ..Default::default()
@@ -400,7 +388,7 @@ fn workspace_terminal_focus_and_board_return_restores_the_task_and_filter_after_
     w.app.state.set_workspaces(vec![ws, other]);
     show_board(&mut w, id, snapshot.clone());
     w.app
-        .activate_agent_board(Action::Filter(Some(name.into())));
+        .activate_agent_board(Action::FilterWork(Some(name.into())));
     w.app.activate_agent_board(Action::TaskDetails(queued.id));
     let terminal = rendered_board(&w)
         .items
@@ -427,7 +415,7 @@ fn workspace_terminal_focus_and_board_return_restores_the_task_and_filter_after_
     w.app.poll_agent_board(Instant::now());
     let fresh = board_request(&w, id, Request::Board);
     board_reply(&mut w, id, fresh, Ok(snapshot.clone()));
-    assert_eq!(w.app.state.agent_board.filter.as_deref(), Some(name));
+    assert_eq!(w.app.state.agent_board.work_filter.as_deref(), Some(name));
     assert_eq!(
         w.app.state.agent_board.details,
         Some(Details::Task(queued.id))
@@ -447,7 +435,10 @@ fn workspace_terminal_focus_and_board_return_restores_the_task_and_filter_after_
         }),
     );
     assert!(w.app.state.agent_board.details.is_none());
-    assert_eq!(w.app.state.agent_board.focused, Some(Action::TaskFilter));
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::FilterWork(Some(name.into())))
+    );
     w.app.state.select_workspace(other_id);
     assert!(agent_board::terminal_context(&w.app.state, pane).is_none());
 }

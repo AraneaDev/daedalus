@@ -100,6 +100,7 @@ pub(crate) async fn execute(
                         compose_down,
                         remove_worktree,
                         force_remove_worktree: force,
+                        remove_clean_team_worktrees: false,
                     })
                     .await?,
             )?;

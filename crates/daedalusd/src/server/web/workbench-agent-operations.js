@@ -1,13 +1,16 @@
 import {
-  boardActions, boardDestination, currentBoardView, renderDispatchEntry, writeBoard,
+  boardActions, boardRegionFocus, currentBoardView, openerFocus, renderDispatchEntry, writeBoard,
 } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
-import { focusAttention } from "./workbench-agent-attention.js";
 import {
-  activeTask, boardParticipants, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
+  activeTask, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
   proposalById, requireBoard, taskById,
 } from "./workbench-agent-model.js";
-import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-participants.js";
+import {
+  AGENT_CHANGED, AGENT_RECONNECTED, CANCEL_TASK, CLAIM_GONE, CONFIRM_CANCELLATION, RECONNECT_PARTICIPANT,
+  REDISPATCH_RECONNECTED,
+} from "./workbench-agent-board-copy.js";
+import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-drawer.js";
 import { paneOptions } from "./workbench-agent-picker.js";
 import {
   boardBrief, closeTaskDetails, renderTaskDetails, setBoardDraftControls, updateBoardPanel,
@@ -15,11 +18,16 @@ import {
 import { argumentLines, byId, element, labeledArea, on, valueOf } from "./workbench-ui.js";
 
 let planActions;
-let activityActions;
+let conversationActions;
 
-function startAgentOperations(plans, activity) {
+// Moves focus back to the Needs you row an operation started from; handed over at start so
+// this module need not import the attention band, which imports the team dialog.
+let focusAttention;
+
+function startAgentOperations(plans, conversation, focusRow) {
   planActions = plans;
-  activityActions = activity;
+  conversationActions = conversation;
+  focusAttention = focusRow;
 }
 
 const boardOperationIcons = {
@@ -27,7 +35,6 @@ const boardOperationIcons = {
   "agent.finish": ["output", "save"],
   "agent.cancel": [null, "close"],
   "agent.join": ["refresh", "refresh"],
-  "agent.send": ["forward", "forward"],
 };
 
 function setBoardOperationIcon(control, icon) {
@@ -41,6 +48,9 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   fields.replaceChildren();
   build(fields);
   view.operation = { action, submit, success, refreshOptions, origin: document.activeElement, ...behavior };
+  view.drawerFront = "operation";
+  // The Start dialog follows: its New goal mode is this draft, and another editor takes its place.
+  document.dispatchEvent(new Event("workbench:board-operation"));
   const operation = byId("board-operation");
   const isGoalDraft = action === "agent.plan.apply" && Boolean(behavior.goalDraft);
   operation.toggleAttribute("data-goal-draft", isGoalDraft);
@@ -59,12 +69,11 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   setBoardOperationIcon(confirm, confirmIcon);
   setBoardOperationIcon(back, behavior.registration ? "close" : "chevron-left");
   confirm.disabled = false;
+  confirm.hidden = false;
   confirm.dataset.agentAction = action;
   const status = byId("board-operation-status");
   status.removeAttribute("data-error");
   status.textContent = "";
-  byId("board-detail").hidden = true;
-  byId("board-result-detail").hidden = true;
   operation.hidden = false;
   setBoardDraftControls(!!view.requireCheck);
   updateBoardPanel();
@@ -78,16 +87,22 @@ function closeBoardOperation(view, focus = true) {
   if (!operation) return;
   view.operation = null;
   byId("board-operation").hidden = true;
+  document.dispatchEvent(new Event("workbench:board-operation"));
   renderDispatchEntry(view);
   planActions.renderGoalEntry(view);
   if (view.state) renderTaskDetails(view, boardActions);
-  activityActions.renderResultDetails(view);
+  conversationActions.renderResultDetails(view);
   if (focus && operation.attentionOrigin && !view.planOverview) focusAttention(view, operation.attentionOrigin);
   else if (focus) {
-    const origin = operation.returnFocus?.() ?? operation.origin;
-    const fallback = view.planOverview ? byId("board-plan-overview") :
-      view.resultDetail !== null ? byId("board-result-heading") : boardDestination(view);
-    (origin?.isConnected && origin.getClientRects().length && !origin.disabled ? origin : fallback)?.focus();
+    let origin = operation.returnFocus?.() ?? operation.origin;
+    // The drawer repaints its controls while an editor covers it: find the opener's successor.
+    if (origin && !origin.isConnected) {
+      origin = [...byId("board-drawer-panel").querySelectorAll("button")].find((node) =>
+        node.textContent === origin.textContent && node.dataset.agentAction === origin.dataset.agentAction) ?? origin;
+    }
+    const fallback = view.planOverview || view.resultDetail !== null || view.details || view.agentDrawer
+      ? byId("board-drawer-close") ?? byId("board-plan-overview") : boardRegionFocus();
+    (openerFocus(origin) ?? fallback)?.focus();
   }
 }
 function updateBoardOperationOptions(view) {
@@ -99,7 +114,7 @@ function renderDispatchPolicy(view) {
   byId("board-operation-heading").textContent = label;
   byId("board-operation-submit").textContent = label;
   const sender = orchestrator(view);
-  byId("dispatch-policy").textContent = (sender?.online ? "From " + sender.name + ". " : "Select an online orchestrator in Participants. ") +
+  byId("dispatch-policy").textContent = (sender?.online ? "From " + sender.name + ". " : "Select an online orchestrator in Team. ") +
     policyDescription(view.state.mode);
 }
 function openDispatch(view, brief = null, context = "") {
@@ -180,7 +195,7 @@ function openFinishTask(view, task) {
     fields.append(choices);
   }, () => {
     requireBoard(activeTask(view, task.id)?.claimed && member(view, task.to)?.online,
-      "This participant is offline or the task is no longer claimed.");
+      CLAIM_GONE);
     const outcome = new FormData(byId("board-operation-form")).get("finish-outcome");
     requireBoard(outcome === "completed" || outcome === "blocked", "Choose a task outcome.");
     return { name: task.to, task: task.id, outcome, result: readNonEmpty("finish-result", "Enter a result.") };
@@ -190,19 +205,39 @@ function openFinishTask(view, task) {
   });
 }
 
+// Why a task cannot be cancelled now, or null: it changed since it was shown, its agent came
+// back for a redispatch, or no online orchestrator can cancel it. As the native
+// `cancellation_blocker`.
+function cancellationBlocker(view, task, stage, redispatch) {
+  const current = taskById(view, task.id);
+  const now = current && (proposalById(view, task.id) ? "proposal" : current.claimed ? "claimed" : "queued");
+  if (now !== stage) return "The task changed. Return to review its current state.";
+  if (redispatch && member(view, task.to)?.online) return REDISPATCH_RECONNECTED;
+  if (!orchestrator(view)?.online) return "Select an online orchestrator in Team before canceling.";
+  return null;
+}
+
 function openCancelTask(view, task, redispatch) {
-  const title = redispatch ? "Cancel and redispatch" : "Cancel task";
-  const wasProposal = Boolean(proposalById(view, task.id));
-  openBoardOperation(view, title, "Confirm cancellation", "agent.cancel", (fields) => {
-    fields.append(element("p", "Cancellation releases the assignment. The terminal process can continue."));
-    if (redispatch) fields.append(element("p", "After cancellation, choose a recipient and submit a separate task."));
+  const title = redispatch ? "Cancel and redispatch" : CANCEL_TASK;
+  const stage = proposalById(view, task.id) ? "proposal" : task.claimed ? "claimed" : "queued";
+  const blocker = cancellationBlocker(view, task, stage, redispatch);
+  openBoardOperation(view, title, CONFIRM_CANCELLATION, "agent.cancel", (fields) => {
+    if (blocker) {
+      const reason = element("p", blocker);
+      reason.className = "board-meta";
+      fields.append(reason);
+    } else {
+      fields.append(element("p", "Cancellation releases the assignment. The terminal process can continue."));
+      if (redispatch) fields.append(element("p", "After cancellation, choose a recipient and submit a separate task."));
+    }
     fields.append(boardBrief(task, { includeGoal: true }));
   }, () => {
     const current = taskById(view, task.id);
     const from = orchestrator(view);
+    const wasProposal = stage === "proposal";
     requireBoard(current && Boolean(proposalById(view, task.id)) === wasProposal && current.claimed === task.claimed,
       "The task changed. Review its current details before canceling.");
-    requireBoard(!redispatch || !member(view, task.to)?.online, "The participant reconnected. Review the current assignment.");
+    requireBoard(!redispatch || !member(view, task.to)?.online, REDISPATCH_RECONNECTED);
     requireBoard(from?.online, "Select an online orchestrator before canceling.");
     return { from: from.name, task: task.id };
   }, (_, selected) => {
@@ -212,40 +247,24 @@ function openCancelTask(view, task, redispatch) {
     }
     return "Task canceled.";
   });
+  // A cancellation that cannot go ahead says why, with nothing to confirm.
+  byId("board-operation-submit").hidden = Boolean(blocker);
 }
 
 function openReconnect(view, entry) {
   const { name, pane: oldPane } = entry;
-  openBoardOperation(view, "Reconnect participant", "Reconnect participant", "agent.join", (fields) => {
+  openBoardOperation(view, RECONNECT_PARTICIPANT, RECONNECT_PARTICIPANT, "agent.join", (fields) => {
     fields.append(element("p", "Connect " + name + " to an Agent terminal and keep their existing assignments."));
     requiredSelect(fields, "reconnect-terminal", "Replacement Agent terminal", [], "");
   }, async () => {
     const current = member(view, name);
-    requireBoard(current?.pane === oldPane && !current.online, "This participant changed. Review the Participants list.");
+    requireBoard(current?.pane === oldPane && !current.online, AGENT_CHANGED);
     const pane = valueOf("reconnect-terminal");
     await requireAvailablePane(view, pane);
     return { name, pane, deliver_brief: true };
-  }, () => "Participant reconnected.", () =>
+  }, () => AGENT_RECONNECTED, () =>
     updateRequiredOptions("reconnect-terminal", paneOptions(availableAgentPanes(view)), "Choose a replacement terminal"));
 }
-on("send-agent-message", "click", () => {
-  const view = currentBoardView();
-  openBoardOperation(view, "Send a message", "Send message", "agent.send", (fields) => {
-    const senders = onlineMembers(view);
-    const sender = senders.find(({ name }) => name === view.state.orchestrator) ?? senders[0];
-    requiredSelect(fields, "message-from", "From", participantOptions(senders), sender?.name);
-    requiredSelect(fields, "message-recipient", "Recipient", participantOptions(boardParticipants(view)), view.inboxSelection);
-    requiredText(fields, "message-text", "Message", 4096);
-  }, () => {
-    const from = valueOf("message-from");
-    const to = valueOf("message-recipient");
-    requireBoard(member(view, from)?.online && member(view, to), "Choose an online sender and a registered recipient.");
-    return { from, to, text: readNonEmpty("message-text", "Enter a message.") };
-  }, () => "Message sent.", () => {
-    updateRequiredOptions("message-from", participantOptions(onlineMembers(view)), "Choose a sender");
-    updateRequiredOptions("message-recipient", participantOptions(boardParticipants(view)), "Choose a recipient");
-  });
-});
 function backBoardOperation(view) {
   if (view.operation?.back) view.operation.back();
   else closeBoardOperation(view);

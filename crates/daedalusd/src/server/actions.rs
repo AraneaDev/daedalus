@@ -43,14 +43,18 @@ pub(super) async fn execute(
                 compose_down,
                 remove_worktree,
                 force_remove_worktree,
+                remove_clean_team_worktrees,
             } = &call.request
             {
                 return close_workspace(
                     registry,
                     *workspace_id,
-                    *compose_down,
-                    *remove_worktree,
-                    *force_remove_worktree,
+                    CloseFlags {
+                        compose_down: *compose_down,
+                        remove_worktree: *remove_worktree,
+                        force_remove_worktree: *force_remove_worktree,
+                        remove_clean_team_worktrees: *remove_clean_team_worktrees,
+                    },
                     origin,
                 )
                 .await;
@@ -106,17 +110,30 @@ async fn revalidate_claim(
     Ok(())
 }
 
+/// What a close asks for besides closing.
+pub(super) struct CloseFlags {
+    pub(super) compose_down: bool,
+    pub(super) remove_worktree: bool,
+    pub(super) force_remove_worktree: bool,
+    pub(super) remove_clean_team_worktrees: bool,
+}
+
+/// Every close, typed or legacy, comes through here, so a running team is always stopped
+/// before the workspace goes.
 pub(super) async fn close_workspace(
     registry: &Registry,
     workspace_id: WorkspaceId,
-    compose_down: bool,
-    remove_worktree: bool,
-    force_remove_worktree: bool,
+    flags: CloseFlags,
     origin: ActionOrigin,
 ) -> Result<ActionReply, ProtoError> {
-    let worktree = WorktreeRemoval::from_flags(remove_worktree, force_remove_worktree)?;
+    let worktree = WorktreeRemoval::from_flags(flags.remove_worktree, flags.force_remove_worktree)?;
     let (result, committed) = registry
-        .close_workspace_tracked(workspace_id, compose_down, worktree)
+        .close_workspace_with_team(
+            workspace_id,
+            flags.compose_down,
+            worktree,
+            flags.remove_clean_team_worktrees,
+        )
         .await;
     let cursor = if committed {
         registry
@@ -255,6 +272,115 @@ async fn execute_domain(
                 committed,
             ))
         }
+        ActionRequest::TeamStart {
+            workspace_id,
+            name,
+            agents,
+            goal,
+            extra_agents,
+            cols,
+            rows,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .team_start(workspace_id, name, agents, goal, extra_agents, (cols, rows))
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::AgentStart {
+            workspace_id,
+            agents,
+            cols,
+            rows,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .agents_start(workspace_id, agents, (cols, rows))
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::AgentRequestStart {
+            workspace_id,
+            request,
+            agent,
+            cols,
+            rows,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .agent_request_start(workspace_id, request, agent, (cols, rows))
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::AgentRequestDecline {
+            workspace_id,
+            request,
+            reason,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .agent_request_decline(workspace_id, request, reason)
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::TeamStop { workspace_id } => {
+            require_person(origin)?;
+            let reply = registry.team_stop(workspace_id).await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::TeamWorktrees { workspace_id } => {
+            let reply = registry.team_worktrees(workspace_id).await?;
+            Ok((
+                ResponsePayload::AgentTeam(reply).into(),
+                Some(workspace_id),
+                false,
+            ))
+        }
+        ActionRequest::TeamWorktreeRemove {
+            workspace_id,
+            path,
+            confirmed_changes,
+            close_agent,
+            delete_branch,
+            confirm_unmerged,
+        } => {
+            require_person(origin)?;
+            let reply = registry
+                .team_worktree_remove(
+                    workspace_id,
+                    path,
+                    confirmed_changes,
+                    close_agent,
+                    delete_branch,
+                    confirm_unmerged,
+                )
+                .await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::TeamWorktreeRemoveClean { workspace_id } => {
+            require_person(origin)?;
+            let reply = registry.team_worktree_remove_clean(workspace_id).await?;
+            Ok(team_reply(reply, workspace_id))
+        }
+        ActionRequest::TeamShapes {} => Ok((
+            ResponsePayload::AgentTeam(registry.team_shapes()).into(),
+            None,
+            false,
+        )),
+        ActionRequest::TeamShapeSave { shape } => {
+            require_person(origin)?;
+            let reply = registry.team_shape_save(shape)?;
+            Ok((ResponsePayload::AgentTeam(reply).into(), None, true))
+        }
+        ActionRequest::TeamShapeDelete { name } => {
+            require_person(origin)?;
+            let reply = registry.team_shape_delete(&name)?;
+            Ok((ResponsePayload::AgentTeam(reply).into(), None, true))
+        }
+        ActionRequest::AgentSend { ref from, .. } => {
+            require_person_to_send_as_person(from, origin)?;
+            registry.execute_settings_action(request).await
+        }
         request
             if matches!(
                 request.id().split_once('.').map(|(domain, _)| domain),
@@ -265,6 +391,52 @@ async fn execute_domain(
         }
         request => registry.execute_workspace_action(request, session).await,
     }
+}
+
+/// Whether `origin` is the person. The origins are the ones plan approval accepts.
+fn is_person(origin: ActionOrigin) -> bool {
+    matches!(
+        origin,
+        ActionOrigin::DaemonRpc | ActionOrigin::Http | ActionOrigin::HumanAuthenticated
+    )
+}
+
+/// Team actions are the person's: an agent or an automation never starts, stops or changes a
+/// team.
+fn require_person(origin: ActionOrigin) -> Result<(), ProtoError> {
+    if is_person(origin) {
+        Ok(())
+    } else {
+        Err(ProtoError::Unauthorized(
+            "Only the person can start, stop or change agent teams.".into(),
+        ))
+    }
+}
+
+/// A message from the person comes from the person: an agent or an automation sends under its
+/// own name. Checked on the typed `agent.send` and on the agent bus request alike.
+pub(super) fn require_person_to_send_as_person(
+    from: &str,
+    origin: ActionOrigin,
+) -> Result<(), ProtoError> {
+    if from != daedalus_proto::agent_bus::PERSON || is_person(origin) {
+        Ok(())
+    } else {
+        Err(ProtoError::Unauthorized(
+            "Only the person can send as the person.".into(),
+        ))
+    }
+}
+
+fn team_reply(
+    reply: daedalus_proto::agent_team::Reply,
+    workspace_id: WorkspaceId,
+) -> (ActionValue, Option<WorkspaceId>, bool) {
+    (
+        ResponsePayload::AgentTeam(reply).into(),
+        Some(workspace_id),
+        true,
+    )
 }
 
 #[cfg(all(test, unix))]
@@ -299,9 +471,12 @@ mod tests {
             close_workspace(
                 &registry,
                 workspace.id,
-                false,
-                false,
-                true,
+                CloseFlags {
+                    compose_down: false,
+                    remove_worktree: false,
+                    force_remove_worktree: true,
+                    remove_clean_team_worktrees: false,
+                },
                 ActionOrigin::HumanAuthenticated
             )
             .await,
@@ -466,5 +641,221 @@ mod tests {
             .unwrap_err();
         assert!(revoked.to_string().contains("no longer active"));
         registry.close_pane(lead).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn person_actions_are_refused_for_automation() {
+        let directory = tempfile::tempdir().unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let registry = Registry::new(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            events,
+        );
+        let workspace_id = registry
+            .create_workspace("Team".into(), directory.path().into(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let requests = [
+            ActionRequest::TeamStart {
+                workspace_id,
+                name: "Team".into(),
+                agents: Vec::new(),
+                goal: None,
+                extra_agents: 2,
+                cols: 80,
+                rows: 24,
+            },
+            ActionRequest::AgentStart {
+                workspace_id,
+                agents: Vec::new(),
+                cols: 80,
+                rows: 24,
+            },
+            ActionRequest::AgentRequestStart {
+                workspace_id,
+                request: Uuid::new_v4(),
+                agent: None,
+                cols: 80,
+                rows: 24,
+            },
+            ActionRequest::AgentRequestDecline {
+                workspace_id,
+                request: Uuid::new_v4(),
+                reason: None,
+            },
+            ActionRequest::TeamStop { workspace_id },
+            ActionRequest::TeamWorktreeRemove {
+                workspace_id,
+                path: directory.path().join("worktree"),
+                confirmed_changes: Vec::new(),
+                close_agent: false,
+                delete_branch: false,
+                confirm_unmerged: false,
+            },
+            ActionRequest::TeamWorktreeRemoveClean { workspace_id },
+            ActionRequest::TeamShapeSave {
+                shape: daedalus_proto::agent_team::TeamShape {
+                    name: "Mine".into(),
+                    rows: Vec::new(),
+                },
+            },
+            ActionRequest::TeamShapeDelete {
+                name: "Mine".into(),
+            },
+        ];
+        // Every person-only team action, so dropping a check from one of them fails here.
+        let mut ids: Vec<_> = requests.iter().map(ActionRequest::id).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            [
+                "agent.request.decline",
+                "agent.request.start",
+                "agent.start",
+                "team.shape.delete",
+                "team.shape.save",
+                "team.start",
+                "team.stop",
+                "team.worktree.remove",
+                "team.worktree.remove_clean",
+            ]
+        );
+        for request in requests {
+            let id = request.id();
+            for origin in [
+                ActionOrigin::AutomationAuthenticated,
+                ActionOrigin::DesktopDeclared,
+                ActionOrigin::CliDeclared,
+                ActionOrigin::DaemonBackground,
+                ActionOrigin::LocalHook,
+            ] {
+                let call = ActionCall {
+                    request_id: Some(Uuid::new_v4()),
+                    session_id: None,
+                    request: request.clone(),
+                };
+                assert_eq!(
+                    execute(&registry, call, origin).await,
+                    Err(ProtoError::Unauthorized(
+                        "Only the person can start, stop or change agent teams.".into()
+                    )),
+                    "{id} from {origin:?}"
+                );
+            }
+            // The person gets past the check to the action's own answer.
+            let call = ActionCall {
+                request_id: Some(Uuid::new_v4()),
+                session_id: None,
+                request,
+            };
+            assert!(
+                !matches!(
+                    execute(&registry, call, ActionOrigin::HumanAuthenticated).await,
+                    Err(ProtoError::Unauthorized(_))
+                ),
+                "{id} from the person"
+            );
+        }
+        registry.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn only_the_person_sends_as_the_person() {
+        use daedalus_proto::ClientMessage;
+        use daedalus_proto::agent_bus::PERSON;
+        let directory = tempfile::tempdir().unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let registry = Registry::new(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            events,
+        );
+        let workspace_id = registry
+            .create_workspace("Send".into(), directory.path().into(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let builder = registry
+            .spawn_pane(
+                workspace_id,
+                PaneRole::Agent,
+                None,
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        registry
+            .agent_bus(
+                workspace_id,
+                Request::Join {
+                    name: "builder".into(),
+                    pane: builder,
+                    model: None,
+                    client: None,
+                    deliver_brief: false,
+                },
+            )
+            .await
+            .unwrap();
+        let typed = || ActionCall {
+            request_id: Some(Uuid::new_v4()),
+            session_id: None,
+            request: ActionRequest::AgentSend {
+                workspace_id,
+                from: PERSON.into(),
+                to: "builder".into(),
+                text: "From the person".into(),
+            },
+        };
+        let legacy = || ClientMessage::AgentBus {
+            workspace_id,
+            request: Request::Send {
+                from: PERSON.into(),
+                to: "builder".into(),
+                text: "From the person".into(),
+            },
+        };
+        let filter = super::super::subscription::Subscription::default();
+        let refused: Result<(), ProtoError> = Err(ProtoError::Unauthorized(
+            "Only the person can send as the person.".into(),
+        ));
+        for origin in [
+            ActionOrigin::AutomationAuthenticated,
+            ActionOrigin::DesktopDeclared,
+            ActionOrigin::CliDeclared,
+            ActionOrigin::DaemonBackground,
+            ActionOrigin::LocalHook,
+        ] {
+            assert_eq!(
+                execute(&registry, typed(), origin).await.map(|_| ()),
+                refused,
+                "agent.send from {origin:?}"
+            );
+            assert_eq!(
+                super::super::dispatch::dispatch_request(&registry, &filter, legacy(), origin)
+                    .await
+                    .map(|_| ()),
+                refused,
+                "agent bus send from {origin:?}"
+            );
+        }
+        for origin in [
+            ActionOrigin::DaemonRpc,
+            ActionOrigin::Http,
+            ActionOrigin::HumanAuthenticated,
+        ] {
+            execute(&registry, typed(), origin).await.unwrap();
+            super::super::dispatch::dispatch_request(&registry, &filter, legacy(), origin)
+                .await
+                .unwrap();
+        }
+        registry.close_pane(builder).await.unwrap();
+        registry.close_all().await;
     }
 }

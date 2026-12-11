@@ -154,6 +154,29 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
     calls.push(call);
     const data = call.request;
     let result;
+    // Agent team actions, answered by `state.teamReply` (board-fixture.cjs `useTeamFixture`).
+    const teamAction = data.action.startsWith("team.") ||
+      ["agent.start", "agent.request.start", "agent.request.decline"].includes(data.action);
+    if (teamAction && state.teamReply) {
+      const fail = (message) => send({ error: { code: "invalid_request", message } }, 400);
+      const failure = await state.teamBeforeRequest?.(data);
+      if (failure) {
+        fail(failure);
+        return;
+      }
+      try {
+        result = rpc("AgentTeam", structuredClone(state.teamReply(data)));
+      } catch (error) {
+        fail(error.message);
+        return;
+      }
+      if (await state.teamAfterRequest?.(data, result) === false) {
+        response.destroy();
+        return;
+      }
+      send({ result, cursor: state.daemonCursor ?? fixture.cursor });
+      return;
+    }
     if (data.action.startsWith("agent.") && !data.action.startsWith("agent.plan.")) {
       const cursor = state.daemonCursor ?? fixture.cursor;
       const fail = (message) => send({ error: { code: "invalid_request", message } }, 400);
@@ -333,6 +356,10 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         });
         break;
       }
+      // Without the team fixture the daemon still lists a workspace's team worktrees: none.
+      case "team.worktrees":
+        result = rpc("AgentTeam", { kind: "worktrees", worktrees: [] });
+        break;
       case "agent.plan.get":
         if (state.planReadError) {
           send({ error: { code: "io_error", message: state.planReadError } }, 500);
@@ -543,6 +570,19 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         break;
       }
       case "terminal.snapshot":
+        // An agent drawer's terminal tail: the rows a test sets for that pane, or its refusal.
+        if (state.terminalTail) {
+          const tail = await state.terminalTail(data.pane_id);
+          if (tail?.error) {
+            send({ error: { code: "invalid_request", message: tail.error } }, 400);
+            return;
+          }
+          if (tail) {
+            result = rpc("Snapshot", { ...snapshot, pane_id: data.pane_id, rows: tail.length,
+              rows_data: tail.map((text, index) => row(text, index)) });
+            break;
+          }
+        }
         state.snapshotFallback = false;
         result = rpc("Snapshot", {
           ...snapshot, pane_id: data.pane_id, rows_data: [row("Fallback snapshot", 0, 12), ...snapshot.rows_data.slice(1)],
@@ -690,8 +730,16 @@ async function afterBrowserReply(page, response) {
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
+// Refresh board: the header's button, or its "More actions" item where a narrow board moved it.
+async function clickRefresh(board) {
+  const button = board.locator("#reload-board");
+  if (await button.isVisible()) return button.click();
+  await board.locator("#board-more-actions-button").click();
+  await board.getByRole("menuitem", { name: "Refresh board", exact: true }).click();
+}
+
 module.exports = {
-  afterBrowserReply, assets, delta, emptyAgentBoard, fixture, fixtureAgentOutput, inspection,
+  afterBrowserReply, assets, clickRefresh, delta, emptyAgentBoard, fixture, fixtureAgentOutput, inspection,
   installerPane, mutates, poll, recordFixtureActivity, replacementPane, reviewedTemplateToml, row,
   rpc, secondPane, setupRecipes, snapshot, spawnedPane, start, templateToml, userWorkspace, uuid,
 };

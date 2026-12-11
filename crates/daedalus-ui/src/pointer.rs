@@ -9,7 +9,7 @@ mod wheel;
 use super::agent_coordination::BoardScrollRegion;
 use super::{DaedalusApp, ViewportMetrics};
 use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
-use daedalus_ui::agent_board::{Action, Appearance};
+use daedalus_ui::agent_board::Action;
 use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::overlays::{search_control_rect, search_query_rect};
 use daedalus_ui::layout::{
@@ -451,10 +451,7 @@ impl DaedalusApp {
             .filter(|_| viewport_available)
             .and_then(|board| board.action_at(x, y));
         let board_hover = board_action
-            .filter(|item| {
-                item.appearance == Appearance::Approval
-                    || item.refresh_icon_only(metrics.scale_factor)
-            })
+            .filter(|item| item.refresh_icon_only(metrics.scale_factor))
             .and_then(|item| item.action.clone());
         let workspace_control = layout
             .workspace_toolbar(metrics.scale_factor)

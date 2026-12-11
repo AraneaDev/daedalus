@@ -178,6 +178,9 @@ pub struct Attempt {
     pub pane: PaneId,
     pub outcome: Option<Outcome>,
     pub result: Option<TaskResult>,
+    /// Unix milliseconds when the attempt was claimed; 0 when unrecorded.
+    #[serde(default)]
+    pub started_at_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +210,9 @@ pub struct Plan {
     pub feedback: Option<String>,
     pub cancellation_reason: Option<String>,
     pub tasks: Vec<Task>,
+    /// The specs of the revision before this one, for the "changed since" summary.
+    #[serde(default)]
+    pub previous_tasks: Vec<TaskSpec>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

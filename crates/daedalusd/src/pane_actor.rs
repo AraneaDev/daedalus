@@ -194,7 +194,7 @@ struct WriteRequest {
 }
 
 /// When a pane last took input from a client and last produced output.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PaneActivity {
     /// Last input from a person or client. Daemon pastes made with `paste_unattended` do not count.
     pub last_input: Option<Instant>,
@@ -202,6 +202,9 @@ pub struct PaneActivity {
     /// Unix milliseconds of the last output, refreshed at most every `OUTPUT_WALL_THROTTLE_MS`.
     pub last_output_wall_ms: Option<u64>,
     pub agent_state: Option<AgentState>,
+    /// The last non-blank row of the visible screen, trimmed and cut to 160 characters,
+    /// refreshed on the same throttle as `last_output_wall_ms`.
+    pub last_line: Option<String>,
 }
 
 #[derive(Debug, Clone)]

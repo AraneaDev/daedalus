@@ -1,7 +1,9 @@
 use super::{BoardScrollRegion, DaedalusApp, close_goal_lead_picker_unless};
 use daedalus_proto::agent_bus::Outcome;
 use daedalus_ui::agent_board::plans::back_action;
-use daedalus_ui::agent_board::{self, Action, BoardLayout, EditorKind, PlanAction};
+use daedalus_ui::agent_board::{
+    self, Action, BoardLayout, ComposeBox, PlanAction, RequestAction, TeamAction, TeamField,
+};
 use daedalus_ui::input::SearchMove;
 use winit::keyboard::{Key, NamedKey};
 
@@ -78,6 +80,10 @@ impl DaedalusApp {
         board: Option<&BoardLayout>,
         current: &Action,
     ) -> bool {
+        if let Some(which) = ComposeBox::of(current) {
+            self.compose_key(which, key, text, repeat, board);
+            return true;
+        }
         if let Action::Field(field, session) = *current
             && let Some(editor) = self
                 .state
@@ -154,6 +160,90 @@ impl DaedalusApp {
         false
     }
 
+    /// Keys typed while a message box has focus: the conversation's or the agent drawer's.
+    /// Enter sends; the box holds one line.
+    fn compose_key(
+        &mut self,
+        which: ComposeBox,
+        key: &Key,
+        text: Option<&str>,
+        repeat: bool,
+        board: Option<&BoardLayout>,
+    ) {
+        let primary = (self.modifiers.control_key() || self.modifiers.super_key())
+            && !self.modifiers.alt_key();
+        let panel = &mut self.state.agent_board;
+        match key {
+            Key::Character(ch) if primary && ch.eq_ignore_ascii_case("a") => {
+                panel.compose_select_all(which)
+            }
+            Key::Character(ch) if primary && ch.eq_ignore_ascii_case("v") => {
+                if let Some(text) = self.form_clipboard() {
+                    self.agent_board_text(&text);
+                }
+            }
+            Key::Character(ch)
+                if primary && (ch.eq_ignore_ascii_case("c") || ch.eq_ignore_ascii_case("x")) =>
+            {
+                let selected = panel.compose_selected(which).to_owned();
+                if !selected.is_empty() {
+                    let cut = ch.eq_ignore_ascii_case("x");
+                    match self.write_clipboard_text(selected) {
+                        Ok(()) if cut => self.state.agent_board.compose_delete(which),
+                        Ok(()) => {}
+                        Err(error) => self.state.agent_board.set_compose_error(which, error),
+                    }
+                }
+            }
+            Key::Named(NamedKey::Backspace) if !primary => panel.compose_backspace(which),
+            Key::Named(NamedKey::Delete) if !primary => panel.compose_delete(which),
+            Key::Named(
+                direction @ (NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::Home
+                | NamedKey::End),
+            ) if !self.modifiers.alt_key() => {
+                let movement = match direction {
+                    NamedKey::ArrowLeft => SearchMove::Left,
+                    NamedKey::ArrowRight => SearchMove::Right,
+                    NamedKey::Home => SearchMove::Home,
+                    _ => SearchMove::End,
+                };
+                panel.compose_move(which, movement, self.modifiers.shift_key());
+            }
+            Key::Named(NamedKey::Enter) if repeat => {}
+            Key::Named(NamedKey::Enter) => self.activate_agent_board(match which {
+                ComposeBox::Conversation => Action::SendConversation,
+                ComposeBox::Thread => Action::SendThread,
+                // Enter in Shape name saves the shape. Elsewhere in the Start dialog it does
+                // nothing: only the Start button opens agent terminals.
+                ComposeBox::Team(TeamField::ShapeName) => Action::Team(TeamAction::SaveShape(
+                    self.state
+                        .agent_board
+                        .team_draft
+                        .as_ref()
+                        .map_or_else(String::new, |draft| draft.shape_name.clone()),
+                )),
+                ComposeBox::Team(_) => return,
+                ComposeBox::Decline => Action::AgentRequest(RequestAction::SendDecline),
+            }),
+            Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
+                self.move_agent_board_focus(
+                    board,
+                    which.field(),
+                    self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp),
+                );
+            }
+            _ if !primary && !self.modifiers.alt_key() => {
+                if let Some(text) = text.or_else(|| key.to_text()) {
+                    self.agent_board_text(text);
+                }
+            }
+            _ => {}
+        }
+        self.request_redraw();
+    }
+
     /// Scrolling, outcome toggles, picker navigation, activation and focus
     /// movement for every focus target that is not an editor field.
     fn agent_board_nav_key(
@@ -187,9 +277,7 @@ impl DaedalusApp {
             return;
         }
         if let Key::Named(direction @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) = key
-            && (self.move_task_filter_focus(&current, *direction == NamedKey::ArrowDown)
-                || self.move_inbox_picker_focus(&current, *direction == NamedKey::ArrowDown)
-                || self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
+            && (self.move_participant_focus(&current, *direction == NamedKey::ArrowDown)
                 || self.move_goal_lead_focus(&current, *direction == NamedKey::ArrowDown))
         {
             return;
@@ -204,79 +292,6 @@ impl DaedalusApp {
             }
             _ => {}
         }
-    }
-
-    fn move_inbox_picker_focus(&mut self, current: &Action, forward: bool) -> bool {
-        let panel = &self.state.agent_board;
-        if !matches!(current, Action::InboxPicker | Action::Inbox(_)) {
-            return false;
-        }
-        if !panel.inbox_picker_open {
-            if forward && *current == Action::InboxPicker {
-                self.activate_agent_board(Action::InboxPicker);
-                return true;
-            }
-            return false;
-        }
-        let Some(board) = &panel.snapshot else {
-            return false;
-        };
-        let choices = std::iter::once(Action::InboxPicker)
-            .chain(
-                board
-                    .participants
-                    .iter()
-                    .map(|member| Action::Inbox(member.name.clone())),
-            )
-            .collect::<Vec<_>>();
-        let current = choices
-            .iter()
-            .position(|choice| choice == current)
-            .unwrap_or_default();
-        let next = if forward {
-            (current + 1).min(choices.len() - 1)
-        } else {
-            current.saturating_sub(1)
-        };
-        self.focus_agent_board(choices[next].clone());
-        true
-    }
-
-    fn move_task_filter_focus(&mut self, current: &Action, forward: bool) -> bool {
-        let panel = &self.state.agent_board;
-        if !matches!(current, Action::TaskFilter | Action::Filter(_)) {
-            return false;
-        }
-        if !panel.task_filter_open {
-            if forward && *current == Action::TaskFilter {
-                self.activate_agent_board(Action::TaskFilter);
-                return true;
-            }
-            return false;
-        }
-        let Some(board) = &panel.snapshot else {
-            return false;
-        };
-        let choices = [Action::TaskFilter, Action::Filter(None)]
-            .into_iter()
-            .chain(
-                board
-                    .participants
-                    .iter()
-                    .map(|member| Action::Filter(Some(member.name.clone()))),
-            )
-            .collect::<Vec<_>>();
-        let index = choices
-            .iter()
-            .position(|choice| choice == current)
-            .unwrap_or_default();
-        let next = if forward {
-            (index + 1).min(choices.len() - 1)
-        } else {
-            index.saturating_sub(1)
-        };
-        self.focus_agent_board(choices[next].clone());
-        true
     }
 
     fn move_participant_focus(&mut self, current: &Action, forward: bool) -> bool {
@@ -374,47 +389,56 @@ impl DaedalusApp {
         reverse: bool,
     ) {
         let Some(board) = board else { return };
+        // Each region's controls join the order where the region starts, including the
+        // ones scrolled out of view.
+        let mut pending: Vec<_> = BoardScrollRegion::ALL
+            .into_iter()
+            .filter_map(|region| region.scroll(board).map(|scroll| (region, scroll)))
+            .collect();
+        let scrolled = |action: &Action| {
+            BoardScrollRegion::ALL.into_iter().any(|region| {
+                region
+                    .scroll(board)
+                    .is_some_and(|scroll| scroll.actions.contains(action))
+            })
+        };
         let mut choices = Vec::new();
-        let mut list = board.list_scroll.as_ref();
         for item in &board.items {
             let visible = item.visible_rect();
-            let position = (visible.x, visible.y);
-            let inspector_back =
-                matches!(item.action, Some(Action::CloseDetails | Action::CancelEdit))
-                    && board
-                        .inspector
-                        .is_some_and(|bounds| bounds.contains(position.0, position.1));
-            if list.is_some_and(|scroll| {
-                scroll.viewport.contains(position.0, position.1)
-                    || inspector_back
-                    || board
-                        .editor_footer
-                        .is_some_and(|footer| footer.contains(position.0, position.1))
-            }) && let Some(scroll) = list.take()
+            let (x, y) = (visible.x, visible.y);
+            if let Some(index) = pending
+                .iter()
+                .position(|(_, scroll)| scroll.viewport.contains(x, y))
             {
-                choices.extend(scroll.actions.iter());
+                choices.extend(pending.remove(index).1.actions.iter());
             }
             let Some(action) = &item.action else { continue };
-            if board
-                .list_scroll
-                .as_ref()
-                .is_some_and(|scroll| scroll.actions.contains(action))
-                || board
-                    .inspector_scroll
-                    .as_ref()
-                    .is_some_and(|scroll| scroll.actions.contains(action))
-            {
+            if scrolled(action) {
                 continue;
             }
             choices.push(action);
-            if inspector_back && let Some(scroll) = &board.inspector_scroll {
-                choices.extend(scroll.actions.iter());
+            // The drawer's header comes before its rows; its footer after them.
+            if board.drawer().is_some_and(|drawer| drawer.contains(x, y))
+                && let Some(index) = pending
+                    .iter()
+                    .position(|(region, _)| *region == BoardScrollRegion::Drawer)
+            {
+                choices.extend(pending.remove(index).1.actions.iter());
             }
         }
-        if let Some(scroll) = list {
+        for (_, scroll) in pending {
             choices.extend(scroll.actions.iter());
         }
         choices.retain(|action| !matches!(action, Action::Plan(PlanAction::SelectLead(..))));
+        // An open header popover keeps Tab inside it until it closes.
+        if let Some(popover) = board.popover {
+            choices.retain(|action| {
+                board.items.iter().any(|item| {
+                    item.action.as_ref() == Some(*action)
+                        && popover.contains(item.rect.x + 0.5, item.rect.y + 0.5)
+                })
+            });
+        }
         if choices.is_empty() {
             return;
         }
@@ -433,11 +457,26 @@ impl DaedalusApp {
         } else {
             (index + 1) % choices.len()
         };
-        if let Some(scroll) = &board.inspector_scroll {
-            self.state.agent_board.inspector_offset = scroll.offset;
+        let next = choices[next].clone();
+        self.keep_board_offsets(board);
+        self.focus_agent_board_with_anchor(next);
+    }
+
+    /// Holds every region at the offset it was drawn at, so moving focus scrolls only as
+    /// far as the newly focused control needs.
+    fn keep_board_offsets(&mut self, board: &BoardLayout) {
+        for region in BoardScrollRegion::ALL {
+            if let Some(scroll) = region.scroll(board) {
+                region.keep(
+                    &mut self.state.agent_board,
+                    scroll.offset,
+                    scroll.max_offset,
+                );
+                if region == BoardScrollRegion::Work {
+                    self.state.agent_board.reveal_inspected_entry = false;
+                }
+            }
         }
-        let anchor = board.list_scroll.as_ref().map(|scroll| scroll.offset);
-        self.focus_agent_board_with_anchor(choices[next].clone(), anchor);
     }
 
     pub(crate) fn scroll_agent_board_by_key(
@@ -446,24 +485,27 @@ impl DaedalusApp {
         current: &Action,
         direction: NamedKey,
     ) -> bool {
-        let inspector = board.inspector_scroll.as_ref().filter(|scroll| {
-            board.list_scroll.is_none()
-                || matches!(
-                    current,
-                    Action::CloseDetails
-                        | Action::CancelEdit
-                        | Action::Submit
-                        | Action::RefreshInbox(_)
-                        | Action::Edit(EditorKind::Message)
-                )
-                || scroll.actions.contains(current)
-        });
-        let (region, scroll) = if let Some(scroll) = inspector {
-            (BoardScrollRegion::Inspector, Some(scroll))
-        } else {
-            (BoardScrollRegion::List, board.list_scroll.as_ref())
-        };
-        let Some(scroll) = scroll else {
+        // The region holding focus scrolls; an open drawer otherwise, then the work.
+        let region = BoardScrollRegion::ALL
+            .into_iter()
+            .find(|region| {
+                region
+                    .scroll(board)
+                    .is_some_and(|scroll| scroll.actions.contains(current))
+            })
+            .or_else(|| {
+                [
+                    BoardScrollRegion::Drawer,
+                    BoardScrollRegion::Work,
+                    BoardScrollRegion::Team,
+                    BoardScrollRegion::Conversation,
+                ]
+                .into_iter()
+                .find(|region| region.scroll(board).is_some())
+            });
+        let Some((region, scroll)) =
+            region.and_then(|region| region.scroll(board).map(|scroll| (region, scroll)))
+        else {
             return false;
         };
         let next = match direction {
@@ -487,41 +529,39 @@ impl DaedalusApp {
         if offset == scroll.offset {
             return;
         }
+        let back = scroll.header_back.clone();
         let panel = &mut self.state.agent_board;
+        region.keep(panel, offset, scroll.max_offset);
         let fallback = match region {
-            BoardScrollRegion::Inspector => {
-                panel.inspector_offset = offset;
-                if panel
-                    .editor
-                    .as_ref()
-                    .is_some_and(|editor| editor.kind == EditorKind::NewGoal)
-                {
-                    Action::CancelEdit
-                } else {
-                    Action::CloseDetails
-                }
-            }
-            BoardScrollRegion::List => {
-                panel.list_offset = offset;
-                panel.reveal_inspected_entry = false;
-                if panel.workspace_picker_return.is_some() {
-                    Action::WorkspacePicker
-                } else if panel.editor.as_ref().is_some_and(|editor| {
-                    editor.kind.is_plan() && editor.kind != EditorKind::NewGoal
-                }) {
+            BoardScrollRegion::Drawer => {
+                if panel.editor.is_some() {
                     Action::CancelEdit
                 } else if panel.plans.view.is_some() {
                     back_action(panel)
+                } else if panel.details.is_some() {
+                    Action::CloseDetails
                 } else {
-                    Action::Toggle
+                    Action::CloseDrawer
                 }
+            }
+            BoardScrollRegion::Work if panel.workspace_picker_return.is_some() => {
+                Action::WorkspacePicker
+            }
+            BoardScrollRegion::NeedsYou
+            | BoardScrollRegion::Work
+            | BoardScrollRegion::Team
+            | BoardScrollRegion::Conversation => {
+                if region == BoardScrollRegion::Work {
+                    panel.reveal_inspected_entry = false;
+                }
+                back.clone()
             }
         };
         if panel.focused.as_ref().is_some_and(|action| {
             scroll.actions.contains(action) && !scroll.keeps_focus(action, offset)
         }) {
             panel.focused = Some(if scroll.actions.contains(&fallback) {
-                Action::Toggle
+                back
             } else {
                 fallback
             });
@@ -530,38 +570,17 @@ impl DaedalusApp {
     }
 
     pub(crate) fn focus_agent_board(&mut self, action: Action) {
-        let board = self
+        if let Some(board) = self
             .compute_current_layout()
-            .and_then(|layout| layout.agent_board);
-        if let Some(scroll) = board
-            .as_ref()
-            .and_then(|board| board.inspector_scroll.as_ref())
+            .and_then(|layout| layout.agent_board)
         {
-            self.state.agent_board.inspector_offset = scroll.offset;
+            self.keep_board_offsets(&board);
         }
-        let anchor = board
-            .as_ref()
-            .and_then(|board| board.list_scroll.as_ref())
-            .map(|scroll| scroll.offset);
-        self.focus_agent_board_with_anchor(action, anchor);
+        self.focus_agent_board_with_anchor(action);
     }
 
-    fn focus_agent_board_with_anchor(&mut self, action: Action, anchor: Option<f32>) {
+    fn focus_agent_board_with_anchor(&mut self, action: Action) {
         close_goal_lead_picker_unless(&mut self.state.agent_board.editor, &action);
-        if let Some(first) = anchor {
-            self.state.agent_board.list_offset = first;
-            self.state.agent_board.reveal_inspected_entry = false;
-        }
-        if !matches!(action, Action::TaskFilter | Action::Filter(_))
-            && std::mem::take(&mut self.state.agent_board.task_filter_open)
-        {
-            self.state.agent_board.list_offset = 0.;
-        }
-        if !matches!(action, Action::InboxPicker | Action::Inbox(_))
-            && std::mem::take(&mut self.state.agent_board.inbox_picker_open)
-        {
-            self.state.agent_board.list_offset = 0.;
-        }
         if let Action::Field(field, session) = action {
             self.activate_editor_field(field, session);
         } else {
@@ -570,11 +589,39 @@ impl DaedalusApp {
         }
     }
 
+    /// Moves focus from a header action, such as Refresh board or Stop team, to "More
+    /// actions" when the window is too narrow to show it, so the person and assistive tech find
+    /// it on screen.
+    pub(crate) fn retarget_header_focus(&mut self) {
+        if !agent_board::is_visible(&self.state)
+            || !self
+                .state
+                .agent_board
+                .focused
+                .as_ref()
+                .is_some_and(agent_board::is_header_action)
+        {
+            return;
+        }
+        if let Some(target) = self
+            .compute_current_layout()
+            .and_then(|layout| layout.agent_board)
+            .and_then(|board| board.header_focus(self.state.agent_board.focused.as_ref()))
+        {
+            self.state.agent_board.focused = Some(target);
+        }
+    }
+
     pub(crate) fn agent_board_text(&mut self, text: &str) -> bool {
         if !agent_board::is_visible(&self.state) {
             return false;
         }
         let panel = &mut self.state.agent_board;
+        if let Some(which) = panel.focused.as_ref().and_then(ComposeBox::of) {
+            panel.compose_insert(which, text);
+            self.request_redraw();
+            return true;
+        }
         if panel.editor_submitting() {
             return true;
         }

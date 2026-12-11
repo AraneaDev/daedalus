@@ -2,8 +2,7 @@ use super::{
     Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT, BOARD_CONTEXT_POLICY_FONT_SIZE,
     BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE, BOARD_EXPLANATION_LINE_HEIGHT,
     BOARD_ITEM_GAP, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE, BOARD_RESULT_LINE_HEIGHT,
-    BOARD_RESULT_SIZE, BOARD_TEXT_INSET, INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Rows,
-    label,
+    BOARD_RESULT_SIZE, BOARD_TEXT_INSET, MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, Rows, label,
 };
 use crate::text_measure::{TextMeasure, with_text_measure};
 use glyphon::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
@@ -99,7 +98,7 @@ pub(super) fn measure_board_label(
                 BOARD_CONTEXT_POLICY_FONT_SIZE,
                 BOARD_CONTEXT_POLICY_LINE_HEIGHT,
             ),
-            Appearance::AttentionTitle | Appearance::ParticipantHeading { .. } => (
+            Appearance::AttentionTitle => (
                 explanations.entry(text.into()).or_default(),
                 BOARD_CONTEXT_FONT_SIZE,
                 BOARD_CONTEXT_LINE_HEIGHT,
@@ -164,8 +163,8 @@ fn board_label_lines(
 
     let (size, line, family) = match appearance {
         Appearance::MessageBody => (
-            INBOX_MESSAGE_SIZE,
-            INBOX_MESSAGE_LINE_HEIGHT,
+            MESSAGE_BODY_SIZE,
+            MESSAGE_BODY_LINE_HEIGHT,
             Family::Monospace,
         ),
         Appearance::ResultBody => (
@@ -310,7 +309,7 @@ pub(super) fn board_label_width(span: f32, scale: f32) -> f32 {
 
 #[cfg(test)]
 mod label_cache_tests {
-    use super::super::{AgentBoard, Details, Tab, layout};
+    use super::super::{AgentBoard, Details, layout};
     use super::*;
     use crate::{layout::Rect, state::AppState};
     use daedalus_proto::{
@@ -348,6 +347,8 @@ mod label_cache_tests {
                 done_when: String::new(),
                 artifacts: Vec::new(),
                 claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
             });
 
             let board = layout(&state, BOUNDS, 1.);
@@ -372,7 +373,8 @@ mod label_cache_tests {
                 layout(&state, BOUNDS, 1.)
                     .items
                     .iter()
-                    .all(|item| item.appearance != Appearance::AttentionTitle)
+                    .all(|item| item.appearance != Appearance::AttentionTitle
+                        || item.label != goal)
             );
         }
 
@@ -391,7 +393,6 @@ mod label_cache_tests {
     #[test]
     fn compact_activity_layout_keeps_only_the_latest_wrapped_result() {
         let mut state = state();
-        state.agent_board.tab = Tab::Activity;
         for sequence in 1..=4 {
             state.agent_board.timeline.push(Event {
                 sequence,
@@ -401,6 +402,7 @@ mod label_cache_tests {
                     outcome: Outcome::Completed,
                     result: format!("Run {sequence} finished\n{}", "Build log ".repeat(20)),
                 },
+                at_ms: 0,
             });
         }
         for sequence in [1, 2, 3, 4, 1] {
@@ -451,6 +453,8 @@ mod label_cache_tests {
                 done_when: String::new(),
                 artifacts: Vec::new(),
                 claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
             });
         let board = layout(&state, BOUNDS, 1.);
 
@@ -465,7 +469,7 @@ mod label_cache_tests {
 
 #[cfg(test)]
 #[test]
-fn inbox_label_wrap_keeps_all_source_characters() {
+fn message_label_wrap_keeps_all_source_characters() {
     let mut fonts = FontSystem::new();
     let width = 112.;
     let text = format!(

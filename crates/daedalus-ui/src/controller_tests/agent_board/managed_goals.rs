@@ -34,6 +34,11 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
         model: None,
         nudges: true,
         last_output_at: None,
+        role: None,
+        auto_approve: false,
+        branch: None,
+        agent_state: None,
+        last_line: None,
     };
     w.app.handle_daemon_event(UiEvent::AgentPlan {
         workspace_id: id,
@@ -114,7 +119,7 @@ fn managed_goal_submission_preserves_the_selected_team_and_goal_id_on_retry() {
 #[test]
 fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
     use daedalus_proto::agent_bus::{Event, EventKind, Outcome};
-    use daedalus_ui::agent_board::{Appearance, Field, Tab};
+    use daedalus_ui::agent_board::{Appearance, Field};
 
     let mut w = Workbench::new();
     let ws = workspace("Retained history");
@@ -131,12 +136,12 @@ fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
                 outcome: Outcome::Blocked,
                 result: result.into(),
             },
+            at_ms: 0,
         }],
         ..Default::default()
     };
-    show_board(&mut w, id, snapshot.clone());
-    w.app.activate_agent_board(Action::Tab(Tab::Activity));
-    let ticket = board_request(&w, id, Request::Timeline { after: 0 });
+    // The conversation loads with the board.
+    let ticket = open_board(&mut w, id, snapshot.clone());
     let page = daedalus_proto::agent_bus::EventPage {
         cursor: 600,
         gap: true,
@@ -161,12 +166,10 @@ fn a_retained_outcome_without_its_brief_can_seed_an_editable_follow_up() {
         daedalus_ui::layout::Rect::new(0., 0., 1100., 780.),
         1.,
     );
-    assert!(
-        layout
-            .items
-            .iter()
-            .any(|item| item.action == Some(Action::ResultDetails(600))
-                && item.appearance == Appearance::Selected)
+    // The drawer covers the conversation entry it came from.
+    assert_eq!(
+        w.app.state.agent_board.drawer(),
+        Some(daedalus_ui::agent_board::Drawer::Result(600))
     );
     let body: Vec<_> = layout
         .items
@@ -221,6 +224,7 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                 value: "src/lib.rs".into(),
             }],
         }),
+        started_at_ms: 0,
     });
     let id = start_managed_board(
         &mut w,
@@ -236,6 +240,11 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
                 Participant {
                     name: "reviewer".into(),
@@ -245,6 +254,11 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
                 Participant {
                     name: "unselected".into(),
@@ -254,6 +268,11 @@ fn desktop_recovery_requires_writer_confirmation_and_preserves_the_attempt_id() 
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
             ],
             write_holds: vec![WriteHold {

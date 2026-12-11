@@ -46,6 +46,8 @@ pub enum UiAction {
     ToggleActionPalette,
     ToggleCommandPalette,
     ToggleAgentBoard,
+    /// Opens the Agent Board, if it is closed, and does this there.
+    AgentBoard(crate::agent_board::Action),
     CommandPaletteText(String),
     CommandPaletteBackspace,
     CommandPaletteSetQuery(String),
@@ -126,6 +128,8 @@ pub enum UiAction {
     CloseModalToggleCompose,
     CloseModalToggleWorktree,
     CloseModalToggleForce,
+    /// The close dialog's "Remove {n} clean worktrees" for the team's worktrees.
+    CloseModalToggleTeamWorktrees,
     CloseModalConfirm,
     CloseModalActivate,
     CloseModalCycleFocus(bool),
@@ -167,6 +171,7 @@ impl CloseWorkspaceControl {
             Self::Compose => UiAction::CloseModalToggleCompose,
             Self::Worktree => UiAction::CloseModalToggleWorktree,
             Self::Force => UiAction::CloseModalToggleForce,
+            Self::TeamWorktrees => UiAction::CloseModalToggleTeamWorktrees,
             Self::Cancel => UiAction::CloseModalCancel,
             Self::Confirm => UiAction::CloseModalConfirm,
         }
@@ -244,6 +249,7 @@ impl KeyRepeatGuard {
                 | UiAction::CloseModalToggleCompose
                 | UiAction::CloseModalToggleWorktree
                 | UiAction::CloseModalToggleForce
+                | UiAction::CloseModalToggleTeamWorktrees
                 | UiAction::DecideLocalAction(_)
                 | UiAction::FocusLocalAction(_)
                 | UiAction::ActivateLocalAction

@@ -96,6 +96,7 @@ macro_rules! record {
 }
 
 mod agent_plan;
+mod agent_team;
 mod coordination;
 mod workbench;
 mod workspace;
@@ -363,6 +364,18 @@ fn description(kind: ActionKind) -> &'static str {
         ReadActivity => "Read the workspace's recent activity",
         AgentPlanGet => "Read the workspace managed plan",
         AgentPlanApply => "Apply a managed plan command",
+        TeamStart => "Start a team of agents",
+        TeamStop => "Stop the team",
+        AgentStart => "Start agents without a request",
+        AgentRequest => "Ask the person for another agent",
+        AgentRequestStart => "Start a requested agent",
+        AgentRequestDecline => "Decline a requested agent",
+        TeamWorktrees => "List team worktrees",
+        TeamWorktreeRemove => "Remove a team worktree",
+        TeamWorktreeRemoveClean => "Remove clean team worktrees",
+        TeamShapes => "List team shapes",
+        TeamShapeSave => "Save a team shape",
+        TeamShapeDelete => "Delete a saved team shape",
     }
 }
 
@@ -542,6 +555,18 @@ fn output(kind: ActionKind) -> Value {
         RepoStatus => rpc("WorkspaceRepoStatus", Option::<bool>::shape()),
         ReadActivity => rpc("Activity", ActivityPage::shape()),
         AgentPlanGet | AgentPlanApply => rpc("AgentPlan", crate::agent_plan::Reply::shape()),
+        TeamStart
+        | TeamStop
+        | AgentStart
+        | AgentRequestStart
+        | AgentRequestDecline
+        | TeamWorktrees
+        | TeamWorktreeRemove
+        | TeamWorktreeRemoveClean
+        | TeamShapes
+        | TeamShapeSave
+        | TeamShapeDelete => rpc("AgentTeam", crate::agent_team::Reply::shape()),
+        AgentRequest => agent_bus(ReplyShape::Updated),
         AgentList => agent_bus(ReplyShape::Members),
         AgentBoard => agent_bus(ReplyShape::Board),
         AgentDispatch | AgentDispatchChecked => agent_bus(ReplyShape::DispatchDecision),

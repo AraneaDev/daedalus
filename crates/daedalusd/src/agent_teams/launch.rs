@@ -1,0 +1,384 @@
+//! The command line one team agent starts with: its client, model, permissions and brief.
+
+use daedalus_proto::agent_team::{AgentClient, AgentSpec, Permissions};
+use daedalus_proto::{WorkspaceManifest, canonical_agent_preset};
+use std::ffi::OsStr;
+
+/// How a client takes its first prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromptArg {
+    /// The last positional argument.
+    Positional,
+    /// Not on the command line: the brief is typed into the pane once the client is up. Agy's
+    /// `--prompt-interactive` was never seen to keep the session open after its answer.
+    Typed,
+}
+
+/// The flags one client understands, confirmed against the installed clients.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClientFlags {
+    pub model: &'static str,
+    pub auto_approve: &'static [&'static str],
+    pub prompt: PromptArg,
+}
+
+pub(crate) fn client_flags(client: AgentClient) -> ClientFlags {
+    match client {
+        AgentClient::Claude => ClientFlags {
+            model: "--model",
+            auto_approve: &["--permission-mode", "auto"],
+            prompt: PromptArg::Positional,
+        },
+        AgentClient::Codex => ClientFlags {
+            model: "--model",
+            auto_approve: &["--approve-for-me"],
+            prompt: PromptArg::Positional,
+        },
+        AgentClient::Agy => ClientFlags {
+            model: "--model",
+            auto_approve: &["--mode", "auto"],
+            prompt: PromptArg::Typed,
+        },
+    }
+}
+
+/// What to run for one agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Launch {
+    pub argv: Vec<String>,
+    /// The client's launch preset, which makes the pane a known client.
+    pub preset: &'static str,
+    /// The brief to type into the pane once the client is up, when it is not on the command line.
+    pub typed_brief: Option<String>,
+}
+
+/// The command for `spec`. The workspace's own agent command is the base only for the client it
+/// names, so a Codex row on a Claude workspace still starts `codex`.
+pub(crate) fn launch(
+    spec: &AgentSpec,
+    manifest: Option<&WorkspaceManifest>,
+    brief: String,
+    brief_on_command_line: bool,
+) -> Launch {
+    let flags = client_flags(spec.client);
+    let mut argv = manifest
+        .filter(|manifest| {
+            manifest
+                .agent_preset
+                .as_deref()
+                .and_then(canonical_agent_preset)
+                == Some(spec.client.id())
+        })
+        .and_then(|manifest| manifest.agent_command.clone())
+        .filter(|command| !command.is_empty())
+        .unwrap_or_else(|| vec![spec.client.id().to_owned()]);
+    // A line `cmd.exe` parses again carries no text it would read: validation already keeps
+    // the model to plain characters, and a model that is not stays off such a line.
+    if let Some(model) = spec
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .filter(|m| brief_on_command_line || cmd_inert(m))
+    {
+        argv.push(flags.model.to_owned());
+        argv.push(model.to_owned());
+    }
+    if spec.permissions == Permissions::AutoApprove {
+        argv.extend(flags.auto_approve.iter().map(|arg| (*arg).to_owned()));
+    }
+    let typed_brief = match flags.prompt {
+        PromptArg::Typed => Some(brief),
+        _ if !brief_on_command_line => Some(brief),
+        PromptArg::Positional => {
+            argv.push(brief);
+            None
+        }
+    };
+    Launch {
+        argv,
+        preset: spec.client.id(),
+        typed_brief,
+    }
+}
+
+/// Programs that parse the rest of their command line again, as a shell would: anything after
+/// them can chain, redirect or expand.
+const REPARSING_WRAPPERS: [&str; 3] = ["cmd", "powershell", "pwsh"];
+
+/// Whether the command line of `argv` is parsed again on Windows, so a brief cannot travel on it
+/// as one argument. Only a real executable started directly takes it as written. `cmd.exe`
+/// re-parses the line of a `.bat` or `.cmd` shim, a wrapper such as `cmd /c claude` or
+/// PowerShell parses its arguments again, and a script runs through a host that does. A program
+/// with a `PATHEXT` extension is judged by it; any other name, dotted ones such as `claude-1.2`
+/// included, by its first `PATH` hit in `PATHEXT` order. A program that cannot be found counts as
+/// parsed again.
+pub(crate) fn reparses_command_line(
+    argv: &[String],
+    path: Option<&OsStr>,
+    pathext: Option<&str>,
+) -> bool {
+    let Some(program) = argv.first() else {
+        return true;
+    };
+    let pathext = pathext.unwrap_or(".COM;.EXE;.BAT;.CMD");
+    let extensions: Vec<&str> = pathext.split(';').filter(|ext| !ext.is_empty()).collect();
+    // Windows names are case-insensitive, and either slash separates a directory.
+    let file = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let direct = |file: &str| file.ends_with(".exe") || file.ends_with(".com");
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".com"))
+        .unwrap_or(&file);
+    if REPARSING_WRAPPERS.contains(&stem) {
+        return true;
+    }
+    let listed = |file: &str| {
+        extensions
+            .iter()
+            .any(|ext| file.ends_with(&ext.to_ascii_lowercase()))
+    };
+    if listed(&file) || direct(&file) {
+        return !direct(&file);
+    }
+    let Some(path) = path else {
+        return true;
+    };
+    for dir in std::env::split_paths(path) {
+        for ext in &extensions {
+            // Other systems than Windows get both spellings.
+            for ext in [(*ext).to_owned(), ext.to_ascii_lowercase()] {
+                let candidate = format!("{program}{ext}");
+                if dir.join(&candidate).is_file() {
+                    return !direct(&candidate.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Characters `cmd.exe` gives a meaning on a command line: they chain, pipe, redirect, escape,
+/// expand variables, quote or group.
+const CMD_SPECIAL: [char; 10] = ['&', '|', '<', '>', '^', '%', '"', '!', '(', ')'];
+
+/// Whether `text` passes through a `cmd.exe` command line as itself.
+pub(crate) fn cmd_inert(text: &str) -> bool {
+    !text.contains(CMD_SPECIAL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daedalus_proto::agent_team::Place;
+
+    const BRIEF: &str = "[daedalus] the brief";
+
+    fn spec(client: AgentClient, model: Option<&str>, permissions: Permissions) -> AgentSpec {
+        AgentSpec {
+            name: "builder-1".into(),
+            role: "builder".into(),
+            client,
+            model: model.map(str::to_owned),
+            place: Place::default(),
+            permissions,
+            orchestrator: false,
+        }
+    }
+
+    fn argv(spec: &AgentSpec) -> Vec<String> {
+        launch(spec, None, BRIEF.into(), true).argv
+    }
+
+    #[test]
+    fn each_client_gets_its_model_permission_and_prompt_flags() {
+        let claude = spec(AgentClient::Claude, Some("opus"), Permissions::AutoApprove);
+        assert_eq!(
+            argv(&claude),
+            [
+                "claude",
+                "--model",
+                "opus",
+                "--permission-mode",
+                "auto",
+                BRIEF
+            ]
+        );
+        let codex = spec(
+            AgentClient::Codex,
+            Some("gpt-6.2-sol"),
+            Permissions::ClientDefault,
+        );
+        assert_eq!(argv(&codex), ["codex", "--model", "gpt-6.2-sol", BRIEF]);
+        let agy = spec(
+            AgentClient::Agy,
+            Some("gemini-4-neon-high"),
+            Permissions::ClientDefault,
+        );
+        assert_eq!(argv(&agy), ["agy", "--model", "gemini-4-neon-high"]);
+        let typed = launch(&agy, None, BRIEF.into(), true);
+        assert_eq!(typed.typed_brief.as_deref(), Some(BRIEF));
+        let agy_auto = spec(AgentClient::Agy, None, Permissions::AutoApprove);
+        assert_eq!(argv(&agy_auto), ["agy", "--mode", "auto"]);
+        let codex_auto = spec(AgentClient::Codex, None, Permissions::AutoApprove);
+        assert_eq!(argv(&codex_auto), ["codex", "--approve-for-me", BRIEF]);
+        let plain = spec(AgentClient::Claude, Some("  "), Permissions::ClientDefault);
+        assert_eq!(argv(&plain), ["claude", BRIEF]);
+        for client in AgentClient::ALL {
+            let launched = launch(
+                &spec(client, None, Permissions::ClientDefault),
+                None,
+                BRIEF.into(),
+                true,
+            );
+            assert_eq!(launched.preset, client.id());
+            // Agy's brief is typed into its terminal, the others take it as an argument.
+            let typed = (client == AgentClient::Agy).then(|| BRIEF.to_owned());
+            assert_eq!(launched.typed_brief, typed);
+        }
+    }
+
+    #[test]
+    fn the_workspace_agent_command_is_used_only_for_its_own_client() {
+        let manifest = WorkspaceManifest {
+            agent_preset: Some("agy".into()),
+            agent_command: Some(vec!["agy".into(), "--fast".into()]),
+            ..Default::default()
+        };
+        let agy = spec(AgentClient::Agy, Some("m"), Permissions::ClientDefault);
+        assert_eq!(
+            launch(&agy, Some(&manifest), BRIEF.into(), true).argv,
+            ["agy", "--fast", "--model", "m"]
+        );
+        let claude = spec(
+            AgentClient::Claude,
+            Some("opus"),
+            Permissions::ClientDefault,
+        );
+        assert_eq!(
+            launch(&claude, Some(&manifest), BRIEF.into(), true).argv,
+            ["claude", "--model", "opus", BRIEF]
+        );
+    }
+
+    /// A PATH of one directory holding `files`.
+    fn path_with(files: &[&str]) -> (tempfile::TempDir, std::ffi::OsString) {
+        let dir = tempfile::tempdir().unwrap();
+        for file in files {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let path = std::env::join_paths([dir.path()]).unwrap();
+        (dir, path)
+    }
+
+    fn reparses(argv: &[&str], path: Option<&OsStr>) -> bool {
+        let argv: Vec<String> = argv.iter().map(|arg| (*arg).to_owned()).collect();
+        reparses_command_line(&argv, path, None)
+    }
+
+    #[test]
+    fn a_windows_cmd_shim_gets_the_brief_typed_instead() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(a.path().join("codex.cmd"), "").unwrap();
+        std::fs::write(b.path().join("codex.exe"), "").unwrap();
+        let cmd_first = std::env::join_paths([a.path(), b.path()]).unwrap();
+        let exe_first = std::env::join_paths([b.path(), a.path()]).unwrap();
+        assert!(reparses(&["codex"], Some(&cmd_first)));
+        assert!(!reparses(&["codex"], Some(&exe_first)));
+        assert!(!reparses(&["claude.exe"], Some(&cmd_first)));
+        assert!(reparses(&["agy.bat"], None));
+        assert!(reparses(&["agy.CMD"], None));
+
+        let codex = spec(AgentClient::Codex, Some("m"), Permissions::ClientDefault);
+        let typed = launch(&codex, None, BRIEF.into(), false);
+        assert_eq!(typed.argv, ["codex", "--model", "m"]);
+        assert_eq!(typed.typed_brief.as_deref(), Some(BRIEF));
+    }
+
+    #[test]
+    fn a_wrapper_that_parses_its_arguments_again_gets_the_brief_typed() {
+        let (_dir, path) = path_with(&["cmd.exe", "powershell.exe", "pwsh.exe", "claude.exe"]);
+        for argv in [
+            &["cmd", "/c", "claude"][..],
+            &["cmd.exe", "/c", "claude"],
+            &["CMD.EXE", "/C", "claude"],
+            &[r"C:\Windows\System32\cmd.exe", "/c", "claude"],
+            &["powershell", "-Command", "claude"],
+            &["pwsh.exe", "-c", "claude"],
+        ] {
+            assert!(reparses(argv, Some(&path)), "{argv:?}");
+        }
+        assert!(!reparses(&["claude"], Some(&path)));
+        assert!(!reparses(&["claude", "--fast"], Some(&path)));
+    }
+
+    #[test]
+    fn a_dotted_program_name_is_looked_up_rather_than_judged_by_its_dot() {
+        let (_shim, shim_path) = path_with(&["claude-1.2.cmd"]);
+        assert!(reparses(&["claude-1.2"], Some(&shim_path)));
+        let (_exe, exe_path) = path_with(&["claude-1.2.exe"]);
+        assert!(!reparses(&["claude-1.2"], Some(&exe_path)));
+        // A script PATHEXT runs through a host that parses the line again.
+        let (_script, script_path) = path_with(&["claude.ps1"]);
+        let argv = vec!["claude".to_owned()];
+        assert!(reparses_command_line(
+            &argv,
+            Some(&script_path),
+            Some(".COM;.EXE;.BAT;.CMD;.PS1")
+        ));
+        assert!(!reparses(&["claude.COM"], None));
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_found_gets_the_brief_typed() {
+        // Only a real executable is known to take the brief as one argument.
+        assert!(reparses(&["codex"], None));
+        let (_empty, empty) = path_with(&[]);
+        assert!(reparses(&["codex"], Some(&empty)));
+        assert!(reparses(&[], None));
+    }
+
+    #[test]
+    fn cmd_special_characters_are_told_apart_from_plain_text() {
+        for text in [
+            "a&b", "a|b", "a<b", "a>b", "a^b", "%PATH%", "a\"b", "!x!", "(a)",
+        ] {
+            assert!(!cmd_inert(text), "{text}");
+        }
+        for text in ["opus", "gpt-6.2-sol", "anthropic/claude:opus@v1+x[1m]", ""] {
+            assert!(cmd_inert(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_line_cmd_parses_again_carries_no_cmd_special_characters() {
+        // The model is the one free text left on such a line. Validation already limits it to
+        // inert characters; the launch drops one that is not, rather than let cmd.exe read it.
+        let unsafe_model = spec(
+            AgentClient::Claude,
+            Some("opus&calc"),
+            Permissions::ClientDefault,
+        );
+        let typed = launch(
+            &unsafe_model,
+            None,
+            "[daedalus] a & b | c > d %X%".into(),
+            false,
+        );
+        assert_eq!(typed.argv, ["claude"]);
+        assert!(typed.argv.iter().all(|arg| cmd_inert(arg)));
+        assert_eq!(
+            typed.typed_brief.as_deref(),
+            Some("[daedalus] a & b | c > d %X%")
+        );
+        // A direct executable takes both as they are: no cmd.exe reads its line.
+        assert_eq!(
+            launch(&unsafe_model, None, BRIEF.into(), true).argv,
+            ["claude", "--model", "opus&calc", BRIEF]
+        );
+    }
+}

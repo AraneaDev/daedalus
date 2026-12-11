@@ -1,13 +1,14 @@
-import { boardDestination, boardStatus, currentBoardView, isCurrentBoard } from "./workbench-agent-board.js";
+import { boardRegionFocus, boardStatus, isCurrentBoard } from "./workbench-agent-board.js";
 import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
 import { requireBoard } from "./workbench-agent-model.js";
 import { closeBoardOperation, openBoardOperation } from "./workbench-agent-operations.js";
-import { availableAgentPanes, registrationFields } from "./workbench-agent-participants.js";
+import { ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD } from "./workbench-agent-board-copy.js";
+import { availableAgentPanes, registrationFields } from "./workbench-agent-drawer.js";
 import { closeTaskDetails } from "./workbench-agent-tasks.js";
 import { fillSelect, paneOptions } from "./workbench-agent-picker.js";
-import { button, byId, element, labeledInput, on, stableList, textInput, valueOf } from "./workbench-ui.js";
+import { button, byId, element, labeledInput, stableList, textInput, valueOf } from "./workbench-ui.js";
 
-// The goal draft: the New goal entry, the draft form, its participant registration and the create reconciliation.
+// The goal draft: the New goal entry, the draft form, adding an open terminal to it and the create reconciliation.
 // The plan board passes in what it owns; this module never imports the plan board back.
 let planBoard;
 
@@ -24,9 +25,9 @@ function renderGoalEntry(view) {
   const entry = byId("board-new-goal");
   const hadFocus = document.activeElement === entry;
   const drafting = Boolean(view.operation?.goalDraft);
-  entry.hidden = view.section !== "tasks" || (!drafting && !canCreateGoal(view));
+  entry.hidden = !drafting && !canCreateGoal(view);
   entry.disabled = entry.hidden || drafting;
-  if (hadFocus && entry.hidden) boardDestination(view)?.focus({ preventScroll: true });
+  if (hadFocus && entry.hidden) boardRegionFocus(view)?.focus({ preventScroll: true });
   byId("board-new-goal-status").textContent = view.planError ? "Goal plans are unavailable." : "";
 }
 
@@ -82,7 +83,7 @@ function openGoalDraft(view, draft) {
     const team = element("fieldset");
     teammates = element("div");
     team.append(element("legend", "Teammates"), teammates);
-    addTerminal = button("Add existing terminal", () => openGoalRegistration(view, draft, () => openGoalDraft(view, draft)));
+    addTerminal = button(ADD_AN_OPEN_TERMINAL, () => openGoalRegistration(view, draft, () => openGoalDraft(view, draft)));
     issue = element("p");
     issue.className = "plan-meta";
     issue.setAttribute("role", "status");
@@ -115,12 +116,9 @@ function reconcileGoalCreate(view) {
   if (view.requireCheck === "plan") view.requireCheck = false;
   closeBoardOperation(view, false);
   if (archived) {
-    planBoard.clearPlanSelection(view);
-    view.planSelection.showPlanHistory = true;
-    view.planSelection.expandedPlan = planId;
     const status = archived.status === "cancelled" ? "cancelled" : "complete";
     boardStatus("Goal was submitted and is now " + status + ".");
-    focusGoalHeading(view, planId);
+    openCreatedGoal(view, planId);
   } else {
     boardStatus("Goal submitted.");
     showGoalHandoff(view, planId);
@@ -128,40 +126,41 @@ function reconcileGoalCreate(view) {
   return true;
 }
 
+// The goal just created opens in the goal drawer, offering its lead's terminal and brief.
 function showGoalHandoff(view, planId) {
   view.goalHandoff = planId;
-  focusGoalHeading(view, planId);
+  openCreatedGoal(view, planId);
 }
 
-function focusGoalHeading(view, planId) {
+// Once the draft has closed, the goal drawer opens on the created goal, focus on its title.
+function openCreatedGoal(view, planId) {
   queueMicrotask(() => {
-    if (isCurrentBoard(view) && view.section === "tasks" && !view.operation) {
-      byId("board-plan").querySelector('.plan-overview[data-focus-group="' + CSS.escape(planId) + '"] > h3')?.focus();
-    }
+    if (isCurrentBoard(view) && !view.operation) planBoard.openGoalPlan(view, planId);
   });
 }
 
 function openGoalRegistration(view, draft, reopenDraft) {
-  openBoardOperation(view, "Add existing terminal", "Register participant", "agent.join", (fields) => {
+  let submitted = "";
+  openBoardOperation(view, ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, "agent.join", (fields) => {
     requiredSelect(fields, "goal-terminal", "Agent terminal", [], "");
     const name = textInput();
     name.required = true;
     name.maxLength = 64;
-    labeledInput(fields, "Participant name", "goal-participant", name);
-  }, () => registrationFields(view, valueOf("goal-participant").trim(), valueOf("goal-terminal")),
+    labeledInput(fields, "Name", "goal-participant", name);
+  }, () => registrationFields(view, submitted = valueOf("goal-participant").trim(), valueOf("goal-terminal")),
   (_, selected) => {
     if (selected) reopenDraft();
-    return "Participant registered.";
+    return submitted + " registered.";
   }, () => updateRequiredOptions("goal-terminal", paneOptions(availableAgentPanes(view)), "Choose a terminal"), {
     goalDraft: draft,
     back: reopenDraft,
   });
 }
 
-on("board-new-goal", "click", (event) => {
-  const view = currentBoardView();
-  if (view && !event.currentTarget.disabled) beginGoalDraft(view, event.currentTarget);
-});
+// The Start dialog's New goal mode reopens a draft it kept aside while a team mode showed.
+function resumeGoalDraft(view, draft) {
+  if (isCurrentBoard(view) && canCreateGoal(view) && !view.operation?.goalDraft) openGoalDraft(view, draft);
+}
 
 function beginGoalDraft(view, opener) {
   if (!isCurrentBoard(view) || !canCreateGoal(view) || view.operation?.goalDraft) return;
@@ -173,4 +172,4 @@ function beginGoalDraft(view, opener) {
   openGoalDraft(view, { planId: crypto.randomUUID(), goal: "", lead, team, origin: opener });
 }
 
-export { beginGoalDraft, canCreateGoal, reconcileGoalCreate, renderGoalEntry, startGoalDraft };
+export { beginGoalDraft, canCreateGoal, reconcileGoalCreate, renderGoalEntry, resumeGoalDraft, startGoalDraft };

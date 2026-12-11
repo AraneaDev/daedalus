@@ -1,6 +1,6 @@
 use daedalus_proto::actions_v2::ActionRequest;
-use daedalus_proto::agent_bus::{ApprovalMode, Board, Reply, Request, TaskStage};
-use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
+use daedalus_proto::agent_bus::{ApprovalMode, Board, PERSON, Reply, Request, TEAM, TaskStage};
+use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId, agent_team};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -92,6 +92,146 @@ impl Transport<'_> {
     }
 }
 
+impl Transport<'_> {
+    pub(super) fn team(
+        &self,
+        workspace_id: WorkspaceId,
+        ticket: Uuid,
+        request: ActionRequest,
+        scope: WorkspaceScope,
+    ) -> TeamOperation {
+        TeamOperation {
+            workspace_id,
+            ticket,
+            mutates: request.mutates(),
+            request: self
+                .connection
+                .action_message_with_id(request, Some(ticket)),
+            endpoint: self.endpoint.to_owned(),
+            token: self.token.map(str::to_owned),
+            scope,
+        }
+    }
+}
+
+impl Transport<'_> {
+    /// The close dialog's read of the workspace being closed: its board, for whether a team
+    /// runs, and its team worktrees.
+    pub(super) fn close_team(&self, workspace_id: WorkspaceId, ticket: Uuid) -> CloseTeamOperation {
+        CloseTeamOperation {
+            workspace_id,
+            ticket,
+            board: self.connection.prepare_background(ClientMessage::AgentBus {
+                workspace_id,
+                request: Request::Board,
+            }),
+            worktrees: self.connection.action_message_with_id(
+                ActionRequest::TeamWorktrees { workspace_id },
+                Some(ticket),
+            ),
+            endpoint: self.endpoint.to_owned(),
+            token: self.token.map(str::to_owned),
+        }
+    }
+}
+
+pub(super) struct CloseTeamOperation {
+    workspace_id: WorkspaceId,
+    ticket: Uuid,
+    board: ClientMessage,
+    worktrees: ClientMessage,
+    endpoint: PathBuf,
+    token: Option<String>,
+}
+
+impl CloseTeamOperation {
+    pub(super) fn failure(&self) -> LaneFailure {
+        LaneFailure::CloseWorkspaceTeam {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+        }
+    }
+
+    pub(super) async fn run(self) -> Option<UiEvent> {
+        let token = self.token.as_deref();
+        let team_running = read_board(&self.endpoint, token, self.board)
+            .await
+            .is_ok_and(|board| board.team.is_some());
+        let read = async {
+            match background_rpc::request_if(
+                &self.endpoint,
+                token,
+                "agent teams",
+                self.worktrees,
+                || true,
+            )
+            .await?
+            {
+                ResponsePayload::AgentTeam(agent_team::Reply::Worktrees { worktrees }) => {
+                    Ok(worktrees)
+                }
+                _ => Err(agent_team::TEAM_ACTION_UNEXPECTED_REPLY.into()),
+            }
+        };
+        let worktrees = tokio::time::timeout(Duration::from_secs(10), read)
+            .await
+            .unwrap_or_else(|_| Err(agent_team::TEAM_ACTION_TIMED_OUT.into()));
+        Some(UiEvent::CloseWorkspaceTeam {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+            team_running,
+            worktrees: Box::new(worktrees),
+        })
+    }
+}
+
+/// A team action, modelled on `ManagedOperation`: one typed request whose reply is a team
+/// reply. Starting agents opens terminals and may create worktrees, so it gets longer.
+pub(super) struct TeamOperation {
+    workspace_id: WorkspaceId,
+    ticket: Uuid,
+    mutates: bool,
+    request: ClientMessage,
+    endpoint: PathBuf,
+    token: Option<String>,
+    scope: WorkspaceScope,
+}
+
+impl TeamOperation {
+    pub(super) fn failure(&self) -> LaneFailure {
+        LaneFailure::AgentTeam {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+        }
+    }
+
+    pub(super) async fn run(self) -> Option<UiEvent> {
+        let budget = Duration::from_secs(if self.mutates { 60 } else { 10 });
+        let operation = async {
+            match background_rpc::request_if(
+                &self.endpoint,
+                self.token.as_deref(),
+                "agent teams",
+                self.request,
+                || self.scope.is_current(),
+            )
+            .await?
+            {
+                ResponsePayload::AgentTeam(reply) => Ok(reply),
+                _ => Err(agent_team::TEAM_ACTION_UNEXPECTED_REPLY.into()),
+            }
+        };
+        let result = tokio::time::timeout(budget, operation)
+            .await
+            .unwrap_or_else(|_| Err(agent_team::TEAM_ACTION_TIMED_OUT.into()));
+        Some(UiEvent::AgentTeam {
+            workspace_id: self.workspace_id,
+            ticket: self.ticket,
+            result: Box::new(result),
+        })
+    }
+}
+
 pub(super) struct ManagedOperation {
     workspace_id: WorkspaceId,
     ticket: Uuid,
@@ -158,9 +298,7 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
                     same_name.is_some()
                 }
             {
-                return Err(
-                    "Participant or terminal availability changed. Check Participants and try again.",
-                );
+                return Err(daedalus_proto::board_copy::AVAILABILITY_CHANGED);
             }
         }
         Request::SelectOrchestrator { name } if !board.participant_online(name) => {
@@ -183,10 +321,10 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
             return Err(stale_task);
         }
         Request::Claim { name } if !board.participant_online(name) => {
-            return Err("The participant is offline. Reconnect before claiming.");
+            return Err(daedalus_proto::board_copy::CLAIM_OFFLINE);
         }
         Request::Claim { name } if board.managed_busy.contains(name) => {
-            return Err("This participant has a managed task to finish or recover.");
+            return Err(daedalus_proto::board_copy::CLAIM_MANAGED_BUSY);
         }
         Request::Finish { name, task: id, .. }
             if !board.participant_online(name)
@@ -216,12 +354,15 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
                     .chain(&board.proposals)
                     .any(|task| task.to == *name) =>
         {
-            return Err("Finish or cancel the participant’s assignments before removing them.");
+            return Err(daedalus_proto::board_copy::REMOVE_BLOCKED_BY_TASKS);
         }
+        // The person sends from outside the board; an agent sender must be online. A
+        // message to the team needs no participant of that name.
         Request::Send { from, to, .. }
-            if !board.participant_online(from) || participant(to).is_none() =>
+            if from != PERSON && !board.participant_online(from)
+                || to != TEAM && participant(to).is_none() =>
         {
-            return Err("Check the sender and recipient in Participants.");
+            return Err("Check the sender and recipient in Team.");
         }
         _ => {}
     }
@@ -315,7 +456,9 @@ impl Operation {
             match read_reply(endpoint, token, action, || self.scope.is_current()).await {
                 Ok(reply) => {
                     if self.request == Request::List && !matches!(reply, Reply::Members { .. }) {
-                        return Some(result_event(Err("Unexpected participant roster.".into())));
+                        return Some(result_event(Err(
+                            daedalus_proto::board_copy::UNEXPECTED_AGENT_LIST.into(),
+                        )));
                     }
                     detail(UiEvent::AgentBoardDetail {
                         workspace_id: self.workspace_id,
@@ -434,6 +577,21 @@ mod tests {
     }
 
     #[test]
+    fn the_person_may_message_the_team_but_not_an_unknown_agent() {
+        let send = |to: &str| Request::Send {
+            from: PERSON.into(),
+            to: to.into(),
+            text: "Ship it".into(),
+        };
+        let check = AgentBoardCheck::default();
+        assert_eq!(validate(&Board::default(), &send(TEAM), check), Ok(()));
+        assert_eq!(
+            validate(&Board::default(), &send("builder"), check),
+            Err("Check the sender and recipient in Team.")
+        );
+    }
+
+    #[test]
     fn claim_preflight_rejects_a_new_managed_blocker() {
         use daedalus_proto::{PaneId, agent_bus::Participant};
 
@@ -446,6 +604,11 @@ mod tests {
                 model: None,
                 nudges: true,
                 last_output_at: None,
+                role: None,
+                auto_approve: false,
+                branch: None,
+                agent_state: None,
+                last_line: None,
             }],
             managed_busy: vec!["worker".into()],
             ..Board::default()
@@ -473,6 +636,11 @@ mod tests {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
                 Participant {
                     name: "other".into(),
@@ -482,6 +650,11 @@ mod tests {
                     model: None,
                     nudges: true,
                     last_output_at: None,
+                    role: None,
+                    auto_approve: false,
+                    branch: None,
+                    agent_state: None,
+                    last_line: None,
                 },
             ],
             ..Default::default()
@@ -523,6 +696,8 @@ mod tests {
             done_when: "Passed".into(),
             artifacts: vec![],
             claimed: false,
+            claimed_at_ms: None,
+            created_at_ms: 0,
         };
         let request = Request::Approve { task: task.id };
         let operation = tokio::spawn(

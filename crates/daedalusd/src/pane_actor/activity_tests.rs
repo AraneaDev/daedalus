@@ -107,3 +107,31 @@ fn output_moves_last_output_and_the_wall_clock_at_most_every_five_seconds() {
     assert_eq!(output.last_output, Some(later));
     assert_eq!(output.last_output_wall_ms, Some(wall + 5_000));
 }
+
+#[tokio::test]
+async fn activity_reports_the_last_non_blank_screen_line() {
+    let (writer, _) = mpsc::channel(1);
+    let mut output = PaneOutput::new(
+        WorkspaceId::new(),
+        PaneId::new(),
+        PaneRole::Agent,
+        400,
+        6,
+        EventPublisher::new(broadcast::channel(1).0),
+        Default::default(),
+    );
+    let wall = 1_700_000_000_000;
+    assert_eq!(output.last_line(wall), None);
+
+    output.feed_at(b"a\r\nb  \r\n\r\n", &writer, Instant::now(), wall);
+    assert_eq!(output.last_line(wall).as_deref(), Some("b"));
+
+    // Within the throttle window the line waits, then catches up when asked.
+    output.feed_at(b"c\r\n", &writer, Instant::now(), wall + 1_000);
+    assert_eq!(output.last_line(wall + 4_999).as_deref(), Some("b"));
+    assert_eq!(output.last_line(wall + 5_000).as_deref(), Some("c"));
+
+    output.feed_at(&[b'x'; 300], &writer, Instant::now(), wall + 10_000);
+    let long = output.last_line(wall + 10_000).unwrap();
+    assert_eq!(long, "x".repeat(160));
+}

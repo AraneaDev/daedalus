@@ -442,7 +442,10 @@ fn workspace_close_keyboard_starts_on_cancel_and_requires_explicit_confirmation(
         false,
     );
     assert!(!w.app.state.close_modal.open);
-    assert!(w.commands.try_recv().is_err());
+    assert!(
+        w.idle(),
+        "Cancel closes nothing; only the dialog's team read went out"
+    );
 
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
     w.app
@@ -563,6 +566,7 @@ fn worktree_intent_and_close_impact() {
     w.app.confirm_close_workspace();
     assert!(matches!(w.command(), UiCommand::CloseWorkspace {
         id: target, compose_down: false, remove_worktree: true, force_remove_worktree: true,
+        remove_clean_team_worktrees: false,
     } if target == id));
 }
 

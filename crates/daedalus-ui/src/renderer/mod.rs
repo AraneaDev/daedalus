@@ -30,9 +30,9 @@ pub use self::frame_quads::collect_quads;
 #[cfg(test)]
 use self::frame_quads::collect_sidebar_quads;
 use self::paint::{
-    BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, approval_style, banner_appearance,
-    chrome_tooltip, emit_cell_run_quad, paint_scrollbar, push_chrome_badge, push_control,
-    push_focus_underline, push_rect_border, selection_background,
+    BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, banner_appearance, chrome_tooltip,
+    emit_cell_run_quad, paint_scrollbar, push_chrome_badge, push_control, push_focus_underline,
+    push_rect_border, selection_background, tone_color,
 };
 use self::quads::{QuadInstance, QuadPipeline, rgba_to_wgpu_clear_color};
 use self::text::TextRenderer;

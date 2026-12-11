@@ -60,6 +60,26 @@ pub enum UiCommand {
         request: daedalus_proto::actions_v2::ActionRequest,
         scope: crate::ui_commands::WorkspaceScope,
     },
+    /// A team action: start, grow or stop a team, or read and change the saved shapes.
+    AgentTeam {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        request: daedalus_proto::actions_v2::ActionRequest,
+        scope: crate::ui_commands::WorkspaceScope,
+    },
+    /// What the close dialog says about a workspace's team: whether one runs, and the
+    /// worktrees it made. Reads only.
+    CloseWorkspaceTeam {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+    },
+    /// The text rows of an agent's terminal, for the agent drawer's tail. A plain read: it
+    /// claims no size and moves no focus.
+    AgentTerminalTail {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        pane_id: PaneId,
+    },
     Workbench {
         workspace_id: WorkspaceId,
         operation: WorkbenchOperation,
@@ -174,6 +194,8 @@ pub enum UiCommand {
         compose_down: bool,
         remove_worktree: bool,
         force_remove_worktree: bool,
+        /// Removes the team's clean worktrees once the workspace is closed.
+        remove_clean_team_worktrees: bool,
     },
     /// Stop every terminal and the Compose containers of a workspace, keeping it listed.
     StopWorkspace {
@@ -336,10 +358,29 @@ pub enum UiEvent {
         result: Box<Result<daedalus_proto::agent_bus::Board, String>>,
     },
     AgentPlanCapability(bool),
+    /// An agent terminal's rows, top to bottom, or why they could not be read.
+    AgentTerminalTail {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Result<Vec<String>, String>,
+    },
     AgentPlan {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
         result: Box<Result<daedalus_proto::agent_plan::Board, String>>,
+    },
+    AgentTeam {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Box<Result<daedalus_proto::agent_team::Reply, String>>,
+    },
+    /// The close dialog's read of a workspace's team. A board that could not be read counts
+    /// as no team running.
+    CloseWorkspaceTeam {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        team_running: bool,
+        worktrees: Box<Result<Vec<daedalus_proto::agent_team::WorktreeStatus>, String>>,
     },
     WorkbenchCapability(bool),
     Workbench {

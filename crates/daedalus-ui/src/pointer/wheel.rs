@@ -300,18 +300,32 @@ impl DaedalusApp {
         {
             return false;
         }
-        let inspector = board.inspector_scroll.as_ref().filter(|_| {
-            board.inspector.is_some_and(|bounds| {
-                bounds.contains(self.pointer.position.0, self.pointer.position.1)
-            })
-        });
-        let (region, scroll) = if let Some(scroll) = inspector {
-            (BoardScrollRegion::Inspector, Some(scroll))
+        // The region under the pointer scrolls; the drawer covers what is under it.
+        let (x, y) = self.pointer.position;
+        let region = if board.drawer().is_some_and(|drawer| drawer.contains(x, y)) {
+            BoardScrollRegion::Drawer
         } else {
-            (BoardScrollRegion::List, board.list_scroll.as_ref())
+            [
+                BoardScrollRegion::NeedsYou,
+                BoardScrollRegion::Team,
+                BoardScrollRegion::Work,
+                BoardScrollRegion::Conversation,
+            ]
+            .into_iter()
+            .find(|region| {
+                region.scroll(board).is_some_and(|scroll| {
+                    let view = scroll.viewport;
+                    // A region's heading sits just above its rows and scrolls them too.
+                    x >= view.x
+                        && x < view.right()
+                        && y >= view.y - 40. * scale_factor
+                        && y < view.bottom()
+                })
+            })
+            .unwrap_or(BoardScrollRegion::Work)
         };
         self.wheel_scroll = WheelScroll::default();
-        if let Some(scroll) = scroll {
+        if let Some(scroll) = region.scroll(board) {
             let distance = logical_wheel_distance(delta, 24., scale_factor);
             self.scroll_agent_board(region, scroll, scroll.offset - distance);
         }

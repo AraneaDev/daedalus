@@ -216,6 +216,7 @@ impl PaneCommands {
                     last_output: output.last_output,
                     last_output_wall_ms: output.last_output_wall_ms,
                     agent_state: output.detector.as_ref().map(AgentStateDetector::state),
+                    last_line: output.last_line(super::output::wall_clock_ms()),
                 });
             }
             PaneCmd::SetAgentState {

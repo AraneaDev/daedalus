@@ -232,6 +232,7 @@ async fn create_worktree_workspace_isolates_ports_and_injects_env() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;
@@ -243,6 +244,7 @@ async fn create_worktree_workspace_isolates_ports_and_injects_env() {
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;
@@ -349,6 +351,7 @@ async fn close_workspace_removes_linked_worktree_and_refuses_primary_checkout() 
             compose_down: false,
             remove_worktree: true,
             force_remove_worktree: true,
+            remove_clean_team_worktrees: false,
         },
     )
     .await
@@ -383,6 +386,7 @@ async fn close_workspace_removes_linked_worktree_and_refuses_primary_checkout() 
             compose_down: false,
             remove_worktree: true,
             force_remove_worktree: true,
+            remove_clean_team_worktrees: false,
         },
     )
     .await
@@ -409,6 +413,7 @@ async fn close_workspace_removes_linked_worktree_and_refuses_primary_checkout() 
             compose_down: false,
             remove_worktree: true,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await
@@ -450,6 +455,7 @@ async fn close_workspace_removes_linked_worktree_and_refuses_primary_checkout() 
             compose_down: false,
             remove_worktree: true,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await
@@ -503,6 +509,7 @@ async fn close_workspace_removes_linked_worktree_and_refuses_primary_checkout() 
             compose_down: false,
             remove_worktree: true,
             force_remove_worktree: true,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;
@@ -533,6 +540,7 @@ async fn close_workspace_removes_linked_worktree_and_refuses_primary_checkout() 
             compose_down: false,
             remove_worktree: false,
             force_remove_worktree: false,
+            remove_clean_team_worktrees: false,
         },
     )
     .await;
@@ -645,6 +653,7 @@ test -f "$ALLOW_TEARDOWN" || { echo "service unavailable" >&2; exit 1; }
         compose_down: true,
         remove_worktree: true,
         force_remove_worktree: true,
+        remove_clean_team_worktrees: false,
     };
     let ResponsePayload::ActionEventsV2(start) = send_rpc(
         &mut client,

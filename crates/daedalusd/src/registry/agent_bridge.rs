@@ -1,5 +1,5 @@
 use super::{PaneHandle, PaneRole, PaneStatus, ProtoError, Registry, WorkspaceId};
-use crate::agent_bus::{Feed, PaneAvailability};
+use crate::agent_bus::{Feed, PaneAvailability, TeamOp, TeamOpReply};
 use crate::agent_nudge::{Nudges, PaneView, is_idle};
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions::DefaultAgent;
@@ -117,6 +117,33 @@ impl Registry {
         Ok((reply, changed))
     }
 
+    /// Changes the team record of workspace `id` and lets the nudger see what it recorded.
+    pub(crate) async fn agent_team_op(
+        &self,
+        id: WorkspaceId,
+        op: TeamOp,
+    ) -> Result<TeamOpReply, ProtoError> {
+        #[cfg(test)]
+        {
+            let mut fault = self
+                .team_op_fault
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if fault.is_some_and(|matches| matches(&op)) {
+                *fault = None;
+                return Err(ProtoError::IoError("Injected team op failure".into()));
+            }
+        }
+        let lifecycle = self.lock_workspace_lifecycle(id).await?;
+        let (panes, _) = self.agent_pane_availability(id).await?;
+        let (reply, feed, lifecycle) = self.agent_bus.team(id, op, panes, lifecycle).await?;
+        if let Some(feed) = &feed {
+            self.with_nudges(|nudges| note(nudges, id, feed));
+        }
+        drop(lifecycle);
+        Ok(reply)
+    }
+
     pub(crate) fn with_nudges<T>(&self, apply: impl FnOnce(&mut Nudges) -> T) -> T {
         let mut nudges = self
             .agent_nudges
@@ -201,10 +228,16 @@ impl Registry {
         let mut exited = Vec::new();
         for handle in handles {
             panes.present.insert(handle.id());
-            if let Ok(activity) = handle.activity().await
-                && let Some(wall_ms) = activity.last_output_wall_ms
-            {
-                panes.last_output.insert(handle.id(), wall_ms);
+            if let Ok(activity) = handle.activity().await {
+                if let Some(wall_ms) = activity.last_output_wall_ms {
+                    panes.last_output.insert(handle.id(), wall_ms);
+                }
+                if let Some(state) = activity.agent_state {
+                    panes.states.insert(handle.id(), state);
+                }
+                if let Some(line) = activity.last_line {
+                    panes.last_lines.insert(handle.id(), line);
+                }
             }
             if let Ok(pane) = handle.summary().await {
                 if let Some(client) = agent_client(pane.launch_preset.as_deref()) {

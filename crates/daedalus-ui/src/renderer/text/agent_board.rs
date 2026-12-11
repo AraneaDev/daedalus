@@ -3,62 +3,25 @@ use crate::agent_board::{
     Action, Appearance, BOARD_CONTEXT_FONT_SIZE, BOARD_CONTEXT_LINE_HEIGHT,
     BOARD_CONTEXT_POLICY_FONT_SIZE, BOARD_CONTEXT_POLICY_LINE_HEIGHT, BOARD_EXPLANATION_FONT_SIZE,
     BOARD_EXPLANATION_LINE_HEIGHT, BOARD_META_LINE_HEIGHT, BOARD_META_SIZE,
-    BOARD_RESULT_LINE_HEIGHT, BOARD_RESULT_SIZE, BOARD_TEXT_INSET, COMPACT_CONTEXT_WIDTH,
-    COMPACT_NAVIGATION_WIDTH, COMPACT_TAB_STRIP_WIDTH, Editor, EditorKind, Field,
-    INBOX_MESSAGE_LINE_HEIGHT, INBOX_MESSAGE_SIZE, Item, PlanAction, PlanView, Tab,
+    BOARD_RESULT_LINE_HEIGHT, BOARD_RESULT_SIZE, BOARD_TEXT_INSET, ComposeBox, Editor, EditorKind,
+    Field, Item, MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, PlanAction, TeamAction,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::renderer::{
-    BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, QuadInstance, approval_style,
-};
+use crate::renderer::{BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, tone_color};
 use crate::text_edit::argument_line_ranges;
 use crate::theme::Rgba;
 use daedalus_proto::agent_bus::{Outcome, Request};
 use std::ops::Range;
-use std::sync::LazyLock;
 
-const TAB_ICON_SIZE: f32 = 12.;
-const TAB_ICON_GAP: f32 = 6.;
-
-// The browser draws these same rectangles as SVGs. Parse the bundled geometry once.
-static TAB_ICONS: LazyLock<[Vec<[u8; 4]>; 4]> = LazyLock::new(|| {
-    [
-        include_str!("../../../../../assets/workbench-icons/tasks.svg"),
-        include_str!("../../../../../assets/workbench-icons/participants.svg"),
-        include_str!("../../../../../assets/workbench-icons/inbox.svg"),
-        include_str!("../../../../../assets/workbench-icons/activity.svg"),
-    ]
-    .map(|svg| {
-        svg.lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with("<rect "))
-            .map(|line| {
-                let mut values = line.split('"').skip(1).step_by(2);
-                std::array::from_fn(|_| {
-                    values
-                        .next()
-                        .and_then(|value| value.parse().ok())
-                        .expect("bundled tab icon must use integer x, y, width and height")
-                })
-            })
-            .collect()
-    })
-});
-
-fn tab_icon(tab: Tab) -> &'static [[u8; 4]] {
-    let index = match tab {
-        Tab::Tasks => 0,
-        Tab::Participants => 1,
-        Tab::Inbox => 2,
-        Tab::Activity => 3,
-    };
-    &TAB_ICONS[index]
-}
+/// Below this board width the context line packs tighter.
+const COMPACT_HEADER_WIDTH: f32 = 630.;
+/// Below this board width the header actions keep a narrower inset.
+const COMPACT_ACTION_WIDTH: f32 = 400.;
 
 fn editor_icons(kind: &EditorKind) -> Option<(WorkbenchIcon, WorkbenchIcon)> {
     use WorkbenchIcon::{Add, Forward, Output, Refresh, Save};
     match kind {
-        EditorKind::Dispatch | EditorKind::Message => Some((Forward, Forward)),
+        EditorKind::Dispatch => Some((Forward, Forward)),
         EditorKind::Finish { .. } => Some((Output, Save)),
         EditorKind::Join(_) | EditorKind::NewGoal => Some((Add, Add)),
         EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => Some((Refresh, Refresh)),
@@ -73,20 +36,20 @@ struct LabelStyle {
     line: f32,
 }
 
-fn label_style(
-    item: &Item,
-    theme: &Theme,
-    s: f32,
-    compact_navigation: bool,
-    approval_hovered: bool,
-) -> LabelStyle {
+fn label_style(item: &Item, theme: &Theme, s: f32) -> LabelStyle {
     let (font, fg, bold) = match item.appearance {
         Appearance::Title => (18., theme.text_primary, false),
         Appearance::EditorTitle => (16., theme.text_primary, false),
         Appearance::Section | Appearance::AttentionTitle => (14., theme.text_primary, false),
-        Appearance::Context | Appearance::ParticipantHeading { .. } => {
-            (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false)
-        }
+        Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
+        Appearance::ColumnHeading => (13., theme.text_muted, true),
+        Appearance::LastLine => (12., theme.text_muted, false),
+        Appearance::DrawerTitle => (16., theme.text_primary, false),
+        Appearance::Mono => (12., theme.text_primary, false),
+        Appearance::TableHeading => (12., theme.text_muted, true),
+        Appearance::StatePill(tone) => (11., tone_color(theme, tone), false),
+        Appearance::Pill => (11., theme.text_muted, false),
+        Appearance::ClientMark(_) => (11., theme.bg_window, true),
         Appearance::ContextPolicy => (BOARD_CONTEXT_POLICY_FONT_SIZE, theme.text_muted, false),
         Appearance::AttentionReason
         | Appearance::Explanation
@@ -102,19 +65,19 @@ fn label_style(
         Appearance::DisabledRemove(_)
         | Appearance::DisabledAttention
         | Appearance::DisabledPicker => (13., theme.text_primary.with_alpha(0.64), false),
-        Appearance::BoardMeta | Appearance::BriefLine => (BOARD_META_SIZE, theme.text_muted, false),
+        Appearance::BoardMeta
+        | Appearance::BriefLine
+        | Appearance::MessageMeta
+        | Appearance::FoldLine => (BOARD_META_SIZE, theme.text_muted, false),
         Appearance::ResultBody => (BOARD_RESULT_SIZE, theme.text_primary, false),
-        Appearance::MessageBody => (INBOX_MESSAGE_SIZE, theme.text_primary, false),
+        Appearance::MessageBody => (MESSAGE_BODY_SIZE, theme.text_primary, false),
         Appearance::Button if item.refresh_icon_only(s) => (13., theme.text_muted, false),
         Appearance::Muted | Appearance::EditorFeedback => (12., theme.text_muted, false),
-        Appearance::Selected if compact_navigation => (12., theme.border_focused, false),
-        Appearance::Button if compact_navigation => (12., theme.text_primary, false),
         Appearance::Primary | Appearance::Selected | Appearance::Task { selected: true } => {
             (13., theme.border_focused, false)
         }
         Appearance::PendingChoice => (13., theme.branch_accent.unwrap_or(theme.text_muted), false),
         Appearance::Danger => (13., theme.status_err, false),
-        Appearance::Approval if approval_hovered => (13., theme.border_focused, false),
         _ => (13., theme.text_primary, false),
     };
     let font = if matches!(
@@ -127,11 +90,13 @@ fn label_style(
     };
     let line = match item.appearance {
         Appearance::ResultBody => BOARD_RESULT_LINE_HEIGHT,
-        Appearance::MessageBody => INBOX_MESSAGE_LINE_HEIGHT,
-        Appearance::BoardMeta | Appearance::BriefLine => BOARD_META_LINE_HEIGHT,
-        Appearance::Context
-        | Appearance::AttentionTitle
-        | Appearance::ParticipantHeading { .. } => BOARD_CONTEXT_LINE_HEIGHT,
+        Appearance::MessageBody => MESSAGE_BODY_LINE_HEIGHT,
+        Appearance::BoardMeta
+        | Appearance::BriefLine
+        | Appearance::MessageMeta
+        | Appearance::FoldLine => BOARD_META_LINE_HEIGHT,
+        Appearance::Context | Appearance::AttentionTitle => BOARD_CONTEXT_LINE_HEIGHT,
+        Appearance::LastLine | Appearance::Mono => BOARD_META_LINE_HEIGHT,
         Appearance::ContextPolicy => BOARD_CONTEXT_POLICY_LINE_HEIGHT,
         Appearance::AttentionReason
         | Appearance::Explanation
@@ -152,11 +117,9 @@ fn label_padding(
     state: &AppState,
     s: f32,
     board_width: f32,
-    is_navigation: bool,
-    compact_navigation: bool,
     context_policy: bool,
 ) -> f32 {
-    let compact_header_action = board_width <= COMPACT_NAVIGATION_WIDTH * s
+    let compact_header_action = board_width <= COMPACT_ACTION_WIDTH * s
         && matches!(
             item.action,
             Some(Action::Edit(EditorKind::Dispatch) | Action::Plan(PlanAction::NewGoal))
@@ -167,15 +130,12 @@ fn label_padding(
             .editor
             .as_ref()
             .is_some_and(|editor| editor.kind == EditorKind::NewGoal);
-    let participant_action = state.agent_board.tab == Tab::Participants
-        && state.agent_board.editor.is_none()
+    let participant_action = state.agent_board.editor.is_none()
         && (matches!(item.appearance, Appearance::DisabledRemove(_))
             || matches!(
                 item.action,
                 Some(
-                    Action::Inbox(_)
-                        | Action::ParticipantTasks(_)
-                        | Action::Lead(_)
+                    Action::Lead(_)
                         | Action::SetNudges { .. }
                         | Action::Focus(_)
                         | Action::Edit(EditorKind::Reconnect(_))
@@ -185,10 +145,7 @@ fn label_padding(
             ));
     (if context_policy || item.appearance.is_bare_text() {
         0.
-    } else if compact_navigation {
-        1.
-    } else if is_navigation
-        || compact_header_action
+    } else if compact_header_action
         || goal_submit
         || participant_action
         || matches!(
@@ -206,12 +163,13 @@ fn label_padding(
     }) * s
 }
 
-fn action_icon(item: &Item, state: &AppState) -> Option<(WorkbenchIcon, bool)> {
+/// The narrowest caption column of a board field, wide enough for "Permissions", so the
+/// fields of a form keep their values in line.
+const FIELD_CAPTION_SPAN: f32 = 104.;
+
+fn action_icon(item: &Item) -> Option<(WorkbenchIcon, bool)> {
     let icon = match item.action {
         Some(Action::Lead(_)) => (WorkbenchIcon::Check, true),
-        Some(Action::Plan(PlanAction::Open(PlanView::Overview))) if item.label == "View goals" => {
-            (WorkbenchIcon::Board, true)
-        }
         Some(Action::Approve(_)) => (WorkbenchIcon::Check, false),
         Some(Action::ConfirmCancel {
             redispatch: true, ..
@@ -223,17 +181,20 @@ fn action_icon(item: &Item, state: &AppState) -> Option<(WorkbenchIcon, bool)> {
         Some(Action::CloseDetails | Action::Plan(PlanAction::Close)) => {
             (WorkbenchIcon::ChevronLeft, true)
         }
-        Some(Action::Focus(_)) if state.agent_board.tab == Tab::Participants => {
-            (WorkbenchIcon::Launch, true)
-        }
+        Some(Action::Focus(_)) => (WorkbenchIcon::Launch, true),
         Some(Action::CheckBoard | Action::Request(Request::List)) => (WorkbenchIcon::Refresh, true),
-        Some(Action::FollowUp(_) | Action::Edit(EditorKind::Dispatch | EditorKind::Message)) => {
-            (WorkbenchIcon::Forward, true)
-        }
+        Some(
+            Action::FollowUp(_)
+            | Action::Edit(EditorKind::Dispatch)
+            | Action::SendConversation
+            | Action::SendThread,
+        ) => (WorkbenchIcon::Forward, true),
         Some(Action::Edit(EditorKind::Join(_)) | Action::Plan(PlanAction::NewGoal)) => {
             (WorkbenchIcon::Add, true)
         }
-        Some(Action::Inbox(_)) => (WorkbenchIcon::ChevronRight, true),
+        Some(Action::OpenDrawer(crate::agent_board::Drawer::Agent(_))) => {
+            (WorkbenchIcon::ChevronRight, true)
+        }
         Some(Action::ResultDetails(_)) => (WorkbenchIcon::ChevronRight, false),
         Some(Action::Mode(daedalus_proto::agent_bus::ApprovalMode::RequireApproval)) => {
             (WorkbenchIcon::Check, true)
@@ -243,7 +204,7 @@ fn action_icon(item: &Item, state: &AppState) -> Option<(WorkbenchIcon, bool)> {
         }
         Some(Action::SaveMode) => (WorkbenchIcon::Save, true),
         Some(Action::Toggle) => (WorkbenchIcon::ChevronLeft, true),
-        Some(Action::RefreshInbox(_) | Action::RefreshActivity) => (WorkbenchIcon::Refresh, true),
+        Some(Action::RefreshActivity) => (WorkbenchIcon::Refresh, true),
         _ => return None,
     };
     Some(icon)
@@ -286,29 +247,28 @@ impl TextRenderer {
     }
 
     fn board_label(&mut self, item: &Item, state: &AppState, theme: &Theme, board_width: f32) {
-        if item.appearance == Appearance::AttentionSurface {
+        if matches!(
+            item.appearance,
+            Appearance::AttentionSurface
+                | Appearance::AgentCard { .. }
+                | Appearance::ResultCard { .. }
+                | Appearance::ColumnBreak
+                | Appearance::LabelSized
+                | Appearance::Popover
+        ) {
             return;
         }
         let s = self.scale_factor;
-        let approval = approval_style(item, state, s);
-        let rect = approval.as_ref().map_or(item.rect, |style| style.rect);
-        let is_navigation = matches!(item.action, Some(Action::Tab(_)));
-        let compact_navigation = is_navigation && board_width <= COMPACT_TAB_STRIP_WIDTH * s;
+        let rect = item.rect;
         let compact_context =
-            item.appearance == Appearance::Context && board_width <= COMPACT_CONTEXT_WIDTH * s;
+            item.appearance == Appearance::Context && board_width <= COMPACT_HEADER_WIDTH * s;
         let context_policy = item.appearance == Appearance::ContextPolicy;
         let LabelStyle {
             font,
             fg,
             bold,
             line,
-        } = label_style(
-            item,
-            theme,
-            s,
-            compact_navigation,
-            approval.is_some_and(|style| style.hovered),
-        );
+        } = label_style(item, theme, s);
         // An editor's failure reads in the error colour; its progress stays muted.
         let fg = if item.appearance == Appearance::EditorFeedback
             && state
@@ -320,15 +280,7 @@ impl TextRenderer {
         } else {
             fg
         };
-        let padding = label_padding(
-            item,
-            state,
-            s,
-            board_width,
-            is_navigation,
-            compact_navigation,
-            context_policy,
-        );
+        let padding = label_padding(item, state, s, board_width, context_policy);
         let trailing_padding = if compact_context { 0. } else { padding };
         let spec = ChromeLineSpec {
             text: &item.label,
@@ -353,16 +305,10 @@ impl TextRenderer {
                 };
                 self.board_editor_label(spec, icon, true);
             }
-            Some(Action::Tab(tab)) => self.board_icon_label(spec, tab, theme, compact_navigation),
-            Some(Action::ParticipantTasks(_)) => {
-                self.board_icon_label(spec, Tab::Tasks, theme, false)
-            }
-            Some(Action::Edit(EditorKind::Reconnect(_)))
-                if state.agent_board.tab == Tab::Participants =>
-            {
+            Some(Action::Edit(EditorKind::Reconnect(_))) => {
                 self.board_editor_label(
                     ChromeLineSpec {
-                        text: "Reconnect",
+                        text: daedalus_proto::board_copy::RECONNECT,
                         ..spec
                     },
                     WorkbenchIcon::Refresh,
@@ -395,6 +341,14 @@ impl TextRenderer {
                 );
                 self.chrome_items.extend(text);
             }
+            // A section heading too long for its column wraps onto a second line.
+            None if item.appearance == Appearance::Section && rect.height >= 2. * line * s => {
+                if let Some(mut item) = self.build_chrome_text(spec, ChromeText::WRAP) {
+                    let rows = item.buffer.layout_runs().count();
+                    item.top = rect.y + ((rect.height - rows as f32 * line * s) / 2.).max(0.);
+                    self.chrome_items.push(item);
+                }
+            }
             None if compact_context || context_policy => {
                 if let Some(mut item) = self.build_chrome_text(spec, ChromeText::WRAP) {
                     let (rows, width) = item
@@ -416,6 +370,7 @@ impl TextRenderer {
                     | Appearance::Explanation
                     | Appearance::SectionStatus { .. }
                     | Appearance::BoardFeedback { .. }
+                    | Appearance::FoldLine
             ) =>
             {
                 let spec = ChromeLineSpec {
@@ -440,22 +395,18 @@ impl TextRenderer {
                     .split_once(" · ")
                     .unwrap_or(("Lead", &item.label));
                 let trailing = self.board_picker_indicator(rect, padding, false, fg);
-                self.board_field_text(spec, "Lead", value, trailing, theme);
+                self.board_field_text(spec, "Lead", value, trailing, false, theme);
             }
             Some(
-                Action::TaskFilter
-                | Action::ActivityParticipantPicker
+                Action::ConversationAgentPicker
                 | Action::ParticipantPicker(..)
-                | Action::Plan(PlanAction::GoalLeadPicker(_)),
+                | Action::Plan(PlanAction::GoalLeadPicker(_))
+                | Action::Team(TeamAction::Picker(_)),
             ) => {
                 self.board_picker_field_label(item, state, theme, spec, rect, padding);
             }
-            Some(Action::InboxPicker | Action::WorkspacePicker) => {
-                let expanded = if matches!(item.action, Some(Action::InboxPicker)) {
-                    state.agent_board.inbox_picker_open
-                } else {
-                    state.agent_board.workspace_picker_return.is_some()
-                };
+            Some(Action::WorkspacePicker) => {
+                let expanded = state.agent_board.workspace_picker_return.is_some();
                 let trailing =
                     self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
                 self.push_chrome_line(ChromeLineSpec {
@@ -476,7 +427,8 @@ impl TextRenderer {
                     if field.is_multiline() {
                         self.board_multiline_field(spec, field, editor, selection, theme);
                     } else {
-                        let spec = self.board_field_value_spec(spec, field.label(), 0., theme);
+                        let spec =
+                            self.board_field_value_spec(spec, field.label(), 0., false, theme);
                         let value = editor.value(field);
                         self.board_editable_line(spec, value, selection, 0..value.len(), theme);
                     }
@@ -484,17 +436,29 @@ impl TextRenderer {
                     self.push_chrome_line(spec);
                 }
             }
+            Some(Action::ComposeField) => {
+                self.board_compose_field(state, theme, spec, ComposeBox::Conversation)
+            }
+            Some(Action::ThreadField) => {
+                self.board_compose_field(state, theme, spec, ComposeBox::Thread)
+            }
+            Some(Action::Team(TeamAction::Field(field))) => {
+                self.board_compose_field(state, theme, spec, ComposeBox::Team(field))
+            }
+            Some(Action::AgentRequest(crate::agent_board::RequestAction::ReasonField)) => {
+                self.board_compose_field(state, theme, spec, ComposeBox::Decline)
+            }
             Some(Action::TaskDetails(_)) => {
                 self.board_task_details_label(item, state, theme, spec, rect, padding);
             }
             None if item.appearance == Appearance::DisabledAttention => {
                 self.push_chrome_button(spec)
             }
-            Some(Action::Filter(_) | Action::SelectParticipant(..)) | None => {
+            Some(Action::FilterWork(_) | Action::SelectParticipant(..)) | None => {
                 self.push_chrome_line(spec)
             }
             Some(_) => {
-                if let Some((icon, centered)) = action_icon(item, state) {
+                if let Some((icon, centered)) = action_icon(item) {
                     self.board_editor_label(spec, icon, centered);
                 } else {
                     self.push_chrome_button(spec);
@@ -529,18 +493,61 @@ impl TextRenderer {
                     .as_ref()
                     .is_some_and(|editor| editor.plan_lead_open),
             ),
-            Some(Action::ActivityParticipantPicker) => (
-                "Activity participant",
-                state.agent_board.activity_participant_open,
+            Some(Action::ConversationAgentPicker) => (
+                daedalus_proto::board_copy::AGENT_PICKER,
+                state.agent_board.agent_picker_open,
             ),
-            _ => ("Standalone tasks for", state.agent_board.task_filter_open),
+            Some(Action::Team(TeamAction::Picker(which))) => (
+                item.label
+                    .split_once(" · ")
+                    .map_or("", |(caption, _)| caption),
+                state
+                    .agent_board
+                    .team_draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.picker == Some(which)),
+            ),
+            _ => ("", false),
         };
         let trailing = self.board_picker_indicator(rect, padding, expanded, theme.text_muted);
         let (_, value) = item
             .label
             .split_once(" · ")
             .unwrap_or((caption, &item.label));
-        self.board_field_text(spec, caption, value, trailing, theme);
+        // The Start dialog's fields size their captions to the words, so its narrow pickers
+        // keep room for their values.
+        let fit = matches!(item.action, Some(Action::Team(_)));
+        self.board_field_text(spec, caption, value, trailing, fit, theme);
+    }
+
+    /// The conversation box: what the person wrote, with its caret while focused, or the
+    /// placeholder while it is empty.
+    fn board_compose_field(
+        &mut self,
+        state: &AppState,
+        theme: &Theme,
+        spec: ChromeLineSpec<'_>,
+        which: ComposeBox,
+    ) {
+        let panel = &state.agent_board;
+        let value = panel.compose_value(which);
+        let focused = panel.focused == Some(which.field());
+        // A team field keeps its caption before what it holds, like the editors' fields.
+        if let ComposeBox::Team(field) = which {
+            let spec = self.board_field_value_spec(spec, field.label(), 0., true, theme);
+            let selection = focused.then(|| panel.compose_selection(which));
+            self.board_editable_line(spec, value, selection, 0..value.len(), theme);
+            return;
+        }
+        if value.is_empty() && !focused {
+            self.push_chrome_line(ChromeLineSpec {
+                color: theme.text_muted,
+                ..spec
+            });
+            return;
+        }
+        let selection = focused.then(|| panel.compose_selection(which));
+        self.board_editable_line(spec, value, selection, 0..value.len(), theme);
     }
 
     fn board_task_details_label(
@@ -574,11 +581,27 @@ impl TextRenderer {
                 .next()
                 .map_or(0., |run| run.line_w);
             label.left = rect.right() - padding - width;
-            self.push_chrome_line(ChromeLineSpec {
-                max_w: (label.left - spec.left - padding).max(1.),
-                ..spec
-            });
-            self.chrome_items.push(label);
+            let room = (label.left - spec.left - padding).max(1.);
+            let natural = self
+                .build_chrome_text(
+                    ChromeLineSpec {
+                        max_w: f32::from(u16::MAX),
+                        ..spec
+                    },
+                    ChromeText::line(false),
+                )
+                .and_then(|item| item.buffer.layout_runs().next().map(|run| run.line_w))
+                .unwrap_or(0.);
+            // The task keeps its whole label; the recipient shows only in the room left.
+            if natural <= room {
+                self.push_chrome_line(ChromeLineSpec {
+                    max_w: room,
+                    ..spec
+                });
+                self.chrome_items.push(label);
+            } else {
+                self.push_chrome_line(spec);
+            }
         } else {
             self.push_chrome_line(spec);
         }
@@ -594,32 +617,48 @@ impl TextRenderer {
         padding: f32,
     ) -> bool {
         let s = self.scale_factor;
-        if let Appearance::ParticipantHeading { name_len, .. } = item.appearance {
-            let (name, status) = item.label.split_at(name_len);
-            let heading = self.build_chrome_text_with(
-                ChromeLineSpec {
-                    top: rect.y + 3. * s,
+        match item.appearance {
+            // Marks and pills centre their label on their shape.
+            Appearance::ClientMark(letter) => {
+                let letter = letter.to_string();
+                self.push_chrome_button(ChromeLineSpec {
+                    text: &letter,
+                    left: rect.x,
+                    max_w: rect.width.max(1.),
                     ..spec
-                },
-                ChromeText::WRAP,
-                glyphon::Family::SansSerif,
-                |buffer, attrs, shaping| {
-                    buffer.set_rich_text(
-                        [
-                            (name, attrs.clone()),
-                            (
-                                status,
-                                attrs.clone().color(theme.text_muted.to_glyphon_color()),
-                            ),
-                        ],
-                        attrs,
-                        shaping,
-                        None,
-                    );
-                },
-            );
-            self.chrome_items.extend(heading);
-            return true;
+                });
+                return true;
+            }
+            Appearance::StatePill(_) | Appearance::Pill => {
+                self.push_chrome_button(ChromeLineSpec {
+                    left: rect.x,
+                    max_w: rect.width.max(1.),
+                    ..spec
+                });
+                return true;
+            }
+            Appearance::LastLine | Appearance::Mono => {
+                if let Some(item) = self.build_chrome_text_in_family(
+                    spec,
+                    ChromeText::START,
+                    glyphon::Family::Monospace,
+                ) {
+                    self.chrome_items.push(item);
+                }
+                return true;
+            }
+            // A task card's title sits at its top; the card's other lines are their own
+            // items.
+            Appearance::Task { .. } if rect.height > 40. * s => {
+                self.push_chrome_line(ChromeLineSpec {
+                    top: rect.y + 8. * s,
+                    left: rect.x + 8. * s,
+                    max_w: (rect.width - 16. * s).max(1.),
+                    ..spec
+                });
+                return true;
+            }
+            _ => {}
         }
         if let Appearance::Checkbox { checked } = item.appearance {
             let square = item.checkbox_bounds(s);
@@ -667,12 +706,7 @@ impl TextRenderer {
             Some(Action::ConfirmLeave(Some(_)) | Action::Request(Request::Leave { .. }))
         ) || matches!(item.appearance, Appearance::DisabledRemove(_))
         {
-            let text = if matches!(item.action, Some(Action::Request(Request::Leave { .. }))) {
-                "Remove participant"
-            } else {
-                "Remove"
-            };
-            self.board_editor_label(ChromeLineSpec { text, ..spec }, WorkbenchIcon::Close, true);
+            self.board_editor_label(spec, WorkbenchIcon::Close, true);
             return true;
         }
         false
@@ -688,6 +722,24 @@ impl TextRenderer {
         let size = BOARD_ACTION_ICON_SIZE * scale;
         let span = size + BOARD_ACTION_ICON_GAP * scale;
         let icon_top = spec.bounds.y + (spec.bounds.height - size) / 2.;
+        // The label wins over its icon: a button too narrow for both keeps its words whole,
+        // and only words that would clip anyway give way to the icon.
+        let natural = self
+            .build_chrome_text(
+                ChromeLineSpec {
+                    max_w: f32::from(u16::MAX),
+                    ..spec
+                },
+                ChromeText::line(false),
+            )
+            .and_then(|item| item.buffer.layout_runs().next().map(|run| run.line_w))
+            .unwrap_or(0.);
+        if natural > 0. && natural + span > spec.max_w && natural <= spec.max_w {
+            if let Some(item) = self.build_chrome_text(spec, ChromeText::line(centered)) {
+                self.chrome_items.push(item);
+            }
+            return;
+        }
         if !centered && spec.max_w > span + 1. && size <= spec.bounds.height {
             self.workspace_glyph(icon, spec.left, icon_top, size, spec.color);
             self.push_chrome_line(ChromeLineSpec {
@@ -751,9 +803,10 @@ impl TextRenderer {
         caption: &str,
         value: &str,
         trailing_space: f32,
+        fit: bool,
         theme: &Theme,
     ) {
-        let spec = self.board_field_value_spec(spec, caption, trailing_space, theme);
+        let spec = self.board_field_value_spec(spec, caption, trailing_space, fit, theme);
         if !value.is_empty() {
             self.push_chrome_line(ChromeLineSpec {
                 text: value,
@@ -767,17 +820,44 @@ impl TextRenderer {
         spec: ChromeLineSpec<'a>,
         caption: &str,
         trailing_space: f32,
+        fit: bool,
         theme: &Theme,
     ) -> ChromeLineSpec<'a> {
         let scale = self.scale_factor;
-        let caption_width = (190. * scale).min(spec.max_w * 0.50);
-        self.push_chrome_line(ChromeLineSpec {
-            text: caption,
-            max_w: (caption_width - 12. * scale).max(1.),
-            font_size_logical: 12.,
-            color: theme.text_muted,
-            ..spec
-        });
+        // Captions share one column so a form's values line up. With `fit`, the column is
+        // narrower and a longer caption widens its own field's, up to half the field. A field
+        // without a caption gives its value the room.
+        let limit = spec.max_w * 0.50;
+        let caption_width = if caption.is_empty() {
+            0.
+        } else if !fit {
+            let caption_width = (190. * scale).min(limit);
+            self.push_chrome_line(ChromeLineSpec {
+                text: caption,
+                max_w: (caption_width - 12. * scale).max(1.),
+                font_size_logical: 12.,
+                color: theme.text_muted,
+                ..spec
+            });
+            caption_width
+        } else {
+            let caption_spec = ChromeLineSpec {
+                text: caption,
+                max_w: (limit - 12. * scale).max(1.),
+                font_size_logical: 12.,
+                color: theme.text_muted,
+                ..spec
+            };
+            let text = self.build_chrome_text(caption_spec, ChromeText::START);
+            let natural = text
+                .as_ref()
+                .and_then(|item| item.buffer.layout_runs().next().map(|run| run.line_w))
+                .unwrap_or(0.);
+            self.chrome_items.extend(text);
+            (natural + 12. * scale)
+                .max(FIELD_CAPTION_SPAN * scale)
+                .min(limit)
+        };
         ChromeLineSpec {
             left: spec.left + caption_width,
             max_w: (spec.max_w - caption_width - trailing_space).max(1.),
@@ -825,7 +905,7 @@ impl TextRenderer {
             field.label()
         };
         if !value.contains(['\r', '\n']) {
-            let spec = self.board_field_value_spec(spec, caption, 0., theme);
+            let spec = self.board_field_value_spec(spec, caption, 0., false, theme);
             self.board_editable_line(spec, value, selection, 0..value.len(), theme);
             return;
         }
@@ -847,7 +927,7 @@ impl TextRenderer {
         } else {
             caption.into()
         };
-        let spec = self.board_field_value_spec(spec, &caption, 0., theme);
+        let spec = self.board_field_value_spec(spec, &caption, 0., false, theme);
         let first = end.saturating_sub(visible);
         let shown = &lines[first..end];
         let top =
@@ -865,62 +945,6 @@ impl TextRenderer {
                 line.clone(),
                 theme,
             );
-        }
-    }
-
-    fn board_icon_label(
-        &mut self,
-        spec: ChromeLineSpec<'_>,
-        tab: Tab,
-        theme: &Theme,
-        compact: bool,
-    ) {
-        let scale = self.scale_factor;
-        let (size, gap) = if compact {
-            (10., 2.)
-        } else {
-            (TAB_ICON_SIZE, TAB_ICON_GAP)
-        };
-        let icon_size = size * scale;
-        let icon_span = (size + gap) * scale;
-        let icon_scale = icon_size / TAB_ICON_SIZE;
-        // Shape without clipping to measure the full label before reserving icon space.
-        let full_spec = ChromeLineSpec {
-            max_w: spec.max_w.max(128. * scale),
-            ..spec
-        };
-        let Some(mut item) = self.build_chrome_text(full_spec, ChromeText::CENTERED) else {
-            return;
-        };
-        let label_width = item
-            .buffer
-            .layout_runs()
-            .next()
-            .map_or(0., |run| run.line_w);
-        let show_label = label_width > 0. && label_width + icon_span <= spec.max_w;
-        if icon_size > spec.bounds.height || icon_size > spec.bounds.width {
-            return;
-        }
-        let content_width = if show_label {
-            label_width + icon_span
-        } else {
-            icon_size
-        };
-        let icon_x = (spec.bounds.x + (spec.bounds.width - content_width) / 2.).round();
-        let icon_y = (spec.bounds.y + (spec.bounds.height - icon_size) / 2.).round();
-        self.board_icon_quads
-            .extend(tab_icon(tab).iter().map(|&[x, y, width, height]| {
-                QuadInstance::from_xywh(
-                    icon_x + f32::from(x) * icon_scale,
-                    icon_y + f32::from(y) * icon_scale,
-                    f32::from(width) * icon_scale,
-                    f32::from(height) * icon_scale,
-                    theme.text_muted,
-                )
-            }));
-        item.left = (icon_x + icon_span).round();
-        if show_label {
-            self.chrome_items.push(item);
         }
     }
 }
@@ -963,6 +987,51 @@ mod tests {
         );
         assert_eq!(renderer.board_icon_quads.len(), 1);
         assert!(renderer.board_icon_quads[0].rect[2] > 0.);
+    }
+
+    #[test]
+    fn a_wrapped_heading_starts_its_second_line_with_a_word() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            500,
+            300,
+            1.,
+            14.,
+            None,
+        );
+        let text = "Team · Release crew · 4 agents · 0 of 2 extra used";
+        let bounds = Rect::new(0., 0., 250., 60.);
+        let item = renderer
+            .build_chrome_text(
+                ChromeLineSpec {
+                    text,
+                    left: 0.,
+                    top: 0.,
+                    max_w: 250.,
+                    bounds,
+                    font_size_logical: 14.,
+                    line_height_logical: 19.,
+                    color: Theme::dark().text_primary,
+                    bold: false,
+                },
+                ChromeText::WRAP,
+            )
+            .expect("the heading lays out");
+        let starts: Vec<char> = item
+            .buffer
+            .layout_runs()
+            .filter_map(|run| {
+                run.glyphs
+                    .first()
+                    .map(|glyph| text[glyph.start..].chars().next())
+            })
+            .flatten()
+            .collect();
+        assert!(starts.len() > 1, "the heading should wrap at 250 px");
+        assert!(starts.iter().all(|start| *start != ' '), "{starts:?}");
     }
 
     #[test]
@@ -1209,7 +1278,7 @@ mod tests {
                 142.,
                 "Approve task",
                 Action::Approve(uuid::Uuid::nil()),
-                Appearance::Approval,
+                Appearance::Primary,
             ),
             (
                 142.,
@@ -1278,8 +1347,8 @@ mod tests {
                 Appearance::Primary,
             ),
             (
-                172.,
-                "Register participant",
+                184.,
+                "Add an open terminal",
                 Action::Edit(EditorKind::Join(daedalus_proto::PaneId::new())),
                 Appearance::Button,
             ),
@@ -1356,7 +1425,7 @@ mod tests {
                 "Blocked · reviewer-with-a-long-name",
                 "Propose task",
                 "New goal",
-                "Register participant",
+                "Add an open terminal",
                 "Require approval",
                 "Save approval mode"
             ]
@@ -1377,8 +1446,7 @@ mod tests {
             14.,
             None,
         );
-        let mut state = AppState::new();
-        state.agent_board.tab = Tab::Participants;
+        let state = AppState::new();
         let control = Item {
             clip: None,
             rect: Rect::new(0., 0., 142. * scale, 29. * scale),
@@ -1460,25 +1528,31 @@ mod tests {
         let state = AppState::new();
         let explanation = Item {
             clip: None,
-            rect: Rect::new(0., 0., 300., 40.),
-            label: "Finish or cancel this participant’s assignments before removing them.".into(),
+            rect: Rect::new(0., 0., 180., 80.),
+            label: daedalus_proto::board_copy::REMOVE_BLOCKED_BY_TASKS.into(),
             description: None,
             appearance: Appearance::Explanation,
             action: None,
         };
         renderer.board_label(&explanation, &state, &theme, 320.);
         let lines: Vec<_> = renderer.chrome_items[0].buffer.layout_runs().collect();
-        assert_eq!(lines.len(), 2);
-        let end = lines[0].glyphs.last().unwrap().end;
-        assert!(
-            explanation.label[..end].ends_with(char::is_whitespace)
-                || explanation.label[end..].starts_with(char::is_whitespace)
+        // The line count depends on the platform font, so check every break instead of a count.
+        assert!(lines.len() > 1);
+        for line in &lines[..lines.len() - 1] {
+            let end = line.glyphs.last().unwrap().end;
+            assert!(
+                explanation.label[..end].ends_with(char::is_whitespace)
+                    || explanation.label[end..].starts_with(char::is_whitespace)
+            );
+        }
+        assert_eq!(
+            lines.last().unwrap().glyphs.last().unwrap().end,
+            explanation.label.len()
         );
-        assert_eq!(lines[1].glyphs.last().unwrap().end, explanation.label.len());
     }
 
     #[test]
-    fn compact_board_status_reserves_only_the_width_the_policy_needs() {
+    fn compact_board_policy_chip_shows_its_whole_label() {
         use daedalus_proto::agent_bus::ApprovalMode;
 
         let (device, queue) = wgpu::Device::noop(&Default::default());
@@ -1495,25 +1569,14 @@ mod tests {
             14.,
             None,
         );
-        for (scale, mode, policy, orchestrator) in [
-            (1., ApprovalMode::RequireApproval, "Approval required", None),
-            (1.25, ApprovalMode::AutoStart, "Direct dispatch", None),
-            (
-                1.,
-                ApprovalMode::RequireApproval,
-                "Approval required",
-                Some("an orchestrator with a long display name"),
-            ),
-            (
-                1.5,
-                ApprovalMode::RequireApproval,
-                "Approval required",
-                Some("release-coordination-lead"),
-            ),
+        for (scale, mode, policy) in [
+            (1., ApprovalMode::RequireApproval, "Approval required"),
+            (1.25, ApprovalMode::AutoStart, "Direct dispatch"),
+            (1.5, ApprovalMode::RequireApproval, "Approval required"),
         ] {
             state.agent_board.snapshot = Some(daedalus_proto::agent_bus::Board {
                 mode,
-                orchestrator: orchestrator.map(str::to_owned),
+                orchestrator: Some("release-coordination-lead".into()),
                 ..Default::default()
             });
             let (width, height) = (320. * scale, 640. * scale);
@@ -1521,42 +1584,21 @@ mod tests {
             renderer.chrome_items.clear();
             let layout =
                 crate::agent_board::layout(&state, Rect::new(0., 0., width, height), scale);
-            let lead = layout
-                .items
-                .iter()
-                .find(|item| item.appearance == Appearance::Context)
-                .unwrap();
-            let policy = layout
+            let chip = layout
                 .items
                 .iter()
                 .find(|item| item.label == policy)
                 .unwrap();
-            renderer.board_label(lead, &state, &theme, width);
-            renderer.board_label(policy, &state, &theme, width);
-            let runs: Vec<_> = renderer.chrome_items[0].buffer.layout_runs().collect();
-            if orchestrator.is_some() {
-                assert!(runs.len() > 1, "a long orchestrator label can wrap");
-            } else {
-                assert_eq!(
-                    runs.len(),
-                    1,
-                    "the empty orchestrator status fits on one line"
-                );
-                assert!(lead.rect.height <= crate::layout::BUTTON_HEIGHT * scale);
-            }
             assert_eq!(
-                runs.last().unwrap().glyphs.last().unwrap().end,
-                lead.label.len()
+                chip.action,
+                Some(Action::Popover(Some(crate::agent_board::Popover::Policy)))
             );
-            assert!(lead.rect.right() <= policy.rect.x);
-            assert_eq!(lead.rect.y, policy.rect.y);
-            assert!((policy.rect.right() - (width - 8. * scale)).abs() < 0.01);
-            let policy = &renderer.chrome_items[1];
-            let run = policy.buffer.layout_runs().next().unwrap();
-            assert_eq!(
-                run.glyphs.last().unwrap().end,
-                policy.buffer.lines[0].text().len()
-            );
+            assert!(chip.rect.right() <= width - 8. * scale);
+            renderer.board_label(chip, &state, &theme, width);
+            let text = &renderer.chrome_items[0];
+            let run = text.buffer.layout_runs().next().unwrap();
+            assert_eq!(text.buffer.layout_runs().count(), 1);
+            assert_eq!(run.glyphs.last().unwrap().end, policy.len());
         }
     }
 
@@ -1566,7 +1608,22 @@ mod tests {
         let theme = Theme::dark();
         let mut state = AppState::new();
         state.agent_board.supported = true;
-        state.agent_board.snapshot = Some(Default::default());
+        // Nobody is on the board but a task is still open, so the board keeps its regions
+        // and the setup guidance rather than the first-run panel.
+        state.agent_board.snapshot = Some(daedalus_proto::agent_bus::Board {
+            tasks: vec![daedalus_proto::agent_bus::Task {
+                id: uuid::Uuid::new_v4(),
+                from: "lead".into(),
+                to: "builder".into(),
+                goal: "Left behind".into(),
+                done_when: String::new(),
+                artifacts: Vec::new(),
+                claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
+            }],
+            ..Default::default()
+        });
         let mut renderer = TextRenderer::new(
             &device,
             &queue,
@@ -1601,124 +1658,108 @@ mod tests {
         // Bare guidance text starts at the column edge, so the button lines up under it.
         assert_eq!(guidance.rect.x, button.rect.x);
 
-        state.agent_board.tab = Tab::Participants;
-        let empty = crate::agent_board::layout(&state, Rect::new(0., 0., 320., 640.), 1.);
+        // The Team region below says how to add one.
+        let empty = crate::agent_board::layout(&state, Rect::new(0., 0., 320., 1000.), 1.);
         assert!(
             empty
                 .items
                 .iter()
-                .any(|item| item.label == "Start an Agent terminal to register a participant.")
+                .any(|item| item.label == daedalus_proto::board_copy::START_AN_AGENT_TERMINAL)
         );
         assert!(
             empty
                 .items
                 .iter()
-                .all(|item| item.label != "Register participant")
+                .all(|item| item.label != daedalus_proto::board_copy::ADD_AN_OPEN_TERMINAL)
         );
     }
 
     #[test]
-    fn agent_board_keeps_all_four_tab_labels_visible_at_phone_width() {
+    fn phone_width_board_keeps_every_region_heading_visible() {
+        use daedalus_proto::agent_bus::{Board, Participant, Task};
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let theme = Theme::dark();
+        let workspace = Some(daedalus_proto::WorkspaceId::new());
         let mut state = AppState::new();
+        state.active_workspace_id = workspace;
+        state.agent_board.workspace = workspace;
         state.agent_board.supported = true;
+        let member = |name: &str| Participant {
+            name: name.into(),
+            pane: daedalus_proto::PaneId::new(),
+            online: true,
+            client: None,
+            model: None,
+            nudges: true,
+            last_output_at: None,
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
+        };
+        state.agent_board.snapshot = Some(Board {
+            orchestrator: Some("lead".into()),
+            participants: vec![member("lead"), member("worker")],
+            proposals: vec![Task {
+                id: uuid::Uuid::new_v4(),
+                from: "lead".into(),
+                to: "worker".into(),
+                goal: "Review the release notes".into(),
+                done_when: String::new(),
+                artifacts: Vec::new(),
+                claimed: false,
+                claimed_at_ms: None,
+                created_at_ms: 0,
+            }],
+            ..Board::default()
+        });
         let mut renderer = TextRenderer::new(
             &device,
             &queue,
             wgpu::TextureFormat::Bgra8UnormSrgb,
-            460,
-            640,
+            390,
+            780,
             1.,
             14.,
             None,
         );
-        for (logical_width, scale) in [(320., 1.), (320., 1.25), (460., 1.), (461., 1.)] {
-            let width = logical_width * scale;
-            let height = 640. * scale;
+        // The phone column scrolls as one; a tall phone shows every heading at once.
+        for scale in [1., 1.25] {
+            let (width, height) = (390. * scale, 1400. * scale);
             renderer.resize(&queue, width as u32, height as u32, scale);
             let layout =
                 crate::agent_board::layout(&state, Rect::new(0., 0., width, height), scale);
-            let tabs: Vec<_> = layout
-                .items
-                .iter()
-                .filter(|item| matches!(item.action, Some(Action::Tab(_))))
-                .collect();
-            assert_eq!(tabs.len(), 4);
-            assert!((tabs[0].rect.x - 8. * scale).abs() < 0.01);
-            assert!((tabs[3].rect.right() - (width - 8. * scale)).abs() < 0.01);
+            let headings = ["Needs you", "Team", "Work", "Conversation"].map(|name| {
+                layout
+                    .items
+                    .iter()
+                    .find(|item| {
+                        item.appearance == Appearance::Section
+                            && (item.label == name
+                                || item.label.starts_with(&format!("{name} · "))
+                                || name == "Team" && item.label.starts_with("Agents · "))
+                    })
+                    .unwrap_or_else(|| panic!("{name} heading at {scale} scale"))
+            });
             assert!(
-                tabs.windows(2).all(|pair| {
-                    (pair[1].rect.x - pair[0].rect.right() - 4. * scale).abs() < 0.01
-                })
+                headings
+                    .windows(2)
+                    .all(|pair| pair[0].rect.y < pair[1].rect.y),
+                "regions stack in order at {scale} scale"
             );
-            renderer.chrome_items.clear();
-            renderer.board_icon_quads.clear();
-            for tab in tabs {
-                renderer.board_label(tab, &state, &theme, width);
+            for heading in headings {
+                assert_eq!(heading.visible_rect(), heading.rect);
+                assert!(heading.rect.right() <= width && heading.rect.bottom() <= height);
+                renderer.chrome_items.clear();
+                renderer.board_label(heading, &state, &theme, width);
+                let shown: Vec<_> = renderer
+                    .chrome_items
+                    .iter()
+                    .map(|item| item.buffer.lines[0].text().to_owned())
+                    .collect();
+                assert_eq!(shown, std::slice::from_ref(&heading.label), "{scale} scale");
             }
-            let visible: Vec<_> = renderer
-                .chrome_items
-                .iter()
-                .map(|item| item.buffer.lines[0].text())
-                .collect();
-            assert_eq!(
-                visible,
-                ["Tasks", "Participants", "Inbox", "Activity"],
-                "{logical_width}px at {scale} scale"
-            );
-        }
-    }
-
-    #[test]
-    fn agent_board_tab_keeps_its_centered_icon_when_the_label_does_not_fit() {
-        let (device, queue) = wgpu::Device::noop(&Default::default());
-        let mut renderer = TextRenderer::new(
-            &device,
-            &queue,
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-            500,
-            100,
-            1.,
-            14.,
-            None,
-        );
-        let theme = Theme::dark();
-        let state = AppState::new();
-        let mut tab = Item {
-            clip: None,
-            rect: Rect::new(0., 0., 200., 29.),
-            label: "Participants".into(),
-            description: None,
-            appearance: Appearance::Selected,
-            action: Some(Action::Tab(Tab::Participants)),
-        };
-
-        renderer.board_label(&tab, &state, &theme, 500.);
-        let label = &renderer.chrome_items[0];
-        let width = label.buffer.layout_runs().next().unwrap().line_w;
-        assert_eq!(label.default_color, theme.border_focused.to_glyphon_color());
-        assert_eq!(renderer.board_icon_quads.len(), 6);
-        for quad in &renderer.board_icon_quads {
-            assert_eq!(quad.color, theme.text_muted.to_array());
-        }
-        let [first_x, _, first_width, first_height] = renderer.board_icon_quads[0].rect;
-        assert_eq!((first_width, first_height), (3., 3.));
-        let icon_left = first_x - 3.;
-        assert!(((icon_left + label.left + width) / 2. - tab.rect.width / 2.).abs() <= 1.);
-
-        for (tab_width, board_width, icon_size) in
-            [((width + 12.).ceil(), 500., 12.), (64., 320., 10.)]
-        {
-            renderer.board_icon_quads.clear();
-            tab.rect.width = tab_width;
-            renderer.board_label(&tab, &state, &theme, board_width);
-            assert_eq!(renderer.chrome_items.len(), 1);
-            assert_eq!(renderer.board_icon_quads.len(), 6);
-            let [first_x, _, first_width, _] = renderer.board_icon_quads[0].rect;
-            assert_eq!(first_width, icon_size / 4.);
-            let icon_left = first_x - first_width;
-            assert!((icon_left + icon_size / 2. - tab_width / 2.).abs() <= 1.);
         }
     }
 }

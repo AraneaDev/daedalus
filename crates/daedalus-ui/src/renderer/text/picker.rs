@@ -77,7 +77,8 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         }
         GlobalCommand::PreviousWorkspace => Some(WorkbenchIcon::ChevronLeft),
         GlobalCommand::NextWorkspace => Some(WorkbenchIcon::ChevronRight),
-        GlobalCommand::StopWorkspace => Some(WorkbenchIcon::Interrupt),
+        GlobalCommand::StopWorkspace | GlobalCommand::StopTeam => Some(WorkbenchIcon::Interrupt),
+        GlobalCommand::StartTeam(_) | GlobalCommand::AddAgent => Some(WorkbenchIcon::Add),
         GlobalCommand::StartWorkspace => Some(WorkbenchIcon::Launch),
         GlobalCommand::MoveProjectUp => Some(WorkbenchIcon::ChevronUp),
         GlobalCommand::MoveProjectDown => Some(WorkbenchIcon::ChevronDown),
