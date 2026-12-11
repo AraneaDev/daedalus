@@ -772,6 +772,9 @@ const worktree = (agent, values = {}) => ({
 });
 const worktreesSection = (board) => board.locator("#board-worktrees");
 
+// The daemon's words show as the detail under the heading from the board copy.
+const shownFailure = (detail) => "Could not read the worktrees. " + detail;
+
 test("Agent Board lists team worktrees and names uncommitted changes before removing one", async (t) => {
   const dirty = worktree("builder-1", {
     agent_on_board: true, uncommitted: 2, changes: ["src/a.rs", "notes.md"], ahead: 1, merged: false,
@@ -845,7 +848,7 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   // A failed read says so under the heading and keeps the list; the same failure again changes nothing.
   state.worktreesFailure = "Could not read the team's worktrees.";
   await refreshBoard(page);
-  const failure = section.getByText(state.worktreesFailure, { exact: true });
+  const failure = section.getByText(shownFailure(state.worktreesFailure), { exact: true });
   await failure.waitFor();
   await one.waitFor();
   await section.evaluate((node) => { node.firstElementChild.dataset.probe = "kept"; });
@@ -864,7 +867,7 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   state.worktreesFailure = "Could not read the team's worktrees.";
   await refreshBoard(page);
   await section.getByText(worktreeLabels.worktrees, { exact: true }).waitFor();
-  await section.getByText(state.worktreesFailure, { exact: true }).waitFor();
+  await section.getByText(shownFailure(state.worktreesFailure), { exact: true }).waitFor();
 });
 
 test("Agent Board removes all clean team worktrees", async (t) => {

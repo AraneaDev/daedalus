@@ -2133,6 +2133,24 @@
    "text": "Could not refresh the team. Roster unavailable"
   }
  ],
+ "message_sent": [
+  {
+   "to": "scout",
+   "text": "Message sent to scout."
+  }
+ ],
+ "board_refresh_failed": [
+  {
+   "error": "Board unavailable",
+   "text": "Could not refresh board. Board unavailable"
+  }
+ ],
+ "worktrees_read_failed": [
+  {
+   "error": "Daemon unavailable",
+   "text": "Could not read the worktrees. Daemon unavailable"
+  }
+ ],
  "another_workspace_uses_it": "Another workspace uses it.",
  "worktrees_kept": [
   {

@@ -277,7 +277,7 @@ fn completion_notice(request: &Request, auto_start: bool) -> Option<String> {
         Request::SetApprovalMode { .. } => "Approval mode updated.".into(),
         Request::Dispatch { to, .. } if auto_start => format!("Task dispatched to {to}."),
         Request::Dispatch { .. } => "Task proposed. It waits for approval.".into(),
-        Request::Send { to, .. } => format!("Message sent to {to}."),
+        Request::Send { to, .. } => daedalus_proto::board_copy::message_sent(to),
         Request::Join { name, .. } => format!("{name} registered."),
         Request::Leave { name } => format!("{name} removed from the board."),
         Request::SelectOrchestrator { name } => format!("{name} is now the orchestrator."),
@@ -392,7 +392,7 @@ pub fn apply_board_error(panel: &mut AgentBoard, error: String, context: &ReplyC
         panel.error = Some(if context.confirmed {
             format!("Operation succeeded. Refresh the board to see the latest state. {error}")
         } else if context.checked {
-            format!("Could not refresh board. {error}")
+            daedalus_proto::board_copy::board_refresh_failed(&error)
         } else {
             error
         });

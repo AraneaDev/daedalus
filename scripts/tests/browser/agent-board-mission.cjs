@@ -104,6 +104,9 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     each("screen_line", (entry, name) => check(name, copy.screenLine(entry.last_line), entry.text));
     each("approve_revision", (entry, name) => check(name, copy.approveRevision(entry.revision), entry.text));
     each("team_refresh_failed", (entry, name) => check(name, copy.teamRefreshFailed(entry.error), entry.text));
+    each("message_sent", (entry, name) => check(name, copy.messageSent(entry.to), entry.text));
+    each("board_refresh_failed", (entry, name) => check(name, copy.boardRefreshFailed(entry.error), entry.text));
+    each("worktrees_read_failed", (entry, name) => check(name, copy.worktreesReadFailed(entry.error), entry.text));
     check("another_workspace_uses_it", copy.ANOTHER_WORKSPACE_USES_IT, cases.another_workspace_uses_it);
     each("worktrees_kept", (entry, name) => check(name, copy.worktreesKept(entry.kept), entry.text));
     each("recovery_detail", (entry, name) => check(name,
@@ -1677,4 +1680,15 @@ test("Agent Board mission control shows a running team, its decisions, its work 
   await board.getByRole("dialog", { name: drawerLabels.policy_title, exact: true }).waitFor();
   await captureBoardScene(page, "policy", [["1440", { width: 1440, height: 900 }]]);
   await page.keyboard.press("Escape");
+});
+
+// The client labels are written once, in the board copy; the team model imports them.
+test("clientLabels is defined once, in the board copy", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const web = path.join(__dirname, "../../../crates/daedalusd/src/server/web");
+  const definers = fs.readdirSync(web)
+    .filter((name) => name.startsWith("workbench-agent-") && name.endsWith(".js"))
+    .filter((name) => /^const clientLabels\s*=/m.test(fs.readFileSync(path.join(web, name), "utf8")));
+  assert.deepEqual(definers, ["workbench-agent-board-copy.js"]);
 });

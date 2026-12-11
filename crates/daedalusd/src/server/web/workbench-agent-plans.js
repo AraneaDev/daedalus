@@ -6,6 +6,7 @@ import {
   BACK_TO_PLAN, CONFIRM_TERMINAL_STOPPED, GOAL_AGENTS_CHANGED, GOAL_TABLE, HISTORY, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, SEND_BACK,
   YOU_REVIEW_RECOVERY, approveRevision, goalPill, markLabel, recoveryDetail, revisionChanges, revisionTitle,
   youReviewRevision,
+  COPY_LEAD_BRIEF_FAILED,
 } from "./workbench-agent-board-copy.js";
 import {
   boardActions, boardSetupStep, boardStatus, clearBoardStatus, isCurrentBoard, leaveAgentBoard, openBoardSetup,
@@ -662,7 +663,7 @@ function planHandoff(view, plan) {
       await localClipboardWrite(brief);
       if (isCurrentBoard(view)) boardStatus("Lead brief copied.");
     } catch {
-      if (isCurrentBoard(view)) boardStatus("Could not copy the lead brief.", true);
+      if (isCurrentBoard(view)) boardStatus(COPY_LEAD_BRIEF_FAILED, true);
     }
   });
   controls.append(open, copy);

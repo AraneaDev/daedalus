@@ -3,6 +3,8 @@
 // Every function is pure; both sides are checked against
 // scripts/tests/fixtures/agent-team-copy.json.
 
+import { HIDDEN_CHARACTERS, START_A_TEAM, clientLabels } from "./workbench-agent-board-copy.js";
+
 // The most agents one role row starts, and the extra agents a team may request.
 const MAX_ROW_COUNT = 8;
 const MAX_EXTRA_AGENTS = 4;
@@ -11,7 +13,6 @@ const DEFAULT_EXTRA_AGENTS = 2;
 const RESERVED_NAMES = ["person", "team", "you"];
 
 const CLIENTS = ["claude", "codex", "agy"];
-const clientLabels = { claude: "Claude", codex: "Codex", agy: "Agy" };
 const clientLabel = (client) => clientLabels[client] ?? "Agent";
 const MODEL_SUGGESTIONS = {
   claude: ["opus", "sonnet", "haiku", "fable"],
@@ -19,7 +20,6 @@ const MODEL_SUGGESTIONS = {
   agy: ["gemini-4-neon-high", "gemini-4-neon-medium"],
 };
 
-const START_A_TEAM = "Start a team";
 const ADD_AGENTS_TO_THE_TEAM = "Add agents to the team";
 const ADD_AN_AGENT = "Add an agent";
 const STOP_TEAM = "Stop team";
@@ -141,8 +141,6 @@ const worktreeLabels = {
   remove_all_clean: "Remove all clean", also_delete_branch: "Also delete the branch",
   close_stops_team: "Stops the team and closes its terminals first.",
 };
-// `board_copy::visible`: Unicode bidirectional controls and zero-width characters taken out.
-const HIDDEN_CHARACTERS = /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2028\u2029\u2060-\u2064\u2066-\u2069\uFEFF]/gu;
 const visibleText = (text) => text.replace(HIDDEN_CHARACTERS, "");
 // The uncommitted changes the removal confirmation names before "and N more".
 const NAMED_CHANGES = 5;
@@ -400,8 +398,8 @@ function validateAgents(agents, extraAgents, goal) {
 
 export {
   ADD_AGENTS_TO_THE_TEAM, ADD_AN_AGENT, BUILTIN_SHAPES, CLIENTS, DEFAULT_EXTRA_AGENTS, DEFAULT_ROLE, FIRST_SHAPE,
-  HIDDEN_CHARACTERS, MAX_EXTRA_AGENTS, MAX_ROW_COUNT, MODEL_SUGGESTIONS, MODES, NEW_GOAL, PERMISSIONS, PLACES,
-  RESERVED_NAMES, START_A_TEAM, STOP_TEAM, asShape, clientLabel, closesAgentTerminal, deleteShapeConfirm, deriveNames,
+  MAX_EXTRA_AGENTS, MAX_ROW_COUNT, MODEL_SUGGESTIONS, MODES, NEW_GOAL, PERMISSIONS, PLACES,
+  RESERVED_NAMES, STOP_TEAM, asShape, clientLabel, closesAgentTerminal, deleteShapeConfirm, deriveNames,
   dialogLabels, draftAgents, draftSummary, failedAgents, goalNotSent, ignoredFilesDeleted, isClean, isReservedName,
   modeTitle, nameError, nameTyped, newDraft, outcomeLine, outcomeStarted, recordStart, refreshNames,
   removeCleanWorktrees, removeRow, removeWorktreeTitle, requestLabels, requestTitle, reservedNameError, resetRows,

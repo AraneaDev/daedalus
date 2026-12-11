@@ -4,7 +4,7 @@
 // half of `agent_coordination::team_answers`. Display text comes only from
 // workbench-agent-team-model.js.
 import { boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard, refreshBoard } from "./workbench-agent-board.js";
-import { worktreesKept } from "./workbench-agent-board-copy.js";
+import { worktreesKept, worktreesReadFailed } from "./workbench-agent-board-copy.js";
 import { renderFirstRun } from "./workbench-agent-first-run.js";
 import { teamRequest } from "./workbench-agent-team.js";
 import {
@@ -262,7 +262,7 @@ function sectionNodes(view) {
   const worktrees = listed(view);
   const error = view.worktreesError;
   const failure = () => {
-    const line = element("p", error);
+    const line = element("p", worktreesReadFailed(error));
     line.className = "board-meta";
     line.dataset.error = "";
     return line;

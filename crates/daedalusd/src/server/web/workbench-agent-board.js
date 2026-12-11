@@ -1,6 +1,7 @@
 import {
   DISPATCH_DESCRIPTION, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, SETUP_STEPS,
   TEAM_REFRESHED, TEAM_REFRESHING, goalLine, teamRefreshFailed,
+  ACTIVITY_REFRESH_FAILED, boardRefreshFailed,
 } from "./workbench-agent-board-copy.js";
 import {
   boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, proposalById,
@@ -452,7 +453,7 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
       const updated = await timeline;
       if (!isCurrentBoard(view) || view.writing) return;
       if (!updated) {
-        boardStatus("Could not refresh activity.", true, "timeline-read");
+        boardStatus(ACTIVITY_REFRESH_FAILED, true, "timeline-read");
         return;
       }
     }
@@ -468,7 +469,7 @@ async function refreshBoard(view, { explicit = false, fromButton = false } = {})
     if (explicit) void readAgentList(view);
   } catch (error) {
     if (isCurrentBoard(view) && !view.writing && (fromButton || !view.requireCheck)) {
-      boardStatus(fromButton ? "Could not refresh board. " + error.message : error.message, true, "board-read");
+      boardStatus(fromButton ? boardRefreshFailed(error.message) : error.message, true, "board-read");
       // Without a board the Team column still fills from the roster, like the native board's.
       if (fromButton && !view.state) await readTeam(view);
     }

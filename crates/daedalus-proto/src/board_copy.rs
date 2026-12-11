@@ -714,6 +714,28 @@ pub fn team_refresh_failed(error: &str) -> String {
     format!("Could not refresh the team. {error}")
 }
 
+/// The notice after a message went to an agent.
+pub fn message_sent(to: &str) -> String {
+    format!("Message sent to {to}.")
+}
+
+/// A board read the person asked for that failed; the daemon's words follow as the detail.
+pub fn board_refresh_failed(error: &str) -> String {
+    format!("Could not refresh board. {error}")
+}
+
+/// The Worktrees section when reading the list failed; the daemon's words follow as the detail.
+pub fn worktrees_read_failed(error: &str) -> String {
+    format!("Could not read the worktrees. {error}")
+}
+
+/// The terminal tail task ended without an answer.
+pub const TERMINAL_READ_FAILED: &str = "The terminal read failed unexpectedly.";
+/// The terminal tail answered with something other than the screen.
+pub const UNEXPECTED_TERMINAL_REPLY: &str = "Unexpected terminal reply.";
+/// The terminal tail did not answer in time.
+pub const TERMINAL_READ_TIMED_OUT: &str = "The terminal read timed out.";
+
 /// Remove all clean's reason for keeping a worktree whose agent is on the board of another
 /// workspace open on the same folder.
 pub const ANOTHER_WORKSPACE_USES_IT: &str = "Another workspace uses it.";
@@ -1477,6 +1499,21 @@ mod tests {
         for case in cases("worktrees_kept") {
             let kept: Vec<crate::agent_team::KeptWorktree> = get(&case["kept"]);
             assert_eq!(worktrees_kept(&kept), optional_text(&case, "text"));
+        }
+        for case in cases("message_sent") {
+            assert_eq!(message_sent(case["to"].as_str().unwrap()), text(&case));
+        }
+        for case in cases("board_refresh_failed") {
+            assert_eq!(
+                board_refresh_failed(case["error"].as_str().unwrap()),
+                text(&case)
+            );
+        }
+        for case in cases("worktrees_read_failed") {
+            assert_eq!(
+                worktrees_read_failed(case["error"].as_str().unwrap()),
+                text(&case)
+            );
         }
         for case in cases("team_refresh_failed") {
             let error = case["error"].as_str().unwrap();

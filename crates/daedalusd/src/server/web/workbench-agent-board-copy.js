@@ -7,7 +7,9 @@
 // `EventKind::describe` directly; passing it in keeps this module free of DOM code, so node
 // tests can import it. The fixture test passes the real describer.
 
-import { HIDDEN_CHARACTERS as hiddenCharacters, START_A_TEAM } from "./workbench-agent-team-model.js";
+// `board_copy::visible`: Unicode bidirectional controls and zero-width characters taken out.
+const HIDDEN_CHARACTERS = /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2028\u2029\u2060-\u2064\u2066-\u2069\uFEFF]/gu;
+const START_A_TEAM = "Start a team";
 
 const PERSON = "the person";
 const TEAM = "the team";
@@ -204,11 +206,11 @@ const YOU_REVIEW_RECOVERY = "You review task recovery";
 
 // A message's text as the board shows it: the hidden characters taken out, so a bidi override
 // or a zero-width character cannot disguise what it says.
-const messageText = (text) => text.replace(hiddenCharacters, "");
+const messageText = (text) => text.replace(HIDDEN_CHARACTERS, "");
 
 // "Reason: {reason}" with the hidden characters taken out; empty when nothing is left to show.
 function requestReason(reason) {
-  const clean = reason.replace(hiddenCharacters, "").trim();
+  const clean = reason.replace(HIDDEN_CHARACTERS, "").trim();
   return clean ? "Reason: " + clean : "";
 }
 
@@ -390,6 +392,16 @@ function liveLine(lastLine) {
 
 // The Team column when reading the agents failed.
 const teamRefreshFailed = (error) => "Could not refresh the team. " + error;
+// The notice after a message went to an agent: `board_copy::message_sent`.
+const messageSent = (to) => "Message sent to " + to + ".";
+// A board read the person asked for that failed, and the Worktrees section's failed read; the daemon's
+// words follow as the detail: `board_copy::board_refresh_failed` and `worktrees_read_failed`.
+const boardRefreshFailed = (error) => "Could not refresh board. " + error;
+const worktreesReadFailed = (error) => "Could not read the worktrees. " + error;
+// Browser-only status lines; the native board has no clipboard brief or activity timeline read.
+const COPY_BRIEF_FAILED = "Could not copy the brief.";
+const COPY_LEAD_BRIEF_FAILED = "Could not copy the lead brief.";
+const ACTIVITY_REFRESH_FAILED = "Could not refresh activity.";
 
 // Remove all clean's reason for keeping a worktree whose agent is on the board of another
 // workspace open on the same folder.
@@ -616,7 +628,7 @@ const controlCharacters = /[\u0000-\u001F\u007F-\u009F]/gu;
 function terminalTail(rows) {
   const tail = [];
   for (let index = rows.length - 1; index >= 0 && tail.length < TAIL_ROWS; index -= 1) {
-    const line = screenLine(rows[index].replace(controlCharacters, "").replace(hiddenCharacters, ""));
+    const line = screenLine(rows[index].replace(controlCharacters, "").replace(HIDDEN_CHARACTERS, ""));
     if (line !== null) tail.push(line);
   }
   return tail.reverse();
@@ -637,6 +649,8 @@ export {
   taskPill, terminalTail, threadEmpty, threadPlaceholder,
 };
 export {
+  ACTIVITY_REFRESH_FAILED, COPY_BRIEF_FAILED, COPY_LEAD_BRIEF_FAILED, HIDDEN_CHARACTERS, START_A_TEAM,
+  boardRefreshFailed, messageSent, worktreesReadFailed,
   ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_CHANGED, ANOTHER_WORKSPACE_USES_IT, AGENT_PICKER, AGENT_RECONNECTED, APPROVE_TASK, BLOCKED_PILL,
   CHECK_FOR_NEW_EVENTS, CLAIM_GONE, CLAIM_NEXT, DISPATCH_DESCRIPTION, GOAL_AGENTS_CHANGED, REDISPATCH_RECONNECTED,
   COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONFIRM_TERMINAL_STOPPED, CONVERSATION_EMPTY, CONVERSATION_GAP,

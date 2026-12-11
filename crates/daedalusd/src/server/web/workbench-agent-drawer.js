@@ -8,6 +8,7 @@ import {
   SECTION_TERMINAL, SECTION_THREAD, SEND_MESSAGE, TAIL_EMPTY, TAIL_LOADING, agentDrawerIdentity, cardState,
   drawerTaskLine, messageHeader, messageText, outcomeLabel, policyChip, policyDescription, removeAgent, removeQuestion, tailFailed,
   tailOffline, taskPill, terminalTail, threadEmpty, threadPlaceholder,
+  COPY_BRIEF_FAILED,
 } from "./workbench-agent-board-copy.js";
 import {
   boardActions, boardRegionFocus, boardStatus, closeDrawer, currentBoardView, isCurrentBoard, openDrawer, writeBoard,
@@ -321,7 +322,7 @@ function menuRows(view, entry, events) {
         await localClipboardWrite(brief);
         boardStatus("Brief copied.");
       } catch {
-        boardStatus("Could not copy the brief.", true);
+        boardStatus(COPY_BRIEF_FAILED, true);
       }
     }));
   }

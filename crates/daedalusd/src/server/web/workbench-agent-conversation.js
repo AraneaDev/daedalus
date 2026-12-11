@@ -6,6 +6,7 @@ import {
   CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, EVERYONE, FILTER_ALL, FILTER_MESSAGES,
   FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_MESSAGE, TEAM, agentPickerLabel, clock, composeAddress, eventLine,
   foldLine, foldToggle, isRoutine, messageHeader, messageText, outcomeLabel, resultCardLabel, resultOwner, taskPill, unknownAgent,
+  COPY_BRIEF_FAILED, messageSent,
 } from "./workbench-agent-board-copy.js";
 import {
   agentRead, boardRegionFocus, boardStatus, clearBoardStatus, closeDrawer, currentBoardView, isCurrentBoard,
@@ -225,7 +226,7 @@ function copyBrief(brief) {
       await localClipboardWrite(brief);
       if (view) boardStatus("Brief copied.");
     } catch {
-      if (view) boardStatus("Could not copy the brief.", true);
+      if (view) boardStatus(COPY_BRIEF_FAILED, true);
     }
   });
   copy.dataset.focusKey = "copy-brief";
@@ -592,7 +593,7 @@ function sendToAgent(view, to, text, sent) {
   state.sending = true;
   void writeBoard(view, "agent.send", () => ({ from: PERSON, to, text }), () => {
     sent();
-    return "Message sent to " + to + ".";
+    return messageSent(to);
   }).finally(() => { state.sending = false; });
 }
 on("board-compose", "submit", (event) => {
