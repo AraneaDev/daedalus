@@ -102,7 +102,14 @@ impl DaedalusApp {
             Action::Worktree(action) => self.activate_worktree(action, visible),
             Action::Plan(action) => self.activate_plan(action),
             Action::Edit(kind) if kind.is_plan() => self.open_plan_editor(kind),
-            Action::Conversation(filter) => select_conversation(panel, visible, filter),
+            Action::Conversation(filter) => {
+                // "Show all in Conversation" sits in Work, beside a drawer that hides the
+                // conversation it filters.
+                if visible {
+                    self.uncover_conversation();
+                }
+                select_conversation(&mut self.state.agent_board, visible, filter);
+            }
             Action::ConversationAgentPicker => toggle_agent_picker(panel, visible),
             Action::ComposeField => {
                 if visible {
@@ -202,7 +209,7 @@ impl DaedalusApp {
                 panel.focused = first.or_else(|| Some(panel.region_focus()));
             }
             Action::DismissAsk(sequence) => self.dismiss_ask(sequence),
-            Action::ReplyTo(name) => self.reply_to(name),
+            Action::ReplyTo(name) => self.reply_to(name, visible),
             Action::TaskDetails(task) => self.open_task_details(task),
             Action::ResultDetails(sequence) => self.open_result_details(sequence),
             Action::CloseDetails => self.close_task_details(),
@@ -497,6 +504,27 @@ impl DaedalusApp {
         false
     }
 
+    /// Closes every drawer layer that covers the conversation, innermost first and each the
+    /// way Escape closes it, so focus can move into the conversation. What the drawer would
+    /// return focus to is dropped: the caller moves focus on.
+    fn uncover_conversation(&mut self) {
+        let multiple_workspaces = self.state.workspaces.len() > 1;
+        // A layer that does not close, such as an editor restoring its draft, still ends
+        // the walk.
+        for _ in 0..8 {
+            let panel = &self.state.agent_board;
+            if panel.drawer().is_none() {
+                break;
+            }
+            let escape = panel.escape_action(multiple_workspaces);
+            if escape == Action::Toggle {
+                break;
+            }
+            self.activate_agent_board(escape);
+        }
+        self.state.agent_board.drawer_return = None;
+    }
+
     /// Hides a question to the person on this device; the workspace remembers it.
     fn dismiss_ask(&mut self, sequence: u64) {
         use daedalus_ui::view_preferences::DISMISSED_ASKS_KEPT;
@@ -517,7 +545,11 @@ impl DaedalusApp {
     }
 
     /// Starts a message to the agent that asked: the box names it, and takes focus.
-    fn reply_to(&mut self, name: String) {
+    fn reply_to(&mut self, name: String, visible: bool) {
+        if !visible {
+            return;
+        }
+        self.uncover_conversation();
         let panel = &mut self.state.agent_board;
         panel.set_compose(format!("@{name} "));
         panel.focused = Some(Action::ComposeField);

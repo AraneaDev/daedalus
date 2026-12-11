@@ -243,6 +243,6 @@ function renderTaskDetails() {
 }
 
 export {
-  boardBrief, closeTaskDetails, renderTaskDetails, setBoardDraftControls, showTaskDetails, startAgentTasks,
-  updateBoardPanel,
+  boardBrief, closeTaskDetails, frontDrawer, renderTaskDetails, setBoardDraftControls, showTaskDetails,
+  startAgentTasks, updateBoardPanel,
 };

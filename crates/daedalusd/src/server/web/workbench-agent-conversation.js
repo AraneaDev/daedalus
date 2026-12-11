@@ -8,13 +8,13 @@ import {
   foldLine, foldToggle, isRoutine, messageHeader, outcomeLabel, resultCardLabel, resultOwner, taskPill, unknownAgent,
 } from "./workbench-agent-board-copy.js";
 import {
-  agentRead, boardRegionFocus, boardStatus, clearBoardStatus, currentBoardView, isCurrentBoard, openDrawer,
-  renderBoardRegions, writeBoard,
+  agentRead, boardRegionFocus, boardStatus, clearBoardStatus, closeDrawer, currentBoardView, isCurrentBoard,
+  openDrawer, renderBoardRegions, writeBoard,
 } from "./workbench-agent-board.js";
 import { focusDrawerClose, registerDrawer } from "./workbench-agent-drawer.js";
 import { agentClientLabel, boardEvents, boardParticipants, member, policyLabel } from "./workbench-agent-model.js";
 import { openDispatch } from "./workbench-agent-operations.js";
-import { boardBrief, updateBoardPanel } from "./workbench-agent-tasks.js";
+import { boardBrief, frontDrawer, updateBoardPanel } from "./workbench-agent-tasks.js";
 import { outcomeOf, outcomeTones, pill } from "./workbench-agent-work.js";
 import { localClipboardWrite } from "./workbench-client-local.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
@@ -475,9 +475,20 @@ function closeResultDetails(view, focus = true) {
   }
 }
 
+// Closes every drawer layer that covers the conversation, innermost first, so focus can move
+// into it. What a drawer would return focus to is dropped: the caller moves focus on. As native
+// `uncover_conversation`.
+function uncoverConversation(view) {
+  // A layer that does not close still ends the walk.
+  for (let layer = 0; layer < 8 && frontDrawer(view); layer++) closeDrawer(view);
+  view.drawerOpener = null;
+  view.drawerAttention = null;
+}
+
 // "Show all in Conversation" under Done: the conversation's results, for one agent or everyone.
 function showResults(view, name) {
   if (!isCurrentBoard(view)) return;
+  uncoverConversation(view);
   selectConversation(view, { kind: "results", agent: name });
   byId("board-conversation-filters").querySelector('[data-conversation-kind="results"]').focus();
 }
@@ -485,6 +496,7 @@ function showResults(view, name) {
 // Reply in Needs you: the box names the agent that asked, and takes focus.
 function replyTo(view, name) {
   if (!isCurrentBoard(view)) return;
+  uncoverConversation(view);
   const field = byId("board-compose-text");
   field.value = "@" + name + " ";
   conversationState(view).error = "";

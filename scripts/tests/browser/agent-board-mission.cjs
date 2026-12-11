@@ -652,6 +652,46 @@ test("Agent Board Done shows results with outcomes, opens them and links to the 
   assert(await results.evaluate((node) => node === document.activeElement));
 });
 
+test("Agent Board Reply and Show all beside an open drawer close it and keep the keyboard", async (t) => {
+  const { board, team, work, needs, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("docs", 1), agent("builder", 2)];
+    state.board.recent = [
+      { sequence: 1, at_ms: minutesAgo(30), kind: "task_dispatched", task: standalone(1, "Collect evidence", "builder") },
+      { sequence: 2, at_ms: minutesAgo(12), kind: "task_finished", name: "builder",
+        task: standalone(1, "", "").id, outcome: "completed", result: "Evidence collected" },
+      { sequence: 3, at_ms: minutesAgo(4), kind: "message", from: "docs", to: "the person", text: "Ship it tonight?" },
+    ];
+  });
+  await page.setViewportSize({ width: 1700, height: 900 });
+  const drawer = drawerOf(board);
+  const openDrawer = async () => {
+    await team.locator('[data-agent-card][data-focus-group="builder"]')
+      .getByRole("button", { name: copyFixture.conversation_labels.details + " · builder", exact: true }).click();
+    await drawer.locator("#board-drawer-header").getByRole("heading", { name: "builder", exact: true }).waitFor();
+  };
+  // Needs you and Work sit beside the drawer; a control there runs as if clicked.
+  const press = (control) => control.evaluate((node) => node.click());
+  await openDrawer();
+  const reply = needs.locator("#board-attention-list article").filter({
+    has: page.getByRole("heading", { name: "docs asks", exact: true }) }).locator("button", { hasText: "Reply" });
+  await press(reply);
+  await drawer.waitFor({ state: "hidden" });
+  const message = board.getByRole("textbox", { name: copyFixture.conversation_labels.compose_label, exact: true });
+  assert(await message.evaluate((node) => node === document.activeElement), "the box takes focus");
+  await page.keyboard.type("Yes, ship it.");
+  assert.equal(await message.inputValue(), "@docs Yes, ship it.");
+
+  await openDrawer();
+  const showAll = work.locator('[data-work-column="done"]')
+    .locator("button", { hasText: copyFixture.team_and_work_labels.show_all_in_conversation });
+  await press(showAll);
+  await drawer.waitFor({ state: "hidden" });
+  const results = board.locator("#board-conversation-filters")
+    .getByRole("button", { name: copyFixture.conversation_labels.filter_results, exact: true });
+  assert.equal(await results.getAttribute("aria-pressed"), "true");
+  assert(await results.evaluate((node) => node === document.activeElement), "the Results filter takes focus");
+});
+
 test("Agent Board hides the setup step while a drawer is open, as the native board does", async (t) => {
   const { board, team, needs, state } = await openTeamBoard(t, (state) => {
     state.board.participants = [agent("lead", null)];

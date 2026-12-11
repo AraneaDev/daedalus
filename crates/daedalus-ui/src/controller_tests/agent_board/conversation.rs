@@ -478,6 +478,90 @@ fn reply_from_needs_you_prefills_the_agent_and_focuses_the_box() {
     );
 }
 
+/// A wide board: Needs you and Work keep a column beside an open drawer, the
+/// conversation does not.
+fn wide(w: &Workbench) -> BoardLayout {
+    daedalus_ui::agent_board::layout(
+        &w.app.state,
+        daedalus_ui::layout::Rect::new(0., 0., 1700., 900.),
+        1.,
+    )
+}
+
+fn action_of(board: &BoardLayout, label: &str) -> Action {
+    board
+        .items
+        .iter()
+        .find(|item| item.label == label)
+        .and_then(|item| item.action.clone())
+        .unwrap_or_else(|| panic!("{label} is on the board"))
+}
+
+#[test]
+fn reply_beside_an_open_drawer_closes_it_and_types_into_the_box() {
+    let (mut w, _) = conversation_board();
+    w.app.state.agent_board.timeline = vec![message(1, AT_2031, "lead", PERSON, "Merge it?")];
+    let opener = Action::OpenDrawer(Drawer::Agent("builder-1".into()));
+    w.app.focus_agent_board(opener.clone());
+    w.app.activate_agent_board(opener);
+    let board = wide(&w);
+    assert!(board.drawer().is_some(), "the agent drawer is open");
+    assert!(
+        conversation(&board).is_empty(),
+        "the drawer hides the conversation"
+    );
+    w.app
+        .activate_agent_board(action_of(&board, board_copy::REPLY));
+    let panel = &w.app.state.agent_board;
+    assert_eq!(panel.agent_drawer, None);
+    assert_eq!(panel.drawer(), None);
+    assert_eq!(panel.drawer_return, None);
+    assert_eq!(panel.conversation_draft, "@lead ");
+    assert_eq!(panel.focused, Some(Action::ComposeField));
+    let board = wide(&w);
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(Action::ComposeField)
+                && board.region_of(item) == Region::Conversation)
+    );
+    // The next key lands in the box.
+    w.app.commit_text("ship it".into());
+    assert_eq!(w.app.state.agent_board.conversation_draft, "@lead ship it");
+    assert_eq!(w.app.state.agent_board.focused, Some(Action::ComposeField));
+}
+
+#[test]
+fn show_all_beside_an_open_drawer_closes_it_and_shows_the_filter() {
+    let (mut w, _) = conversation_board();
+    w.app.state.agent_board.timeline = vec![finished(
+        1,
+        "builder-1",
+        uuid::Uuid::new_v4(),
+        Outcome::Completed,
+        "Patch written",
+    )];
+    w.app
+        .activate_agent_board(Action::OpenDrawer(Drawer::Agent("lead".into())));
+    let board = wide(&w);
+    assert!(board.drawer().is_some(), "the agent drawer is open");
+    let show_all = action_of(&board, board_copy::SHOW_ALL_IN_CONVERSATION);
+    w.app.activate_agent_board(show_all.clone());
+    let panel = &w.app.state.agent_board;
+    assert_eq!(panel.drawer(), None);
+    assert_eq!(panel.conversation.kind, ActivityType::Results);
+    assert_eq!(panel.focused, Some(show_all.clone()));
+    let board = wide(&w);
+    assert!(
+        board
+            .items
+            .iter()
+            .any(|item| item.action == Some(show_all.clone())
+                && board.region_of(item) == Region::Conversation)
+    );
+}
+
 #[test]
 fn the_feed_is_a_log_that_announces_new_entries_politely() {
     let (mut w, _) = conversation_board();
