@@ -1555,17 +1555,27 @@ test("Agent Board header keeps its first two actions and moves the rest into Mor
   const shown = () => actions.locator(":scope button").evaluateAll((nodes) => nodes
     .filter((node) => node.getClientRects().length && !node.closest("[role=menu]"))
     .map((node) => node.getAttribute("aria-label") ?? node.textContent.trim()));
+  // The header draws its actions over more than one frame, so read it until it settles.
+  const shows = async (expected) => {
+    let last;
+    for (let i = 0; i < 100; i++) {
+      last = await shown();
+      if (JSON.stringify(last) === JSON.stringify(expected)) return;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    assert.deepEqual(last, expected);
+  };
   // Wide: every action in the header, no menu.
   await page.setViewportSize({ width: 1600, height: 900 });
   await actions.getByRole("button", { name: "New goal", exact: true }).waitFor();
   // In the native order: Propose task, New goal, the team actions, Refresh board.
   const team = [teamLabels.start_a_team, teamLabels.add_an_agent];
-  assert.deepEqual(await shown(), ["Propose task", "New goal", ...team, drawerLabels.refresh_board]);
+  await shows(["Propose task", "New goal", ...team, drawerLabels.refresh_board]);
   // Under 1200 px of board: the first two stay, the rest move into More actions.
   await page.setViewportSize({ width: 1240, height: 900 });
   const more = actions.getByRole("button", { name: drawerLabels.more_actions, exact: true });
   await more.waitFor();
-  assert.deepEqual(await shown(), ["Propose task", "New goal", drawerLabels.more_actions]);
+  await shows(["Propose task", "New goal", drawerLabels.more_actions]);
   await more.click();
   const menu = actions.getByRole("menu");
   // The browser's way back to the terminals is the Terminals view switch above the board.
@@ -1578,7 +1588,7 @@ test("Agent Board header keeps its first two actions and moves the rest into Mor
   state.board.orchestrator = null;
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
   await actions.getByRole("button", { name: "Propose task", exact: true }).waitFor({ state: "hidden" });
-  assert.deepEqual(await shown(), ["New goal", team[0], drawerLabels.more_actions]);
+  await shows(["New goal", team[0], drawerLabels.more_actions]);
   // With nothing to move there is no menu at all: on the same narrow board, while the board is
   // read again the team actions wait for it, which leaves two actions.
   let release;
@@ -1590,7 +1600,7 @@ test("Agent Board header keeps its first two actions and moves the rest into Mor
   await actions.getByRole("button", { name: drawerLabels.refresh_board, exact: true }).waitFor();
   assert(await board.evaluate((node) => node.getBoundingClientRect().width < 1200));
   assert.equal(await more.isVisible(), false);
-  assert.deepEqual(await shown(), ["New goal", drawerLabels.refresh_board]);
+  await shows(["New goal", drawerLabels.refresh_board]);
   release();
   await more.waitFor();
 });
