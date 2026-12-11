@@ -4,7 +4,7 @@
 import {
   CHECK_FOR_NEW_EVENTS, COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONVERSATION_EMPTY, CONVERSATION_GAP, CONVERSATION_LOADING,
   CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, EVERYONE, FILTER_ALL, FILTER_MESSAGES,
-  FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_IN_PROGRESS, SEND_MESSAGE, TEAM, agentPickerLabel, bareMention, clock,
+  FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_MESSAGE, TEAM, agentPickerLabel, bareMention, clock,
   composeAddress, eventLine,
   foldLine, foldToggle, isRoutine, messageHeader, messageText, outcomeLabel, resultCardLabel, resultOwner, taskPill, unknownAgent,
   COPY_BRIEF_FAILED, messageSent,
@@ -596,6 +596,21 @@ function renderResultDetails(view) {
   updateBoardPanel();
 }
 
+// While another board write is in flight a send waits for it and then goes out, as native
+// queues it. One send waits at a time: a second press before then queues nothing more. The draft
+// stays in the box, and the box is read again when the write settles.
+function queueBehindWrite(view, send) {
+  if (!view.writing) return false;
+  const state = conversationState(view);
+  if (state.queued) return true;
+  state.queued = true;
+  view.afterWrite = () => {
+    state.queued = false;
+    if (isCurrentBoard(view)) send();
+  };
+  return true;
+}
+
 // Sends what the box holds: to the agent it names first, or to the whole team, from the
 // person. One message at a time: a second Enter or click while one is on its way sends nothing.
 function sendConversation(view) {
@@ -612,15 +627,10 @@ function sendConversation(view) {
     }
     return;
   }
-  // A second press while this message is on its way sends nothing; another board write in
-  // progress says why the message waits.
+  // A second press while this message is on its way sends nothing.
   if (state.sending) return;
   const { to, text } = address;
-  if (view.writing) {
-    state.error = SEND_IN_PROGRESS;
-    renderCompose(view);
-    return;
-  }
+  if (queueBehindWrite(view, () => sendConversation(view))) return;
   if (to !== TEAM && !member(view, to)) {
     state.error = unknownAgent(to);
     renderCompose(view);
@@ -649,10 +659,7 @@ function sendToAgent(view, to, text, sent) {
   if (!isCurrentBoard(view) || !view.state) return;
   const state = conversationState(view);
   if (state.sending) return;
-  if (view.writing) {
-    boardStatus(SEND_IN_PROGRESS, true);
-    return;
-  }
+  if (queueBehindWrite(view, () => sendToAgent(view, to, text, sent))) return;
   state.sending = true;
   void writeBoard(view, "agent.send", () => ({ from: PERSON, to, text }), () => {
     sent();

@@ -167,11 +167,7 @@ function closeAgentDrawer(view, focus = true) {
   view.tailTicket = (view.tailTicket ?? 0) + 1;
   clearTimeout(view.tailTimer);
   updateBoardPanel();
-  // Replaced by another drawer: its opener is spent, not kept for the next drawer to inherit.
-  if (!focus) {
-    view.drawerOpener = null;
-    return;
-  }
+  if (!focus) return;
   const opener = view.drawerOpener;
   view.drawerOpener = null;
   const card = byId("board-agent-cards").querySelector(`[data-focus-group="${CSS.escape(name)}"] [data-focus-key="details"]`);

@@ -123,7 +123,6 @@ test("Agent Board copy matches the shared board copy fixture", async (t) => {
     each("bare_mention", (entry, name) => check(name, copy.bareMention(entry.draft), entry.text));
     check("start_in_progress", copy.START_IN_PROGRESS, cases.start_in_progress);
     check("goal_mark_column", copy.GOAL_MARK_COLUMN, cases.goal_mark_column);
-    check("send_in_progress", copy.SEND_IN_PROGRESS, cases.send_in_progress);
     each("unknown_agent", (entry, name) => check(name, copy.unknownAgent(entry.name), entry.text));
     each("agent_picker_label", (entry, name) => check(name, copy.agentPickerLabel(entry.agent), entry.text));
     each("result_card", (entry, name) => check(name,
@@ -660,6 +659,46 @@ test("Agent Board Done shows results with outcomes, opens them and links to the 
     .getByRole("button", { name: copyFixture.conversation_labels.filter_results, exact: true });
   assert.equal(await results.getAttribute("aria-pressed"), "true");
   assert(await results.evaluate((node) => node === document.activeElement));
+});
+
+test("Agent Board returns focus to the region, not a hidden result row, when its row is not shown", async (t) => {
+  const { board, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+    state.board.recent = [
+      { sequence: 1, at_ms: minutesAgo(30), kind: "task_dispatched", task: standalone(1, "Collect evidence", "builder") },
+      { sequence: 2, at_ms: minutesAgo(12), kind: "task_finished", name: "builder",
+        task: standalone(1, "", "").id, outcome: "completed", result: "Evidence collected" },
+    ];
+  });
+  const row = board.locator("#board-feed [data-result-sequence]").first();
+  await row.waitFor();
+  await row.evaluate((node) => node.click());
+  const drawer = drawerOf(board);
+  await drawer.waitFor();
+  // The row leaves the layout while the drawer is open (the filter or the window dropped it).
+  await page.evaluate(() => { for (const node of document.querySelectorAll("#board-feed [data-result-sequence]")) node.hidden = true; });
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  const focus = await page.evaluate(() => ({
+    result: document.activeElement.hasAttribute("data-result-sequence"),
+    shown: document.activeElement.getClientRects().length > 0, board: document.getElementById("agent-board").contains(document.activeElement),
+  }));
+  assert.deepEqual(focus, { result: false, shown: true, board: true });
+});
+
+test("Agent Board does not return focus to a drawer opener a goal drawer replaced", async (t) => {
+  const { board, page } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1)];
+  });
+  const details = board.locator('#board-agent-cards [data-focus-group="builder"] [data-focus-key="details"]');
+  await details.click();
+  const drawer = drawerOf(board);
+  await drawer.waitFor();
+  // Replace the agent drawer with the goal drawer, opened with no opener (as from Review).
+  await board.locator("#board-goal-line").evaluate((node) => node.click());
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert.equal(await details.evaluate((node) => node === document.activeElement), false, "focus is not on the old opener");
 });
 
 test("Agent Board Reply and Show all beside an open drawer close it and keep the keyboard", async (t) => {

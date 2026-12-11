@@ -562,11 +562,6 @@ pub fn bare_mention(draft: &str) -> Option<String> {
 /// way.
 pub const START_IN_PROGRESS: &str = "A start is already in progress. Wait for it to finish.";
 
-/// What the conversation box says when Send is pressed while another board action is still
-/// running. The browser board shows it; the message stays in the box.
-pub const SEND_IN_PROGRESS: &str =
-    "Another board action is still running. Send again when it finishes.";
-
 /// What the conversation box reads as to assistive technology; its placeholder says what
 /// to write.
 pub const COMPOSE_LABEL: &str = "Message";
@@ -1616,10 +1611,6 @@ mod tests {
         assert_eq!(
             START_IN_PROGRESS,
             fixture["start_in_progress"].as_str().unwrap()
-        );
-        assert_eq!(
-            SEND_IN_PROGRESS,
-            fixture["send_in_progress"].as_str().unwrap()
         );
         for case in cases("unknown_agent") {
             let name = case["name"].as_str().unwrap();

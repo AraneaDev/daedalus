@@ -486,7 +486,7 @@ test("Agent Board compose refusals announce late and clear when the draft change
   await error.waitFor({ state: "hidden" });
 });
 
-test("Agent Board says why a message waits while another board action is writing", async (t) => {
+test("Agent Board send during another board write waits and then sends once", async (t) => {
   const { page, board, state, calls, message, send, error } = await openComposeBoard(t);
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -499,15 +499,17 @@ test("Agent Board says why a message waits while another board action is writing
   await message.fill("@lead hello");
   // Enter, not a click: a press outside the open popover would dismiss it and move the button.
   await message.press("Enter");
-  await error.getByText(copyFixture.send_in_progress, { exact: true }).waitFor();
-  assert(!calls.some(({ request }) => request.action === "agent.send"));
+  await message.press("Enter");
+  await page.waitForTimeout(200);
+  assert(!calls.some(({ request }) => request.action === "agent.send"), "nothing is sent during the write");
   assert.equal(await message.inputValue(), "@lead hello", "the draft stays in the box");
+  assert(await error.isHidden());
   release();
-  await board.getByText("Approval mode updated.").waitFor();
-  await send.click();
   await poll(() => calls.some(({ request }) => request.action === "agent.send"));
-  await error.waitFor({ state: "hidden" });
-  assert.equal(await page.locator("#board-compose-text").inputValue(), "");
+  await poll(async () => (await page.locator("#board-compose-text").inputValue()) === "");
+  await page.waitForTimeout(300);
+  assert.equal(calls.filter(({ request }) => request.action === "agent.send").length, 1, "queued once, sent once");
+  void send;
 });
 
 test("Agent Board shows a team message the Agent filter would hide", async (t) => {

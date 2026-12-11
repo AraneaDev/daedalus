@@ -607,6 +607,8 @@ async function refreshAfterWrite(view, action, reply, message, sameSelection) {
 function restoreWriteControls(view, operation, progress, showBoardProgress) {
   const planWrite = view.writing === "plan";
   view.writing = false;
+  const waiting = view.afterWrite;
+  view.afterWrite = null;
   if (isCurrentBoard(view)) {
     if (planWrite && view.state) attentionActions.renderAttention(view, boardActions);
     if (showBoardProgress && byId("board-status").textContent === progress) boardStatus("");
@@ -616,6 +618,8 @@ function restoreWriteControls(view, operation, progress, showBoardProgress) {
     if (view.requireCheck) taskActions.setBoardDraftControls(true);
     byId("board-operation-submit").removeAttribute("aria-disabled");
   }
+  // A send that waited for this write goes out now.
+  waiting?.();
 }
 
 async function writeBoard(view, action, fields, success, operation = null) {
