@@ -3,7 +3,7 @@
 
 use super::*;
 use daedalus_proto::agent_bus::Participant;
-use daedalus_ui::agent_board::{BoardLayout, Drawer, FrameMode, GoalView, Region};
+use daedalus_ui::agent_board::{BoardLayout, Drawer, FrameMode, GoalView, Item, Region};
 use daedalus_ui::layout::Rect;
 
 fn fixture() -> serde_json::Value {
@@ -269,6 +269,74 @@ fn a_phone_width_board_stacks_every_region_in_one_column() {
         regions.iter().position(|name| *name == pair[0])
             < regions.iter().position(|name| *name == pair[1])
     }));
+}
+
+#[test]
+fn a_phone_header_keeps_its_labels_whole_and_stacks_its_actions_under_the_picker() {
+    let mut w = Workbench::new();
+    let ws = workspace("Mission control");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    // A second workspace brings the picker.
+    w.app.state.set_workspaces(vec![ws, workspace("Release")]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            orchestrator: Some("lead".into()),
+            participants: vec![member("lead", pane)],
+            ..Board::default()
+        },
+    );
+    // 390 px at 1.5, as the showcase captures the phone board.
+    let scale = 1.5;
+    let board =
+        daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 390., 780.), scale);
+    assert_eq!(board.regions.mode, FrameMode::Compact);
+    let header = board.regions.header;
+    let in_header = |item: &&Item| item.rect.y < header.bottom();
+    let find = |test: &dyn Fn(&Item) -> bool| {
+        board
+            .items
+            .iter()
+            .filter(in_header)
+            .find(|item| test(item))
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "{:?}",
+                    board.items.iter().filter(in_header).collect::<Vec<_>>()
+                )
+            })
+    };
+    // More actions takes only what its label needs, which leaves the title room for
+    // "Agent Board" at its 18 px size.
+    let title = find(&|item| item.label == "Agent Board");
+    assert!(title.rect.width >= 120. * scale, "{title:?}");
+    let more = find(&|item| item.label == daedalus_proto::board_copy::MORE_ACTIONS);
+    assert!(title.rect.right() <= more.rect.x);
+    // The policy chip keeps its label.
+    let policy = find(&|item| item.action == Some(Action::Popover(Some(Popover::Policy))));
+    assert!(policy.rect.right() <= header.right());
+    // The picker has the action row to itself; the actions sit on a row of their own below.
+    let picker = find(&|item| item.action == Some(Action::WorkspacePicker));
+    assert!(picker.rect.width >= header.width - 8. * scale, "{picker:?}");
+    let actions: Vec<Item> = board
+        .items
+        .iter()
+        .filter(in_header)
+        .filter(|item| {
+            item.action.as_ref().is_some_and(|action| {
+                daedalus_ui::agent_board::is_header_action(action) && *action != Action::Toggle
+            })
+        })
+        .cloned()
+        .collect();
+    assert!(!actions.is_empty());
+    for action in &actions {
+        assert!(action.rect.y >= picker.rect.bottom(), "{action:?}");
+        assert!(action.rect.x >= header.x && action.rect.right() <= header.right() + 0.5);
+    }
 }
 
 #[test]

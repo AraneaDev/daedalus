@@ -325,6 +325,8 @@ fn workspace_label(state: &AppState, workspace: &WorkspaceView) -> String {
 /// The items placed so far, and the region whose rows are being placed.
 struct LayoutBuilder {
     bounds: Rect,
+    /// How a compact header places the workspace picker and the actions.
+    compact: CompactActions,
     scale: f32,
     row_height: f32,
     refresh_span: f32,
@@ -837,10 +839,14 @@ fn picker_slot(
     title_end: f32,
     back_span: f32,
     scale: f32,
+    picker_alone: bool,
 ) -> Rect {
     let w = header.width;
     // A compact header with an open drawer is one row, so the picker joins the title.
-    if mode == FrameMode::Compact && header.height >= 2. * row_height {
+    if mode == FrameMode::Compact && header.height >= 2. * row_height && picker_alone {
+        // The picker has the action row to itself; the actions sit on rows below.
+        Rect::new(header.x, header.y + 2. * row_height, w, row_height)
+    } else if mode == FrameMode::Compact && header.height >= 2. * row_height {
         Rect::new(header.x, header.y + 2. * row_height, w * 0.5, row_height)
     } else {
         let room = (w - back_span - title_end).max(0.);
@@ -849,13 +855,76 @@ fn picker_slot(
     }
 }
 
+/// How a compact header places the workspace picker and the header's actions below the goal
+/// row: side by side while their labels fit, otherwise the picker on a row of its own and the
+/// actions one a row.
+#[derive(Clone, Copy, Debug, Default)]
+struct CompactActions {
+    picker_alone: bool,
+    stacked: bool,
+    count: usize,
+}
+
+impl CompactActions {
+    /// The compact header's rows: title, goal, then the picker and action rows.
+    fn rows(self) -> usize {
+        let picker = usize::from(self.picker_alone);
+        2 + picker + if self.stacked { self.count.max(1) } else { 1 }
+    }
+}
+
+fn compact_actions(
+    state: &AppState,
+    mode: FrameMode,
+    width: f32,
+    scale: f32,
+    kept: Option<usize>,
+) -> CompactActions {
+    if mode != FrameMode::Compact {
+        return CompactActions::default();
+    }
+    let mut actions = board_actions(state);
+    if let Some(kept) = kept {
+        actions.truncate(kept);
+    }
+    let total: f32 = actions
+        .iter()
+        .map(|cell| label_span(&cell.0, scale, f32::INFINITY))
+        .sum();
+    let picker = state.workspaces.len() > 1 && !actions.is_empty();
+    let picker_alone = picker && total > width * 0.5;
+    CompactActions {
+        picker_alone,
+        stacked: total > width,
+        count: actions.len(),
+    }
+}
+
 /// The title's span: enough for "Agent Board", so Refresh sits right after it.
 fn title_span(header: Rect, scale: f32, back_span: f32, refresh_span: f32) -> f32 {
     (140. * scale).min((header.width - back_span - refresh_span).max(0.))
 }
 
-fn header_spans(header: Rect, scale: f32, refresh_span: f32, show_refresh: bool) -> (f32, f32) {
-    let back = (144. * scale).min(header.width * 0.55);
+fn header_spans(
+    header: Rect,
+    scale: f32,
+    refresh_span: f32,
+    show_refresh: bool,
+    mode: FrameMode,
+    menu: bool,
+) -> (f32, f32) {
+    // A compact header is short of room: its last button takes only what its label needs, so
+    // the title keeps "Agent Board" whole.
+    let back = if mode == FrameMode::Compact {
+        let label = if menu {
+            board_copy::MORE_ACTIONS
+        } else {
+            board_copy::BACK_TO_TERMINALS
+        };
+        label_span(label, scale, header.width * 0.55)
+    } else {
+        (144. * scale).min(header.width * 0.55)
+    };
     let refresh = if show_refresh {
         refresh_span.min(header.width * 0.22)
     } else {
@@ -880,12 +949,27 @@ fn layout_header(
     let (x, w) = (header.x, header.width);
     let row_y = |index: usize| header.y + index as f32 * row;
     b.region = Region::Header;
-    let (back_span, refresh_span) = header_spans(header, scale, b.refresh_span, show_refresh);
+    let (back_span, refresh_span) = header_spans(
+        header,
+        scale,
+        b.refresh_span,
+        show_refresh,
+        mode,
+        menu.is_some(),
+    );
     let title = title_span(header, scale, back_span, refresh_span);
     let current_workspace = state
         .active_workspace()
         .filter(|_| state.workspaces.len() > 1);
-    let picker = picker_slot(header, mode, row, title + refresh_span, back_span, scale);
+    let picker = picker_slot(
+        header,
+        mode,
+        row,
+        title + refresh_span,
+        back_span,
+        scale,
+        b.compact.picker_alone,
+    );
     b.push(
         vec![label("Agent Board", Appearance::Title)],
         row_y(0),
@@ -979,6 +1063,15 @@ fn layout_header_controls(
         } else {
             w * 0.4
         };
+        // The goal is free text and may shorten; the policy chip after it keeps its label.
+        let policy = panel.snapshot.as_ref().map_or(0., |snapshot| {
+            label_span(
+                daedalus_proto::board_copy::policy_chip(snapshot.mode),
+                scale,
+                f32::INFINITY,
+            )
+        });
+        let limit = limit.min((w - policy).max(0.));
         let span = label_span(&text, scale, limit);
         b.push(
             vec![button(text, Action::OpenDrawer(Drawer::Goal(view)))],
@@ -1019,9 +1112,24 @@ fn layout_header_controls(
     if actions.is_empty() {
         return;
     }
+    let compact = b.compact;
+    if mode == FrameMode::Compact && compact.stacked {
+        // One action a row, each as wide as the header, so every label stays whole.
+        let first = header.y + if compact.picker_alone { 3. } else { 2. } * row;
+        for (index, cell) in actions.into_iter().enumerate() {
+            b.push(vec![cell], first + index as f32 * row, row, x, w, None);
+        }
+        return;
+    }
     let (y, start) = if mode == FrameMode::Compact {
-        let start = if picker { x + w * 0.5 } else { x };
-        (header.y + 2. * row, start)
+        let (action_row, start) = if !picker {
+            (2., x)
+        } else if compact.picker_alone {
+            (3., x)
+        } else {
+            (2., x + w * 0.5)
+        };
+        (header.y + action_row * row, start)
     } else {
         (goal_row, left)
     };
@@ -1941,6 +2049,13 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         * scale;
     let mut b = LayoutBuilder {
         bounds,
+        compact: compact_actions(
+            state,
+            mode,
+            (bounds.width - 2. * margin).max(0.),
+            scale,
+            moved.map(|menu| menu.kept),
+        ),
         scale,
         row_height,
         refresh_span,
@@ -1951,7 +2066,7 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     };
     let gutter_outside = margin >= BOARD_SCROLLBAR_GUTTER * scale;
     // Size the band and the drawer from a first frame, then fill the real one.
-    let probe = mission::regions(bounds, scale, 0., true);
+    let probe = mission::regions(bounds, scale, 0., true, b.compact.rows());
     let shows_board = current && !workspace_picker;
     let drawer = shows_board
         .then(|| {
@@ -1973,6 +2088,7 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         scale,
         needs_you_height(&needs_you, row_height, scale, band_span),
         drawer.is_some(),
+        b.compact.rows(),
     );
     layout_header(
         &mut b,
@@ -1999,8 +2115,14 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
         items: Vec::new(),
     };
     if workspace_picker {
-        let (back_span, refresh_span) =
-            header_spans(frame.header, scale, b.refresh_span, show_refresh);
+        let (back_span, refresh_span) = header_spans(
+            frame.header,
+            scale,
+            b.refresh_span,
+            show_refresh,
+            mode,
+            moved.is_some(),
+        );
         let title = title_span(frame.header, scale, back_span, refresh_span);
         let picker = picker_slot(
             frame.header,
@@ -2009,6 +2131,7 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
             title + refresh_span,
             back_span,
             scale,
+            b.compact.picker_alone,
         );
         let top = frame.header.bottom() + mission::GUTTER * scale;
         let view = Rect::new(
