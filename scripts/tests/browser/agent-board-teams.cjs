@@ -618,16 +618,112 @@ test("Agent Board answers an agent request once, from its row or from the Start 
   await review.waitFor({ state: "detached" });
   await dialog.getByRole("button", { name: labels.close, exact: true }).click();
 
-  // A refresh that drops a request being declined closes its reason field; focus moves to the region.
+  // A refresh that drops a request being declined closes its reason field; with no row left,
+  // focus moves to the region focus.
   const tests = requestRow(board, testRequest);
   await tests.getByRole("button", { name: requestLabels.decline, exact: true }).click();
   await tests.getByRole("textbox", { name: requestLabels.decline_reason, exact: true }).fill("No");
   state.board.agent_requests = [];
   await refreshBoard(page);
   await tests.waitFor({ state: "detached" });
-  assert(await page.evaluate(() => document.activeElement?.closest("#agent-board") !== null));
+  assert(await page.evaluate(() => {
+    // The region focus: the goal line, else Refresh board or More actions where it moved.
+    const goal = document.getElementById("board-goal-line");
+    const reload = document.getElementById("reload-board");
+    const target = !goal.hidden ? goal
+      : reload.hasAttribute("data-overflow") ? document.getElementById("board-more-actions-button") : reload;
+    return document.activeElement === target;
+  }));
   assert.equal(await page.evaluate(() => boardView.declineDraft ?? null), null);
   assert.equal(answers(), 2);
+});
+
+test("Agent Board moves focus to the next request, else the one before, when a refresh drops the one being declined", async (t) => {
+  const { board, page, calls, state } = await openBoard(t, requestBoard([docsRequest, reviewRequest, testRequest]));
+  const change = (request) => requestRow(board, request).getByRole("button", { name: requestLabels.change, exact: true });
+  const decline = async (request) => {
+    await requestRow(board, request).getByRole("button", { name: requestLabels.decline, exact: true }).click();
+    const reason = requestRow(board, request).getByRole("textbox", { name: requestLabels.decline_reason, exact: true });
+    await reason.fill("No");
+    assert(await focused(reason));
+  };
+  await change(docsRequest).waitFor();
+  // The first row goes: focus moves to the next one's first button.
+  await decline(docsRequest);
+  state.board.agent_requests = state.board.agent_requests.filter(({ id }) => id !== docsRequest.id);
+  await refreshBoard(page);
+  await requestRow(board, docsRequest).waitFor({ state: "detached" });
+  assert(await focused(change(reviewRequest)));
+  // The last row goes: focus moves to the row before it.
+  await decline(testRequest);
+  state.board.agent_requests = state.board.agent_requests.filter(({ id }) => id !== testRequest.id);
+  await refreshBoard(page);
+  await requestRow(board, testRequest).waitFor({ state: "detached" });
+  assert(await focused(change(reviewRequest)));
+  assert.equal(await page.evaluate(() => boardView.declineDraft ?? null), null);
+  assert.equal(teamCalls(calls, "agent.request.decline").length, 0);
+});
+
+test("Agent Board retries a draft that answers an agent request through that request, once", async (t) => {
+  let gated = false;
+  let release;
+  let gate = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  const { board, calls, state } = await openBoard(t, (state) => {
+    requestBoard([docsRequest, testRequest])(state);
+    state.teamBeforeRequest = async ({ action }) => {
+      if (gated && action.startsWith("agent.request.")) await gate;
+    };
+  });
+  const answers = () => teamCalls(calls, "agent.request.start");
+  const failInDialog = async (request) => {
+    await requestRow(board, request).getByRole("button", { name: requestLabels.change, exact: true }).click();
+    const dialog = dialogOf(board, labels.add_agents_to_the_team);
+    const name = await dialog.getByLabel(labels.name, { exact: true }).inputValue();
+    state.teamFailures = new Map([[name, "The terminal could not open."]]);
+    const before = answers().length;
+    await dialog.getByRole("button", { name: labels.start, exact: true }).click();
+    await poll(() => answers().length === before + 1);
+    const retry = dialog.getByRole("button", { name: labels.retry_failed, exact: true });
+    await retry.waitFor();
+    // A failed start leaves the request waiting.
+    await requestRow(board, request).waitFor();
+    return { dialog, name, retry };
+  };
+
+  // Retry failed answers the same request again, with the agent that did not start.
+  const tester = await failInDialog(testRequest);
+  gated = true;
+  await tester.retry.click();
+  await poll(() => answers().length === 2);
+  assert.deepEqual([answers()[1].request, answers()[1].agent.name], [testRequest.id, tester.name]);
+  // While it is on its way, neither the row nor Retry answers the request again.
+  const testRow = requestRow(board, testRequest);
+  await testRow.getByRole("button", { name: requestLabels.start_it, exact: true }).dispatchEvent("click");
+  await testRow.getByRole("button", { name: requestLabels.decline, exact: true }).dispatchEvent("click");
+  await tester.retry.dispatchEvent("click");
+  assert.equal(await testRow.getByRole("textbox").count(), 0);
+  assert.equal(answers().length, 2);
+  assert.equal(teamCalls(calls, "agent.request.decline").length, 0);
+  release();
+  await testRow.waitFor({ state: "detached" });
+  await tester.dialog.getByRole("button", { name: labels.close, exact: true }).click();
+
+  // The row's Start it is on its way: Retry sends nothing, and nothing once the request went.
+  gated = false;
+  gate = new Promise((resolve) => { release = resolve; });
+  const docs = await failInDialog(docsRequest);
+  gated = true;
+  // The dialog covers the row, so its click is sent to the button itself.
+  await requestRow(board, docsRequest).getByRole("button", { name: requestLabels.start_it, exact: true })
+    .dispatchEvent("click");
+  await poll(() => answers().length === 4);
+  await docs.retry.dispatchEvent("click");
+  assert.equal(answers().length, 4);
+  release();
+  await requestRow(board, docsRequest).waitFor({ state: "detached" });
+  await docs.retry.dispatchEvent("click");
+  assert.equal(answers().length, 4);
 });
 
 const worktree = (agent, values = {}) => ({
@@ -699,6 +795,9 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   await one.waitFor();
   assert.equal(await one.getAttribute("aria-expanded"), "false");
   assert.equal(await section.getByText(clean.path, { exact: true }).count(), 0);
+  // The list the heading controls is there while collapsed, hidden.
+  const controlled = await one.getAttribute("aria-controls");
+  assert.equal(await page.evaluate((id) => document.getElementById(id)?.hidden, controlled), true);
 
   // A failed read says so under the heading and keeps the list; the same failure again changes nothing.
   state.worktreesFailure = "Could not read the team's worktrees.";
@@ -764,4 +863,89 @@ test("Agent Board removes all clean team worktrees", async (t) => {
   await poll(() => teamCalls(calls, "team.worktrees").length > reads);
   await section.getByRole("button", { name: "Worktrees · 2", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => document.querySelectorAll("#board-worktrees [data-focus-group]").length), 2);
+});
+
+test("Agent Board sends one worktree removal at a time", async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  const dirty = worktree("builder-1", { uncommitted: 1, changes: ["a.rs"] });
+  const { board, calls } = await openBoard(t, (state) => {
+    state.board.orchestrator = "lead";
+    state.board.participants = [lead()];
+    state.board.team = runningTeam(["lead"]);
+    state.teamWorktrees = [dirty, worktree("builder-2", { uncommitted: 1, changes: ["b.rs"] })];
+    state.teamBeforeRequest = async ({ action }) => {
+      if (action === "team.worktree.remove") await gate;
+    };
+  });
+  const section = worktreesSection(board);
+  const remove = section.locator("[data-focus-group]").filter({ hasText: dirty.path })
+    .getByRole("button", { name: worktreeLabels.remove, exact: true });
+  const confirm = board.getByRole("dialog", { name: "Remove the worktree for builder-1?", exact: true });
+  await remove.click();
+  await confirm.getByRole("button", { name: worktreeLabels.remove, exact: true }).click();
+  await poll(() => teamCalls(calls, "team.worktree.remove").length === 1);
+  // While it is on its way, asking again does nothing: the confirmation stays and nothing is sent.
+  await remove.click();
+  await confirm.getByRole("button", { name: worktreeLabels.remove, exact: true }).click();
+  assert(await confirm.isVisible());
+  assert.equal(teamCalls(calls, "team.worktree.remove").length, 1);
+  const reads = teamCalls(calls, "team.worktrees").length;
+  release();
+  // A late reply still reads the list again.
+  await poll(() => teamCalls(calls, "team.worktrees").length > reads);
+  assert.equal(teamCalls(calls, "team.worktree.remove").length, 1);
+});
+
+test("Agent Board closes a decline, a worktree removal and Remove all clean with Escape from anywhere on the board", async (t) => {
+  const { board, page } = await openBoard(t, (state) => {
+    requestBoard([docsRequest])(state);
+    state.teamWorktrees = [worktree("builder-1", { uncommitted: 1, changes: ["a.rs"] }), worktree("builder-2")];
+  });
+  const row = requestRow(board, docsRequest);
+  const change = row.getByRole("button", { name: requestLabels.change, exact: true });
+  const section = worktreesSection(board);
+  const toggle = section.getByRole("button", { name: "Worktrees · 2", exact: true });
+  await change.waitFor();
+  await toggle.waitFor();
+  const boardShown = () => page.evaluate(() => !document.getElementById("agent-board").hidden);
+
+  // The reason field closes with focus elsewhere on the board; focus returns to Decline.
+  await row.getByRole("button", { name: requestLabels.decline, exact: true }).click();
+  const reason = row.getByRole("textbox", { name: requestLabels.decline_reason, exact: true });
+  await reason.fill("Later");
+  await toggle.focus();
+  await page.keyboard.press("Escape");
+  await reason.waitFor({ state: "detached" });
+  assert(await boardShown());
+  assert(await focused(row.getByRole("button", { name: requestLabels.decline, exact: true })));
+
+  // The removal confirmation closes the same way; focus returns to its Remove.
+  const remove = section.locator("[data-focus-group]").filter({ hasText: "builder-1" })
+    .getByRole("button", { name: worktreeLabels.remove, exact: true });
+  await remove.click();
+  const confirm = board.getByRole("dialog", { name: "Remove the worktree for builder-1?", exact: true });
+  await confirm.waitFor();
+  await change.focus();
+  await page.keyboard.press("Escape");
+  await confirm.waitFor({ state: "detached" });
+  assert(await boardShown());
+  assert(await focused(remove));
+
+  // Remove all clean's second step too; focus returns to Remove all clean.
+  const removeAll = section.getByRole("button", { name: worktreeLabels.remove_all_clean, exact: true });
+  await removeAll.click();
+  const second = section.getByRole("button", { name: "Remove 1 clean worktree", exact: true });
+  await second.waitFor();
+  await change.focus();
+  await page.keyboard.press("Escape");
+  await second.waitFor({ state: "detached" });
+  assert(await boardShown());
+  assert(await focused(removeAll));
+
+  // With nothing left open, Escape leaves the board.
+  await change.focus();
+  await page.keyboard.press("Escape");
+  await poll(async () => !(await boardShown()));
 });

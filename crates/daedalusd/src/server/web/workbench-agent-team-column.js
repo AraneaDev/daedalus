@@ -6,7 +6,9 @@ import {
   cardState, clientMark, identity, liveLine, pills, roleLine, showTasksFor, teamHeading,
 } from "./workbench-agent-board-copy.js";
 import { boardEvents } from "./workbench-agent-model.js";
-import { readWorktrees, renderWorktrees } from "./workbench-agent-worktrees.js";
+import {
+  dismissWorktreeOverlay, dismissWorktreeRemoval, readWorktrees, renderWorktrees,
+} from "./workbench-agent-worktrees.js";
 import { button, byId, element, stableList } from "./workbench-ui.js";
 
 let operationActions;
@@ -148,4 +150,6 @@ function renderTeamColumn(view, actions, roster = view.state) {
 // The Worktrees section is read quietly after every board read.
 const readTeamWorktrees = (view) => void readWorktrees(view);
 
-export { readTeamWorktrees, removalBlocker, renderTeamColumn, startTeamColumn };
+export {
+  dismissWorktreeOverlay, dismissWorktreeRemoval, readTeamWorktrees, removalBlocker, renderTeamColumn, startTeamColumn,
+};

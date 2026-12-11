@@ -8,7 +8,7 @@ import {
   openBoardSetup, refreshBoard,
 } from "./workbench-agent-board.js";
 import { boardEvents, boardParticipants, member, orchestrator, proposalById, requireBoard } from "./workbench-agent-model.js";
-import { answeringRequest, holdRequest, openFromRequest, teamRequest } from "./workbench-agent-team.js";
+import { answeringRequest, holdRequest, openFromRequest, requestWaits, teamRequest } from "./workbench-agent-team.js";
 import { dialogLabels, outcomeLine, requestLabels, requestTitle } from "./workbench-agent-team-model.js";
 import { button, byId, element, stableList, storageGet, storageSet } from "./workbench-ui.js";
 
@@ -296,7 +296,6 @@ const REQUEST_START = { agent: null, cols: 80, rows: 24 };
 // The request each workspace's rows are answering: one at a time, as natively.
 const rowAnswers = new Map();
 const requestKey = (view, request) => JSON.stringify([view.workspace, "request", request]);
-const requestWaits = (view, request) => Boolean(view.state?.agent_requests?.some(({ id }) => id === request));
 const rowOf = (list, key) => [...list.children].find((row) => row.dataset.focusGroup === key) ?? null;
 
 // The rows after and before `key`, when focus is on its row: where focus goes once it leaves.

@@ -605,7 +605,7 @@ on("board-start-submit", "click", () => {
 
 // --- Starting agents ---
 
-// Whether the agent request a draft answers still waits on the board.
+// Whether an agent request still waits on the board. Needs you shares it.
 const requestWaits = (view, request) => Boolean(view.state?.agent_requests?.some(({ id }) => id === request));
 
 // Starts what the dialog shows: a team, or agents for the board or the running team.
@@ -958,6 +958,6 @@ function teamCommands() {
 }
 
 export {
-  answeringRequest, closeStartDialog, dismissTeamOverlay, holdRequest, openFromRequest, openStartDialog,
-  renderTeamHeader, resetTeamHeader, teamCommands, teamRequest,
+  answeringRequest, closeStartDialog, closeStop as dismissStopConfirmation, dismissTeamOverlay, holdRequest,
+  openFromRequest, openStartDialog, renderTeamHeader, requestWaits, resetTeamHeader, teamCommands, teamRequest,
 };

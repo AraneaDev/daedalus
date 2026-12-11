@@ -728,11 +728,15 @@ document.addEventListener("keydown", (event) => {
       !view || !event.target.closest?.("#agent-board") || dialogs.some((dialog) => dialog.open)) return;
   event.preventDefault();
   if (!isCurrentBoard(view)) leaveAgentBoard();
-  else if (teamDialogActions.dismissTeamOverlay(view) || drawerActions.dismissOverlay(view)) return;
+  // Stop team's confirmation, then a worktree's removal confirmation, then the dialog's layers.
+  else if (teamDialogActions.dismissStopConfirmation(view) || teamActions.dismissWorktreeRemoval(view) ||
+    teamDialogActions.dismissTeamOverlay(view) || drawerActions.dismissOverlay(view)) return;
   else if (view.startDialog || view.operation || view.resultDetail !== null || view.details || view.agentDrawer) {
     closeDrawer(view);
   }
   else if (view.planOverview) closeDrawer(view);
+  // A request's reason field, then Remove all clean's second step, wherever focus is.
+  else if (attentionActions.cancelDecline(view) || teamActions.dismissWorktreeOverlay(view)) return;
   else leaveAgentBoard();
 });
 document.addEventListener("workbench:events", ({ detail }) => {

@@ -277,11 +277,13 @@ function sectionNodes(view) {
   const nodes = [toggle];
   // The list shown is the last one read; a failed read since says so above it.
   if (error) nodes.push(failure());
-  if (!view.worktreesOpen) return nodes;
+  // The list the heading controls is always there: hidden and empty while collapsed.
   const list = element("div");
   list.id = "board-worktrees-list";
-  list.append(...worktrees.map((status) => worktreeEntry(view, status)));
+  list.hidden = !view.worktreesOpen;
   nodes.push(list);
+  if (!view.worktreesOpen) return nodes;
+  list.append(...worktrees.map((status) => worktreeEntry(view, status)));
   const count = removable(view);
   if (view.confirmRemoveClean && count > 0) {
     // The second step names what goes and what else goes with it.
@@ -331,4 +333,4 @@ byId("board-worktrees").addEventListener("keydown", (event) => {
   dismissWorktreeOverlay(view);
 });
 
-export { dismissWorktreeOverlay, readWorktrees, renderWorktrees };
+export { closeRemoval as dismissWorktreeRemoval, dismissWorktreeOverlay, readWorktrees, renderWorktrees };
