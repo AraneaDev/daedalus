@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.52](https://github.com/AraneaDev/daedalus/compare/v0.0.51...v0.0.52) (2026-12-11)
+
+
+### Bug Fixes
+
+* close the deferred agent team and Agent Board findings ([#155](https://github.com/AraneaDev/daedalus/issues/155)) ([79ee774](https://github.com/AraneaDev/daedalus/commit/79ee774e160c90bc9c6aae66a7e0379f8369b6b2))
+
 ## [0.0.51](https://github.com/AraneaDev/daedalus/compare/v0.0.50...v0.0.51) (2026-12-11)
 
 
