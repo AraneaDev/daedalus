@@ -304,7 +304,8 @@ changes · 3 commits ahead of main**, the folder with **Copy path**, and **Remov
 
 **Remove all clean** takes a second step, **Remove 2 clean worktrees**, and then removes every
 worktree whose agent has left the board and that has no uncommitted changes and no commits beyond
-its base. Their branches stay.
+its base. Their branches stay. A worktree whose agent is still on the board of another workspace
+open on the same folder stays too. The board says which worktrees it kept, and why.
 
 ### Closing a workspace
 

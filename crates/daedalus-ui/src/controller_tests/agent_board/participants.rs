@@ -434,7 +434,14 @@ fn manual_board_refresh_is_visible_and_joins_an_active_board_read() {
         .unwrap();
     assert_eq!(refresh.rect.width, 36.);
     assert_eq!(refresh.rect.y, title.rect.y);
-    assert!(refresh.rect.x >= title.rect.right() && refresh.rect.x - title.rect.x <= 150.);
+    // Re-pinned to the spec's header order: Refresh board sits just before Back to terminals.
+    let back = wide
+        .items
+        .iter()
+        .find(|item| item.action == Some(Action::Toggle))
+        .unwrap();
+    assert!(refresh.rect.right() <= back.rect.x && back.rect.x - refresh.rect.right() <= 8.);
+    assert!(refresh.rect.x >= title.rect.right());
     w.app
         .poll_agent_board(w.app.agent_board_deadline().unwrap());
     // The poll reads the conversation; a refresh waits for it, then reads the board once.

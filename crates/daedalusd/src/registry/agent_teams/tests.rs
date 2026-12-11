@@ -347,6 +347,29 @@ async fn a_team_starts_joined_briefed_and_led() {
 }
 
 #[tokio::test]
+async fn starting_from_a_shape_with_an_over_long_name_is_refused() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    assert_eq!(
+        fixture
+            .registry
+            .team_start(
+                fixture.workspace,
+                "x".repeat(65),
+                vec![lead()],
+                None,
+                2,
+                SIZE
+            )
+            .await,
+        Err(ProtoError::InvalidRequest(
+            "A shape name has at most 64 characters.".into()
+        ))
+    );
+    assert!(fixture.board().await.participants.is_empty());
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn an_agy_member_gets_the_planned_team_brief_typed() {
     let fixture = Fixture::new(&[AgentClient::Claude, AgentClient::Agy]).await;
     let agents = vec![
@@ -1501,5 +1524,250 @@ async fn a_team_not_recorded_without_a_goal_says_nothing_about_a_goal() {
         .unwrap();
     assert_eq!(started(&reply).2, None);
     assert!(team_error(&reply).is_some());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_join_keeps_a_participant_that_was_on_the_board_before_the_start() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    // docs joins outside any team, then its terminal closes: it stays on the board, offline.
+    let reply = fixture
+        .registry
+        .agents_start(
+            fixture.workspace,
+            vec![agent("docs", AgentClient::Claude, Place::Shared)],
+            SIZE,
+        )
+        .await
+        .unwrap();
+    assert_eq!(errors(started(&reply).1), [None]);
+    for pane in fixture.agent_panes().await {
+        fixture.registry.close_pane(pane).await.unwrap();
+    }
+    let offline = |board: &Board| {
+        board
+            .participants
+            .iter()
+            .map(|p| (p.name.clone(), p.online))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        offline(&fixture.board().await),
+        [("docs".to_owned(), false)]
+    );
+
+    // A start under the same name reconnects docs, then cannot record it: the rollback
+    // closes the new terminal but must not take the earlier docs off the board.
+    fixture.fail_team_op(|op| matches!(op, TeamOp::Joined { .. }));
+    let reply = fixture
+        .registry
+        .agents_start(
+            fixture.workspace,
+            vec![agent("docs", AgentClient::Claude, Place::Shared)],
+            SIZE,
+        )
+        .await
+        .unwrap();
+    assert!(fixture.team_op_failed());
+    let error = errors(started(&reply).1)[0].expect("the start was undone");
+    assert!(
+        error.starts_with("docs could not join the team: "),
+        "{error}"
+    );
+    assert!(fixture.agent_panes().await.is_empty());
+    assert_eq!(
+        offline(&fixture.board().await),
+        [("docs".to_owned(), false)]
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_join_takes_a_participant_the_start_created_off_the_board() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    fixture.fail_team_op(|op| matches!(op, TeamOp::Joined { .. }));
+    let reply = fixture
+        .registry
+        .agents_start(
+            fixture.workspace,
+            vec![agent("docs", AgentClient::Claude, Place::Worktree)],
+            SIZE,
+        )
+        .await
+        .unwrap();
+    assert!(fixture.team_op_failed());
+    assert!(errors(started(&reply).1)[0].is_some());
+    assert!(fixture.agent_panes().await.is_empty());
+    assert!(fixture.board().await.participants.is_empty());
+    assert!(!fixture.team_branches().contains("team/docs"));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn remove_all_clean_keeps_a_worktree_another_workspace_on_the_same_root_uses() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    let path = format!("{}:/usr/bin:/bin", fixture.bin.display());
+    let other = fixture
+        .registry
+        .create_workspace(
+            "repo again".into(),
+            fixture.checkout.clone(),
+            HashMap::from([("PATH".to_owned(), path)]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let reply = fixture
+        .registry
+        .agents_start(
+            other,
+            vec![agent("scout", AgentClient::Claude, Place::Worktree)],
+            SIZE,
+        )
+        .await
+        .unwrap();
+    assert_eq!(errors(started(&reply).1), [None]);
+    crew(
+        &fixture,
+        vec![agent("one", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    stop(&fixture).await;
+    let [scout, one] = ["scout", "one"].map(|a| worktree_of(&fixture, a));
+
+    let reply = fixture
+        .registry
+        .team_worktree_remove_clean(fixture.workspace)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply,
+        Reply::Removed {
+            removed: vec![one.clone()],
+            kept: vec![agent_team::KeptWorktree {
+                path: scout.clone(),
+                reason: "Another workspace uses it.".into(),
+            }],
+        }
+    );
+    assert!(scout.exists() && !one.exists());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn removing_one_worktree_is_refused_while_another_workspace_on_the_same_root_uses_it() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    let path = format!("{}:/usr/bin:/bin", fixture.bin.display());
+    let other = fixture
+        .registry
+        .create_workspace(
+            "repo again".into(),
+            fixture.checkout.clone(),
+            HashMap::from([("PATH".to_owned(), path)]),
+        )
+        .await
+        .unwrap()
+        .id;
+    let reply = fixture
+        .registry
+        .agents_start(
+            other,
+            vec![agent("scout", AgentClient::Claude, Place::Worktree)],
+            SIZE,
+        )
+        .await
+        .unwrap();
+    assert_eq!(errors(started(&reply).1), [None]);
+    let scout = worktree_of(&fixture, "scout");
+
+    let error = remove(&fixture, &scout, PLAIN).await.unwrap_err();
+    assert!(
+        message(error).contains("Another workspace uses it."),
+        "single remove must refuse"
+    );
+    assert!(scout.exists());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_detached_head_whose_commits_are_on_a_branch_is_removed_without_confirmation() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("scout", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    stop(&fixture).await;
+    let scout = worktree_of(&fixture, "scout");
+    git(&scout, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    // The commit is on team/scout, which the removal keeps, so nothing is lost.
+    git(&scout, &["checkout", "-q", "--detach"]);
+    assert_eq!(
+        remove(&fixture, &scout, PLAIN).await,
+        Ok(removed_only(&scout))
+    );
+    assert!(fixture.team_branches().contains("team/scout"));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn remove_all_clean_waits_for_a_start_in_another_workspace_on_the_same_folder() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    let path = format!("{}:/usr/bin:/bin", fixture.bin.display());
+    let other = fixture
+        .registry
+        .create_workspace(
+            "repo again".into(),
+            fixture.checkout.clone(),
+            HashMap::from([("PATH".to_owned(), path)]),
+        )
+        .await
+        .unwrap()
+        .id;
+    // The start in the other workspace stops once scout's worktree is recorded, before scout
+    // is on any board: the worktree looks clean and unused.
+    let (reached, paused) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    *fixture.registry.start_pause.lock().unwrap() = Some((reached, released));
+    let registry = Arc::clone(&fixture.registry);
+    let start = tokio::spawn(async move {
+        registry
+            .agents_start(
+                other,
+                vec![agent("scout", AgentClient::Claude, Place::Worktree)],
+                SIZE,
+            )
+            .await
+    });
+    paused.await.unwrap();
+    let scout = worktree_of(&fixture, "scout");
+    assert!(fixture.board().await.participants.is_empty());
+
+    let registry = Arc::clone(&fixture.registry);
+    let workspace = fixture.workspace;
+    let mut remove =
+        tokio::spawn(async move { registry.team_worktree_remove_clean(workspace).await });
+    // Remove all clean waits for the start rather than removing its worktree.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut remove)
+            .await
+            .is_err(),
+        "Remove all clean ran during the start"
+    );
+    assert!(scout.exists());
+    release.send(()).unwrap();
+    let reply = start.await.unwrap().unwrap();
+    assert_eq!(errors(started(&reply).1), [None]);
+    assert_eq!(
+        remove.await.unwrap().unwrap(),
+        Reply::Removed {
+            removed: Vec::new(),
+            kept: vec![agent_team::KeptWorktree {
+                path: scout.clone(),
+                reason: "Another workspace uses it.".into(),
+            }],
+        }
+    );
+    assert!(scout.exists());
     fixture.close().await;
 }

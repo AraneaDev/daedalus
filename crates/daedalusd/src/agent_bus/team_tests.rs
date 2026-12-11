@@ -148,6 +148,13 @@ fn refusal(result: Result<Reply, ProtoError>) -> String {
     }
 }
 
+fn refusal_of(result: Result<TeamOpReply, ProtoError>) -> String {
+    match result {
+        Err(ProtoError::InvalidRequest(message)) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
 #[test]
 fn a_request_cannot_carry_a_shell_command_or_hidden_text() {
     let fixture = Fixture::new(None);
@@ -217,16 +224,17 @@ fn only_the_orchestrator_of_a_running_team_may_request_within_the_allowance() {
     fixture.begin(4);
     // A client outside the three is refused on the wire, before it reaches the board.
     assert!(serde_json::from_str::<AgentClient>("\"shell\"").is_err());
-    assert!(
-        fixture
-            .try_request("lead", "do\ncs", "claude", None)
-            .is_err()
+    assert_eq!(
+        refusal(fixture.try_request("lead", "do\ncs", "claude", None)),
+        "The role \"do\ncs\" may only use letters, digits, spaces, dots, dashes and underscores."
     );
-    assert!(fixture.try_request("lead", "", "claude", None).is_err());
-    assert!(
-        fixture
-            .try_request("lead", "docs", "claude", Some("m".repeat(65)))
-            .is_err()
+    assert_eq!(
+        refusal(fixture.try_request("lead", "", "claude", None)),
+        "A role needs 1 to 32 characters."
+    );
+    assert_eq!(
+        refusal(fixture.try_request("lead", "docs", "claude", Some("m".repeat(65)))),
+        "A model name has at most 64 characters."
     );
 }
 
@@ -249,7 +257,10 @@ fn starting_a_request_uses_a_slot_and_messages_the_lead() {
     let board = fixture.board();
     assert_eq!(board.team.unwrap().extra_used, 1);
     assert!(board.agent_requests.is_empty());
-    assert!(fixture.team(TeamOp::Request(request)).is_err());
+    assert_eq!(
+        refusal_of(fixture.team(TeamOp::Request(request))),
+        "That request is no longer waiting."
+    );
     let kinds = fixture.kinds();
     let [.., started, message] = kinds.as_slice() else {
         panic!("expected events");
@@ -435,16 +446,28 @@ fn ending_the_team_drops_pending_requests_and_survives_a_reload() {
         reloaded.apply_team(fixture.workspace, TeamOp::End, &fixture.panes),
         Ok(TeamOpReply::Ended(None))
     ));
+    // The end itself was written: a second reload still has no team and no requests.
+    let again = Store::new(Some(directory.path().to_owned()));
+    let Reply::Board(board) = again
+        .apply_with(fixture.workspace, Request::Board, &fixture.panes)
+        .unwrap()
+    else {
+        panic!("expected a board");
+    };
+    assert!(board.team.is_none() && board.agent_requests.is_empty());
+    assert!(matches!(
+        again.apply_team(fixture.workspace, TeamOp::End, &fixture.panes),
+        Ok(TeamOpReply::Ended(None))
+    ));
 }
 
 #[test]
 fn a_team_cannot_begin_twice_and_a_leaving_member_leaves_the_team() {
     let fixture = Fixture::new(None);
     fixture.begin(2);
-    assert!(
-        fixture
-            .team(TeamOp::Begin(fixture.board().team.unwrap()))
-            .is_err()
+    assert_eq!(
+        refusal_of(fixture.team(TeamOp::Begin(fixture.board().team.unwrap()))),
+        "A team is already running in this workspace."
     );
     fixture
         .store

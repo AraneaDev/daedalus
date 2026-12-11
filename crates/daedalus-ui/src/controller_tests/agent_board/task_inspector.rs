@@ -138,7 +138,7 @@ fn agent_board_keeps_the_selected_task_beside_its_drawer_on_wide_windows() {
             ..Default::default()
         },
     );
-    let review = w.app.state.agent_board.first_task_approval().unwrap();
+    let review = first_task_approval(&w).unwrap();
     w.app.activate_agent_board(review.clone());
 
     let board = layout(&w.app.state, Rect::new(0., 0., 1800., 760.), 1.);
@@ -709,8 +709,11 @@ fn task_rows_expose_descriptions_for_identical_goals() {
         .activate_agent_board(Action::TaskDetails(proposals[1].id));
     let items = rendered_board(&w).items;
     let position = |label: &str| items.iter().position(|item| item.label == label);
-    assert!(position("Done when") < position("Check lead notes"));
-    assert!(position("Done when").is_some());
+    // Re-pinned: "Done when" and its text are two rows now; the text must follow its label
+    // directly, as the old joined label did, so it cannot belong to the other identical goal.
+    let done_when = position("Done when").expect("the drawer shows its Done when row");
+    assert_eq!(position("Check lead notes"), Some(done_when + 1));
+    assert_eq!(position("Check reviewer notes"), None);
     w.app.activate_agent_board(Action::CloseDetails);
     assert_eq!(
         w.app.state.agent_board.focused,

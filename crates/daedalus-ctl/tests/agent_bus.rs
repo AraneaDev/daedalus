@@ -984,8 +984,27 @@ async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
     let bin = directory.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let claude = bin.join("claude");
-    std::fs::write(&claude, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    // The fake records its pid before it becomes `sleep`, so a drop guard can kill it when an
+    // assertion fails before the daemon's shutdown runs.
+    let pid_file = directory.path().join("claude.pid");
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    struct KillFakeClient(std::path::PathBuf);
+    impl Drop for KillFakeClient {
+        fn drop(&mut self) {
+            if let Ok(pid) = std::fs::read_to_string(&self.0) {
+                let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+            }
+        }
+    }
+    let _kill_fake_client = KillFakeClient(pid_file);
     let person = |args: &[&str]| {
         let mut command = ctl(&socket);
         command.args(["--auth-token", SHARED]).args(args);
@@ -1162,7 +1181,22 @@ async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
         String::from_utf8_lossy(&unconfirmed.stderr)
     );
 
-    // Starting a team is the person's.
+    // --extra is bounded before anything reaches the daemon, with the daemon's own message.
+    let too_many = person(&["agent", "team", "start", "--shape", "Solo", "--extra", "9"])
+        .args(["--workspace", &workspace])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(too_many.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&too_many.stderr)
+            .contains("A team may request at most 4 extra agents."),
+        "{}",
+        String::from_utf8_lossy(&too_many.stderr)
+    );
+
+    // Starting a team is the person's. The daemon refuses the token on the first lookup, and the
+    // client no longer repeats that refusal in its own words.
     let refused = as_lead(&["team", "start", "--shape", "Solo"])
         .output()
         .await
@@ -1170,7 +1204,7 @@ async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
     assert_eq!(refused.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&refused.stderr)
-            .contains("Only the person can start, stop or change agent teams."),
+            .contains("This agent token only reaches agent and plan actions in its own workspace."),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );

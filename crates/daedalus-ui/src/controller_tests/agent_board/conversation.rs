@@ -148,6 +148,50 @@ fn messages_read_as_chat_with_time_and_parties() {
 }
 
 #[test]
+fn message_text_with_bidi_overrides_renders_inert_in_the_feed_and_the_thread() {
+    let (mut w, id) = conversation_board();
+    // "Pay to \u{202e}gnp.exe" would read as "Pay to exe.png" with the override left in.
+    let spoof = message(
+        1,
+        AT_2031,
+        "builder-1",
+        "lead",
+        "Pay to \u{202e}gnp.exe\u{202c} now\u{200b}",
+    );
+    w.app.state.agent_board.timeline = vec![spoof.clone()];
+    let feed = rendered_board(&w);
+    let body = find(&feed, "Pay to gnp.exe now").expect("cleaned body");
+    assert_eq!(body.appearance, Appearance::MessageBody);
+
+    let board = Board {
+        orchestrator: Some("lead".into()),
+        participants: vec![
+            agent("lead", PaneId::new()),
+            agent("builder-1", PaneId::new()),
+        ],
+        recent: vec![spoof],
+        ..Board::default()
+    };
+    open_agent_drawer(&mut w, id, "builder-1", board);
+    let rendered = rendered_board(&w);
+    let thread: Vec<&str> = rendered
+        .items
+        .iter()
+        .filter(|item| {
+            item.appearance == Appearance::MessageBody && rendered.region_of(item) == Region::Drawer
+        })
+        .map(|item| item.label.as_str())
+        .collect();
+    assert_eq!(thread, ["Pay to gnp.exe now"]);
+    assert!(
+        rendered
+            .items
+            .iter()
+            .all(|item| !item.label.contains(['\u{202e}', '\u{202c}', '\u{200b}']))
+    );
+}
+
+#[test]
 fn results_are_cards_that_open_the_task_drawer() {
     let (mut w, _) = conversation_board();
     let brief = Task {

@@ -246,9 +246,7 @@ impl DaedalusApp {
             self.switch_team_mode(mode);
             return;
         }
-        if panel.drawer().is_none() {
-            panel.drawer_return = Some(Action::Team(TeamAction::Open(mode)));
-        }
+        panel.push_drawer_opener(Action::Team(TeamAction::Open(mode)));
         panel.editor = None;
         panel.suspended_goal = None;
         panel.details = None;
@@ -364,9 +362,15 @@ impl DaedalusApp {
                     if goal_editor.is_some() {
                         draft.goal_editor = goal_editor;
                     }
+                    let changed = draft.mode != mode;
                     draft.mode = mode;
                     if let Some(shape) = shape {
                         draft.reset_rows(&shape, &taken);
+                    } else if changed && !draft.outcomes.is_empty() {
+                        // The last start's outcomes belong to the mode it ran in: Start is
+                        // offered again, with names that avoid the agents it added.
+                        draft.outcomes.clear();
+                        draft.refresh_names(&taken);
                     }
                 }
             }
@@ -427,7 +431,15 @@ impl DaedalusApp {
         let Some(draft) = panel.team_dialog() else {
             return;
         };
-        if panel.team_start.is_some() || !draft.outcomes.is_empty() {
+        if panel.team_start.is_some() {
+            // The answer to the start in flight clears this.
+            if let Some(draft) = panel.team_draft.as_mut() {
+                draft.error = Some(board_copy::START_IN_PROGRESS.to_string());
+            }
+            self.request_redraw();
+            return;
+        }
+        if !draft.outcomes.is_empty() {
             return;
         }
         // A request answered, or being answered, from its row is not answered again.
@@ -542,8 +554,7 @@ impl DaedalusApp {
         panel.drawer_offset = 0.;
         panel.focused = Some(
             panel
-                .drawer_return
-                .take()
+                .pop_drawer_opener()
                 .unwrap_or_else(|| panel.region_focus()),
         );
         // An opener that waits in a closed "More actions" hands focus to that menu.

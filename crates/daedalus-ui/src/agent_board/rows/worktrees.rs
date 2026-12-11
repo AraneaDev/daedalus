@@ -5,6 +5,7 @@ use crate::agent_board::{
     Action, AgentBoard, Appearance, Rows, WorktreeAction, WorktreeRemoval, button, control, label,
 };
 use daedalus_proto::agent_team::{self, WorktreeStatus};
+use daedalus_proto::board_copy;
 
 /// The worktrees as last read; none before a read succeeds.
 pub(in crate::agent_board) fn listed_worktrees(panel: &AgentBoard) -> &[WorktreeStatus] {
@@ -29,7 +30,10 @@ pub(in crate::agent_board) fn worktree_rows(panel: &AgentBoard) -> Rows {
         return error.map_or_else(Vec::new, |error| {
             vec![
                 vec![label(agent_team::WORKTREES, Appearance::Section)],
-                vec![label(error, Appearance::SectionStatus { failed: true })],
+                vec![label(
+                    board_copy::worktrees_read_failed(error),
+                    Appearance::SectionStatus { failed: true },
+                )],
             ]
         });
     }
@@ -44,7 +48,7 @@ pub(in crate::agent_board) fn worktree_rows(panel: &AgentBoard) -> Rows {
     // The list shown is the last one read; a failed read since says so above it.
     if let Some(error) = error {
         rows.push(vec![label(
-            error,
+            board_copy::worktrees_read_failed(error),
             Appearance::SectionStatus { failed: true },
         )]);
     }

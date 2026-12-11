@@ -261,7 +261,8 @@ fn append_entry(
                     ),
                     Appearance::MessageMeta,
                 )]);
-                layout.append(rows, text, width, scale, Appearance::MessageBody);
+                let text = board_copy::message_text(text);
+                layout.append(rows, &text, width, scale, Appearance::MessageBody);
             }
             EventKind::TaskFinished { .. } => rows.push(result_card(panel, event, briefs)),
             EventKind::BriefUndelivered { brief, .. } => {

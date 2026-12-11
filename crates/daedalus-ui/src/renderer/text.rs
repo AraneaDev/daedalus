@@ -1,6 +1,32 @@
 mod agent_board;
 mod chrome;
 mod close_dialogs;
+/// The text of a wrapped, single-paragraph `buffer` with each space a line starts with turned
+/// into a line break, or `None` when no line starts with one.
+fn hard_wrapped_at_leading_spaces(buffer: &Buffer) -> Option<String> {
+    if buffer.lines.len() != 1 {
+        return None;
+    }
+    let mut text: Option<String> = None;
+    let mut starts: Vec<usize> = buffer
+        .layout_runs()
+        .filter_map(|run| {
+            let first = run.glyphs.first()?;
+            run.text[first.start..first.end]
+                .starts_with(char::is_whitespace)
+                .then_some(first.start)
+        })
+        .filter(|&start| start > 0)
+        .collect();
+    starts.sort_unstable();
+    for start in starts.into_iter().rev() {
+        let text = text.get_or_insert_with(|| buffer.lines[0].text().to_owned());
+        let end = start + text[start..].chars().next()?.len_utf8();
+        text.replace_range(start..end, "\n");
+    }
+    text
+}
+
 #[cfg(test)]
 mod frame_tests;
 mod modal;
@@ -218,6 +244,9 @@ enum ChromeAlign {
 struct ChromeText {
     align: ChromeAlign,
     wrap: bool,
+    /// Whether a cut-off wrapped text breaks its lines at the space instead of starting the
+    /// next line with it.
+    trim_breaks: bool,
 }
 
 impl ChromeText {
@@ -225,16 +254,24 @@ impl ChromeText {
     const START: Self = Self {
         align: ChromeAlign::Start,
         wrap: false,
+        trim_breaks: false,
     };
     /// One line centred in the bounds.
     const CENTERED: Self = Self {
         align: ChromeAlign::Center,
         wrap: false,
+        trim_breaks: false,
+    };
+    /// Wrapped lines at the spec's origin, with no line starting on a space when cut off.
+    const WRAP_TRIMMED: Self = Self {
+        trim_breaks: true,
+        ..Self::WRAP
     };
     /// Wrapped lines at the spec's origin.
     const WRAP: Self = Self {
         align: ChromeAlign::Start,
         wrap: true,
+        trim_breaks: false,
     };
 
     /// One line, centred when `centered` is set.
@@ -885,8 +922,8 @@ impl TextRenderer {
                 metrics.line_height * 1.5
             }),
         );
-        // Wrapped text that fits its lines is laid out without ellipsizing: cosmic-text keeps
-        // the breaking space at the start of the next line when it ellipsizes.
+        // Wrapped text that fits its lines is laid out without ellipsizing, and its first
+        // shaping is the one that is drawn.
         let fits = wrap && {
             set_text(&mut buffer, &attrs, Shaping::Advanced);
             buffer.shape_until_scroll(&mut self.font_system, false);
@@ -901,6 +938,15 @@ impl TextRenderer {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
             set_text(&mut buffer, &attrs, Shaping::Advanced);
             buffer.shape_until_scroll(&mut self.font_system, false);
+            // cosmic-text keeps the breaking space at the start of the next line when it
+            // ellipsizes. Where that happens, break the line there instead and shape again.
+            for _ in 0..if layout.trim_breaks { lines } else { 0 } {
+                let Some(text) = hard_wrapped_at_leading_spaces(&buffer) else {
+                    break;
+                };
+                buffer.set_text(&text, &attrs, Shaping::Advanced, None);
+                buffer.shape_until_scroll(&mut self.font_system, false);
+            }
         }
 
         // Some fallback fonts provide unusable advances. Retry with the primary

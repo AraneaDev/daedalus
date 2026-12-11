@@ -13,8 +13,8 @@ export function createWorkspaceClose({
   const cleanTeamWorktrees = () => team.worktrees.filter(isClean).length;
   function renderCloseTeam() {
     const clean = cleanTeamWorktrees();
-    const kept = team.worktrees.filter(({ uncommitted }) => uncommitted > 0)
-      .map(({ agent, uncommitted }) => worktreeKept(agent, uncommitted));
+    const kept = team.worktrees.filter(({ uncommitted, ahead }) => uncommitted > 0 || ahead > 0)
+      .map(({ agent, uncommitted, ahead, base_branch: base }) => worktreeKept(agent, uncommitted, ahead, base));
     const show = (id, text) => {
       const node = byId(id);
       node.hidden = !text;

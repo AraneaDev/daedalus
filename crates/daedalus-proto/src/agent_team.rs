@@ -156,6 +156,10 @@ pub struct AgentOutcome {
     pub spec: AgentSpec,
     #[serde(default)]
     pub error: Option<String>,
+    /// The terminal the agent runs in, when it started and was kept. A participant of the
+    /// same name on another pane is someone else.
+    #[serde(default)]
+    pub pane: Option<crate::PaneId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +275,19 @@ fn check_model(model: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks a shape's name, already trimmed: present, and no longer than an agent's name.
+pub fn check_shape_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Give the shape a name.".into());
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(format!(
+            "A shape name has at most {MAX_NAME_CHARS} characters."
+        ));
+    }
+    Ok(())
+}
+
 /// Checks the rows of a shape against the limits the daemon enforces.
 pub fn validate_rows(rows: &[RoleRow]) -> Result<(), String> {
     if rows.is_empty() {
@@ -316,6 +333,16 @@ fn valid_branch_name(name: &str) -> bool {
         && !name.contains(".lock/")
 }
 
+/// Refuses a request for more than `MAX_EXTRA_AGENTS` extra agents.
+pub fn check_extra_agents(extra_agents: u8) -> Result<(), String> {
+    if extra_agents > MAX_EXTRA_AGENTS {
+        return Err(format!(
+            "A team may request at most {MAX_EXTRA_AGENTS} extra agents."
+        ));
+    }
+    Ok(())
+}
+
 /// Checks the agents a start would create.
 pub fn validate_agents(
     agents: &[AgentSpec],
@@ -325,11 +352,7 @@ pub fn validate_agents(
     if agents.is_empty() {
         return Err("Add at least one agent.".into());
     }
-    if extra_agents > MAX_EXTRA_AGENTS {
-        return Err(format!(
-            "A team may request at most {MAX_EXTRA_AGENTS} extra agents."
-        ));
-    }
+    check_extra_agents(extra_agents)?;
     let mut leads = 0;
     for (index, agent) in agents.iter().enumerate() {
         if !valid_participant_name(&agent.name) {
@@ -594,6 +617,11 @@ pub fn ignored_files_deleted(worktrees: usize) -> &'static str {
     }
 }
 
+/// The close dialog's last line when a short window leaves no room for `count` more rows.
+pub fn close_rows_hidden(count: usize) -> String {
+    format!("{count} more not shown. Make the window taller to see them.")
+}
+
 /// The close dialog's checkbox, and the second step of Remove all clean.
 pub fn remove_clean_worktrees(count: usize) -> String {
     format!(
@@ -602,16 +630,23 @@ pub fn remove_clean_worktrees(count: usize) -> String {
     )
 }
 
-/// The close dialog, for a worktree it keeps because of its uncommitted changes.
-pub fn worktree_kept(agent: &str, uncommitted: u32) -> String {
-    format!(
-        "{agent}'s worktree has {} and is kept.",
-        plural(
-            uncommitted as usize,
-            "uncommitted change",
-            "uncommitted changes"
-        )
-    )
+/// The close dialog, for a worktree it keeps because of its uncommitted changes or its
+/// commits beyond the base branch.
+pub fn worktree_kept(agent: &str, uncommitted: u32, ahead: u32, base: &str) -> String {
+    let changes = plural(
+        uncommitted as usize,
+        "uncommitted change",
+        "uncommitted changes",
+    );
+    let commits = format!(
+        "{} ahead of {base}",
+        plural(ahead as usize, "commit", "commits")
+    );
+    match (uncommitted > 0, ahead > 0) {
+        (true, true) => format!("{agent}'s worktree has {changes} and {commits}, and is kept."),
+        (false, true) => format!("{agent}'s worktree has {commits} and is kept."),
+        _ => format!("{agent}'s worktree has {changes} and is kept."),
+    }
 }
 
 impl Place {
@@ -933,6 +968,9 @@ mod tests {
         for case in fixture["ignored_files_deleted"].as_array().unwrap() {
             assert_eq!(ignored_files_deleted(count(case)), text(case));
         }
+        for case in fixture["close_rows_hidden"].as_array().unwrap() {
+            assert_eq!(close_rows_hidden(count(case)), text(case));
+        }
         for case in fixture["remove_clean_worktrees"].as_array().unwrap() {
             assert_eq!(remove_clean_worktrees(count(case)), text(case));
         }
@@ -940,7 +978,9 @@ mod tests {
             assert_eq!(
                 worktree_kept(
                     case["agent"].as_str().unwrap(),
-                    case["uncommitted"].as_u64().unwrap() as u32
+                    case["uncommitted"].as_u64().unwrap() as u32,
+                    case["ahead"].as_u64().unwrap() as u32,
+                    case["base"].as_str().unwrap(),
                 ),
                 text(case)
             );
@@ -1208,6 +1248,7 @@ mod tests {
             outcomes: vec![AgentOutcome {
                 spec: agent("lead"),
                 error: Some("No terminal".into()),
+                pane: None,
             }],
             goal_error: None,
             team_error: None,

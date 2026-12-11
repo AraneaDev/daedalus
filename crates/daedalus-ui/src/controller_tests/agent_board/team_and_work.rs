@@ -779,6 +779,56 @@ fn done_shows_the_newest_twenty_results_with_outcomes() {
 }
 
 #[test]
+fn closing_a_result_drawer_skips_a_row_the_done_column_does_not_show() {
+    let mut w = board_workbench();
+    let ws = workspace("Done focus");
+    let id = ws.id;
+    let pane = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    show_board(
+        &mut w,
+        id,
+        Board {
+            participants: vec![agent("lead", pane, true)],
+            orchestrator: Some("lead".into()),
+            ..Board::default()
+        },
+    );
+    w.app.state.agent_board.timeline = (1..=25)
+        .map(|n| {
+            event(
+                n,
+                minutes_ago(30 - n),
+                EventKind::TaskFinished {
+                    name: "builder".into(),
+                    task: uuid::Uuid::new_v4(),
+                    outcome: Outcome::Completed,
+                    result: format!("Result {n}"),
+                },
+            )
+        })
+        .collect();
+    // A row in the Done column gets focus back.
+    w.app.activate_agent_board(Action::ResultDetails(25));
+    w.app.activate_agent_board(Action::CloseDetails);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::ResultDetails(25))
+    );
+    // The oldest result is past the twenty shown, so there is no row to return to.
+    w.app.activate_agent_board(Action::ResultDetails(1));
+    w.app.activate_agent_board(Action::CloseDetails);
+    let panel = &w.app.state.agent_board;
+    assert_eq!(panel.focused, Some(panel.region_focus()));
+    // Nor is there one while the work filter hides the agent's results.
+    w.app.state.agent_board.work_filter = Some("someone else".into());
+    w.app.activate_agent_board(Action::ResultDetails(25));
+    w.app.activate_agent_board(Action::CloseDetails);
+    let panel = &w.app.state.agent_board;
+    assert_eq!(panel.focused, Some(panel.region_focus()));
+}
+
+#[test]
 fn empty_columns_name_the_next_step() {
     let mut w = board_workbench();
     let ws = workspace("Empty");

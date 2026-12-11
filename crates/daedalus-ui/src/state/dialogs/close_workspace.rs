@@ -234,8 +234,15 @@ impl CloseWorkspaceModalState {
     pub fn kept_team_worktrees(&self) -> Vec<String> {
         self.team_worktrees
             .iter()
-            .filter(|status| status.uncommitted > 0)
-            .map(|status| agent_team::worktree_kept(&status.agent, status.uncommitted))
+            .filter(|status| status.uncommitted > 0 || status.ahead > 0)
+            .map(|status| {
+                agent_team::worktree_kept(
+                    &status.agent,
+                    status.uncommitted,
+                    status.ahead,
+                    &status.base_branch,
+                )
+            })
             .collect()
     }
 

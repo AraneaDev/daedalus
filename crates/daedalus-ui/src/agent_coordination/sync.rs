@@ -80,6 +80,7 @@ impl DaedalusApp {
             if panel.refresh_queued {
                 self.start_board_check();
                 self.poll_agent_plan(now);
+                self.poll_agent_tail(now);
                 return;
             }
             // The conversation is always on screen, so polling reads the timeline once it

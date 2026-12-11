@@ -34,7 +34,16 @@ pub(crate) fn create_team_worktree(
             held.path.display()
         ));
     }
-    let exists = git(
+    let exists = branch_exists(repo, &branch)?;
+    let created =
+        crate::worktree::create_worktree_for_registration(repo, &branch, !exists, base_dir)?;
+    Ok((created, base))
+}
+
+/// Whether `refs/heads/<branch>` exists. A lookup git could not do is an error, so a
+/// failure never reads as an absent branch.
+pub(crate) fn branch_exists(repo: &Path, branch: &str) -> Result<bool, String> {
+    let out = git(
         repo,
         &[
             "show-ref",
@@ -42,12 +51,12 @@ pub(crate) fn create_team_worktree(
             "--quiet",
             &format!("refs/heads/{branch}"),
         ],
-    )?
-    .status
-    .success();
-    let created =
-        crate::worktree::create_worktree_for_registration(repo, &branch, !exists, base_dir)?;
-    Ok((created, base))
+    )?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("git show-ref failed: {}", out.stderr.trim())),
+    }
 }
 
 /// What a team worktree holds now. `None` when git no longer lists it.
@@ -132,14 +141,27 @@ fn changed_paths(porcelain: &str) -> Vec<String> {
     paths
 }
 
-/// Whether the worktree at `path` has no branch checked out.
-pub(crate) fn detached(path: &Path) -> Result<bool, String> {
+/// How many commits the worktree at `path` holds on a detached HEAD that no branch has:
+/// the ones removing the worktree would lose. 0 when a branch is checked out.
+pub(crate) fn unbranched_commits(path: &Path) -> Result<u32, String> {
     let out = git(path, &["symbolic-ref", "--quiet", "HEAD"])?;
     match out.status.code() {
-        Some(0) => Ok(false),
-        Some(1) => Ok(true),
-        _ => Err(format!("git symbolic-ref failed: {}", out.stderr.trim())),
+        Some(0) => return Ok(0),
+        Some(1) => {}
+        _ => return Err(format!("git symbolic-ref failed: {}", out.stderr.trim())),
     }
+    let count = git(
+        path,
+        &["rev-list", "--count", "HEAD", "--not", "--branches"],
+    )?;
+    if !count.status.success() {
+        return Err(format!("git rev-list failed: {}", count.stderr.trim()));
+    }
+    count
+        .stdout
+        .trim()
+        .parse()
+        .map_err(|_| format!("git rev-list gave no commit count: {}", count.stdout.trim()))
 }
 
 /// `git branch -d`, or `-D` when `force` is set.
@@ -246,6 +268,37 @@ mod tests {
                 created.info.path.display()
             )
         );
+    }
+
+    #[test]
+    fn a_branch_git_cannot_look_up_is_an_error_not_absent() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repo(temp.path());
+        git(&repo, &["branch", "team/builder-1"]);
+        assert_eq!(branch_exists(&repo, "team/builder-1"), Ok(true));
+        assert_eq!(branch_exists(&repo, "team/builder-2"), Ok(false));
+        // Outside a repository git fails; that must not read as "no such branch".
+        let plain = temp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let error =
+            branch_exists(&plain, "team/builder-1").expect_err("a failed lookup is an error");
+        assert!(error.starts_with("git show-ref failed"), "{error}");
+    }
+
+    #[test]
+    fn only_commits_on_no_branch_count_as_unbranched() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repo(temp.path());
+        let (created, _) =
+            create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
+        let wt = &created.info.path;
+        git(wt, &["commit", "--allow-empty", "-m", "on the branch"]);
+        assert_eq!(unbranched_commits(wt), Ok(0));
+        git(wt, &["checkout", "--detach"]);
+        assert_eq!(unbranched_commits(wt), Ok(0));
+        git(wt, &["commit", "--allow-empty", "-m", "detached 1"]);
+        git(wt, &["commit", "--allow-empty", "-m", "detached 2"]);
+        assert_eq!(unbranched_commits(wt), Ok(2));
     }
 
     #[test]

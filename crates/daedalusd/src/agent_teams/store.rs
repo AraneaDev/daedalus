@@ -1,8 +1,9 @@
 //! Saved team shapes and the worktrees teams left behind, kept in `agent-teams.json`.
 
+use super::invalid;
 use crate::persistence;
 use daedalus_proto::ProtoError;
-use daedalus_proto::agent_team::{TeamShape, builtin_shapes, validate_rows};
+use daedalus_proto::agent_team::{TeamShape, builtin_shapes, check_shape_name, validate_rows};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,10 +40,6 @@ pub(crate) struct TeamsStore {
 
 fn key(root: &Path) -> String {
     root.to_string_lossy().into_owned()
-}
-
-fn invalid(message: &str) -> ProtoError {
-    ProtoError::InvalidRequest(message.into())
 }
 
 fn unix_ms() -> u128 {
@@ -136,9 +133,7 @@ impl TeamsStore {
 
     pub(crate) fn save_shape(&self, shape: TeamShape) -> Result<(), ProtoError> {
         let name = shape.name.trim().to_string();
-        if name.is_empty() {
-            return Err(invalid("Give the shape a name."));
-        }
+        check_shape_name(&name).map_err(ProtoError::InvalidRequest)?;
         if builtin_shapes()
             .iter()
             .any(|builtin| builtin.name.eq_ignore_ascii_case(&name))
@@ -163,11 +158,13 @@ impl TeamsStore {
     }
 
     pub(crate) fn delete_shape(&self, name: &str) -> Result<(), ProtoError> {
+        // Saved names are trimmed, so the name to delete is too.
+        let name = name.trim();
         self.update(|data| {
             let before = data.shapes.len();
             data.shapes.retain(|saved| saved.name != name);
             if data.shapes.len() == before {
-                return Err(ProtoError::InvalidRequest(format!(
+                return Err(invalid(format!(
                     "There is no saved shape named \"{name}\"."
                 )));
             }
@@ -267,6 +264,55 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_write_leaves_the_store_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("state");
+        std::fs::create_dir(&parent).unwrap();
+        let file = parent.join("agent-teams.json");
+        let root = Path::new("/work/project");
+        let store = TeamsStore::new(Some(file));
+        store.save_shape(shape("Mine")).unwrap();
+        store.record_worktree(root, record("/wt/a")).unwrap();
+
+        // A file where the folder was makes every later write fail.
+        std::fs::remove_dir_all(&parent).unwrap();
+        std::fs::write(&parent, b"").unwrap();
+        assert!(matches!(
+            store.save_shape(shape("Other")),
+            Err(ProtoError::IoError(_))
+        ));
+        assert!(store.record_worktree(root, record("/wt/b")).is_err());
+        assert!(store.forget_worktree(root, Path::new("/wt/a")).is_err());
+        assert!(store.delete_shape("Mine").is_err());
+        assert_eq!(store.shapes(), vec![shape("Mine")]);
+        assert_eq!(store.worktrees(root), vec![record("/wt/a")]);
+    }
+
+    #[test]
+    fn a_record_for_the_same_path_replaces_the_earlier_one() {
+        let store = TeamsStore::new(None);
+        let root = Path::new("/work/project");
+        store.record_worktree(root, record("/wt/a")).unwrap();
+        store.record_worktree(root, record("/wt/b")).unwrap();
+        let again = TeamWorktree {
+            agent: "builder-2".into(),
+            created_at_ms: 9,
+            ..record("/wt/a")
+        };
+        store.record_worktree(root, again.clone()).unwrap();
+        assert_eq!(store.worktrees(root), vec![record("/wt/b"), again]);
+    }
+
+    #[test]
+    fn a_shape_is_deleted_by_its_trimmed_name() {
+        let store = TeamsStore::new(None);
+        store.save_shape(shape("  Mine ")).unwrap();
+        assert_eq!(store.shapes(), vec![shape("Mine")]);
+        store.delete_shape(" Mine  ").unwrap();
+        assert!(store.shapes().is_empty());
+    }
+
+    #[test]
     fn a_builtin_shape_name_cannot_be_saved_over() {
         let store = TeamsStore::new(None);
         let builtin = builtin_shapes().remove(0);
@@ -286,6 +332,31 @@ mod tests {
         empty.rows.clear();
         assert!(store.save_shape(empty).is_err());
         assert!(store.shapes().is_empty());
+    }
+
+    #[test]
+    fn an_over_long_shape_name_is_refused_on_save_and_kept_on_load() {
+        let long = "x".repeat(65);
+        let store = TeamsStore::new(None);
+        assert_eq!(
+            store.save_shape(shape(&long)).unwrap_err(),
+            ProtoError::InvalidRequest("A shape name has at most 64 characters.".into())
+        );
+        store.save_shape(shape(&"x".repeat(64))).unwrap();
+
+        // A shape saved before the limit, or written by hand, is never erased by the store:
+        // it loads, and a save of another shape writes it back unchanged.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agent-teams.json");
+        let data = serde_json::json!({ "shapes": [shape("Mine"), shape(&long)], "worktrees": {} });
+        std::fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
+        let loaded = TeamsStore::new(Some(file.clone()));
+        assert_eq!(loaded.shapes(), vec![shape("Mine"), shape(&long)]);
+        loaded.save_shape(shape("Other")).unwrap();
+        assert_eq!(
+            TeamsStore::new(Some(file)).shapes(),
+            vec![shape("Mine"), shape(&long), shape("Other")]
+        );
     }
 
     #[test]

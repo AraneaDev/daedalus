@@ -4,17 +4,19 @@
 import {
   CHECK_FOR_NEW_EVENTS, COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONVERSATION_EMPTY, CONVERSATION_GAP, CONVERSATION_LOADING,
   CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, EVERYONE, FILTER_ALL, FILTER_MESSAGES,
-  FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_MESSAGE, TEAM, agentPickerLabel, clock, composeAddress, eventLine,
-  foldLine, foldToggle, isRoutine, messageHeader, outcomeLabel, resultCardLabel, resultOwner, taskPill, unknownAgent,
+  FILTER_RESULTS, FOLLOW_UP_TASK, PERSON, SEND_MESSAGE, TEAM, agentPickerLabel, bareMention, clock,
+  composeAddress, eventLine,
+  foldLine, foldToggle, isRoutine, messageHeader, messageText, outcomeLabel, resultCardLabel, resultOwner, unknownAgent,
+  COPY_BRIEF_FAILED, messageSent,
 } from "./workbench-agent-board-copy.js";
 import {
   agentRead, boardRegionFocus, boardStatus, clearBoardStatus, closeDrawer, currentBoardView, isCurrentBoard,
-  openDrawer, renderBoardRegions, writeBoard,
+  renderBoardRegions, writeBoard,
 } from "./workbench-agent-board.js";
-import { focusDrawerClose, registerDrawer } from "./workbench-agent-drawer.js";
 import { agentClientLabel, boardEvents, boardParticipants, member, policyLabel } from "./workbench-agent-model.js";
 import { openDispatch } from "./workbench-agent-operations.js";
-import { boardBrief, frontDrawer, updateBoardPanel } from "./workbench-agent-tasks.js";
+import { closeResultDetails, openResultDetails, renderResultDetails } from "./workbench-agent-result-drawer.js";
+import { frontDrawer } from "./workbench-agent-tasks.js";
 import { outcomeOf, outcomeTones, pill } from "./workbench-agent-work.js";
 import { localClipboardWrite } from "./workbench-client-local.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
@@ -225,7 +227,7 @@ function copyBrief(brief) {
       await localClipboardWrite(brief);
       if (view) boardStatus("Brief copied.");
     } catch {
-      if (view) boardStatus("Could not copy the brief.", true);
+      if (view) boardStatus(COPY_BRIEF_FAILED, true);
     }
   });
   copy.dataset.focusKey = "copy-brief";
@@ -272,7 +274,17 @@ function feedItems(view, visible, briefs) {
         });
         toggle.dataset.focusKey = "fold";
         toggle.setAttribute("aria-expanded", String(open));
-        item.append(Object.assign(element("span", summary), { className: "board-fold-line" }), toggle);
+        // The run's count is its own aria-hidden node: the log would announce it each time it
+        // changes, and the toggle already says how many events it folds.
+        const line = Object.assign(element("span"), { className: "board-fold-line" });
+        const split = open ? -1 : summary.lastIndexOf(" · ");
+        if (split < 0) line.textContent = summary;
+        else {
+          const count = element("span", summary.slice(split));
+          count.setAttribute("aria-hidden", "true");
+          line.append(summary.slice(0, split), count);
+        }
+        item.append(line, toggle);
         return item;
       };
       const items = [[key, JSON.stringify([open, texts[0], rest.length]), render, sequences]];
@@ -290,7 +302,7 @@ function feedItems(view, visible, briefs) {
         const item = element("li");
         item.className = "board-message";
         item.append(Object.assign(element("p", header), { className: "board-message-meta" }),
-          Object.assign(element("p", event.text), { className: "board-message-body" }));
+          Object.assign(element("p", messageText(event.text)), { className: "board-message-body" }));
         return item;
       }]];
     }
@@ -438,9 +450,31 @@ function renderConversation(view) {
 function renderCompose(view) {
   const error = byId("board-compose-error");
   const text = conversationState(view).error;
-  error.hidden = !text;
-  if (error.textContent !== text) error.textContent = text;
+  if (!text) {
+    error.hidden = true;
+    if (error.textContent) error.textContent = "";
+    return;
+  }
+  if (!error.hidden) {
+    if (error.textContent !== text) error.textContent = text;
+    return;
+  }
+  // A live region announces text that appears in it after it is shown: show it empty first and
+  // fill it a frame later.
+  error.textContent = "";
+  error.hidden = false;
+  requestAnimationFrame(() => {
+    const now = conversationState(view).error;
+    if (!error.hidden && now && error.textContent !== now) error.textContent = now;
+  });
 }
+// Changing the draft ends the refusal the old one earned.
+on("board-compose-text", "input", () => {
+  const view = currentBoardView();
+  if (!view || !conversationState(view).error) return;
+  conversationState(view).error = "";
+  renderCompose(view);
+});
 
 // The feed, the result drawer and the regions that read the board's events.
 function renderTimeline(view) {
@@ -448,31 +482,6 @@ function renderTimeline(view) {
   renderResultDetails(view);
   // The cards' state, the Needs you rows and Done follow the events.
   renderBoardRegions(view);
-}
-
-function openResultDetails(view, sequence) {
-  if (!isCurrentBoard(view) || view.operation || !view.timelineResults.has(sequence)) return;
-  // Closing returns to the Done card when that is where the result was opened.
-  view.resultFromWork = byId("board-columns").contains(document.activeElement);
-  openDrawer(view, "result");
-  view.resultDetail = sequence;
-  renderResultDetails(view);
-  byId("board-drawer-body").scrollTop = 0;
-  focusDrawerClose();
-}
-
-function closeResultDetails(view, focus = true) {
-  if (view.resultDetail === null) return;
-  const sequence = view.resultDetail;
-  view.resultDetail = null;
-  renderResultDetails(view);
-  if (focus) {
-    const card = view.resultFromWork &&
-      byId("board-columns").querySelector(`[data-focus-group="result-${sequence}"] button`);
-    const result = [...byId("board-feed").querySelectorAll("[data-result-sequence]")]
-      .find((button) => button.dataset.resultSequence === String(sequence));
-    (card || result || boardRegionFocus())?.focus();
-  }
 }
 
 // Closes every drawer layer that covers the conversation, innermost first, so focus can move
@@ -505,58 +514,19 @@ function replyTo(view, name) {
   field.setSelectionRange(field.value.length, field.value.length);
 }
 
-function markSelectedResult(view) {
-  for (const control of byId("board-feed").querySelectorAll("[data-result-sequence]")) {
-    if (control.dataset.resultSequence === String(view.resultDetail)) control.setAttribute("aria-current", "true");
-    else control.removeAttribute("aria-current");
-  }
-}
-
-// The result drawer: the outcome's pill, the task's goal, who reported it, the brief and the
-// result, with "Follow-up task" in the footer. The browser mirror of the native `result_rows`.
-function resultDrawer(view) {
-  const result = view.timelineResults.get(view.resultDetail);
-  if (!result) {
-    return { label: "Result details", pill: null, title: "Result details", actions: null, footer: null,
-      content: { signature: "gone", render: () => [element("p", "This result is no longer available.")] } };
-  }
-  const { event, brief } = result;
-  const outcome = outcomeOf(event.outcome);
-  return {
-    label: "Result details",
-    pill: taskPill.forOutcome(outcome),
-    title: brief?.goal ?? "Result details",
-    actions: null,
-    content: {
-      signature: [view.resultDetail, result],
-      render: () => {
-        const owner = element("h3", resultOwner(outcome, event.name));
-        owner.className = "board-drawer-section";
-        const text = element("p", event.result);
-        text.className = "board-result";
-        return [owner, brief ? boardBrief(brief, { includeGoal: true, inspector: true }) : element("p", "Task " + event.task), text];
-      },
-    },
-    footer: {
-      signature: view.resultDetail,
-      render: () => {
-        const followUp = button(FOLLOW_UP_TASK, () => {
-          const selected = view.timelineResults.get(event.sequence);
-          if (isCurrentBoard(view) && !view.operation && view.resultDetail === event.sequence && selected) {
-            openDispatch(view, selected.brief, selected.event.result);
-          }
-        }, "agent.dispatch", "forward");
-        followUp.classList.add("primary");
-        return [followUp];
-      },
-    },
+// While another board write is in flight a send waits for it and then goes out, as native
+// queues it. One send waits at a time: a second press before then queues nothing more. The draft
+// stays in the box, and the box is read again when the write settles.
+function queueBehindWrite(view, send) {
+  if (!view.writing) return false;
+  const state = conversationState(view);
+  if (state.queued) return true;
+  state.queued = true;
+  view.afterWrite = () => {
+    state.queued = false;
+    if (isCurrentBoard(view)) send();
   };
-}
-registerDrawer("result", resultDrawer);
-
-function renderResultDetails(view) {
-  markSelectedResult(view);
-  updateBoardPanel();
+  return true;
 }
 
 // Sends what the box holds: to the agent it names first, or to the whole team, from the
@@ -564,11 +534,21 @@ function renderResultDetails(view) {
 function sendConversation(view) {
   if (!isCurrentBoard(view) || !view.state) return;
   const state = conversationState(view);
-  if (state.sending || view.writing) return;
   const field = byId("board-compose-text");
   const address = composeAddress(field.value);
-  if (!address) return;
+  if (!address) {
+    // A draft that only names an agent says what is missing, as native.
+    const bare = bareMention(field.value);
+    if (bare && !state.sending) {
+      state.error = bare;
+      renderCompose(view);
+    }
+    return;
+  }
+  // A second press while this message is on its way sends nothing.
+  if (state.sending) return;
   const { to, text } = address;
+  if (queueBehindWrite(view, () => sendConversation(view))) return;
   if (to !== TEAM && !member(view, to)) {
     state.error = unknownAgent(to);
     renderCompose(view);
@@ -579,7 +559,15 @@ function sendConversation(view) {
   sendToAgent(view, to, text, () => {
     // A sent message leaves the box empty, unless the person already wrote something else.
     const now = composeAddress(field.value);
-    if (isCurrentBoard(view) && now?.to === to && now.text === text) field.value = "";
+    if (isCurrentBoard(view) && now?.to === to && now.text === text) {
+      field.value = "";
+      // A message the Agent filter would hide shows under Everyone instead, as native.
+      if (state.agent && state.agent !== to) {
+        state.agent = "";
+        state.pinned = true;
+        renderConversation(view);
+      }
+    }
   });
 }
 
@@ -588,11 +576,12 @@ function sendConversation(view) {
 function sendToAgent(view, to, text, sent) {
   if (!isCurrentBoard(view) || !view.state) return;
   const state = conversationState(view);
-  if (state.sending || view.writing) return;
+  if (state.sending) return;
+  if (queueBehindWrite(view, () => sendToAgent(view, to, text, sent))) return;
   state.sending = true;
   void writeBoard(view, "agent.send", () => ({ from: PERSON, to, text }), () => {
     sent();
-    return "Message sent to " + to + ".";
+    return messageSent(to);
   }).finally(() => { state.sending = false; });
 }
 on("board-compose", "submit", (event) => {

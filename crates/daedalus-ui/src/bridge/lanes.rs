@@ -373,8 +373,8 @@ impl<'a> Lanes<'a> {
                 ),
                 _ => None,
             },
-            "Unexpected terminal reply.",
-            "The terminal read timed out.",
+            daedalus_proto::board_copy::UNEXPECTED_TERMINAL_REPLY,
+            daedalus_proto::board_copy::TERMINAL_READ_TIMED_OUT,
         );
         let task = self.action_feed.spawn(async move {
             let result = read.await;

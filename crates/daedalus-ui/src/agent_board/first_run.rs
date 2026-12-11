@@ -29,6 +29,9 @@ pub(super) fn shows_first_run(panel: &AgentBoard) -> bool {
     }) && !goal
         // Worktrees a team left stay reachable for cleanup.
         && super::rows::listed_worktrees(panel).is_empty()
+        // Before the worktrees are read, the list is unknown, not empty: the panel waits
+        // rather than flickering in and out. A failed read stands in for an empty list.
+        && (panel.worktrees.is_some() || panel.worktrees_error.is_some())
 }
 
 /// The panel's rows. Step 1, Start a team, is the next step and the highlighted action.

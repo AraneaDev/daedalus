@@ -5,6 +5,9 @@ use daedalus_proto::agent_team::{AgentRequest, KeptWorktree, WorktreeStatus};
 use daedalus_ui::agent_board::{RequestAction, WorktreeAction};
 use std::path::PathBuf;
 
+// The daemon's words show as the detail under the proto heading (re-pinned: heading added).
+const DETAIL_SHOWN: &str = "Could not read the worktrees. The worktrees could not be read.";
+
 fn request(role: &str, reason: &str) -> AgentRequest {
     AgentRequest {
         id: uuid::Uuid::new_v4(),
@@ -395,21 +398,17 @@ fn a_failed_worktrees_read_is_shown_until_a_read_succeeds() {
     };
     failed(&mut w);
     assert!(shown(&w, agent_team::WORKTREES), "{:?}", labels(&w));
-    assert!(
-        shown(&w, "The worktrees could not be read."),
-        "{:?}",
-        labels(&w)
-    );
+    assert!(shown(&w, DETAIL_SHOWN), "{:?}", labels(&w));
 
     // A list read later replaces it; a failure after that says so above the list.
     refresh(&mut w, id, board.clone());
     answer_worktrees(&mut w, id, vec![status("builder-1", true, &["a.rs"], 0)]);
-    assert!(!shown(&w, "The worktrees could not be read."));
+    assert!(!shown(&w, DETAIL_SHOWN));
     assert!(shown(&w, "/w/builder-1"));
     refresh(&mut w, id, board.clone());
     failed(&mut w);
     assert!(shown(&w, "/w/builder-1"));
-    assert!(shown(&w, "The worktrees could not be read."));
+    assert!(shown(&w, DETAIL_SHOWN));
     // The same failure again changes nothing.
     let before = labels(&w);
     refresh(&mut w, id, board);
@@ -692,6 +691,14 @@ fn remove_all_clean_sends_one_request() {
             }],
         },
     );
+    // What was kept, and why, is said rather than dropped.
+    assert_eq!(
+        w.app.state.agent_board.notice,
+        Some((
+            "Kept 1 worktree. reviewer: The worktree for reviewer has uncommitted changes.".into(),
+            false
+        ))
+    );
     answer_worktrees(
         &mut w,
         id,
@@ -701,4 +708,33 @@ fn remove_all_clean_sends_one_request() {
         ],
     );
     assert!(shown(&w, "Worktrees · 2"));
+}
+
+#[test]
+fn a_started_request_that_could_not_be_recorded_says_so() {
+    let asked = request("docs", "Docs lag");
+    let (mut w, id, _) = board_with_requests(std::slice::from_ref(&asked));
+    w.app
+        .activate_agent_board(Action::AgentRequest(RequestAction::Start(asked.id)));
+    let (ticket, _) = team_command(&w);
+    team_reply(
+        &mut w,
+        id,
+        ticket,
+        Reply::Started {
+            team: None,
+            outcomes: Vec::new(),
+            goal_error: None,
+            team_error: Some("The agents started, but the team was not recorded.".into()),
+        },
+    );
+    // The agent runs, so the request leaves, but the team error is not dropped.
+    assert!(!shown(&w, "Reason: Docs lag"));
+    assert_eq!(
+        w.app.state.agent_board.notice,
+        Some((
+            "The agents started, but the team was not recorded.".into(),
+            true
+        ))
+    );
 }

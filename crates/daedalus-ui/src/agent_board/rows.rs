@@ -15,7 +15,7 @@ pub(super) use editor::editor_rows;
 pub(super) use participants::agent_drawer;
 pub(super) use team::{roster_rows, team_heading_row, team_rows};
 pub(super) use team_dialog::{TEAM_DIALOG_THREE_FIELDS, mode_switch, team_dialog};
-pub(super) use work::work_rows;
+pub(super) use work::{result_row_shown, work_rows};
 pub use worktrees::removable_worktrees;
 pub(super) use worktrees::{listed_worktrees, removal_rows, worktree_rows};
 

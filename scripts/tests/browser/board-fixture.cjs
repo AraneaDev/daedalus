@@ -109,18 +109,19 @@ function agentTeamReply(state, request) {
   const open = (spec, index) => {
     const error = state.teamFailures?.get(spec.name) ?? null;
     state.teamFailures?.delete(spec.name);
+    let pane = null;
     if (!error) {
+      pane = "77777777-7777-4777-8777-" + String(board.participants.length + index).padStart(12, "0");
       board.participants.push({
-        name: spec.name, pane: "77777777-7777-4777-8777-" + String(board.participants.length + index).padStart(12, "0"),
-        online: false, client: spec.client, model: spec.model ?? null, role: spec.role,
+        name: spec.name, pane, online: false, client: spec.client, model: spec.model ?? null, role: spec.role,
         auto_approve: spec.permissions === "auto_approve",
       });
     }
-    return { spec, error, opened: !error };
+    return { spec, error, opened: !error, pane };
   };
-  // An agent that started may still carry a reason; it counts as started.
-  const reply = (outcomes) => outcomes.map(({ spec, error, opened }) =>
-    ({ spec, error: opened ? state.teamStartedErrors?.get(spec.name) ?? null : error }));
+  // An agent that started may still carry a reason; it counts as started on the pane it reports.
+  const reply = (outcomes) => outcomes.map(({ spec, error, opened, pane }) =>
+    ({ spec, error: opened ? state.teamStartedErrors?.get(spec.name) ?? null : error, pane }));
   const started = (outcomes) => outcomes.filter(({ opened }) => opened).map(({ spec }) => spec.name);
   switch (request.action) {
     case "team.shapes":
@@ -162,7 +163,10 @@ function agentTeamReply(state, request) {
         board.agent_requests = board.agent_requests.filter(({ id }) => id !== request.request);
         if (board.team) board.team.extra_used += 1;
       }
-      return { kind: "started", team: board.team ?? null, outcomes: reply(outcomes), goal_error: null, team_error: null };
+      return {
+        kind: "started", team: board.team ?? null, outcomes: reply(outcomes), goal_error: null,
+        team_error: state.teamError ?? null,
+      };
     }
     case "agent.request.decline":
       if (!(board.agent_requests ?? []).some(({ id }) => id === request.request)) {
@@ -188,7 +192,14 @@ function agentTeamReply(state, request) {
         uncommitted === 0 && ahead === 0 && error == null && !onBoard;
       const removed = (state.teamWorktrees ?? []).filter(clean).map(({ path }) => path);
       state.teamWorktrees = (state.teamWorktrees ?? []).filter((status) => !clean(status));
-      return { kind: "removed", removed, kept: [] };
+      // The daemon says why each one stays.
+      const kept = state.teamWorktrees.map(({ path, agent, agent_on_board: onBoard, uncommitted, error }) => ({
+        path,
+        reason: error ?? (onBoard ? agent + " is still on the board."
+          : uncommitted > 0 ? "The worktree for " + agent + " has uncommitted changes."
+            : "The worktree for " + agent + " has commits that are not in master."),
+      }));
+      return { kind: "removed", removed, kept };
     }
     case "team.stop": {
       const members = board.team?.members ?? [];
@@ -240,9 +251,9 @@ function missionScene(state, { panes: [leadPane, builderPane, codexPane, gonePan
   state.board.participants = [
     member("lead", leadPane, { client: "claude", model: "opus", role: "Lead", agent_state: "thinking",
       last_line: "Revising the plan for Ship 0.0.49", last_output_at: ago(0.2) }),
-    member("builder-1", builderPane, { client: "claude", model: "sonnet", role: "Builder", agent_state: "thinking",
+    member("builder-1", builderPane, { client: "claude", model: "sonnet", role: "Builder 1", agent_state: "thinking",
       last_line: "cargo test -p daedalus-ui agent_board", last_output_at: ago(1) }),
-    member("builder-2", codexPane, { client: "codex", model: null, role: "Builder",
+    member("builder-2", codexPane, { client: "codex", model: null, role: "Builder 2",
       agent_state: "waiting_for_approval", last_line: "Allow this command? (y/n)", last_output_at: ago(2) }),
     member("reviewer", gonePane, { client: "agy", model: null, role: "Reviewer" }),
   ];
@@ -273,7 +284,9 @@ function missionScene(state, { panes: [leadPane, builderPane, codexPane, gonePan
       text: "Take the resize fix next. The failing tests are in geometry." },
     { sequence: 10, at_ms: ago(8), kind: "message", from: "the person", to: "the team",
       text: "Ship 0.0.49 tonight if the suite is green." },
-    { sequence: 11, at_ms: ago(1), kind: "message", from: "builder-1", to: "lead",
+    { sequence: 11, at_ms: ago(4), kind: "message", from: "builder-2", to: "the team",
+      text: "Is anyone else touching the installer scripts?" },
+    { sequence: 12, at_ms: ago(1), kind: "message", from: "builder-1", to: "lead",
       text: "Selection survives the resize now. Running the full suite." },
   ];
   const spec = (id, assignee, goal, values = {}) => ({

@@ -10,6 +10,7 @@ mod conversation;
 
 mod dispatch;
 mod drawers;
+mod edge_cases;
 mod managed_goals;
 mod mission;
 
@@ -84,6 +85,14 @@ fn open_agent_drawer(w: &mut Workbench, id: WorkspaceId, name: &str, board: Boar
     }
 }
 
+/// The Needs you row that opens the first proposed task, as the board shows it.
+fn first_task_approval(w: &Workbench) -> Option<Action> {
+    rendered_board(w).items.into_iter().find_map(|item| {
+        item.action
+            .filter(|action| matches!(action, Action::Attention(_)))
+    })
+}
+
 /// The board at a desktop size, where every region sits side by side.
 fn rendered_board(w: &Workbench) -> daedalus_ui::agent_board::BoardLayout {
     use daedalus_ui::layout::Rect;
@@ -128,6 +137,13 @@ fn show_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) {
     w.app.poll_agent_board(Instant::now());
     let ticket = board_request(w, id, Request::Board);
     board_reply(w, id, ticket, Ok(snapshot.clone()));
+    // The worktrees read that follows the board has answered with nothing: the first-run
+    // panel waits for it.
+    w.app
+        .state
+        .agent_board
+        .worktrees
+        .get_or_insert_with(Vec::new);
     // The conversation loads with the first snapshot.
     if w.app.state.agent_board.timeline_loading {
         load_timeline(w, id, snapshot);

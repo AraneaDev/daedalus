@@ -8,7 +8,8 @@ use daedalus_proto::actions_v2::{ActionCall, ActionRequest, ActionValue};
 use daedalus_proto::agent_bus::{Board, Reply as BusReply, Request as BusRequest};
 use daedalus_proto::agent_team::{
     AgentClient, AgentSpec, BRANCH_PREFIX, DEFAULT_EXTRA_AGENTS, Permissions, Place, Reply,
-    RoleRow, TeamShape, WorktreeStatus, derive_names, stop_confirmation, validate_rows,
+    RoleRow, TeamShape, WorktreeStatus, check_extra_agents, derive_names, stop_confirmation,
+    validate_rows,
 };
 use daedalus_proto::{ClientMessage, ResponsePayload, WorkspaceId};
 use std::io::{self, BufRead, Write};
@@ -17,7 +18,15 @@ use std::time::Duration;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-const PERSON_ONLY: &str = "Only the person can start, stop or change agent teams.";
+/// What a call says when the daemon does not answer in time. A read changed nothing, so it only
+/// timed out. A start or change may have gone through, so the user checks before retrying.
+fn timed_out(mutates: bool) -> &'static str {
+    if mutates {
+        "The daemon did not answer in time. Run dae agent team to see what changed before retrying."
+    } else {
+        "Timed out reading the agent team."
+    }
+}
 /// A starting terminal's size. The app resizes it to fit as soon as it attaches.
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
@@ -112,7 +121,7 @@ pub(super) fn parse_client(value: &str) -> Result<AgentClient, String> {
     AgentClient::ALL
         .into_iter()
         .find(|client| client.id() == value)
-        .ok_or_else(|| "Use claude, codex or agy.".to_owned())
+        .ok_or_else(|| format!("\"{value}\" is not a client. Use claude, codex or agy."))
 }
 
 /// Reads a `TeamShape` from JSON and checks its rows.
@@ -161,8 +170,9 @@ async fn send(
     request: ActionRequest,
     budget: Duration,
 ) -> Result<ResponsePayload, ClientError> {
+    let mutates = request.mutates();
     let call = ActionCall {
-        request_id: request.mutates().then(Uuid::new_v4),
+        request_id: mutates.then(Uuid::new_v4),
         session_id: None,
         request,
     };
@@ -171,9 +181,7 @@ async fn send(
         client.request(ClientMessage::ExecuteActionV2(Box::new(call))),
     )
     .await
-    .map_err(|_| {
-        "The daemon did not answer in time. Run agent team to see what changed before retrying."
-    })??;
+    .map_err(|_| timed_out(mutates))??;
     match response {
         ResponsePayload::ActionV2(reply) => match reply.result {
             ActionValue::Rpc(value) => Ok(*value),
@@ -285,13 +293,7 @@ pub(super) async fn run(
     action: TeamAction,
     target: Target,
     json: bool,
-    agent_token: bool,
 ) -> Result<(), ClientError> {
-    // The daemon refuses these for an agent token too. Say so before the lookups it would refuse
-    // for another reason.
-    if agent_token && !matches!(action, TeamAction::Requests) {
-        return Err(PERSON_ONLY.into());
-    }
     let workspace_id = target.resolve_in_pane(client).await?;
     match action {
         TeamAction::Start {
@@ -300,6 +302,7 @@ pub(super) async fn run(
             goal,
             extra,
         } => {
+            check_extra_agents(extra)?;
             let shape = match (shape, file) {
                 (_, Some(file)) => shape_from_json(&super::super::document_io::read_input(&file)?)?,
                 (Some(name), None) => {
@@ -606,6 +609,31 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_bad_client_is_echoed_back() {
+        let error = parse_client("bogus").unwrap_err();
+        assert!(error.contains("bogus"), "{error}");
+        assert!(error.contains("claude, codex or agy"), "{error}");
+        assert!(parse_client("codex").is_ok());
+    }
+
+    #[test]
+    fn a_timeout_tells_a_read_from_a_change() {
+        assert_eq!(timed_out(false), "Timed out reading the agent team.");
+        let change = timed_out(true);
+        assert!(
+            change.contains("Run dae agent team to see what changed"),
+            "{change}"
+        );
+        assert!(!ActionRequest::TeamShapes {}.mutates());
+        assert!(
+            ActionRequest::TeamStop {
+                workspace_id: WorkspaceId::new()
+            }
+            .mutates()
+        );
     }
 
     fn member(name: &str) -> Participant {

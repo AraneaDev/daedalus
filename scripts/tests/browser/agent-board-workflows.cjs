@@ -439,7 +439,7 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
       const face = getComputedStyle(button, "::after");
       const faceHeight = face.content === "none" ? rect.height :
         parseFloat(face.height) + parseFloat(face.borderTopWidth) + parseFloat(face.borderBottomWidth);
-      return { top: rect.top, right: rect.right, width: rect.width, height: rect.height, faceHeight,
+      return { top: rect.top, left: rect.left, right: rect.right, width: rect.width, height: rect.height, faceHeight,
         text: range.getClientRects().length };
     }));
     assert.equal(geometry.length, 3);
@@ -451,6 +451,10 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
     assert(geometry.slice(0, 2).every(({ text, width }) =>
       text === 1 && width >= 110 && Math.abs(width - geometry[0].width) < 1));
     assert.equal(geometry[2].text, 1, "More actions shows its label");
+    // More actions ends the header's actions: after Propose task and New goal, never before them,
+    // and when it shares their row it sits to their right. At 320 px it wraps to a row below.
+    const [, second, more] = geometry;
+    assert(more.top > second.top || more.left >= second.right - 0.5, JSON.stringify(geometry));
   };
   await assertHeaderActions(29);
   const cdp = await page.context().newCDPSession(page);
@@ -735,7 +739,7 @@ test("Agent Board scrolls the work independently of its drawer", async (t) => {
   await page.setViewportSize({ width: 1200, height: 620 });
   await last.scrollIntoViewIfNeeded();
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-list-scroll.png") });
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-work-scroll.png") });
   await last.click();
   const inspector = board.getByRole("region", { name: "Task details", exact: true });
   const drawer = board.locator("#board-drawer-body");
@@ -849,7 +853,7 @@ test("Agent Board keeps the drawer footer visible while reading a long task brie
   await page.mouse.wheel(0, 24);
   await page.waitForFunction(() => document.getElementById("board-drawer").scrollTop > 0);
   assert(Math.abs(await footerTop() - bottom) < 1);
-  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inspector-partial.png") });
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-drawer-partial.png") });
   // The page scrolls to a drawer that ends below the window; its decision is then in reach.
   const approve = decisions.at(-1);
   await approve.scrollIntoViewIfNeeded();
@@ -911,7 +915,7 @@ test("Agent Board work cards identify agents when goals match", async (t) => {
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
   if (capture) {
     await page.setViewportSize({ width: 1440, height: 800 });
-    await board.screenshot({ path: join(capture, "browser-agent-board-task-recipients.png") });
+    await board.screenshot({ path: join(capture, "browser-agent-board-work-cards.png") });
     await page.setViewportSize({ width: 320, height: 900 });
   }
   await cards.last().getByRole("button", { name: goal, exact: true }).press("Enter");
@@ -1194,7 +1198,7 @@ test("Agent Board refreshes the Team from the header when the board read fails",
   if (capture) {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.mouse.move(0, 0);
-    await page.screenshot({ path: join(capture, "browser-agent-board-participants-refresh.png") });
+    await page.screenshot({ path: join(capture, "browser-agent-board-team-refresh.png") });
   }
   state.agentBeforeRequest = undefined;
   await refresh.click();
@@ -1486,7 +1490,7 @@ test("Agent Board conversation distinguishes loading, failure, and an empty resu
   assert.notEqual(await status.getAttribute("data-error"), null);
   await page.setViewportSize({ width: 320, height: 720 });
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await board.screenshot({ path: join(capture, "browser-agent-board-activity-retry.png") });
+  if (capture) await board.screenshot({ path: join(capture, "browser-agent-board-conversation-retry.png") });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
@@ -1544,7 +1548,7 @@ test("Agent Board keeps the conversation beside a long team at wide widths", asy
     return node === document.activeElement && style.outlineStyle === "none" && style.boxShadow.includes("0px -2px");
   }));
   const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
-  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-inbox-reveal.png") });
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-conversation-wide.png") });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
   assert(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
@@ -2071,7 +2075,7 @@ test("Agent Board shows cancellation progress and the resulting Activity entry",
   // The canceled task leaves the board, so its details close and the conversation is in view again.
   assert.equal(await board.getByRole("region", { name: "Task details", exact: true }).count(), 0);
   await feed.getByText("Task cancelled · lead → reviewer", { exact: true }).waitFor();
-  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-cancel-activity.png") });
+  if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-cancel-conversation.png") });
 });
 
 test("Agent Board keeps a newer draft when an earlier cancellation or claim is confirmed", async (t) => {

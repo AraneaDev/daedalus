@@ -2070,6 +2070,11 @@
    "message": "Ship it?",
    "at_ms": 0,
    "text": "Ship it?"
+  },
+  {
+   "message": "Ship\u202e?ti\u202c tonight\u200b",
+   "at_ms": 0,
+   "text": "Ship?ti tonight"
   }
  ],
  "live_line": [
@@ -2126,6 +2131,53 @@
   {
    "error": "Roster unavailable",
    "text": "Could not refresh the team. Roster unavailable"
+  }
+ ],
+ "message_sent": [
+  {
+   "to": "scout",
+   "text": "Message sent to scout."
+  }
+ ],
+ "board_refresh_failed": [
+  {
+   "error": "Board unavailable",
+   "text": "Could not refresh board. Board unavailable"
+  }
+ ],
+ "worktrees_read_failed": [
+  {
+   "error": "Daemon unavailable",
+   "text": "Could not read the worktrees. Daemon unavailable"
+  }
+ ],
+ "another_workspace_uses_it": "Another workspace uses it.",
+ "worktrees_kept": [
+  {
+   "kept": [],
+   "text": null
+  },
+  {
+   "kept": [
+    {
+     "path": "/home/me/.daedalus/worktrees/repo/team-scout",
+     "reason": "Another workspace uses it."
+    }
+   ],
+   "text": "Kept 1 worktree. team-scout: Another workspace uses it."
+  },
+  {
+   "kept": [
+    {
+     "path": "/w/team-two/",
+     "reason": "The worktree for two has uncommitted changes."
+    },
+    {
+     "path": "C:\\Users\\me\\worktrees\\team-four",
+     "reason": "four is still on the board."
+    }
+   ],
+   "text": "Kept 2 worktrees. team-two: The worktree for two has uncommitted changes. team-four: four is still on the board."
   }
  ],
  "recovery_detail": [
@@ -2189,6 +2241,26 @@
    "text_in": "Agent joined · docs",
    "utc_offset_minutes": 0,
    "text": "Agent joined · docs"
+  },
+  {
+   "at_ms": 0,
+   "text_in": "Task blocked · builder · safe\u202eevil\u202c\u2066x\u2069\u00ad",
+   "utc_offset_minutes": 0,
+   "text": "Task blocked · builder · safeevilx"
+  }
+ ],
+ "message_text": [
+  {
+   "message": "Ship it tonight?",
+   "text": "Ship it tonight?"
+  },
+  {
+   "message": "Pay to \u202egnp.exe\u202c now",
+   "text": "Pay to gnp.exe now"
+  },
+  {
+   "message": "zero\u200bwidth\u2060\ufeff\u034f\u180e\u2028\u2029 text",
+   "text": "zerowidth text"
   }
  ],
  "fold_toggle": [
@@ -2260,6 +2332,30 @@
    "text": null
   }
  ],
+ "bare_mention": [
+  {
+   "draft": "@builder-1",
+   "text": "Write a message after @builder-1 to send it."
+  },
+  {
+   "draft": "  @lead  ",
+   "text": "Write a message after @lead to send it."
+  },
+  {
+   "draft": "@lead ship it",
+   "text": null
+  },
+  {
+   "draft": "ship it",
+   "text": null
+  },
+  {
+   "draft": "@",
+   "text": null
+  }
+ ],
+ "start_in_progress": "A start is already in progress. Wait for it to finish.",
+ "goal_mark_column": "Change",
  "unknown_agent": [
   {
    "name": "builder-9",

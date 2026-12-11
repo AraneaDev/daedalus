@@ -16,7 +16,7 @@ use daedalus_proto::agent_bus::{Board, Reply as BusReply, Request};
 use daedalus_proto::agent_plan::Command;
 use daedalus_proto::agent_team::{
     self, AgentOutcome, AgentSpec, BRANCH_PREFIX, Permissions, Place, RoleRow, StopOutcome, Team,
-    derive_names, validate_agents,
+    check_shape_name, derive_names, validate_agents,
 };
 use daedalus_proto::{PaneId, WorkspaceManifest};
 use std::ffi::OsString;
@@ -26,10 +26,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
-/// An agent that started: its terminal, and the worktree made for it, if any.
+/// An agent that started: its terminal, the worktree made for it, if any, and whether its
+/// name was new on the board. A rollback takes only a name the start created off the board.
 pub(crate) struct StartedAgent {
     pane: PaneId,
     worktree: Option<CreatedWorktree>,
+    created: bool,
 }
 
 /// What starting an agent needs to know about its workspace.
@@ -60,9 +62,14 @@ impl Registry {
             .filter(|goal| !goal.is_empty());
         validate_agents(&agents, extra_agents, goal.as_deref())
             .map_err(ProtoError::InvalidRequest)?;
+        // A team starts under its shape's name, so a shape saved before the name limit, or
+        // written by hand, is refused here rather than erased from the store.
         let name = match name.trim() {
             "" => "Team".to_owned(),
-            name => name.to_owned(),
+            name => {
+                check_shape_name(name).map_err(ProtoError::InvalidRequest)?;
+                name.to_owned()
+            }
         };
         if self.agent_board(id).await?.team.is_some() {
             return Err(ProtoError::InvalidRequest(
@@ -84,11 +91,14 @@ impl Registry {
         let mut outcomes = Vec::with_capacity(agents.len());
         let mut started = Vec::new();
         for spec in agents {
-            let error = self.start_one(id, &spec, &roster, size).await.err();
+            let (pane, error) = match self.start_one(id, &spec, &roster, size).await {
+                Ok(agent) => (Some(agent.pane), None),
+                Err(error) => (None, Some(error)),
+            };
             if error.is_none() {
                 started.push(spec.name.clone());
             }
-            outcomes.push(AgentOutcome { spec, error });
+            outcomes.push(AgentOutcome { spec, error, pane });
         }
         if started.is_empty() {
             return Ok(agent_team::Reply::Started {
@@ -185,7 +195,9 @@ impl Registry {
         let roster = self.current_roster(id, &agents).await?;
         let mut outcomes = Vec::with_capacity(agents.len());
         for spec in agents {
-            let error = match self.start_one(id, &spec, &roster, size).await {
+            let started = self.start_one(id, &spec, &roster, size).await;
+            let pane = started.as_ref().ok().map(|agent| agent.pane);
+            let error = match started {
                 Ok(_) if spec.orchestrator => self
                     .agent_bus(
                         id,
@@ -205,7 +217,7 @@ impl Registry {
                 Ok(_) => None,
                 Err(error) => Some(error),
             };
-            outcomes.push(AgentOutcome { spec, error });
+            outcomes.push(AgentOutcome { spec, error, pane });
         }
         Ok(agent_team::Reply::Started {
             team: self.running_team(id).await,
@@ -268,15 +280,15 @@ impl Registry {
             }
         };
         let roster = self.current_roster(id, std::slice::from_ref(&spec)).await?;
-        let error = match self.start_one(id, &spec, &roster, size).await {
-            Err(error) => Some(error),
+        let (pane, error) = match self.start_one(id, &spec, &roster, size).await {
+            Err(error) => (None, Some(error)),
             Ok(started) => {
                 let name = spec.name.clone();
                 match self
                     .agent_team_op(id, TeamOp::RequestStarted { request, name })
                     .await
                 {
-                    Ok(_) => None,
+                    Ok(_) => (Some(started.pane), None),
                     // A request still waiting must not have an agent running for it, or the
                     // allowance could be passed: the agent goes again and the request waits.
                     Err(error) => {
@@ -285,14 +297,17 @@ impl Registry {
                             spec.name,
                             message(error)
                         );
-                        Some(self.undo_joined(id, &spec.name, started, reason).await)
+                        (
+                            None,
+                            Some(self.undo_joined(id, &spec.name, started, reason).await),
+                        )
                     }
                 }
             }
         };
         Ok(agent_team::Reply::Started {
             team: self.running_team(id).await,
-            outcomes: vec![AgentOutcome { spec, error }],
+            outcomes: vec![AgentOutcome { spec, error, pane }],
             goal_error: None,
             team_error: None,
         })
@@ -373,7 +388,22 @@ impl Registry {
         size: (u16, u16),
     ) -> Result<StartedAgent, String> {
         let workspace = self.team_workspace(id).await.map_err(message)?;
+        // Held until the agent is on the board or its start is undone, so Remove all clean in
+        // any workspace on this folder never sees its worktree recorded with nobody on it.
+        let _worktrees = match spec.place {
+            Place::Worktree => Some(self.worktree_lock(&workspace.canonical_root).await),
+            Place::Shared => None,
+        };
         let name = &spec.name;
+        // A participant of this name may be on the board already, offline: the join below
+        // reconnects it, and a rollback must leave it there.
+        let created = !self
+            .agent_board(id)
+            .await
+            .map_err(message)?
+            .participants
+            .iter()
+            .any(|member| member.name == *name);
         let mut worktree = None;
         let cwd = match spec.place {
             Place::Shared => workspace.root.clone(),
@@ -381,6 +411,18 @@ impl Registry {
                 let created = self.create_worktree(&workspace, name).await?;
                 let path = created.info.path.clone();
                 worktree = Some(created);
+                #[cfg(test)]
+                {
+                    let pause = self
+                        .start_pause
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    if let Some((reached, release)) = pause {
+                        let _ = reached.send(());
+                        let _ = release.await;
+                    }
+                }
                 path
             }
         };
@@ -455,16 +497,26 @@ impl Registry {
             .await;
         if let Err(error) = recorded {
             let reason = format!("{name} could not join the team: {}", message(error));
-            let started = StartedAgent { pane, worktree };
+            let started = StartedAgent {
+                pane,
+                worktree,
+                created,
+            };
             return Err(self.undo_joined(id, name, started, reason).await);
         }
         if let Some(text) = plan.typed_brief {
             self.with_nudges(|nudges| nudges.queue_brief(id, name, pane, text));
         }
-        Ok(StartedAgent { pane, worktree })
+        Ok(StartedAgent {
+            pane,
+            worktree,
+            created,
+        })
     }
 
-    /// Takes an agent that joined back off the board, then undoes the rest of its start.
+    /// Takes an agent that joined back off the board, then undoes the rest of its start. Only a
+    /// name the start created leaves, and only while it still holds the start's terminal: a
+    /// participant that was there before, or that reconnected since, stays.
     async fn undo_joined(
         &self,
         id: WorkspaceId,
@@ -472,14 +524,22 @@ impl Registry {
         started: StartedAgent,
         reason: String,
     ) -> String {
-        if let Err(left) = self
-            .agent_bus(
-                id,
-                Request::Leave {
-                    name: name.to_owned(),
-                },
-            )
-            .await
+        let ours = started.created
+            && self.agent_board(id).await.is_ok_and(|board| {
+                board
+                    .participants
+                    .iter()
+                    .any(|member| member.name == name && member.pane == started.pane)
+            });
+        if ours
+            && let Err(left) = self
+                .agent_bus(
+                    id,
+                    Request::Leave {
+                        name: name.to_owned(),
+                    },
+                )
+                .await
         {
             tracing::warn!(workspace = %id, %name, error = %left, "Could not take a failed agent off the board");
         }
@@ -643,6 +703,18 @@ impl Registry {
                 .or_else(|| std::env::var_os("PATH")),
             pathext: env("PATHEXT").or_else(|| std::env::var("PATHEXT").ok()),
         })
+    }
+
+    /// The worktree lock of the folder `root`; see `Registry::worktree_locks`.
+    async fn worktree_lock(&self, root: &std::path::Path) -> OwnedMutexGuard<()> {
+        let lock = Arc::clone(
+            self.worktree_locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(root.to_path_buf())
+                .or_default(),
+        );
+        lock.lock_owned().await
     }
 
     async fn team_lock(&self, id: WorkspaceId) -> OwnedMutexGuard<()> {
