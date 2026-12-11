@@ -1528,7 +1528,7 @@ mod tests {
         let state = AppState::new();
         let explanation = Item {
             clip: None,
-            rect: Rect::new(0., 0., 300., 40.),
+            rect: Rect::new(0., 0., 180., 80.),
             label: daedalus_proto::board_copy::REMOVE_BLOCKED_BY_TASKS.into(),
             description: None,
             appearance: Appearance::Explanation,
@@ -1536,13 +1536,19 @@ mod tests {
         };
         renderer.board_label(&explanation, &state, &theme, 320.);
         let lines: Vec<_> = renderer.chrome_items[0].buffer.layout_runs().collect();
-        assert_eq!(lines.len(), 2);
-        let end = lines[0].glyphs.last().unwrap().end;
-        assert!(
-            explanation.label[..end].ends_with(char::is_whitespace)
-                || explanation.label[end..].starts_with(char::is_whitespace)
+        // The line count depends on the platform font, so check every break instead of a count.
+        assert!(lines.len() > 1);
+        for line in &lines[..lines.len() - 1] {
+            let end = line.glyphs.last().unwrap().end;
+            assert!(
+                explanation.label[..end].ends_with(char::is_whitespace)
+                    || explanation.label[end..].starts_with(char::is_whitespace)
+            );
+        }
+        assert_eq!(
+            lines.last().unwrap().glyphs.last().unwrap().end,
+            explanation.label.len()
         );
-        assert_eq!(lines[1].glyphs.last().unwrap().end, explanation.label.len());
     }
 
     #[test]
