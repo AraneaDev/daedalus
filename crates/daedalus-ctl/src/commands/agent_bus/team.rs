@@ -22,7 +22,7 @@ use uuid::Uuid;
 /// timed out. A start or change may have gone through, so the user checks before retrying.
 fn timed_out(mutates: bool) -> &'static str {
     if mutates {
-        "The daemon did not answer in time. Run agent team to see what changed before retrying."
+        "The daemon did not answer in time. Run dae agent team to see what changed before retrying."
     } else {
         "Timed out reading the agent team."
     }
@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(timed_out(false), "Timed out reading the agent team.");
         let change = timed_out(true);
         assert!(
-            change.contains("Run agent team to see what changed"),
+            change.contains("Run dae agent team to see what changed"),
             "{change}"
         );
         assert!(!ActionRequest::TeamShapes {}.mutates());
