@@ -8,7 +8,8 @@ import {
   proposalById, requireBoard, taskById,
 } from "./workbench-agent-model.js";
 import {
-  AGENT_CHANGED, AGENT_RECONNECTED, CANCEL_TASK, CLAIM_GONE, CONFIRM_CANCELLATION, REDISPATCH_RECONNECTED,
+  AGENT_CHANGED, AGENT_RECONNECTED, CANCEL_TASK, CLAIM_GONE, CONFIRM_CANCELLATION, RECONNECT_PARTICIPANT,
+  REDISPATCH_RECONNECTED,
 } from "./workbench-agent-board-copy.js";
 import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-drawer.js";
 import { paneOptions } from "./workbench-agent-picker.js";
@@ -248,7 +249,7 @@ function openCancelTask(view, task, redispatch) {
 
 function openReconnect(view, entry) {
   const { name, pane: oldPane } = entry;
-  openBoardOperation(view, "Reconnect participant", "Reconnect participant", "agent.join", (fields) => {
+  openBoardOperation(view, RECONNECT_PARTICIPANT, RECONNECT_PARTICIPANT, "agent.join", (fields) => {
     fields.append(element("p", "Connect " + name + " to an Agent terminal and keep their existing assignments."));
     requiredSelect(fields, "reconnect-terminal", "Replacement Agent terminal", [], "");
   }, async () => {
