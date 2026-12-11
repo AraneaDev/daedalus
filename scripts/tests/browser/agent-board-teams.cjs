@@ -169,8 +169,11 @@ test("Agent Board stops a team after naming its agents", async (t) => {
     state.board.recent = [{ sequence: 1, kind: "participant_joined", name: "lead" }];
   });
   const stop = header.getByRole("button", { name: labels.stop_team, exact: true });
+  assert.equal(await stop.getAttribute("aria-haspopup"), "dialog");
   await stop.click();
   const popover = board.getByRole("dialog", { name: labels.stop_team_title, exact: true });
+  await popover.waitFor();
+  assert.equal(await board.getByRole("menu").count(), 0);
   const [text] = teamCopy.stop_confirmation.filter(({ team, plan_active: active }) =>
     team.members.length === 1 && !active);
   const expected = text.text.replace("of lead ", "of lead and builder-1 ");
@@ -766,8 +769,11 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   assert.deepEqual(await entry.getByRole("button").allTextContents(), [worktreeLabels.copy_path, worktreeLabels.remove]);
 
   const remove = entry.getByRole("button", { name: worktreeLabels.remove, exact: true });
+  assert.equal(await remove.getAttribute("aria-haspopup"), "dialog");
   await remove.click();
   const confirm = board.getByRole("dialog", { name: "Remove the worktree for builder-1?", exact: true });
+  await confirm.waitFor();
+  assert.equal(await board.getByRole("menu").count(), 0);
   for (const line of [
     "It has 2 uncommitted changes: src/a.rs, notes.md. They will be lost.",
     "builder-1 is still on the board. Its terminal will be closed first.",

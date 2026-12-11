@@ -90,6 +90,28 @@ fn rendered_board(w: &Workbench) -> daedalus_ui::agent_board::BoardLayout {
     daedalus_ui::agent_board::layout(&w.app.state, Rect::new(0., 0., 1440., 900.), 1.)
 }
 
+/// The accessibility nodes of a 1440x900 window, as role and name.
+fn access_nodes(w: &Workbench) -> Vec<(accesskit::Role, String)> {
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(1440, 900),
+        scale_factor: 1.,
+        cell: (8., 18.),
+    });
+    crate::accessibility::workbench_tree_with_layout(
+        &w.app.state,
+        1440.,
+        900.,
+        1.,
+        &mut Default::default(),
+        None,
+        Some(&layout),
+    )
+    .nodes
+    .iter()
+    .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_owned()))
+    .collect()
+}
+
 /// Opens the board on its first snapshot and returns the conversation read that follows it.
 fn open_board(w: &mut Workbench, id: WorkspaceId, snapshot: Board) -> uuid::Uuid {
     w.app.state.agent_board.supported = true;

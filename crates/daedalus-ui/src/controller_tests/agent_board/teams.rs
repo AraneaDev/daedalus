@@ -428,6 +428,13 @@ fn stop_team_confirms_naming_the_agents_then_sends_team_stop() {
         &w,
         "Closes the terminals of lead and builder-1 and removes them from the board. Worktrees are kept."
     ));
+    // Assistive tech hears the confirmation as the dialog its opener announces.
+    let nodes = access_nodes(&w);
+    assert!(
+        nodes.contains(&(accesskit::Role::Dialog, agent_team::STOP_TEAM_TITLE.into())),
+        "{nodes:?}"
+    );
+    assert!(!nodes.contains(&(accesskit::Role::Menu, board_copy::MORE_ACTIONS.into())));
     assert!(shown(&w, agent_team::CANCEL));
     // Cancel keeps the team.
     w.app

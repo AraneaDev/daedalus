@@ -531,6 +531,16 @@ fn removing_a_dirty_worktree_names_its_changes_and_sends_them_as_confirmed() {
         &w,
         "team/builder-2 is not merged into master. Delete it anyway?"
     ));
+    // Assistive tech hears the confirmation as the dialog its opener announces.
+    let nodes = access_nodes(&w);
+    assert!(
+        nodes.contains(&(
+            accesskit::Role::Dialog,
+            "Remove the worktree for builder-2?".into()
+        )),
+        "{nodes:?}"
+    );
+    assert!(!nodes.contains(&(accesskit::Role::Menu, board_copy::MORE_ACTIONS.into())));
 
     // Escape closes the confirmation and returns focus to the row's Remove.
     assert!(

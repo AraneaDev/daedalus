@@ -726,11 +726,22 @@ pub(super) fn append(
                 menu.get_or_insert_with(|| {
                     if in_popover {
                         node.push_child(container);
+                        // Each confirmation is a dialog, as its opener announces, named by
+                        // its title; only the header's overflow is a menu.
                         match state.agent_board.popover {
                             Some(agent_board::Popover::Policy) => {
                                 named(Role::Dialog, board_copy::POLICY_TITLE)
                             }
-                            _ => named(Role::Menu, board_copy::MORE_ACTIONS),
+                            Some(agent_board::Popover::StopTeam) => {
+                                named(Role::Dialog, agent_team::STOP_TEAM_TITLE)
+                            }
+                            Some(agent_board::Popover::RemoveWorktree) => named(
+                                Role::Dialog,
+                                popover_title(board).unwrap_or(agent_team::REMOVE),
+                            ),
+                            Some(agent_board::Popover::MoreActions) | None => {
+                                named(Role::Menu, board_copy::MORE_ACTIONS)
+                            }
                         }
                     } else {
                         parent(&mut node, &mut groups, region).push_child(container);
@@ -934,4 +945,17 @@ pub(super) fn action(
         (action, AccessAction::Click | AccessAction::Focus, _) => action.clone(),
         _ => None,
     }
+}
+
+/// The open popover's title: its first section heading.
+fn popover_title(board: &BoardLayout) -> Option<&str> {
+    let popover = board.popover?;
+    board
+        .items
+        .iter()
+        .find(|item| {
+            item.appearance == Appearance::Section
+                && popover.contains(item.rect.x + 0.5, item.rect.y + 0.5)
+        })
+        .map(|item| item.label.as_str())
 }
