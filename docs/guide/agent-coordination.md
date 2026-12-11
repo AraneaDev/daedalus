@@ -10,7 +10,7 @@ you. Details open in a drawer over that screen, so nothing hides behind a tab.
 
 ![Desktop Agent Board with the team, Needs you, the work columns and the conversation](../screenshots/agent-coordination.png)
 
-![Browser Agent Board with the same mission control layout](../screenshots/browser-agent-board-mission-1440.png)
+![Browser Agent Board with the same mission control layout](../screenshots/browser-agent-board-mission.png)
 
 The board has a header and four regions, in this reading and keyboard order: **Needs you**,
 **Team**, **Work** and **Conversation**. How they sit depends on the width of the board, which is
@@ -131,7 +131,7 @@ message the agents send each other shows up here too.
 
 ### Drawers
 
-![Browser task drawer with a proposal and its decisions in the footer](../screenshots/browser-agent-board-task-drawer-1440.png)
+![Browser task drawer with a proposal and its decisions in the footer](../screenshots/browser-agent-board-task-drawer.png)
 
 A drawer slides over Work and Conversation, or over the whole board on a narrow window. Its
 header has a status pill, a title and **Close**, and its footer holds the decisions, with the
@@ -152,18 +152,18 @@ offline. Approving queues the task until it reconnects.** The footer follows the
 **Propose task**, **Redispatch…**, **Report result** and **Follow-up task** open the same drawer
 as a form, with the fields and the button that sends it.
 
-![Browser goal drawer with revision 2 marking a new and a changed task](../screenshots/browser-agent-board-goal-drawer-1440.png)
+![Browser goal drawer with revision 2 marking a new and a changed task](../screenshots/browser-agent-board-goal-drawer.png)
 
 The **goal drawer** opens from the goal line. Its pill reads **Waiting for a plan**, **Revision 2
 awaits you**, **Running**, **Completed** or **Cancelled**. The plan is a table of **#**, **Task**,
 **Agent**, **Access** and **After**, and a task marked **new** or **changed** differs from the
-revision before, summed up as **Changed since revision 1: task 1 added, task 3 changed.**
+revision before, summed up as **Changed since revision 1: task 1 changed, task 4 added.**
 Attempts and results show under each task. While a revision waits for you, the footer offers
 **Send back…**, with a field for your feedback, and **Approve revision 2**. **History** lists
 earlier goals and **Back to plan** returns. With no goal yet it says **No goals yet.** and offers
 **New goal**.
 
-![Browser agent drawer with the terminal tail, its tasks and its thread](../screenshots/browser-agent-board-agent-drawer-1440.png)
+![Browser agent drawer with the terminal tail, its tasks and its thread](../screenshots/browser-agent-board-agent-drawer.png)
 
 The **agent drawer** opens from **Details** on a card. It shows the agent's state and **Claude ·
 opus · active 2m ago**, with **Open terminal** or **Reconnect**, and three sections:
@@ -190,18 +190,18 @@ In the CLI, `agent approval-mode auto-start` switches to direct dispatch and
 
 ### First run
 
-![Browser Agent Board first-run panel with the three setup steps](../screenshots/browser-agent-board-first-run-1440.png)
+![Browser Agent Board first-run panel with the three setup steps](../screenshots/browser-agent-board-first-run.png)
 
 A board with no agents, no team and no work in hand shows one panel under the header: **Set up a
 team for this workspace**, three steps (**1 · Start a team**, **2 · Give it a goal**, **3 ·
 Approve the plan**) with **Start a team** on the first, and **Already have agents running?** with
 **Add an open terminal**. Only live work keeps the panel away: an open proposal or task, an
-agent request, an active goal or a listed team worktree. That way leftover work always stays in
-reach. The panel goes as soon as an agent joins.
+agent request, an active goal, a write hold, an agent on a goal plan or a listed team worktree.
+That way leftover work always stays in reach. The panel goes as soon as an agent joins.
 
 ## Start a team
 
-![Browser Start dialog on Lead + 2 builders with one builder in its own worktree](../screenshots/browser-agent-board-start-team-1440.png)
+![Browser Start dialog on Lead + 2 builders with one builder in its own worktree](../screenshots/browser-agent-board-start-team.png)
 
 **Start a team** opens the Start dialog. You also reach it from the command palette and the
 first-run panel. A switch at its top picks one of three modes:
@@ -256,6 +256,8 @@ leaves the dialog.
 
 While a team runs, the header offers **Add agents to the team** and **Stop team**. Agents you add
 join the running team, their brief names its goal, and they never use up the lead's allowance.
+Every agent the daemon starts, from the dialog, from **Add agents to the team** or from a request,
+also joins the active goal plan's team, so the lead can hand it tasks.
 
 **Stop team** asks first, **Stop team?**, and names the agents: **Closes the terminals of lead,
 builder-1 and builder-2 and removes them from the board. Worktrees are kept.** With an active
@@ -264,7 +266,7 @@ Waiting requests for more agents go with the team.
 
 ### Answer a request for another agent
 
-![Browser Needs you row with a lead's request for another agent](../screenshots/browser-agent-board-request-1440.png)
+![Browser Needs you row with a lead's request for another agent](../screenshots/browser-agent-board-request.png)
 
 A lead that needs more help asks for an agent, and the request waits in Needs you. You answer on
 the row:
@@ -280,7 +282,7 @@ Either way the lead hears about it, and the request leaves Needs you.
 
 ### Worktrees
 
-![Browser Worktrees list at the bottom of the Team column](../screenshots/browser-agent-board-worktrees-1440.png)
+![Browser Worktrees list at the bottom of the Team column](../screenshots/browser-agent-board-worktrees.png)
 
 An agent with its own worktree works on a `team/NAME` branch, made from the branch the workspace
 has checked out. **Worktrees · 2** at the bottom of the Team column lists every worktree a team
@@ -464,7 +466,9 @@ so you can paste it yourself.
 
 An agent a team starts gets the brief differently. Claude and Codex receive it as their first
 prompt on the command line, so a question such as "trust this folder?" in a fresh worktree comes
-first and the brief follows once you answer it. Agy gets it typed into its terminal.
+first and the brief follows once you answer it. Agy gets it typed into its terminal. On
+Windows, a Claude or Codex that resolves to a `.cmd` or `.bat` file gets its brief typed too,
+because `cmd.exe` would split the brief if it travelled on the command line.
 
 Nudges and typed briefs go only to terminals launched as Claude, Codex or Agy. A terminal started
 as a shell never has anything typed into it: its brief shows **Brief not delivered** at once, with

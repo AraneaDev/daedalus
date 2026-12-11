@@ -177,7 +177,7 @@ editor fields and its submit label.
 **Running**, **Completed** or **Cancelled**. **History** switches to the goal history and **Back
 to plan** returns. The plan is a table **#**, **Task**, **Agent**, **Access**, **After**, with
 **new** or **changed** against the previous revision and **Changed since revision {p}: task 1
-added, task 3 changed.** Attempts and results show under each row. In review the footer has
+changed, task 4 added.** Attempts and results show under each row. In review the footer has
 **Send back…** (a feedback field) and **Approve revision {n}**; other states keep the plan's own
 actions, such as **Open lead terminal** and **Copy lead brief** for an active goal. With no goal
 at all the drawer says **No goals yet.** and offers **New goal**. A decision on a revision that
@@ -396,7 +396,9 @@ its `members`, how many extra agents the lead may request (`extra_agents`), how 
 started (`extra_used`) and when it began (`started_at_ms`). Each member has a role, an optional
 `team/NAME` branch and an auto-approve marker, which `dae team` shows as `role`, `branch` and
 `auto-approve`. A member that leaves the board drops off the team. Agents added with **Add agents
-to the team** or `agent team add` join the running team and never use up its allowance.
+to the team** or `agent team add` join the running team and never use up its allowance. Every
+agent the daemon starts for a team also joins the team of the active goal plan, when there is
+one.
 
 ### Agent requests
 

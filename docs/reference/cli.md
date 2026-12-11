@@ -124,7 +124,7 @@ dae request-agent --role Docs --client claude --model sonnet --reason "The API c
 ```
 
 `--role`, `--client` (`claude`, `codex` or `agy`) and `--reason` are required, `--model` is
-optional. The request is always made as the participant on this terminal, and the command has no
+optional. The request is always made as the agent on this terminal, and the command has no
 flag to name someone else. It prints `Asked the person for Docs (Claude · sonnet). You will get a
 message when they answer.` The daemon refuses it when no team is running, when the caller is not
 the lead, or when the [allowance](agent-board.md#agent-requests) is used up. The person's answer
@@ -150,8 +150,8 @@ join under either name.
 
 ### See the team
 
-`dae team` lists the board, one line per participant: name, client and model, `online` or
-`offline`, `active 12s ago` and `nudges on` or `nudges off`. A participant started by a team
+`dae team` lists the board, one line per agent: name, client and model, `online` or
+`offline`, `active 12s ago` and `nudges on` or `nudges off`. An agent started by a team
 adds `role NAME`, `branch team/NAME` when it works in a worktree, and `auto-approve` when its
 approval prompts are off.
 
