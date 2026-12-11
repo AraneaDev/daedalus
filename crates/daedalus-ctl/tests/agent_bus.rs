@@ -1,4 +1,4 @@
-use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, PERSON, Reply, Task};
+use daedalus_proto::agent_bus::{ApprovalMode, EventKind, Outcome, Reply, Task};
 use daedalusd::server::DaemonServer;
 use daedalusd::supervisor::{IsolationMode, Supervisor};
 use std::path::Path;
@@ -932,7 +932,7 @@ async fn dae_ask_team_and_person_reach_the_team_and_the_person() {
         page.events.iter().any(|event| matches!(
             &event.kind,
             EventKind::Message { from, to, text }
-                if from == "docs" && to == PERSON && text == "Which docs folder?"
+                if from == "docs" && to == daedalus_proto::agent_bus::PERSON && text == "Which docs folder?"
         )),
         "{page:?}"
     );
