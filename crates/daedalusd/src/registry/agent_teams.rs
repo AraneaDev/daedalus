@@ -388,6 +388,12 @@ impl Registry {
         size: (u16, u16),
     ) -> Result<StartedAgent, String> {
         let workspace = self.team_workspace(id).await.map_err(message)?;
+        // Held until the agent is on the board or its start is undone, so Remove all clean in
+        // any workspace on this folder never sees its worktree recorded with nobody on it.
+        let _worktrees = match spec.place {
+            Place::Worktree => Some(self.worktree_lock(&workspace.canonical_root).await),
+            Place::Shared => None,
+        };
         let name = &spec.name;
         // A participant of this name may be on the board already, offline: the join below
         // reconnects it, and a rollback must leave it there.
@@ -405,6 +411,18 @@ impl Registry {
                 let created = self.create_worktree(&workspace, name).await?;
                 let path = created.info.path.clone();
                 worktree = Some(created);
+                #[cfg(test)]
+                {
+                    let pause = self
+                        .start_pause
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    if let Some((reached, release)) = pause {
+                        let _ = reached.send(());
+                        let _ = release.await;
+                    }
+                }
                 path
             }
         };
@@ -685,6 +703,18 @@ impl Registry {
                 .or_else(|| std::env::var_os("PATH")),
             pathext: env("PATHEXT").or_else(|| std::env::var("PATHEXT").ok()),
         })
+    }
+
+    /// The worktree lock of the folder `root`; see `Registry::worktree_locks`.
+    async fn worktree_lock(&self, root: &std::path::Path) -> OwnedMutexGuard<()> {
+        let lock = Arc::clone(
+            self.worktree_locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(root.to_path_buf())
+                .or_default(),
+        );
+        lock.lock_owned().await
     }
 
     async fn team_lock(&self, id: WorkspaceId) -> OwnedMutexGuard<()> {

@@ -1674,3 +1674,65 @@ async fn a_detached_head_whose_commits_are_on_a_branch_is_removed_without_confir
     assert!(fixture.team_branches().contains("team/scout"));
     fixture.close().await;
 }
+
+#[tokio::test]
+async fn remove_all_clean_waits_for_a_start_in_another_workspace_on_the_same_folder() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    let path = format!("{}:/usr/bin:/bin", fixture.bin.display());
+    let other = fixture
+        .registry
+        .create_workspace(
+            "repo again".into(),
+            fixture.checkout.clone(),
+            HashMap::from([("PATH".to_owned(), path)]),
+        )
+        .await
+        .unwrap()
+        .id;
+    // The start in the other workspace stops once scout's worktree is recorded, before scout
+    // is on any board: the worktree looks clean and unused.
+    let (reached, paused) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    *fixture.registry.start_pause.lock().unwrap() = Some((reached, released));
+    let registry = Arc::clone(&fixture.registry);
+    let start = tokio::spawn(async move {
+        registry
+            .agents_start(
+                other,
+                vec![agent("scout", AgentClient::Claude, Place::Worktree)],
+                SIZE,
+            )
+            .await
+    });
+    paused.await.unwrap();
+    let scout = worktree_of(&fixture, "scout");
+    assert!(fixture.board().await.participants.is_empty());
+
+    let registry = Arc::clone(&fixture.registry);
+    let workspace = fixture.workspace;
+    let mut remove =
+        tokio::spawn(async move { registry.team_worktree_remove_clean(workspace).await });
+    // Remove all clean waits for the start rather than removing its worktree.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), &mut remove)
+            .await
+            .is_err(),
+        "Remove all clean ran during the start"
+    );
+    assert!(scout.exists());
+    release.send(()).unwrap();
+    let reply = start.await.unwrap().unwrap();
+    assert_eq!(errors(started(&reply).1), [None]);
+    assert_eq!(
+        remove.await.unwrap().unwrap(),
+        Reply::Removed {
+            removed: Vec::new(),
+            kept: vec![agent_team::KeptWorktree {
+                path: scout.clone(),
+                reason: "Another workspace uses it.".into(),
+            }],
+        }
+    );
+    assert!(scout.exists());
+    fixture.close().await;
+}

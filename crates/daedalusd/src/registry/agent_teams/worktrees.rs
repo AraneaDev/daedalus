@@ -142,6 +142,9 @@ impl Registry {
     ) -> Result<Reply, ProtoError> {
         let _team = self.team_lock(id).await;
         let root = self.team_workspace(id).await?.canonical_root;
+        // No agent on this folder starts in any workspace while the boards are read and the
+        // worktrees removed.
+        let _worktrees = self.worktree_lock(&root).await;
         let on_board = self.board_names(id).await?;
         self.remove_clean(id, &root, &on_board).await
     }
@@ -197,7 +200,8 @@ impl Registry {
             && remove_clean
             && let Some(root) = root
         {
-            // The board went with the workspace, so no agent holds a worktree any more.
+            // The board went with the workspace, so no agent of it holds a worktree any more.
+            let _worktrees = self.worktree_lock(&root).await;
             match self.remove_clean(id, &root, &HashSet::new()).await {
                 Ok(Reply::Removed { kept, .. }) => {
                     for kept in kept {
