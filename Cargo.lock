@@ -939,7 +939,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "daedalus-ctl"
-version = "0.0.50"
+version = "0.0.51"
 dependencies = [
  "clap",
  "daedalus-proto",
@@ -953,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "daedalus-proto"
-version = "0.0.50"
+version = "0.0.51"
 dependencies = [
  "bitflags 2.13.2",
  "nix 0.32.0",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "daedalus-ui"
-version = "0.0.50"
+version = "0.0.51"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "daedalus-vt"
-version = "0.0.50"
+version = "0.0.51"
 dependencies = [
  "cc",
  "daedalus-proto",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "daedalusd"
-version = "0.0.50"
+version = "0.0.51"
 dependencies = [
  "bollard",
  "clap",
