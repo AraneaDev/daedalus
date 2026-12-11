@@ -32,19 +32,29 @@ pub(super) fn shows_first_run(panel: &AgentBoard) -> bool {
 }
 
 /// The panel's rows. Step 1, Start a team, is the next step and the highlighted action.
-pub(super) fn first_run_rows(state: &AppState) -> Rows {
+/// `fits` says whether step 1 and its button share one line: the button follows the step's
+/// words when they do, and goes under them when they do not.
+pub(super) fn first_run_rows(state: &AppState, fits: impl Fn(&str, &str) -> bool) -> Rows {
     let mut rows: Rows = vec![
         vec![label(FIRST_RUN_TITLE, Appearance::Title)],
         vec![label(FIRST_RUN_BODY, Appearance::Explanation)],
     ];
-    rows.push(vec![
-        label(first_run_step(1), Appearance::AttentionTitle),
-        control(
-            agent_team::START_A_TEAM,
-            Action::Team(TeamAction::Open(DraftMode::Team)),
-            Appearance::Primary,
-        ),
-    ]);
+    let step = first_run_step(1);
+    let start = control(
+        agent_team::START_A_TEAM,
+        Action::Team(TeamAction::Open(DraftMode::Team)),
+        Appearance::Primary,
+    );
+    if fits(&step, agent_team::START_A_TEAM) {
+        rows.push(vec![
+            label("", Appearance::LabelSized),
+            label(step, Appearance::AttentionTitle),
+            start,
+        ]);
+    } else {
+        rows.push(vec![label(step, Appearance::Explanation)]);
+        rows.push(vec![label("", Appearance::LabelSized), start]);
+    }
     for step in 2..=FIRST_RUN_STEPS.len() {
         rows.push(vec![label(first_run_step(step), Appearance::Muted)]);
     }

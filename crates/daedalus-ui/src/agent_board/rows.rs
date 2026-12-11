@@ -71,9 +71,25 @@ pub(in crate::agent_board) fn append_wrapped_as(
     let mut columns = 0;
     for part in text.graphemes(true) {
         let part_width = part.width();
-        if part.contains('\n') || columns + part_width > width && !line.is_empty() {
+        if part.contains('\n') {
             rows.push(vec![label(std::mem::take(&mut line), appearance)]);
             columns = 0;
+        } else if columns + part_width > width && !line.is_empty() {
+            // Break at the last space when the line has one, so a word moves down whole.
+            let carried = match line.rfind(' ') {
+                Some(space) if part != " " => {
+                    let word = line.split_off(space + 1);
+                    line.truncate(space);
+                    word
+                }
+                _ => String::new(),
+            };
+            rows.push(vec![label(std::mem::take(&mut line), appearance)]);
+            columns = carried.width();
+            line = carried;
+            if part == " " {
+                continue;
+            }
         }
         if !part.contains('\n') {
             line.push_str(part);

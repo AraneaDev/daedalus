@@ -269,12 +269,29 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
         [(_, Appearance::BoardMeta | Appearance::MessageMeta, None)] => {
             standard.min((BOARD_META_LINE_HEIGHT + 8.) * scale)
         }
-        [(text, Appearance::FoldLine, None)] => {
-            let available = width - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
+        [(text, Appearance::FoldLine, None), rest @ ..] => {
+            let toggle = match rest {
+                [(toggle, _, Some(Action::ToggleFold(_)))] => {
+                    fold_toggle_span(toggle, scale).min(width / 2.)
+                }
+                _ => 0.,
+            };
+            let available = width - toggle - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
             let lines = wrapped_label_lines(text, available, scale, Appearance::BoardMeta);
             (lines as f32 * BOARD_META_LINE_HEIGHT + 8.) * scale
         }
         [(_, Appearance::BriefLine, None)] => standard.min(21. * scale),
+        // A heading too long for its column takes a second line rather than clip.
+        [(text, Appearance::Section, None)] => {
+            let available = width - (2. * BOARD_TEXT_INSET + BOARD_ITEM_GAP) * scale;
+            // Headings and decision titles share a size.
+            let lines = wrapped_label_lines(text, available, scale, Appearance::AttentionTitle);
+            if lines > 1 {
+                standard.max((lines as f32 * super::BOARD_CONTEXT_LINE_HEIGHT + 8.) * scale)
+            } else {
+                standard
+            }
+        }
         [
             (
                 text,
@@ -290,6 +307,11 @@ fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -
         }
         _ => standard,
     }
+}
+
+/// A fold toggle's span: its label, a little room either side.
+fn fold_toggle_span(text: &str, scale: f32) -> f32 {
+    label_span(text, scale, f32::INFINITY) + 8. * scale
 }
 
 fn text_columns(span: f32, scale: f32) -> usize {
@@ -459,6 +481,11 @@ impl LayoutBuilder {
                 _,
                 (text, _, Some(Action::SendConversation | Action::SendThread)),
             ] => Some(label_span(text, scale, f32::INFINITY) + 40. * scale),
+            // A folded run's toggle keeps its label's width; the summary takes the rest.
+            [
+                (_, Appearance::FoldLine, None),
+                (text, _, Some(Action::ToggleFold(_))),
+            ] => Some(fold_toggle_span(text, scale)),
             // A section heading with one control keeps the control at the end of the row,
             // sized to the control rather than stretched across the board.
             [
@@ -537,7 +564,10 @@ impl LayoutBuilder {
                 },
             );
             offset += width;
-            if action == Some(Action::SetupNext) {
+            // A fold toggle beside a summary that wraps keeps a button's height.
+            if action == Some(Action::SetupNext)
+                || matches!(action, Some(Action::ToggleFold(_))) && rect.height > row_height
+            {
                 rect = crate::geometry::button_in(rect, scale);
             }
             if !label.is_empty() && shows(rect) {
@@ -1217,7 +1247,13 @@ fn layout_region(
     reveal: Option<&Action>,
 ) -> Option<BoardScroll> {
     b.region = region;
-    let row = b.row_height.min(rect.height);
+    // A heading too long for a narrow column takes a second line.
+    let row = if heading.is_empty() {
+        b.row_height
+    } else {
+        board_body_row_height(&heading, b.row_height, b.scale, rect.width)
+    }
+    .min(rect.height);
     if !heading.is_empty() {
         b.push(heading, rect.y, row, rect.x, rect.width, None);
     }
@@ -1574,7 +1610,10 @@ fn layout_first_run(
     }
     area.width = area.width.min(FIRST_RUN_WIDTH * scale);
     let mut rows: Rows = feedback_row.into_iter().collect();
-    rows.extend(first_run::first_run_rows(state));
+    let width = area.width;
+    rows.extend(first_run::first_run_rows(state, |step, action| {
+        label_span(step, scale, f32::INFINITY) + label_span(action, scale, f32::INFINITY) <= width
+    }));
     b.region = Region::Work;
     layout.work_scroll = layout_scroll(
         b,

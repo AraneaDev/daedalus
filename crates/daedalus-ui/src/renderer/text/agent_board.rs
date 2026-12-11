@@ -164,6 +164,10 @@ fn label_padding(
     }) * s
 }
 
+/// The narrowest caption column of a board field, wide enough for "Permissions", so the
+/// fields of a form keep their values in line.
+const FIELD_CAPTION_SPAN: f32 = 104.;
+
 fn action_icon(item: &Item) -> Option<(WorkbenchIcon, bool)> {
     let icon = match item.action {
         Some(Action::Lead(_)) => (WorkbenchIcon::Check, true),
@@ -339,6 +343,14 @@ impl TextRenderer {
                 );
                 self.chrome_items.extend(text);
             }
+            // A section heading too long for its column wraps onto a second line.
+            None if item.appearance == Appearance::Section && rect.height >= 2. * line * s => {
+                if let Some(mut item) = self.build_chrome_text(spec, ChromeText::WRAP) {
+                    let rows = item.buffer.layout_runs().count();
+                    item.top = rect.y + ((rect.height - rows as f32 * line * s) / 2.).max(0.);
+                    self.chrome_items.push(item);
+                }
+            }
             None if compact_context || context_policy => {
                 if let Some(mut item) = self.build_chrome_text(spec, ChromeText::WRAP) {
                     let (rows, width) = item
@@ -385,7 +397,7 @@ impl TextRenderer {
                     .split_once(" · ")
                     .unwrap_or(("Lead", &item.label));
                 let trailing = self.board_picker_indicator(rect, padding, false, fg);
-                self.board_field_text(spec, "Lead", value, trailing, theme);
+                self.board_field_text(spec, "Lead", value, trailing, false, theme);
             }
             Some(
                 Action::ConversationAgentPicker
@@ -417,7 +429,8 @@ impl TextRenderer {
                     if field.is_multiline() {
                         self.board_multiline_field(spec, field, editor, selection, theme);
                     } else {
-                        let spec = self.board_field_value_spec(spec, field.label(), 0., theme);
+                        let spec =
+                            self.board_field_value_spec(spec, field.label(), 0., false, theme);
                         let value = editor.value(field);
                         self.board_editable_line(spec, value, selection, 0..value.len(), theme);
                     }
@@ -503,7 +516,10 @@ impl TextRenderer {
             .label
             .split_once(" · ")
             .unwrap_or((caption, &item.label));
-        self.board_field_text(spec, caption, value, trailing, theme);
+        // The Start dialog's fields size their captions to the words, so its narrow pickers
+        // keep room for their values.
+        let fit = matches!(item.action, Some(Action::Team(_)));
+        self.board_field_text(spec, caption, value, trailing, fit, theme);
     }
 
     /// The conversation box: what the person wrote, with its caret while focused, or the
@@ -520,7 +536,7 @@ impl TextRenderer {
         let focused = panel.focused == Some(which.field());
         // A team field keeps its caption before what it holds, like the editors' fields.
         if let ComposeBox::Team(field) = which {
-            let spec = self.board_field_value_spec(spec, field.label(), 0., theme);
+            let spec = self.board_field_value_spec(spec, field.label(), 0., true, theme);
             let selection = focused.then(|| panel.compose_selection(which));
             self.board_editable_line(spec, value, selection, 0..value.len(), theme);
             return;
@@ -692,6 +708,24 @@ impl TextRenderer {
         let size = BOARD_ACTION_ICON_SIZE * scale;
         let span = size + BOARD_ACTION_ICON_GAP * scale;
         let icon_top = spec.bounds.y + (spec.bounds.height - size) / 2.;
+        // The label wins over its icon: a button too narrow for both keeps its words whole,
+        // and only words that would clip anyway give way to the icon.
+        let natural = self
+            .build_chrome_text(
+                ChromeLineSpec {
+                    max_w: f32::from(u16::MAX),
+                    ..spec
+                },
+                ChromeText::line(false),
+            )
+            .and_then(|item| item.buffer.layout_runs().next().map(|run| run.line_w))
+            .unwrap_or(0.);
+        if natural > 0. && natural + span > spec.max_w && natural <= spec.max_w {
+            if let Some(item) = self.build_chrome_text(spec, ChromeText::line(centered)) {
+                self.chrome_items.push(item);
+            }
+            return;
+        }
         if !centered && spec.max_w > span + 1. && size <= spec.bounds.height {
             self.workspace_glyph(icon, spec.left, icon_top, size, spec.color);
             self.push_chrome_line(ChromeLineSpec {
@@ -755,9 +789,10 @@ impl TextRenderer {
         caption: &str,
         value: &str,
         trailing_space: f32,
+        fit: bool,
         theme: &Theme,
     ) {
-        let spec = self.board_field_value_spec(spec, caption, trailing_space, theme);
+        let spec = self.board_field_value_spec(spec, caption, trailing_space, fit, theme);
         if !value.is_empty() {
             self.push_chrome_line(ChromeLineSpec {
                 text: value,
@@ -771,17 +806,44 @@ impl TextRenderer {
         spec: ChromeLineSpec<'a>,
         caption: &str,
         trailing_space: f32,
+        fit: bool,
         theme: &Theme,
     ) -> ChromeLineSpec<'a> {
         let scale = self.scale_factor;
-        let caption_width = (190. * scale).min(spec.max_w * 0.50);
-        self.push_chrome_line(ChromeLineSpec {
-            text: caption,
-            max_w: (caption_width - 12. * scale).max(1.),
-            font_size_logical: 12.,
-            color: theme.text_muted,
-            ..spec
-        });
+        // Captions share one column so a form's values line up. With `fit`, the column is
+        // narrower and a longer caption widens its own field's, up to half the field. A field
+        // without a caption gives its value the room.
+        let limit = spec.max_w * 0.50;
+        let caption_width = if caption.is_empty() {
+            0.
+        } else if !fit {
+            let caption_width = (190. * scale).min(limit);
+            self.push_chrome_line(ChromeLineSpec {
+                text: caption,
+                max_w: (caption_width - 12. * scale).max(1.),
+                font_size_logical: 12.,
+                color: theme.text_muted,
+                ..spec
+            });
+            caption_width
+        } else {
+            let caption_spec = ChromeLineSpec {
+                text: caption,
+                max_w: (limit - 12. * scale).max(1.),
+                font_size_logical: 12.,
+                color: theme.text_muted,
+                ..spec
+            };
+            let text = self.build_chrome_text(caption_spec, ChromeText::START);
+            let natural = text
+                .as_ref()
+                .and_then(|item| item.buffer.layout_runs().next().map(|run| run.line_w))
+                .unwrap_or(0.);
+            self.chrome_items.extend(text);
+            (natural + 12. * scale)
+                .max(FIELD_CAPTION_SPAN * scale)
+                .min(limit)
+        };
         ChromeLineSpec {
             left: spec.left + caption_width,
             max_w: (spec.max_w - caption_width - trailing_space).max(1.),
@@ -829,7 +891,7 @@ impl TextRenderer {
             field.label()
         };
         if !value.contains(['\r', '\n']) {
-            let spec = self.board_field_value_spec(spec, caption, 0., theme);
+            let spec = self.board_field_value_spec(spec, caption, 0., false, theme);
             self.board_editable_line(spec, value, selection, 0..value.len(), theme);
             return;
         }
@@ -851,7 +913,7 @@ impl TextRenderer {
         } else {
             caption.into()
         };
-        let spec = self.board_field_value_spec(spec, &caption, 0., theme);
+        let spec = self.board_field_value_spec(spec, &caption, 0., false, theme);
         let first = end.saturating_sub(visible);
         let shown = &lines[first..end];
         let top =

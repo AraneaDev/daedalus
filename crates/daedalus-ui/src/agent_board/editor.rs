@@ -81,7 +81,9 @@ impl EditorKind {
     pub fn title(&self) -> &'static str {
         match self {
             Self::Join(_) => daedalus_proto::board_copy::ADD_AN_OPEN_TERMINAL,
-            Self::Reconnect(_) | Self::Rebind { .. } => "Reconnect participant",
+            Self::Reconnect(_) | Self::Rebind { .. } => {
+                daedalus_proto::board_copy::RECONNECT_PARTICIPANT
+            }
             Self::Dispatch => "Dispatch task",
             Self::Finish { .. } => "Report result",
             Self::NewGoal => "New goal",
