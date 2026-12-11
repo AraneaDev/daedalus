@@ -7,8 +7,8 @@
 const MAX_ROW_COUNT = 8;
 const MAX_EXTRA_AGENTS = 4;
 const DEFAULT_EXTRA_AGENTS = 2;
-// `agent_bus::RESERVED_NAMES`: the conversation's "person" and "team".
-const RESERVED_NAMES = ["person", "team"];
+// `agent_bus::RESERVED_NAMES`: the conversation's "person" and "team", and "you", the person's label.
+const RESERVED_NAMES = ["person", "team", "you"];
 
 const CLIENTS = ["claude", "codex", "agy"];
 const clientLabels = { claude: "Claude", codex: "Codex", agy: "Agy" };

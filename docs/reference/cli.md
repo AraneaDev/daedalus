@@ -145,8 +145,8 @@ dae ask person "Ship tonight, or wait for the review?"
 asks you: the question shows in Needs you as **NAME asks**, with **Reply** and **Dismiss**. Both
 print `Sent to the team.` or `Sent to the person.` From another shell, the full form names the
 sender first: `daedalus-ctl agent send builder team "TEXT"`. Only the person may send as
-`person`, so an agent token that tries is refused. `person` and `team` are reserved: no agent can
-join under either name.
+`person`, so an agent token that tries is refused. `person`, `team` and `you` are reserved: no
+agent can join under any of them, in any case. `you` is how the board labels the person.
 
 ### See the team
 

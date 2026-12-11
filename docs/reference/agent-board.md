@@ -265,8 +265,9 @@ Two names on the bus stand for parties that are not agents:
 
 `dae ask person "…"` and `dae ask team "…"` map to them, and `daedalus-ctl agent send` takes
 `person` and `team` the same way. To keep the two apart from agents, `person` and `team` are
-reserved names, in any case: a join or a team start under either is refused with **{name} is
-reserved. Choose another name.**, and derived team names skip them.
+reserved names, in any case. So is `you`, the label the conversation gives the person. A join or a
+team start under any of the three is refused with **{name} is reserved. Choose another name.**,
+and derived team names skip them.
 
 ## Agent identity
 

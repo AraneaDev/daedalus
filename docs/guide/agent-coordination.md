@@ -427,7 +427,8 @@ ask team "..."` reaches every other agent's inbox and nudges each idle one. `dae
 dismiss it. Both print `Sent to the team.` or `Sent to the person.` A reply from the person shows
 in your inbox as `the person: ...`, and you get a nudge for it like for any other message.
 
-`person` and `team` are reserved, so no agent can join under either name, in any case.
+`person`, `team` and `you` are reserved, so no agent can join under any of them, in any case.
+`you` is how the board labels you in the conversation.
 
 ### Ask for another agent
 

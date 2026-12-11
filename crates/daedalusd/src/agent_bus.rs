@@ -1218,12 +1218,12 @@ mod tests {
     }
 
     #[test]
-    fn person_and_team_are_reserved_names() {
+    fn person_team_and_you_are_reserved_names() {
         let store = Store::new(None);
         let workspace = WorkspaceId::new();
         let pane = PaneId::new();
         let panes = agent_panes(&[pane], &[]);
-        for name in ["person", "team", "Team"] {
+        for name in ["person", "team", "Team", "you", "You", "YOU"] {
             assert_eq!(
                 store.apply_with(workspace, join(name, pane, None, None), &panes),
                 Err(ProtoError::InvalidRequest(format!(

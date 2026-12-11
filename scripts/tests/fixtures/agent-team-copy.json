@@ -89,13 +89,20 @@
           "client": "codex",
           "count": 2,
           "orchestrator": false
+        },
+        {
+          "role": "You",
+          "client": "claude",
+          "count": 1,
+          "orchestrator": false
         }
       ],
       "taken": [],
       "names": [
         "team-1",
         "person-1",
-        "person-2"
+        "person-2",
+        "you-1"
       ]
     }
   ],
@@ -654,7 +661,8 @@
   ],
   "reserved_names": [
     "person",
-    "team"
+    "team",
+    "you"
   ],
   "reserved_name_error": [
     {
@@ -664,6 +672,10 @@
     {
       "name": "Team",
       "text": "Team is reserved. Choose another name."
+    },
+    {
+      "name": "YOU",
+      "text": "YOU is reserved. Choose another name."
     }
   ],
   "client_labels": {
@@ -780,6 +792,20 @@
           "client": "claude",
           "model": null,
           "count": 2,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "error": null
+    },
+    {
+      "rows": [
+        {
+          "role": "You",
+          "client": "claude",
+          "model": null,
+          "count": 1,
           "place": "shared",
           "permissions": "client_default",
           "orchestrator": false
@@ -1046,6 +1072,22 @@
       "extra_agents": 0,
       "goal": null,
       "error": "Person is reserved. Choose another name."
+    },
+    {
+      "agents": [
+        {
+          "name": "You",
+          "role": "Builder",
+          "client": "claude",
+          "model": null,
+          "place": "shared",
+          "permissions": "client_default",
+          "orchestrator": false
+        }
+      ],
+      "extra_agents": 0,
+      "goal": null,
+      "error": "You is reserved. Choose another name."
     },
     {
       "agents": [

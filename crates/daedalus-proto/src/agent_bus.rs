@@ -8,7 +8,8 @@ pub const PERSON: &str = "the person";
 /// The name messages use for everyone on the team.
 pub const TEAM: &str = "the team";
 /// Names an agent may not join under, so they never read as the person or the team.
-pub const RESERVED_NAMES: [&str; 2] = ["person", "team"];
+/// "you" is how the board labels the person in the conversation.
+pub const RESERVED_NAMES: [&str; 3] = ["person", "team", "you"];
 
 /// Whether `name` is one of `RESERVED_NAMES`, in any case.
 pub fn is_reserved_name(name: &str) -> bool {
