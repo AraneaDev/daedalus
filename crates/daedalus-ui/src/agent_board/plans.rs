@@ -5,7 +5,7 @@ use super::plan_queries::{
 };
 use super::{
     Action, AgentBoard, Appearance, Cell, Drawer, Editor, EditorKind, GoalView, Rows, SetupStep,
-    append_wrapped, button, control, eligible_panes, label, pane_name, setup_step,
+    button, control, eligible_panes, label, pane_name, setup_step,
 };
 use crate::state::AppState;
 use daedalus_proto::actions::ActionOrigin;
@@ -51,17 +51,12 @@ fn access_label(access: TaskAccess) -> &'static str {
     }
 }
 
-pub(super) fn compact_rows(panel: &AgentBoard, width: usize) -> Rows {
+/// The Work region's word on the goal plans: only how reading them went. The goal line and
+/// the goal drawer carry the plan itself.
+pub(super) fn status_rows(panel: &AgentBoard) -> Rows {
     let plans = &panel.plans;
-    let active = plans.board.as_ref().and_then(|board| board.active.as_ref());
     let mut rows = Vec::new();
-    // The goal line in the header opens the goals; the work column shows what comes next.
-    if let Some(plan) = active {
-        rows.push(vec![label(goal_summary(plan), Appearance::Section)]);
-        if let Some(next) = next_goal_action(plan) {
-            append_wrapped(&mut rows, &format!("Next · {next}"), width);
-        }
-    } else if plans.board.is_none() {
+    if plans.board.is_none() {
         // A section status wraps to its own height and is announced; a failure in the error
         // colour as an alert.
         rows.push(vec![match &plans.error {
@@ -148,7 +143,7 @@ pub(super) fn revision_decisions(panel: &AgentBoard) -> Option<Vec<Cell>> {
                 plan_id: plan.id,
                 revision: plan.revision,
             }),
-            Appearance::Approval,
+            Appearance::Primary,
         ),
     ])
 }

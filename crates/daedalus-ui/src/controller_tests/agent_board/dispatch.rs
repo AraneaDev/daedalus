@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn standalone_claim_control_explains_managed_work_until_it_is_released() {
+fn agent_drawer_claim_explains_managed_work_until_it_is_released() {
     use daedalus_proto::agent_bus::{Participant, Reply};
 
     let mut w = Workbench::new();
@@ -42,6 +42,8 @@ fn standalone_claim_control_explains_managed_work_until_it_is_released() {
     });
     let blocker = "builder has a managed task to finish or recover.";
     show_board(&mut w, id, snapshot.clone());
+    // The agent's drawer says why Claim next is missing.
+    open_agent_drawer(&mut w, id, "builder", snapshot.clone());
     let layout = rendered_board(&w);
     assert!(layout.items.iter().any(|item| item.label == blocker));
     assert!(

@@ -7,7 +7,7 @@ use crate::agent_board::{
     Field, Item, MESSAGE_BODY_LINE_HEIGHT, MESSAGE_BODY_SIZE, PlanAction, TeamAction,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
-use crate::renderer::{BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, approval_style, tone_color};
+use crate::renderer::{BOARD_ACTION_ICON_GAP, BOARD_ACTION_ICON_SIZE, tone_color};
 use crate::text_edit::argument_line_ranges;
 use crate::theme::Rgba;
 use daedalus_proto::agent_bus::{Outcome, Request};
@@ -36,7 +36,7 @@ struct LabelStyle {
     line: f32,
 }
 
-fn label_style(item: &Item, theme: &Theme, s: f32, approval_hovered: bool) -> LabelStyle {
+fn label_style(item: &Item, theme: &Theme, s: f32) -> LabelStyle {
     let (font, fg, bold) = match item.appearance {
         Appearance::Title => (18., theme.text_primary, false),
         Appearance::EditorTitle => (16., theme.text_primary, false),
@@ -78,7 +78,6 @@ fn label_style(item: &Item, theme: &Theme, s: f32, approval_hovered: bool) -> La
         }
         Appearance::PendingChoice => (13., theme.branch_accent.unwrap_or(theme.text_muted), false),
         Appearance::Danger => (13., theme.status_err, false),
-        Appearance::Approval if approval_hovered => (13., theme.border_focused, false),
         _ => (13., theme.text_primary, false),
     };
     let font = if matches!(
@@ -260,8 +259,7 @@ impl TextRenderer {
             return;
         }
         let s = self.scale_factor;
-        let approval = approval_style(item, state, s);
-        let rect = approval.as_ref().map_or(item.rect, |style| style.rect);
+        let rect = item.rect;
         let compact_context =
             item.appearance == Appearance::Context && board_width <= COMPACT_HEADER_WIDTH * s;
         let context_policy = item.appearance == Appearance::ContextPolicy;
@@ -270,7 +268,7 @@ impl TextRenderer {
             fg,
             bold,
             line,
-        } = label_style(item, theme, s, approval.is_some_and(|style| style.hovered));
+        } = label_style(item, theme, s);
         // An editor's failure reads in the error colour; its progress stays muted.
         let fg = if item.appearance == Appearance::EditorFeedback
             && state
@@ -583,11 +581,27 @@ impl TextRenderer {
                 .next()
                 .map_or(0., |run| run.line_w);
             label.left = rect.right() - padding - width;
-            self.push_chrome_line(ChromeLineSpec {
-                max_w: (label.left - spec.left - padding).max(1.),
-                ..spec
-            });
-            self.chrome_items.push(label);
+            let room = (label.left - spec.left - padding).max(1.);
+            let natural = self
+                .build_chrome_text(
+                    ChromeLineSpec {
+                        max_w: f32::from(u16::MAX),
+                        ..spec
+                    },
+                    ChromeText::line(false),
+                )
+                .and_then(|item| item.buffer.layout_runs().next().map(|run| run.line_w))
+                .unwrap_or(0.);
+            // The task keeps its whole label; the recipient shows only in the room left.
+            if natural <= room {
+                self.push_chrome_line(ChromeLineSpec {
+                    max_w: room,
+                    ..spec
+                });
+                self.chrome_items.push(label);
+            } else {
+                self.push_chrome_line(spec);
+            }
         } else {
             self.push_chrome_line(spec);
         }
@@ -976,6 +990,51 @@ mod tests {
     }
 
     #[test]
+    fn a_wrapped_heading_starts_its_second_line_with_a_word() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            500,
+            300,
+            1.,
+            14.,
+            None,
+        );
+        let text = "Team · Release crew · 4 agents · 0 of 2 extra used";
+        let bounds = Rect::new(0., 0., 250., 60.);
+        let item = renderer
+            .build_chrome_text(
+                ChromeLineSpec {
+                    text,
+                    left: 0.,
+                    top: 0.,
+                    max_w: 250.,
+                    bounds,
+                    font_size_logical: 14.,
+                    line_height_logical: 19.,
+                    color: Theme::dark().text_primary,
+                    bold: false,
+                },
+                ChromeText::WRAP,
+            )
+            .expect("the heading lays out");
+        let starts: Vec<char> = item
+            .buffer
+            .layout_runs()
+            .filter_map(|run| {
+                run.glyphs
+                    .first()
+                    .map(|glyph| text[glyph.start..].chars().next())
+            })
+            .flatten()
+            .collect();
+        assert!(starts.len() > 1, "the heading should wrap at 250 px");
+        assert!(starts.iter().all(|start| *start != ' '), "{starts:?}");
+    }
+
+    #[test]
     fn agent_board_draft_values_align_with_the_recipient_picker() {
         use crate::agent_board::EditorKind;
         use daedalus_proto::agent_bus::Board;
@@ -1219,7 +1278,7 @@ mod tests {
                 142.,
                 "Approve task",
                 Action::Approve(uuid::Uuid::nil()),
-                Appearance::Approval,
+                Appearance::Primary,
             ),
             (
                 142.,

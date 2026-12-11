@@ -679,6 +679,13 @@
   }
  ],
  "nothing_needs_you": "Nothing needs you right now.",
+ "you_review_revision": [
+  {
+   "revision": 2,
+   "text": "You review revision 2"
+  }
+ ],
+ "you_review_recovery": "You review task recovery",
  "request_reason": [
   {
    "reason": "Need a second reviewer",

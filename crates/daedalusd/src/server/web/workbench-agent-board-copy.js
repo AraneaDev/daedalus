@@ -199,6 +199,8 @@ const blockedTitle = (name) => name + " is blocked";
 const asksTitle = (name) => name + " asks";
 // "Needs you · 2".
 const needsHeading = (count) => "Needs you · " + count;
+const youReviewRevision = (revision) => "You review revision " + revision;
+const YOU_REVIEW_RECOVERY = "You review task recovery";
 
 // "Reason: {reason}" with the hidden characters taken out; empty when nothing is left to show.
 function requestReason(reason) {
@@ -625,7 +627,7 @@ export {
   activeAgo, afterTask, age, agentPickerLabel, approveRevision, asksDetail, asksTitle, blockedDetail, blockedTitle,
   cardLabel, cardState, clientLabels, clientMark, clock, columnEmpty, columnHeading, composeAddress, conversationLabels,
   doneMeta, eventLine, foldLine, foldToggle, goalLine, identity, isBlocked, isRoutine, liveLine, messageHeader,
-  needsHeading, outcomeLabel, outcomeLabels, party, pills, proposalDetail, reconnectDetail, recoveryDetail,
+  needsHeading, youReviewRevision, YOU_REVIEW_RECOVERY, outcomeLabel, outcomeLabels, party, pills, proposalDetail, reconnectDetail, recoveryDetail,
   requestReason, resultCardLabel, resultOwner, revisionChanges, revisionTitle, roleLine, screenLine, showAllNeeds,
   showTasksFor, showingTasksFor, taskMeta, teamAndWorkLabels, teamHeading, teamRefreshFailed, unknownAgent,
   waitingTitle, workMeta,

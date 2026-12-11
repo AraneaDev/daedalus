@@ -313,6 +313,11 @@ async function exerciseNamedSessions(page, browser, launchUrl, shell, pageErrors
   }
 }
 
+// The browser-worker's drawer, where its Claim next and claim blockers are.
+const workerDrawer = (region) => region.getByRole("region", { name: "browser-worker", exact: true });
+const openWorker = (region) => region.locator('[data-agent-card][data-focus-group="browser-worker"]')
+  .getByRole("button", { name: "Details · browser-worker", exact: true }).click();
+
 async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) {
   const sessionId = randomUUID();
   async function read(action, fields) {
@@ -470,8 +475,9 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
     await control("Approve task", details).click();
     await control("Approve task", details).waitFor({ state: "hidden" });
   }
-  const claim = control("Claim next · browser-worker");
-  await claim.click();
+  // Claim next is in the agent's drawer, which its card's Details opens.
+  await openWorker(board);
+  await control("Claim next", workerDrawer(board)).click();
   await board.getByText("Claimed Check terminal output.").waitFor();
   const claimed = (await readBoard()).tasks.find((task) => task.claimed);
   assert.equal(claimed.goal, "Check terminal output");
@@ -602,8 +608,9 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
 
   const build = plan(["claim", pending.id, "browser-worker"]).claim;
   assert.equal(build.task.id, "build");
-  await board.getByText("browser-worker has a managed task to finish or recover.", { exact: true }).waitFor();
-  assert.equal(await board.getByRole("button", { name: "Claim next · browser-worker", exact: true }).count(), 0);
+  await openWorker(board);
+  await workerDrawer(board).getByText("browser-worker has a managed task to finish or recover.", { exact: true }).waitFor();
+  assert.equal(await workerDrawer(board).getByRole("button", { name: "Claim next", exact: true }).count(), 0);
   // The goal drawer shows each task's state.
   await board.locator("#board-goal-line").click();
   await goalDrawer.locator(".board-goal-table").getByText("In progress", { exact: true }).waitFor();
@@ -629,7 +636,8 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     await secondTable.getByRole("button", { name: "Review patch", exact: true }).click();
     await secondDrawer.getByText(commit, { exact: true }).waitFor();
     await second.locator("#board-plan-overview").click();
-    await second.getByRole("button", { name: "Claim next · browser-worker", exact: true }).waitFor();
+    await openWorker(second);
+    await workerDrawer(second).getByRole("button", { name: "Claim next", exact: true }).waitFor();
     const review = plan(["claim", pending.id, "browser-reviewer"]).claim;
     assert.deepEqual(review.prerequisites, [{ task_id: "build", result: evidence }]);
     plan(["report", pending.id, "review", review.attempt_id, "browser-reviewer", "completed"],

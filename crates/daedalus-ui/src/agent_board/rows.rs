@@ -14,7 +14,7 @@ pub(super) use details::task_drawer;
 pub(super) use editor::editor_rows;
 pub(super) use participants::agent_drawer;
 pub(super) use team::{roster_rows, team_heading_row, team_rows};
-pub(super) use team_dialog::{mode_switch, team_dialog};
+pub(super) use team_dialog::{TEAM_DIALOG_THREE_FIELDS, mode_switch, team_dialog};
 pub(super) use work::work_rows;
 pub use worktrees::removable_worktrees;
 pub(super) use worktrees::{listed_worktrees, removal_rows, worktree_rows};
@@ -75,9 +75,10 @@ pub(in crate::agent_board) fn append_wrapped_as(
             rows.push(vec![label(std::mem::take(&mut line), appearance)]);
             columns = 0;
         } else if columns + part_width > width && !line.is_empty() {
-            // Break at the last space when the line has one, so a word moves down whole.
+            // Break at the last space when the line has one after its start, so a word moves
+            // down whole and no line is left empty.
             let carried = match line.rfind(' ') {
-                Some(space) if part != " " => {
+                Some(space) if part != " " && space > 0 => {
                     let word = line.split_off(space + 1);
                     line.truncate(space);
                     word
@@ -133,4 +134,44 @@ pub(in crate::agent_board) fn append_brief_lines(
         }
         layout.retain_visible_labels();
     });
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    fn wrapped(text: &str, width: usize) -> Vec<String> {
+        let mut rows = Rows::new();
+        append_wrapped_as(&mut rows, text, width, Appearance::Muted);
+        rows.into_iter().map(|row| row[0].0.clone()).collect()
+    }
+
+    #[test]
+    fn wrapping_breaks_at_words() {
+        assert_eq!(
+            wrapped("Next · You review revision 2", 22),
+            ["Next · You review", "revision 2"]
+        );
+    }
+
+    #[test]
+    fn a_wrapped_line_never_starts_with_a_space() {
+        for width in 4..30 {
+            for line in wrapped("Team · Release crew · 4 agents · 0 of 2 extra used", width) {
+                assert!(!line.starts_with(' '), "{line:?} at width {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_longer_than_the_line_breaks_inside_it() {
+        assert_eq!(wrapped("abcdefgh", 3), ["abc", "def", "gh"]);
+    }
+
+    #[test]
+    fn a_space_at_the_start_never_leaves_an_empty_row() {
+        let lines = wrapped(" abcdef", 4);
+        assert!(lines.iter().all(|line| !line.is_empty()), "{lines:?}");
+        assert_eq!(lines.concat(), " abcdef");
+    }
 }

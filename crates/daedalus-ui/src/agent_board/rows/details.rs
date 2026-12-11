@@ -213,7 +213,7 @@ fn task_footer(board: &Board, task: &Task, stage: Stage) -> Vec<Cell> {
             footer.push(control(
                 board_copy::APPROVE_TASK,
                 Action::Approve(id),
-                Appearance::Approval,
+                Appearance::Primary,
             ));
         }
         Stage::Queued if online && !board.managed_busy.contains(&task.to) => {

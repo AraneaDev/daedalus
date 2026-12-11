@@ -1,6 +1,6 @@
 use super::footer_widget::FooterWidget;
 use super::{
-    approval_style, banner_appearance, overlay_quads::collect_overlay_quads, paint_scrollbar, pane,
+    banner_appearance, overlay_quads::collect_overlay_quads, paint_scrollbar, pane,
     push_chrome_badge, push_control, push_focus_underline, quads::QuadInstance, sidebar,
     sidebar::SidebarCards,
 };
@@ -428,13 +428,6 @@ fn paint_board_item(
     border_w: f32,
 ) {
     use crate::agent_board::Appearance;
-    if let Some(style) = approval_style(item, state, s) {
-        if style.focused {
-            push_board_focus_ring(quads, style.rect, theme, s);
-        }
-        return;
-    }
-
     // The client mark is a small rounded square in the client's colour.
     if let Appearance::ClientMark(letter) = item.appearance {
         let colour = match letter {

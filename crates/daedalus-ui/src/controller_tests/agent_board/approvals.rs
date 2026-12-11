@@ -284,21 +284,11 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         .0
     };
     let idle = collect_quads(&workbench.app);
-    // Hover and click near the right edge, well beyond the compact label.
+    // Approve task is a framed primary button: a click anywhere in its frame approves.
     workbench
         .app
         .move_pointer(approve.right() - 2., approve.y + 2., Some(metrics));
-    assert_eq!(
-        workbench.app.state.agent_board.hovered_action,
-        Some(Action::Approve(task.id))
-    );
-    assert_eq!(
-        collect_quads(&workbench.app),
-        idle,
-        "hover changes only the label"
-    );
     workbench.app.leave_pointer();
-    assert_eq!(workbench.app.state.agent_board.hovered_action, None);
 
     workbench.app.focus_agent_board(Action::Approve(task.id));
     let focused = collect_quads(&workbench.app);
@@ -307,7 +297,7 @@ fn agent_board_approves_the_visible_proposal_and_ignores_retired_replies() {
         .filter(|quad| approve.contains(quad.rect[0], quad.rect[1]) && !idle.contains(quad))
         .collect::<Vec<_>>();
     // Focus adds one 2 px ring in the primary text colour around the approval control.
-    assert_eq!(added.len(), 1, "focus adds one ring");
+    assert_eq!(added.len(), 1, "focus adds one ring: {added:?}");
     let [x, y, width, height] = added[0].rect;
     assert_eq!(added[0].color, theme.text_primary.to_array());
     assert!(x >= approve.x && y >= approve.y);

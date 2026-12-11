@@ -106,7 +106,7 @@ fn the_task_drawer_keeps_one_primary_decision_in_a_fixed_footer() {
     let decisions = labels_in(&first, footer);
     let primary: Vec<_> = decisions
         .iter()
-        .filter(|item| matches!(item.appearance, Appearance::Approval | Appearance::Primary))
+        .filter(|item| item.appearance == Appearance::Primary)
         .collect();
     assert_eq!(primary.len(), 1, "one primary decision");
     assert_eq!(primary[0].label, board_copy::APPROVE_TASK);

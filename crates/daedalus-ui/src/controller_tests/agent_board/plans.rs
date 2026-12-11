@@ -779,6 +779,8 @@ fn opening_plans_keeps_a_late_standalone_claim_out_of_the_plan_view() {
         },
     );
 
+    // Claim next is in the agent's drawer.
+    open_agent_drawer(&mut w, id, &worker.name, standalone.clone());
     let claim = Request::Claim { name: worker.name };
     click(&mut w, Action::Request(claim.clone()));
     let ticket = board_request(&w, id, claim);
@@ -864,7 +866,10 @@ fn board_decision_queue_keeps_approvals_above_the_standalone_recipient_filter() 
         TaskStatus::WaitingOnPrerequisites,
     );
     plan.goal = seed["goal"].as_str().unwrap().into();
-    let next = format!("Next · Operator reviews revision {}", plan.revision);
+    let next = format!(
+        "Next · {}",
+        daedalus_proto::board_copy::you_review_revision(plan.revision)
+    );
     start_managed_board(
         &mut w,
         ws,
@@ -940,7 +945,8 @@ fn board_decision_queue_keeps_approvals_above_the_standalone_recipient_filter() 
         .active
         .as_ref();
     assert!(shown(&w, &daedalus_proto::board_copy::goal_line(active)));
-    assert!(shown(&w, &next));
+    // Work shows the three columns; the goal's next step is in the goal drawer.
+    assert!(!shown(&w, &next));
     assert!(shown(&w, &queued.goal));
     attention_action(&mut w, "Review");
     let review = attention_action(&mut w, "Review task");
@@ -948,6 +954,8 @@ fn board_decision_queue_keeps_approvals_above_the_standalone_recipient_filter() 
     assert!(shown(&w, &proposal.done_when));
     click(&mut w, Action::CloseDetails);
     assert_eq!(w.app.state.agent_board.focused, Some(review));
+    open(&mut w, PlanView::Overview);
+    assert!(shown(&w, &next));
 }
 
 #[test]

@@ -202,7 +202,7 @@ function showAgentBoard(focus = true) {
   byId("reload-board").removeAttribute("aria-disabled");
   teamStatus("");
   const lists = [
-    "board-attention-list", "board-agent-cards", "board-claim-controls", "board-conversation-agents", "board-feed",
+    "board-attention-list", "board-agent-cards", "board-conversation-agents", "board-feed",
     "board-drawer-content", "board-drawer-footer", "board-drawer-actions", "board-worktrees",
   ].map(byId);
   for (const list of [...lists, ...byId("board-columns").querySelectorAll(".board-column-cards")]) {

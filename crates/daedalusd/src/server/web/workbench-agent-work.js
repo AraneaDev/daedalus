@@ -1,11 +1,11 @@
-// The Work region: who it shows, the claim controls, and three columns (Queued, In progress and
+// The Work region: who it shows and three columns (Queued, In progress and
 // Done) holding standalone tasks and the active goal's tasks by stage. The browser mirror of the
 // native `agent_board::rows::work`.
 import {
-  BLOCKED_PILL, CLAIM_NEXT, GOAL_PILL, INTERRUPTED_PILL, SHOW_ALL, SHOW_ALL_IN_CONVERSATION, WAITS_FOR_WRITER, afterTask,
+  BLOCKED_PILL, GOAL_PILL, INTERRUPTED_PILL, SHOW_ALL, SHOW_ALL_IN_CONVERSATION, WAITS_FOR_WRITER, afterTask,
   columnEmpty, columnHeading, doneMeta, liveLine, showingTasksFor, workMeta,
 } from "./workbench-agent-board-copy.js";
-import { boardEvents, dispatchLabel, member, onlineMembers, requireBoard } from "./workbench-agent-model.js";
+import { boardEvents, dispatchLabel, member, requireBoard } from "./workbench-agent-model.js";
 import { button, byId, element, stableList } from "./workbench-ui.js";
 
 // How many results the Done column shows.
@@ -15,16 +15,11 @@ const outcomeTones = { completed: "working", blocked: "bad" };
 const outcomeOf = (outcome) => Object.hasOwn(outcomeLabels, outcome) ? outcome : "completed";
 const firstLine = (text) => text.split("\n").map((line) => line.trim()).find(Boolean) ?? text;
 
-function hasStandaloneWorkToClaim(view, name) {
-  const assigned = view.state.tasks.filter(({ to }) => to === name);
-  return member(view, name)?.online && assigned.some(({ claimed }) => !claimed) && !assigned.some(({ claimed }) => claimed);
-}
-
 function managedClaimBlocker(view, name) {
   return view.state.managed_busy?.includes(name) ? name + " has a managed task to finish or recover." : "";
 }
 
-// Claims the agent's next queued task, from the work, a task drawer or an agent drawer. As
+// Claims the agent's next queued task, from a task drawer or an agent drawer. As
 // natively, the request goes out once offered: an agent that already holds a task gets that
 // task back from the daemon.
 function claimNext(view, name, actions) {
@@ -157,22 +152,6 @@ function columns(view, actions, nowMs) {
   return [["queued", queued], ["in_progress", running], ["done", done]];
 }
 
-function renderClaimControls(view, actions) {
-  const claims = onlineMembers(view).map(({ name }) => name).filter((name) =>
-    (!view.filter || view.filter === name) && hasStandaloneWorkToClaim(view, name))
-    .map((name) => [name, managedClaimBlocker(view, name)]);
-  stableList(byId("board-claim-controls"), JSON.stringify(claims), () => claims.map(([name, blocker]) => {
-    if (blocker) return meta(blocker);
-    const row = element("p");
-    row.className = "board-claim";
-    row.dataset.focusGroup = "claim-" + name;
-    const claim = button(CLAIM_NEXT, () => claimNext(view, name, actions), "agent.claim");
-    claim.setAttribute("aria-label", CLAIM_NEXT + " · " + name);
-    row.append(element("span", name), claim);
-    return row;
-  }));
-}
-
 function renderWorkFilter(view, actions) {
   const chip = byId("board-work-filter");
   const showAll = byId("board-work-show-all");
@@ -187,7 +166,6 @@ function renderWorkFilter(view, actions) {
 function renderWork(view, actions) {
   if (!view.state) return;
   renderWorkFilter(view, actions);
-  renderClaimControls(view, actions);
   const nowMs = Date.now();
   const dispatch = dispatchLabel(view.state.mode);
   for (const [kind, cards] of columns(view, actions, nowMs)) {
@@ -205,4 +183,4 @@ function renderWork(view, actions) {
   }
 }
 
-export { claimNext, outcomeOf, outcomeTones, pill, renderWork };
+export { claimNext, managedClaimBlocker, outcomeOf, outcomeTones, pill, renderWork };

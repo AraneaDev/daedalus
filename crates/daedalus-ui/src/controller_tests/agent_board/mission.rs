@@ -198,14 +198,25 @@ fn a_medium_board_stacks_the_conversation_under_the_work() {
     let region = frame.conversation.unwrap();
     assert_eq!(region.y, conversation.y);
     assert_eq!(frame.work.bottom(), region.y);
-    // The conversation box stays pinned at the foot of the column.
-    let compose = board
-        .items
-        .iter()
-        .find(|item| item.action == Some(Action::ComposeField))
-        .unwrap();
+    // The conversation box stays pinned at the foot of the column, Send message under it.
+    let control = |action: Action| {
+        board
+            .items
+            .iter()
+            .find(|item| item.action == Some(action.clone()))
+            .unwrap()
+            .rect
+    };
+    let compose = control(Action::ComposeField);
+    let send = control(Action::SendConversation);
     let foot = bounds.bottom() - 24.;
-    assert!(compose.rect.y >= foot - 32. && compose.rect.bottom() <= foot);
+    assert!(send.y >= foot - 32. && send.bottom() <= foot);
+    assert!(compose.bottom() <= send.y && compose.y >= send.y - 40.);
+    assert_eq!(
+        send.right(),
+        compose.right(),
+        "Send message ends with the field"
+    );
 }
 
 #[test]

@@ -193,7 +193,7 @@
 #board-drawer[hidden] { display: none; }
 #board-content:not([data-goal-view="history"]) #board-drawer-body > #board-plan { display: none; }
 #board-drawer-body > #board-plan { padding: var(--space-2); }
-#board-work > :is(#board-new-goal-status, #board-claim-controls):empty { display: none; }
+#board-work > #board-new-goal-status:empty { display: none; }
 #board-attention {
   padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--board-panel);
 }
@@ -231,9 +231,6 @@
 #board-work-filter { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-2); margin: 0; }
 #board-work-filter[hidden] { display: none; }
 #board-work-filter-text { padding: 2px 10px; border-radius: 999px; background: var(--board-active); color: var(--accent); }
-#board-claim-controls { display: grid; gap: var(--space-1); }
-.board-claim { display: flex; align-items: center; gap: var(--space-2); margin: 0; padding-inline: 9px; }
-.board-claim > span { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
 #board-columns { display: grid; gap: var(--space-2); grid-template-columns: minmax(0, 1fr); }
 @container board-work (min-width: 400px) {
   #board-columns { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -550,6 +547,13 @@ button:is([data-agent-action="agent.approve"], .approve-action, #client-local-ap
 }
 #agent-board button:is(.approve-action, [data-agent-action="agent.approve"]):focus-visible:not(:hover) {
   color: var(--text);
+}
+/* The drawer footer's primary decision keeps the primary frame, as the native board's. */
+#agent-board #board-drawer-footer > button.primary {
+  border-color: var(--button-stroke); background: var(--button-fill); color: var(--accent);
+}
+#agent-board #board-drawer-footer > button.primary:focus-visible {
+  box-shadow: var(--focus-underline); text-decoration: none;
 }
 #board-operation-fields { --checkbox-size: 14px; display: grid; gap: var(--space-2); }
 #board-operation-fields > label { color: var(--muted); }

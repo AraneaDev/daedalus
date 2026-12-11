@@ -295,14 +295,21 @@ fn task_rows(
     if !any {
         rows.push(vec![label(board_copy::AGENT_NO_TASKS, Appearance::Muted)]);
     }
-    if member.online && !board.managed_busy.contains(name) && mine(false).next().is_some() {
-        rows.push(vec![
-            label("", Appearance::LabelSized),
-            button(
-                board_copy::CLAIM_NEXT,
-                Action::Request(Request::Claim { name: name.clone() }),
-            ),
-        ]);
+    if member.online && mine(false).next().is_some() {
+        if board.managed_busy.contains(name) {
+            rows.push(vec![label(
+                format!("{name} has a managed task to finish or recover."),
+                Appearance::Muted,
+            )]);
+        } else {
+            rows.push(vec![
+                label("", Appearance::LabelSized),
+                button(
+                    board_copy::CLAIM_NEXT,
+                    Action::Request(Request::Claim { name: name.clone() }),
+                ),
+            ]);
+        }
     }
 }
 

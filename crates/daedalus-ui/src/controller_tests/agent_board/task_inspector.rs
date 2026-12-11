@@ -391,7 +391,7 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_drawer() {
     );
     let metrics = ViewportMetrics {
         // Wide enough beside the sidebar for Needs you to stay beside the drawer.
-        size: (1800, 360).into(),
+        size: (1800, 480).into(),
         scale_factor: 1.,
         cell: (8., 18.),
     };
@@ -402,7 +402,7 @@ fn agent_board_accessibility_has_distinct_scrollbars_for_the_list_and_drawer() {
         accessibility::workbench_tree_with_layout(
             &app.state,
             1800.,
-            360.,
+            480.,
             1.,
             &mut app.terminal_controls,
             None,

@@ -138,7 +138,11 @@ fn row_value(row: &RoleRow, field: RowField) -> String {
 }
 
 /// One role row: its fields, the open picker's choices, and its agents' names.
-fn role_rows(rows: &mut Rows, draft: &TeamDraft, index: usize, first_name: usize) {
+/// The dialog width, in logical pixels, under which a role's fields go two to a row: three
+/// leave a picker too little room for its caption and value.
+pub(in crate::agent_board) const TEAM_DIALOG_THREE_FIELDS: f32 = 700.;
+
+fn role_rows(rows: &mut Rows, draft: &TeamDraft, index: usize, first_name: usize, narrow: bool) {
     let row = &draft.rows[index];
     let removable = draft.rows.len() > 1;
     let mut line = vec![
@@ -156,23 +160,30 @@ fn role_rows(rows: &mut Rows, draft: &TeamDraft, index: usize, first_name: usize
         ));
     }
     rows.push(line);
-    rows.push(vec![
+    let mut models = vec![
         picker(
             agent_team::FIELD_CLIENT,
             row.client.label(),
             TeamPicker::Row(index, RowField::Client),
         ),
         field(TeamField::Model(index), row.model.as_deref().unwrap_or("")),
-        control(
-            agent_team::MODEL_SUGGESTIONS,
-            Action::Team(TeamAction::Picker(TeamPicker::Row(index, RowField::Model))),
-            if draft.picker == Some(TeamPicker::Row(index, RowField::Model)) {
-                Appearance::Selected
-            } else {
-                Appearance::Button
-            },
-        ),
-    ]);
+    ];
+    let suggestions = control(
+        agent_team::MODEL_SUGGESTIONS,
+        Action::Team(TeamAction::Picker(TeamPicker::Row(index, RowField::Model))),
+        if draft.picker == Some(TeamPicker::Row(index, RowField::Model)) {
+            Appearance::Selected
+        } else {
+            Appearance::Button
+        },
+    );
+    if narrow {
+        rows.push(models);
+        rows.push(vec![suggestions]);
+    } else {
+        models.push(suggestions);
+        rows.push(models);
+    }
     let mut settings = vec![
         picker(
             agent_team::FIELD_WHERE,
@@ -185,8 +196,9 @@ fn role_rows(rows: &mut Rows, draft: &TeamDraft, index: usize, first_name: usize
             TeamPicker::Row(index, RowField::Permissions),
         ),
     ];
+    let mut lead = None;
     if draft.mode.starts_team() {
-        settings.push(control(
+        let control = control(
             agent_team::FIELD_LEAD,
             Action::Team(TeamAction::SetRow(
                 index,
@@ -196,9 +208,15 @@ fn role_rows(rows: &mut Rows, draft: &TeamDraft, index: usize, first_name: usize
             Appearance::Checkbox {
                 checked: row.orchestrator,
             },
-        ));
+        );
+        if narrow {
+            lead = Some(control);
+        } else {
+            settings.push(control);
+        }
     }
     rows.push(settings);
+    // An open picker's choices follow its row, above a Lead checkbox that has a row of its own.
     if let Some(TeamPicker::Row(open, field)) = draft.picker
         && open == index
     {
@@ -212,6 +230,7 @@ fn role_rows(rows: &mut Rows, draft: &TeamDraft, index: usize, first_name: usize
             ));
         }
     }
+    rows.extend(lead.map(|lead| vec![lead]));
     for name in first_name..first_name + usize::from(row.count) {
         let Some(value) = draft.names.get(name) else {
             break;
@@ -227,7 +246,12 @@ fn role_rows(rows: &mut Rows, draft: &TeamDraft, index: usize, first_name: usize
 }
 
 /// The dialog's rows for its team modes.
-pub(in crate::agent_board) fn team_dialog(panel: &AgentBoard, draft: &TeamDraft) -> TeamDialog {
+/// `narrow` puts a role's fields two to a row.
+pub(in crate::agent_board) fn team_dialog(
+    panel: &AgentBoard,
+    draft: &TeamDraft,
+    narrow: bool,
+) -> TeamDialog {
     let header = vec![
         label(draft.mode.title(), Appearance::DrawerTitle),
         button(agent_team::CLOSE, Action::Team(TeamAction::Close)),
@@ -259,7 +283,7 @@ pub(in crate::agent_board) fn team_dialog(panel: &AgentBoard, draft: &TeamDraft)
     }
     let mut first_name = 0;
     for index in 0..draft.rows.len() {
-        role_rows(&mut rows, draft, index, first_name);
+        role_rows(&mut rows, draft, index, first_name, narrow);
         first_name += usize::from(draft.rows[index].count);
     }
     rows.push(vec![

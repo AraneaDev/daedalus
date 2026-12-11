@@ -86,7 +86,8 @@ pub(super) fn drawer_content(
         });
     }
     if let Some(draft) = panel.team_dialog() {
-        let dialog = team_dialog(panel, draft);
+        let narrow = span / scale < super::rows::TEAM_DIALOG_THREE_FIELDS;
+        let dialog = team_dialog(panel, draft, narrow);
         return Some(DrawerContent {
             header: dialog.header,
             rows: dialog.rows,

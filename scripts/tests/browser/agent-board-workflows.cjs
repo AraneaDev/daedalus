@@ -530,7 +530,10 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
   t.after(() => releaseClaim());
   state.agentAfterRequest = ({ action }) => action === "agent.claim" ? claimPending : undefined;
   await clickRefresh(board);
-  await board.getByRole("button", { name: "Claim next · lead", exact: true }).click();
+  await board.locator('[data-agent-card][data-focus-group="lead"]')
+    .getByRole("button", { name: "Details · lead", exact: true }).click();
+  await board.getByRole("region", { name: "lead", exact: true })
+    .getByRole("button", { name: "Claim next", exact: true }).click();
   await poll(() => calls.some(({ request }) => request.action === "agent.claim"));
   await plans.click();
   releaseClaim();
@@ -2114,7 +2117,10 @@ test("Agent Board keeps a newer draft when an earlier cancellation or claim is c
   await draft.getByRole("button", { name: "Back", exact: true }).click();
   // Back returns to the task drawer the draft covered; closing it shows the work again.
   await board.getByRole("region", { name: "Task details", exact: true }).getByRole("button", { name: "Close", exact: true }).click();
-  await board.getByRole("button", { name: "Claim next · lead", exact: true }).click();
+  await board.locator('[data-agent-card][data-focus-group="lead"]')
+    .getByRole("button", { name: "Details · lead", exact: true }).click();
+  await board.getByRole("region", { name: "lead", exact: true })
+    .getByRole("button", { name: "Claim next", exact: true }).click();
   await poll(() => calls.some(({ request }) => request.action === "agent.claim"));
   await board.getByRole("button", { name: "Propose task", exact: true }).click();
   await goal.fill("Keep the draft during claim");

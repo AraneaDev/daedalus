@@ -41,8 +41,8 @@ pub use plans::{PlanAction, PlanView};
 pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
 pub use rows::removable_worktrees;
 use rows::{
-    active_plan, append_wrapped, board_events, compose_rows, conversation_feed_rows, roster_rows,
-    team_heading_row, team_rows, wall_clock_ms, work_rows,
+    active_plan, board_events, compose_rows, conversation_feed_rows, roster_rows, team_heading_row,
+    team_rows, wall_clock_ms, work_rows,
 };
 pub use team_draft::{
     DraftMode, RowField, StartResult, TeamAction, TeamDraft, TeamField, TeamPicker, TeamShapes,
@@ -728,7 +728,6 @@ pub enum Appearance {
     Primary,
     /// A control that removes something; drawn in the error colour.
     Danger,
-    Approval,
     Checkbox {
         checked: bool,
     },

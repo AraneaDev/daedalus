@@ -367,6 +367,14 @@ pub fn needs_heading(count: usize) -> String {
     format!("Needs you · {count}")
 }
 
+/// A goal's next step while a revision waits for the person: "You review revision 2".
+pub fn you_review_revision(revision: u64) -> String {
+    format!("You review revision {revision}")
+}
+
+/// A running goal's next step while a task waits for recovery.
+pub const YOU_REVIEW_RECOVERY: &str = "You review task recovery";
+
 fn hidden(c: char) -> bool {
     matches!(
         c,
@@ -1243,6 +1251,16 @@ mod tests {
         assert_eq!(
             NOTHING_NEEDS_YOU,
             fixture["nothing_needs_you"].as_str().unwrap()
+        );
+        for case in cases("you_review_revision") {
+            assert_eq!(
+                you_review_revision(case["revision"].as_u64().unwrap()),
+                text(&case)
+            );
+        }
+        assert_eq!(
+            YOU_REVIEW_RECOVERY,
+            fixture["you_review_recovery"].as_str().unwrap()
         );
         for case in cases("request_reason") {
             assert_eq!(

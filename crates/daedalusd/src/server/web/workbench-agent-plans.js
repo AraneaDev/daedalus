@@ -4,7 +4,8 @@ import { MODES } from "./workbench-agent-team-model.js";
 import { closeResultDetails } from "./workbench-agent-conversation.js";
 import {
   BACK_TO_PLAN, CONFIRM_TERMINAL_STOPPED, GOAL_AGENTS_CHANGED, GOAL_TABLE, HISTORY, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, SEND_BACK,
-  approveRevision, goalPill, markLabel, recoveryDetail, revisionChanges, revisionTitle,
+  YOU_REVIEW_RECOVERY, approveRevision, goalPill, markLabel, recoveryDetail, revisionChanges, revisionTitle,
+  youReviewRevision,
 } from "./workbench-agent-board-copy.js";
 import {
   boardActions, boardSetupStep, boardStatus, clearBoardStatus, isCurrentBoard, leaveAgentBoard, openBoardSetup,
@@ -294,10 +295,10 @@ function taskProgress(plan) {
 
 function nextGoalAction(plan) {
   if (plan.status === "waiting_for_plan") return plan.lead + " proposes a plan";
-  if (plan.status === "awaiting_approval") return "Operator reviews revision " + plan.revision;
+  if (plan.status === "awaiting_approval") return youReviewRevision(plan.revision);
   if (plan.status !== "running") return "";
   const steps = [
-    [["blocked", "interrupted"], () => "Operator reviews task recovery"],
+    [["blocked", "interrupted"], () => YOU_REVIEW_RECOVERY],
     [["ready"], (task) => task.spec.assignee + " can start a task"],
     [["running"], (task) => task.spec.assignee + " is working"],
     [["waiting_for_assignee"], (task) => task.spec.assignee + " needs to reconnect"],

@@ -44,9 +44,9 @@ pub(super) fn task_status(status: TaskStatus) -> &'static str {
 pub(super) fn next_goal_action(plan: &Plan) -> Option<String> {
     match plan.status {
         PlanStatus::WaitingForPlan => Some(format!("{} proposes a plan", plan.lead)),
-        PlanStatus::AwaitingApproval => {
-            Some(format!("Operator reviews revision {}", plan.revision))
-        }
+        PlanStatus::AwaitingApproval => Some(daedalus_proto::board_copy::you_review_revision(
+            plan.revision,
+        )),
         PlanStatus::Completed | PlanStatus::Cancelled => None,
         PlanStatus::Running => {
             let priority = [
@@ -64,7 +64,7 @@ pub(super) fn next_goal_action(plan: &Plan) -> Option<String> {
             let assignee = &task.spec.assignee;
             let next = match task.status {
                 TaskStatus::Blocked | TaskStatus::Interrupted => {
-                    "Operator reviews task recovery".to_string()
+                    daedalus_proto::board_copy::YOU_REVIEW_RECOVERY.to_string()
                 }
                 TaskStatus::Ready => format!("{assignee} can start a task"),
                 TaskStatus::Running => format!("{assignee} is working"),

@@ -365,12 +365,15 @@ pub(in crate::agent_board) fn compose_rows(panel: &AgentBoard) -> Rows {
             Appearance::SectionStatus { failed: true },
         )]);
     }
+    // The field takes the column's width, so its placeholder shows whole; Send message
+    // keeps its label's width at the end of the row under it.
+    rows.push(vec![control(
+        board_copy::COMPOSE_PLACEHOLDER,
+        Action::ComposeField,
+        Appearance::Input,
+    )]);
     rows.push(vec![
-        control(
-            board_copy::COMPOSE_PLACEHOLDER,
-            Action::ComposeField,
-            Appearance::Input,
-        ),
+        label("", Appearance::Muted),
         button(board_copy::SEND_MESSAGE, Action::SendConversation),
     ]);
     rows

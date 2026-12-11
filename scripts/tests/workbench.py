@@ -1244,6 +1244,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
         ui.wait_absent("Close")
 
     def claim(task):
+        # Claim next is in the agent's drawer, which its card's Details opens.
+        ui.click_control("Details", description=task["to"])
         ui.click_control("Claim next")
         until(
             f"claimed task {task['goal']}",

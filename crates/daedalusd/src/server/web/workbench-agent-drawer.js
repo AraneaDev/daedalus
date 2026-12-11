@@ -17,7 +17,7 @@ import { boardEvents, member, requireBoard } from "./workbench-agent-model.js";
 import { openReconnect } from "./workbench-agent-operations.js";
 import { eligibleAgentPanes } from "./workbench-agent-picker.js";
 import { removalBlocker, renderTeamColumn } from "./workbench-agent-team-column.js";
-import { claimNext, renderWork } from "./workbench-agent-work.js";
+import { claimNext, managedClaimBlocker, renderWork } from "./workbench-agent-work.js";
 import { updateBoardPanel } from "./workbench-agent-tasks.js";
 import { localClipboardWrite } from "./workbench-client-local.js";
 import { button, byId, element, on, stableList } from "./workbench-ui.js";
@@ -378,7 +378,9 @@ function taskRows(view, entry, events) {
   list.className = "board-drawer-lines";
   list.append(...lines);
   const nodes = lines.length ? [list] : [muted(AGENT_NO_TASKS)];
-  if (entry.online && !view.state.managed_busy?.includes(name) && mine(false).length) {
+  const blocker = managedClaimBlocker(view, name);
+  if (entry.online && mine(false).length && blocker) nodes.push(muted(blocker));
+  else if (entry.online && mine(false).length) {
     const claim = button(CLAIM_NEXT, () => claimNext(view, name, boardActions), "agent.claim");
     claim.dataset.focusKey = "claim";
     nodes.push(claim);

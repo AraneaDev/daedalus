@@ -5,7 +5,7 @@ use crate::agent_board::{
     Action, ActivityType, AgentBoard, Appearance, Cell, ConversationFilter, Details, PlanAction,
     PlanView, Rows, button, control, label, retained_brief,
 };
-use daedalus_proto::agent_bus::{Board, Event, EventKind, Outcome, Request};
+use daedalus_proto::agent_bus::{Board, Event, EventKind, Outcome};
 use daedalus_proto::agent_plan::{Plan, PlanStatus, Task as PlanTask, TaskStatus};
 use daedalus_proto::board_copy::{self, StageColumn, Tone};
 
@@ -318,42 +318,7 @@ pub(in crate::agent_board) fn work_rows(
             button(board_copy::SHOW_ALL, Action::FilterWork(None)),
         ]);
     }
-    for member in &board.participants {
-        let queued = board
-            .tasks
-            .iter()
-            .any(|task| task.to == member.name && !task.claimed);
-        let occupied = board
-            .tasks
-            .iter()
-            .any(|task| task.to == member.name && task.claimed);
-        if !member.online
-            || !queued
-            || occupied
-            || panel
-                .work_filter
-                .as_ref()
-                .is_some_and(|filter| *filter != member.name)
-        {
-            continue;
-        }
-        if board.managed_busy.contains(&member.name) {
-            rows.push(vec![label(
-                format!("{} has a managed task to finish or recover.", member.name),
-                Appearance::Muted,
-            )]);
-            continue;
-        }
-        rows.push(vec![
-            label(&member.name, Appearance::Muted),
-            button(
-                board_copy::CLAIM_NEXT,
-                Action::Request(Request::Claim {
-                    name: member.name.clone(),
-                }),
-            ),
-        ]);
-    }
+    // Claim next lives in the agent drawer's Tasks section.
     let columns = columns(panel, board, events, plan, now_ms);
     if side_by_side {
         let length = columns.iter().map(Vec::len).max().unwrap_or(0);

@@ -1301,11 +1301,11 @@ fn team_region_rows(state: &AppState) -> Rows {
     roster_rows(state, participants, orchestrator, now)
 }
 
-fn work_region_rows(state: &AppState, span: f32, scale: f32, columns: bool) -> Rows {
+fn work_region_rows(state: &AppState, columns: bool) -> Rows {
     let panel = &state.agent_board;
     let mut rows = Vec::new();
     if panel.plans_supported {
-        rows.extend(plans::compact_rows(panel, text_columns(span, scale)));
+        rows.extend(plans::status_rows(panel));
     }
     if let Some(snapshot) = panel.snapshot.as_ref() {
         let events = board_events(panel, snapshot);
@@ -1388,7 +1388,7 @@ fn layout_compact_column(
         section(&mut rows, Region::Team, team_heading(panel), team);
     }
     if shows_regions || panel.plans_supported {
-        let work = work_region_rows(state, span, scale, false);
+        let work = work_region_rows(state, false);
         section(&mut rows, Region::Work, heading(Region::Work), work);
     }
     if shows_regions {
@@ -2130,7 +2130,7 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     if let Some(work) = covered(frame.work).filter(|_| shows_regions || panel.plans_supported) {
         let mut rows: Rows = feedback_row.take().into_iter().collect();
         let columns = work.width >= WORK_COLUMNS_MIN * scale;
-        rows.extend(work_region_rows(state, work.width, scale, columns));
+        rows.extend(work_region_rows(state, columns));
         let stacked = frame.conversation.is_none() && frame.drawer.is_none();
         let mut pinned = Vec::new();
         if stacked {

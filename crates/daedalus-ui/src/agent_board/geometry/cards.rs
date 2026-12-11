@@ -288,9 +288,24 @@ pub(super) fn work_card(
         .collect();
     let pills_width: f32 = pills.iter().map(|&i| pill_width(&line[i].0, s) + gap).sum();
     let meta = (1..line.len()).find(|&i| line[i].1 == Appearance::BoardMeta);
-    let meta_room = (inner - pills_width).max(inner / 2.);
+    // The pills share the meta line while the meta keeps its whole text; else they take
+    // the line under it.
+    let meta_width = meta.map_or(0., |index| {
+        measure_board_label(&line[index].0, f32::INFINITY, s, Appearance::BoardMeta)
+            .1
+            .ceil()
+    });
+    let pills_below = meta.is_some() && !pills.is_empty() && meta_width + pills_width > inner;
+    let meta_room = if pills_below {
+        inner
+    } else {
+        (inner - pills_width).max(inner / 2.)
+    };
     if let Some(index) = meta {
         placed.push((index, Rect::new(x, y, meta_room, line_height)));
+    }
+    if pills_below {
+        y += line_height;
     }
     let mut pill_x = x + inner;
     let pill_y = y + (line_height - PILL_HEIGHT * s) / 2.;
@@ -421,6 +436,30 @@ pub(super) fn attention(
         .collect();
     let buttons: f32 = widths.iter().sum::<f32>() + gap * (widths.len() as f32 - 1.);
     let inline = buttons <= width * 0.55;
+    // Under the text the buttons keep their labels whole, a row of their own each when the
+    // card cannot hold them side by side.
+    let room = (width - 2. * inset).max(1.);
+    let widths: Vec<f32> = if inline {
+        widths
+    } else {
+        line[2..]
+            .iter()
+            .map(|cell| button_width(&cell.0, room, s))
+            .collect()
+    };
+    let mut button_rows: Vec<Vec<(usize, f32)>> = Vec::new();
+    for (offset, width) in widths.iter().enumerate().rev() {
+        match button_rows.last_mut() {
+            Some(row)
+                if inline
+                    || row.iter().map(|(_, width)| width + gap).sum::<f32>() + width <= room =>
+            {
+                row.push((offset, *width));
+            }
+            _ => button_rows.push(vec![(offset, *width)]),
+        }
+    }
+    let stacked = button_rows.len().max(1) as f32;
     let text_width = if inline {
         (width - buttons - inset - gap).max(1.)
     } else {
@@ -434,7 +473,7 @@ pub(super) fn attention(
     let height = if inline {
         text_height.max(button_height + 2. * inset)
     } else {
-        text_height + button_height + inset
+        text_height + stacked * button_height + (stacked - 1.) * gap + inset
     };
     let mut placed = vec![
         (0, Rect::new(left, top + inset, text_width, title_height)),
@@ -448,11 +487,69 @@ pub(super) fn attention(
     } else {
         top + text_height
     };
-    let mut right = left + width - inset;
-    for (offset, width) in widths.iter().enumerate().rev() {
-        right -= width;
-        placed.push((2 + offset, Rect::new(right, row_y, *width, button_height)));
-        right -= gap;
+    // The last decision ends the bottom row; earlier ones fill rows upward from it.
+    for (row, cells) in button_rows.iter().enumerate() {
+        let y = row_y + (stacked - 1. - row as f32) * (button_height + gap);
+        let mut right = left + width - inset;
+        for (offset, width) in cells {
+            right -= width;
+            placed.push((2 + offset, Rect::new(right, y, *width, button_height)));
+            right -= gap;
+        }
     }
     (placed, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decision(buttons: &[&str]) -> Vec<Cell> {
+        let mut line = vec![
+            (
+                "Plan revision 2 · 4 tasks from lead".to_string(),
+                Appearance::AttentionTitle,
+                None,
+            ),
+            ("Ship 0.0.49".to_string(), Appearance::AttentionReason, None),
+        ];
+        line.extend(buttons.iter().map(|text| {
+            (
+                text.to_string(),
+                Appearance::Button,
+                Some(Action::CheckBoard),
+            )
+        }));
+        line
+    }
+
+    #[test]
+    fn a_narrow_decision_keeps_its_button_labels_whole() {
+        let line = decision(&["Review", "Approve revision 2"]);
+        let (placed, height) = attention(&line, 0., 0., 240., 1.);
+        let mut buttons: Vec<(usize, Rect)> = placed
+            .into_iter()
+            .filter(|(index, _)| *index >= 2)
+            .collect();
+        buttons.sort_by_key(|(index, _)| *index);
+        let buttons: Vec<Rect> = buttons.into_iter().map(|(_, rect)| rect).collect();
+        for (rect, cell) in buttons.iter().zip(&line[2..]) {
+            assert!(rect.width >= natural(&cell.0, 1.), "{} at {rect:?}", cell.0);
+            assert!(rect.x >= 0. && rect.right() <= 240. && rect.bottom() <= height);
+        }
+        // Two rows: the first decision above the last.
+        assert!(buttons[0].bottom() <= buttons[1].y, "{buttons:?}");
+    }
+
+    #[test]
+    fn a_wide_decision_keeps_its_buttons_on_the_text_row() {
+        let line = decision(&["Review", "Approve revision 2"]);
+        let (placed, _) = attention(&line, 0., 0., 900., 1.);
+        let ys: Vec<f32> = placed
+            .iter()
+            .filter(|(index, _)| *index >= 2)
+            .map(|(_, rect)| rect.y)
+            .collect();
+        assert_eq!(ys[0], ys[1]);
+    }
 }

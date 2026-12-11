@@ -75,13 +75,14 @@ test("Agent Board makes approval explicit and lets the selected participant clai
       const action = details.getByRole("button", { name: label, exact: true });
       assert.equal(await action.getAttribute("data-icon"), icon);
     }
-    // Approve task is the drawer's one primary decision.
+    // Approve task is the drawer's one primary decision, framed like every primary button.
     assert(await approve.evaluate((node) => node.classList.contains("primary")), JSON.stringify(approvalChrome));
+    assert.notEqual(approvalChrome.border, "rgba(0, 0, 0, 0)", JSON.stringify(approvalChrome));
     // Approve task ends the footer, so Tab reaches it from Reject task.
     await details.getByRole("button", { name: "Reject task", exact: true }).focus();
     await page.keyboard.press("Tab");
     assert(await approve.evaluate((node) => node.matches(":focus-visible")
-      && getComputedStyle(node).textDecorationLine === "underline"));
+      && getComputedStyle(node).boxShadow !== "none"));
     await approve.press("Enter");
     await details.waitFor({ state: "hidden" });
   }
@@ -94,7 +95,11 @@ test("Agent Board makes approval explicit and lets the selected participant clai
     if (viewport) await page.setViewportSize(viewport);
   }
   assert(!calls.some(({ request }) => request.action === "agent.claim"));
-  await board.getByRole("button", { name: "Claim next · worker", exact: true }).click();
+  // Claim next is in the agent's drawer, which its card's Details opens.
+  await board.locator('[data-agent-card][data-focus-group="worker"]')
+    .getByRole("button", { name: "Details · worker", exact: true }).click();
+  await board.getByRole("region", { name: "worker", exact: true })
+    .getByRole("button", { name: "Claim next", exact: true }).click();
   await board.getByText("Claimed Run the fixture.", { exact: true }).waitFor();
   const reportResult = details.getByRole("button", { name: "Report result", exact: true });
   assert.equal(await reportResult.getAttribute("data-icon"), "output");
@@ -215,7 +220,7 @@ test(decisionQueue.id + " keeps approvals above the agent filter on the work", a
   assert(await queued.getByRole("button", { name: seed.queued, exact: true }).isVisible());
   assert(await goalLineButton(board, state.plans.active?.goal).isVisible());
   // The goal's next step is in the goal drawer, not on a plan card above the work.
-  assert.equal(await board.getByText("Next · Operator reviews revision 4", { exact: true }).count(), 0);
+  assert.equal(await board.getByText("Next · You review revision 4", { exact: true }).count(), 0);
   const review = needs.getByRole("button", { name: "Review task", exact: true });
   await review.press("Enter");
   const details = board.getByRole("region", { name: "Task details", exact: true });
@@ -372,9 +377,13 @@ test("Agent Board explains managed claim blockers and keeps standalone work queu
   state.board.managed_busy = ["worker"];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  const controls = board.locator("#board-claim-controls");
+  // Claim next, and why it is missing, are in the agent's drawer.
+  assert.equal(await board.getByRole("button", { name: /^Claim next/ }).count(), 0);
+  await board.locator('[data-agent-card][data-focus-group="worker"]')
+    .getByRole("button", { name: "Details · worker", exact: true }).click();
+  const controls = board.getByRole("region", { name: "worker", exact: true });
   const blocked = controls.getByText("worker has a managed task to finish or recover.", { exact: true });
-  const claim = controls.getByRole("button", { name: "Claim next · worker", exact: true });
+  const claim = controls.getByRole("button", { name: "Claim next", exact: true });
   const claimCalls = () => calls.filter(({ request }) => request.action === "agent.claim");
   await blocked.waitFor({ timeout: 3000 });
   assert.equal(await claim.count(), 0);
