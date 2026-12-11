@@ -474,7 +474,7 @@ impl AgentBoard {
                         kind: model::Target::Task(id),
                     })
                 }
-                (Some(Details::Result(sequence)), _) if result_event(self, sequence).is_some() => {
+                (Some(Details::Result(sequence)), _) if rows::result_row_shown(self, sequence) => {
                     Action::ResultDetails(sequence)
                 }
                 _ => opener.unwrap_or_else(|| self.region_focus()),
