@@ -34,8 +34,8 @@ repository configuration before applying it. The workspace rail's **Sharing** bu
 the same view.
 When a preview reports conflicts, choose which values to keep and review the result before saving.
 Switch between **Terminals** and **Agent Board** in the Workbench header. The workspace
-rail stays available in both views. The Board manages participants, approvals, inboxes,
-and task results. Dispatch requires approval by default.
+rail stays available in both views. The Board shows your agents, the work they do, what needs
+your decision and their conversation on one screen. Dispatch requires approval by default.
 On a phone, pinned widgets share one row. Open **More widgets** for the full readings and actions
 in [Custom widgets](widgets.md#create-custom-widgets).
 Expand **Workspace details** or **Recent actions** in the rail for the active workspace.

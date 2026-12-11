@@ -127,7 +127,26 @@ dae request-agent --role Docs --client claude --model sonnet --reason "The API c
 optional. The request is always made as the participant on this terminal, and the command has no
 flag to name someone else. It prints `Asked the person for Docs (Claude · sonnet). You will get a
 message when they answer.` The daemon refuses it when no team is running, when the caller is not
-the lead, or when the [allowance](agent-board.md#agent-requests) is used up.
+the lead, or when the [allowance](agent-board.md#agent-requests) is used up. The person's answer
+arrives in the lead's inbox: `Started NAME for your request.` or `Your request for ROLE was
+declined.`, with their reason when they gave one.
+
+### Message the team or the person
+
+`dae ask` (the same command as `dae send` and `daedalus-ctl agent send`) takes two names that are
+not agents: `team` and `person`.
+
+```sh
+dae ask team "The API client moved to src/api. Rebase before you push."
+dae ask person "Ship tonight, or wait for the review?"
+```
+
+`dae ask team` reaches every other agent on the board and nudges the idle ones. `dae ask person`
+asks you: the question shows in Needs you as **NAME asks**, with **Reply** and **Dismiss**. Both
+print `Sent to the team.` or `Sent to the person.` From another shell, the full form names the
+sender first: `daedalus-ctl agent send builder team "TEXT"`. Only the person may send as
+`person`, so an agent token that tries is refused. `person` and `team` are reserved: no agent can
+join under either name.
 
 ### See the team
 
