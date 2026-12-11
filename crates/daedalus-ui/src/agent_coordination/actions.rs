@@ -658,7 +658,9 @@ impl DaedalusApp {
             panel.focused = Some(if plan_editor && !goal_editor {
                 back_action(panel)
             } else if panel.details.is_some() {
-                Action::CloseDetails
+                // The editor opened over the details: focus returns to the control that
+                // opened it (and the details' own opener comes back beneath).
+                panel.pop_drawer_opener().unwrap_or(Action::CloseDetails)
             } else {
                 panel
                     .pop_drawer_opener()

@@ -479,3 +479,76 @@ fn header_focus_is_rechecked_only_when_its_inputs_change() {
     w.app.state.agent_board.snapshot = Some(running);
     assert!(header_focus_check_due(&mut w.app.state, (900, 700, 1)));
 }
+
+/// A board with a claimed task for builder-1, and the card that opens its drawer.
+fn claimed_task_board(name: &str) -> (Workbench, WorkspaceId, Board, Task) {
+    let mut w = Workbench::new();
+    let ws = workspace(name);
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let mut board = crew(&w);
+    let task = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "builder-1".into(),
+        goal: "Write the patch".into(),
+        done_when: "Checks pass".into(),
+        artifacts: Vec::new(),
+        claimed: true,
+        claimed_at_ms: None,
+        created_at_ms: 0,
+    };
+    board.tasks = vec![task.clone()];
+    show_board(&mut w, id, board.clone());
+    (w, id, board, task)
+}
+
+#[test]
+fn details_opened_from_an_agent_drawer_return_focus_to_the_task_row_and_leave_no_opener() {
+    let (mut w, id, board, task) = claimed_task_board("Details over drawer");
+    open_agent_drawer(&mut w, id, "builder-1", board);
+    let row = Action::TaskDetails(task.id);
+    assert!(
+        rendered_board(&w)
+            .items
+            .iter()
+            .any(|item| item.action == Some(row.clone())),
+        "the drawer lists the task"
+    );
+    w.app.activate_agent_board(row.clone());
+    // Details replace the agent drawer (one drawer at a time), so its opener is spent with it.
+    let panel = &w.app.state.agent_board;
+    assert!(panel.details.is_some() && panel.agent_drawer.is_none());
+    w.app.activate_agent_board(Action::CloseDetails);
+    let panel = &w.app.state.agent_board;
+    assert_eq!(
+        panel.focused,
+        Some(row),
+        "the task's row, which stays on screen"
+    );
+    assert_eq!(panel.drawer_return, None);
+    assert!(panel.drawer_return_below.is_empty());
+}
+
+#[test]
+fn cancelling_an_editor_over_details_returns_to_the_control_that_opened_it() {
+    let (mut w, _, _, task) = claimed_task_board("Editor over details");
+    w.app.activate_agent_board(Action::TaskDetails(task.id));
+    let finish = Action::Edit(daedalus_ui::agent_board::EditorKind::Finish {
+        name: "builder-1".into(),
+        task: task.id,
+    });
+    w.app.activate_agent_board(finish.clone());
+    assert!(w.app.state.agent_board.editor.is_some());
+    w.app.activate_agent_board(Action::CancelEdit);
+    let panel = &w.app.state.agent_board;
+    assert!(panel.editor.is_none() && panel.details.is_some());
+    assert_eq!(panel.focused, Some(finish), "the Report result button");
+    assert_eq!(panel.drawer_return, None, "no stale editor opener is left");
+    // Closing the details afterwards lands on the task row, not on the editor's button.
+    w.app.activate_agent_board(Action::CloseDetails);
+    assert_eq!(
+        w.app.state.agent_board.focused,
+        Some(Action::TaskDetails(task.id))
+    );
+}
