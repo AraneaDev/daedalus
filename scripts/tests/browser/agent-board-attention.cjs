@@ -214,7 +214,8 @@ test(decisionQueue.id + " keeps approvals above the agent filter on the work", a
   assert(await needs.getByRole("button", { name: "Review", exact: true }).isVisible());
   assert(await queued.getByRole("button", { name: seed.queued, exact: true }).isVisible());
   assert(await goalLineButton(board, state.plans.active?.goal).isVisible());
-  assert(await board.getByText("Next · Operator reviews revision 4", { exact: true }).isVisible());
+  // The goal's next step is in the goal drawer, not on a plan card above the work.
+  assert.equal(await board.getByText("Next · Operator reviews revision 4", { exact: true }).count(), 0);
   const review = needs.getByRole("button", { name: "Review task", exact: true });
   await review.press("Enter");
   const details = board.getByRole("region", { name: "Task details", exact: true });
@@ -704,7 +705,9 @@ test("Agent Board registers an existing terminal from a goal draft", async (t) =
   await draft.getByRole("checkbox", { name: "reviewer" }).check();
   await draft.getByRole("button", { name: "Create goal" }).click();
 
-  const leadBrief = tasks.getByRole("button", { name: "Copy lead brief" });
+  // The created goal opens in the goal drawer, offering its lead's terminal and brief.
+  const goalDrawer = board.getByRole("dialog", { name: "Details", exact: true });
+  const leadBrief = goalDrawer.getByRole("button", { name: "Copy lead brief" });
   await leadBrief.waitFor();
   const created = calls.find(({ request }) => request.command?.kind === "create").request;
   assert.match(created.command.plan_id, uuid);
@@ -718,7 +721,8 @@ test("Agent Board registers an existing terminal from a goal draft", async (t) =
   assert(copied.includes("Prepare release notes"));
   assert(copied.includes(created.command.plan_id));
   assert(copied.includes("daedalus-ctl agent plan status --workspace " + fixture.workspace));
-  await tasks.getByRole("button", { name: "Open lead terminal" }).click();
+  assert.equal(await tasks.getByRole("button", { name: "Copy lead brief" }).count(), 0);
+  await goalDrawer.getByRole("button", { name: "Open lead terminal" }).click();
   await board.waitFor({ state: "hidden" });
   await poll(() => calls.some(({ request }) => request.pane_id === spawnedPane && request.action === "terminal.updates"));
 });
@@ -890,7 +894,7 @@ for (const scenario of ["matching goal", "closed goal", "competing goal", "repla
     else await clickRefresh(board);
 
     if (nested) {
-      await board.getByRole("heading", { name: committedGoal.goal, exact: true, includeHidden: true }).waitFor({ state: "attached" });
+      await goalLineButton(board, committedGoal.goal).waitFor({ state: "attached" });
       assert.equal(await registrationName.inputValue(), "Keep this registration open");
       assert.equal(await brief.count(), 0);
       await registration.getByRole("button", { name: "Back", exact: true }).click();
@@ -898,7 +902,7 @@ for (const scenario of ["matching goal", "closed goal", "competing goal", "repla
     if (scenario === "closed goal") {
       await draft.waitFor({ state: "hidden" });
       await board.getByText("Goal was submitted and is now cancelled.", { exact: true }).waitFor();
-      const historicalGoal = board.getByRole("region", { name: "Goal details", exact: true });
+      const historicalGoal = board.getByRole("dialog", { name: "Details", exact: true });
       await historicalGoal.getByText("Reason · Work already handled", { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => document.activeElement.textContent), committedGoal.goal);
       assert.equal(await brief.count(), 0);
@@ -947,7 +951,7 @@ test("Agent Board keeps standalone coordination available when the daemon lacks 
   state.board.orchestrator = "lead";
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByText(/Goal plans unavailable/).waitFor();
+  await board.getByText("Goal plans are unavailable.", { exact: true }).waitFor();
   assert.equal(await board.getByRole("button", { name: "New goal", exact: true }).isVisible(), false);
   await board.getByRole("button", { name: "Propose task", exact: true }).click();
   const dispatch = board.getByRole("region", { name: "Propose task", exact: true });
@@ -1004,7 +1008,9 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   assert.equal(created.workspace_id, fixture.workspace);
   assert.match(created.command.plan_id, uuid);
   assert.deepEqual(created.command.team, ["builder"]);
-  await board.getByText(/daedalus-ctl agent plan status/).waitFor();
+  // The created goal opens in the goal drawer, with the lead's command beside its Agent CLI.
+  await board.locator("#board-drawer-content").getByText("Lead checks the goal with", { exact: false }).waitFor();
+  await board.locator("#board-plan-overview").click();
 
   await page.setViewportSize({ width: 390, height: 640 });
   const build = {
@@ -1113,16 +1119,17 @@ test("Agent Board retains task details and requires confirmation to recover an u
   state.plans.write_holds = [{ pane: secondPane, can_confirm: false }];
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
   const board = page.getByRole("region", { name: "Agent Board", exact: true });
-  await board.getByRole("button", { name: "View plan details" }).click();
-  await board.getByRole("region", { name: "Goal details", exact: true }).waitFor({ timeout: 1000 });
+  // Work has no plan panel of its own: the goal line opens the plan in the goal drawer.
+  assert.equal(await board.getByRole("button", { name: "View plan details" }).count(), 0);
+  await goalLineButton(board, "Ship verified patch").click();
+  const drawer = board.getByRole("dialog", { name: "Details", exact: true });
+  await drawer.locator("#board-drawer-title").getByText("Ship verified patch", { exact: true }).waitFor();
   assert.equal(await board.locator("#board-columns").isVisible(), false);
   assert.equal(await board.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth), true);
-  const details = board.getByRole("button", { name: "Write · builder · Build patch" });
+  const details = drawer.locator(".board-goal-table").getByRole("button", { name: "Build patch", exact: true });
   await details.focus();
   await page.keyboard.press("Enter");
-  assert.equal(await details.getAttribute("aria-expanded"), "true");
-  assert.equal(await board.getByRole("region", { name: "Task details · Build patch", exact: true }).count(), 1);
-  assert.equal(await details.evaluate((control) => document.activeElement === control), true);
+  await drawer.locator("#board-drawer-title").getByText("Build patch", { exact: true }).waitFor();
   await board.getByRole("heading", { name: "Prerequisite results" }).waitFor();
   await board.getByText("abcdef1", { exact: true }).waitFor();
   await board.getByText("Stop the previous write terminal", { exact: false }).waitFor();
@@ -1130,8 +1137,7 @@ test("Agent Board retains task details and requires confirmation to recover an u
 
   state.plans.write_holds[0].can_confirm = true;
   state.eventGap = true;
-  await board.getByText("The previous write terminal’s status is uncertain", { exact: false }).waitFor();
-  assert.equal(await details.evaluate((control) => document.activeElement === control), true);
+  await board.getByRole("button", { name: "Reassign" }).and(board.locator(":enabled")).waitFor();
   await board.getByRole("button", { name: "Reassign" }).click();
   const recover = board.getByRole("region", { name: "Reassign task", exact: true });
   await recover.getByRole("button", { name: "Reassign" }).click();
@@ -1144,22 +1150,73 @@ test("Agent Board retains task details and requires confirmation to recover an u
   await confirmStopped.check();
   await recover.getByRole("button", { name: "Reassign" }).click();
   await board.getByText("Task reassigned.").waitFor();
-  assert.deepEqual(calls.find(({ request }) => request.command?.kind === "recover").request.command, {
+  assert.deepEqual(calls.find(({ request }) => request.action === "agent.plan.apply" &&
+    request.command?.kind === "recover").request.command, {
     kind: "recover", plan_id: planId, task_id: "build", attempt_id: attemptId, assignee: "planner", confirm_stopped: true,
   });
 
+  await drawer.getByRole("button", { name: "Back to plan", exact: true }).click();
   await board.getByRole("button", { name: "Teammate · builder · Open pane" }).click();
   await board.waitFor({ state: "hidden" });
   await poll(() => calls.some(({ request }) => request.action === "terminal.updates" && request.pane_id === secondPane));
   await page.getByRole("button", { name: "Agent Board", exact: true }).click();
-  await board.getByRole("button", { name: "Cancel plan" }).click();
+  await goalLineButton(board, "Ship verified patch").click();
+  await drawer.getByRole("button", { name: "Cancel plan" }).click();
   const cancel = board.getByRole("region", { name: "Cancel plan", exact: true });
   await cancel.getByLabel("Reason").fill("Review follows in a successor goal");
   await cancel.getByRole("button", { name: "Cancel plan" }).click();
-  await board.getByRole("button", { name: "Plan history" }).click();
-  await board.getByText("Review follows in a successor goal", { exact: false }).waitFor();
-  await board.getByRole("button", { name: "Hide plan details · Ship verified patch", exact: true }).waitFor();
-  await board.getByRole("button", { name: "Read-only · planner · Prepare patch" }).click();
+  // The cancelled goal is in the goal drawer's history; its plan opens in the drawer.
+  await drawer.getByRole("button", { name: "History", exact: true }).click();
+  await drawer.getByText("Reason · Review follows in a successor goal", { exact: true }).waitFor();
+  await drawer.getByRole("button", { name: "View plan details · Ship verified patch", exact: true }).click();
+  await drawer.locator("#board-drawer-title").getByText("Ship verified patch", { exact: true }).waitFor();
+  await drawer.locator(".board-goal-table").getByRole("button", { name: "Prepare patch", exact: true }).click();
   await board.getByText("abcdef1", { exact: true }).waitFor();
   assert.equal(await board.getByRole("button", { name: "Cancel plan" }).count(), 0);
+});
+
+test("Agent Board shows goals in the goal drawer, not in Work", async (t) => {
+  const workspace = { ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })) };
+  const { page, state } = await start(t, workspace);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  state.board.participants = [{ name: "planner", pane: fixture.pane, online: true }];
+  state.board.orchestrator = "planner";
+  const plan = (id, goal, status) => ({
+    id, lead: "planner", team: [], goal, status, revision: 1, approval: null, feedback: null, cancellation_reason: null,
+    tasks: [{
+      spec: { id: "draft", goal: "Draft notes", assignee: "planner", access: "read", done_when: "Notes exist",
+        dependencies: [], expected_outputs: [] },
+      status: status === "running" ? "ready" : "done", attempts: [], recoveries: [],
+    }],
+  });
+  state.plans.active = { ...plan("88888888-8888-4888-8888-000000000101", "Write release notes", "awaiting_approval"),
+    previous_tasks: [] };
+  state.plans.history = [plan("88888888-8888-4888-8888-000000000102", "Ship the last release", "completed")];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  const work = board.getByRole("region", { name: "Work", exact: true });
+  await goalLineButton(board, "Write release notes").waitFor();
+  // Work keeps its columns: no plan card, no plan details and no plan history of its own.
+  for (const name of ["View plan details", "Review revision 1", "Plan history", "Hide plan details"]) {
+    assert.equal(await work.getByRole("button", { name }).count(), 0, name);
+  }
+  assert.equal(await work.getByRole("region", { name: "Goal details" }).count(), 0);
+  assert.equal(await work.getByRole("heading", { name: "Write release notes" }).count(), 0);
+  // The goal drawer's history lists the goals; each opens its plan in the drawer.
+  await goalLineButton(board, "Write release notes").click();
+  const drawer = board.getByRole("dialog", { name: "Details", exact: true });
+  await drawer.getByRole("button", { name: "History", exact: true }).click();
+  await drawer.getByText("Recent goals", { exact: true }).waitFor();
+  await drawer.getByRole("button", { name: "Review revision 1", exact: true }).click();
+  await drawer.locator("#board-drawer-title").getByText("Write release notes", { exact: true }).waitFor();
+  await drawer.getByRole("button", { name: "Approve revision 1", exact: true }).waitFor();
+  await drawer.getByRole("button", { name: "History", exact: true }).click();
+  await drawer.getByRole("button", { name: "View plan details · Ship the last release", exact: true }).click();
+  const title = drawer.locator("#board-drawer-title");
+  await title.getByText("Ship the last release", { exact: true }).waitFor();
+  assert(await title.evaluate((node) => node === document.activeElement));
+  // Escape closes the drawer and returns to the goal line.
+  await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  assert(await goalLineButton(board, "Write release notes").evaluate((node) => node === document.activeElement));
 });

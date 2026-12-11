@@ -7,6 +7,7 @@ import {
   boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard, openDrawer, openerFocus, refreshBoard,
   showAgentBoard,
 } from "./workbench-agent-board.js";
+import { forgetRequest } from "./workbench-agent-attention.js";
 import { beginGoalDraft, canCreateGoal, resumeGoalDraft } from "./workbench-agent-goal-draft.js";
 import { closeBoardOperation } from "./workbench-agent-operations.js";
 import { updateBoardPanel } from "./workbench-agent-tasks.js";
@@ -35,6 +36,13 @@ function flight(workspace) {
 }
 // Whether an agent request is being answered, from its row or a dialog.
 const answeringRequest = (workspace, request) => flight(workspace).answering.has(request);
+// Marks an agent request as being answered until the returned release is called, so neither
+// its row nor a dialog answers it again meanwhile.
+function holdRequest(workspace, request) {
+  const { answering } = flight(workspace);
+  answering.add(request);
+  return () => answering.delete(request);
+}
 
 // The shapes the daemon offers; the built-in ones until it answers. One read or change at a time.
 let shapes = null;
@@ -139,6 +147,25 @@ function openStartDialog(view, mode, opener = document.activeElement) {
   readShapes(view);
   renderStartDialog(view);
   focusMode();
+}
+
+// Change… on an agent request: Add agents to the team, its row filled in with what the lead
+// asked for, answering that request. Nothing opens for a request being answered.
+function openFromRequest(view, request, opener = document.activeElement) {
+  if (!view || !isCurrentBoard(view)) return;
+  const asked = view.state?.agent_requests?.find(({ id }) => id === request);
+  if (!asked || answeringRequest(view.workspace, request)) return;
+  closeStartDialog(view, false);
+  openStartDialog(view, MODES.addToTeam, opener);
+  const draft = dialogOf(view)?.draft;
+  const row = draft?.rows[0];
+  if (!row) return;
+  row.role = asked.role;
+  row.client = asked.client;
+  row.model = asked.model ?? null;
+  draft.request = request;
+  refreshNames(draft, taken(view));
+  rebuild(view);
 }
 
 function teamDraft(view, mode) {
@@ -658,6 +685,10 @@ async function sendStart(view, action, fields, request = null) {
   }
   const current = currentView(workspace);
   const draft = current?.startDialog?.draft ?? null;
+  // A request the dialog answered without a failure leaves the board at once, as from its row.
+  if (result && request && current && !result.outcomes.some((outcome) => outcome.error != null)) {
+    forgetRequest(current, request);
+  }
   if (result) {
     // The dialog's shape when it shows; otherwise the team's own.
     const shape = draft ? startsTeam(draft.mode) ? draft.shape : "" : result.team?.name ?? "";
@@ -927,6 +958,6 @@ function teamCommands() {
 }
 
 export {
-  answeringRequest, closeStartDialog, dismissTeamOverlay, openStartDialog, renderTeamHeader, resetTeamHeader,
-  teamCommands,
+  answeringRequest, closeStartDialog, dismissTeamOverlay, holdRequest, openFromRequest, openStartDialog,
+  renderTeamHeader, resetTeamHeader, teamCommands, teamRequest,
 };

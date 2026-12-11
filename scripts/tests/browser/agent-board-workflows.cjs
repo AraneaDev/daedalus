@@ -527,7 +527,8 @@ test("Agent Board opens the goal drawer and returns to the work", async (t) => {
   assert.equal(await back.count(), 0);
   assert.equal(await plans.evaluate((node) => node === document.activeElement), true);
   assert(await columns.isVisible());
-  assert(await board.getByRole("button", { name: "Plan history", exact: true }).isVisible());
+  // The goals stay in the goal drawer: Work has no plan history of its own.
+  assert.equal(await board.getByRole("button", { name: "Plan history", exact: true }).count(), 0);
 
   state.board.tasks = [{
     id: "99999999-9999-4999-8999-999999999999", from: "lead", to: "lead",

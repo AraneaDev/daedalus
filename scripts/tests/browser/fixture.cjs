@@ -155,7 +155,8 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
     const data = call.request;
     let result;
     // Agent team actions, answered by `state.teamReply` (board-fixture.cjs `useTeamFixture`).
-    const teamAction = data.action.startsWith("team.") || ["agent.start", "agent.request.start"].includes(data.action);
+    const teamAction = data.action.startsWith("team.") ||
+      ["agent.start", "agent.request.start", "agent.request.decline"].includes(data.action);
     if (teamAction && state.teamReply) {
       const fail = (message) => send({ error: { code: "invalid_request", message } }, 400);
       const failure = await state.teamBeforeRequest?.(data);
@@ -355,6 +356,10 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         });
         break;
       }
+      // Without the team fixture the daemon still lists a workspace's team worktrees: none.
+      case "team.worktrees":
+        result = rpc("AgentTeam", { kind: "worktrees", worktrees: [] });
+        break;
       case "agent.plan.get":
         if (state.planReadError) {
           send({ error: { code: "io_error", message: state.planReadError } }, 500);

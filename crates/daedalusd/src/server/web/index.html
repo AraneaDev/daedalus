@@ -254,7 +254,6 @@
             <section id="board-work" class="board-region" aria-labelledby="board-work-heading">
               <h3 id="board-work-heading" class="board-region-heading"></h3>
               <p id="board-new-goal-status" class="plan-meta"></p>
-              <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
               <p id="board-work-filter" hidden>
                 <span id="board-work-filter-text"></span>
                 <button id="board-work-show-all" type="button"></button>
@@ -315,6 +314,7 @@
               </header>
               <div id="board-drawer-body">
                 <div id="board-drawer-content" hidden></div>
+                <section id="board-plan" class="plan-board" aria-label="Goal plan" data-agent-action="agent.plan.get"></section>
                 <section id="board-operation" aria-labelledby="board-operation-heading" class="board-panel" hidden>
                   <header id="board-operation-header">
                     <h2 id="board-operation-heading" tabindex="-1"></h2>
@@ -545,6 +545,12 @@
           <p id="compose-close-unavailable" hidden>Compose teardown unavailable</p>
           <label class="checkbox" id="remove-worktree-option"><input type="checkbox" id="remove-worktree" aria-keyshortcuts="W"> Remove Git worktree <kbd aria-hidden="true">W</kbd></label>
           <label class="checkbox" id="force-worktree-option" hidden><input type="checkbox" id="force-worktree" aria-keyshortcuts="F"> Confirm removal of a worktree with local changes <kbd aria-hidden="true">F</kbd></label>
+          <div id="close-team" hidden>
+            <p id="close-team-note" hidden></p>
+            <label class="checkbox" id="close-team-worktrees-option" hidden><input type="checkbox" id="close-team-worktrees" checked> <span id="close-team-worktrees-label"></span></label>
+            <p id="close-team-ignored" hidden></p>
+            <ul id="close-team-kept" hidden></ul>
+          </div>
         </fieldset>
       </div>
       <footer class="dialog-form-footer">

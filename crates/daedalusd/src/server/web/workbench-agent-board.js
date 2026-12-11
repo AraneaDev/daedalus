@@ -195,13 +195,15 @@ function showAgentBoard(focus = true) {
   byId("board-content").removeAttribute("data-first-run");
   teamDialogActions.resetTeamHeader();
   renderDispatchEntry(view);
-  for (const id of ["board-team-empty", "board-team-next", "board-add-terminal", "board-work-filter"]) byId(id).hidden = true;
+  for (const id of ["board-team-empty", "board-team-next", "board-add-terminal", "board-work-filter", "board-worktrees"]) {
+    byId(id).hidden = true;
+  }
   byId("board-team-heading").textContent = REGION_TEAM;
   byId("reload-board").removeAttribute("aria-disabled");
   teamStatus("");
   const lists = [
     "board-attention-list", "board-agent-cards", "board-claim-controls", "board-conversation-agents", "board-feed",
-    "board-drawer-content", "board-drawer-footer", "board-drawer-actions",
+    "board-drawer-content", "board-drawer-footer", "board-drawer-actions", "board-worktrees",
   ].map(byId);
   for (const list of [...lists, ...byId("board-columns").querySelectorAll(".board-column-cards")]) {
     list.replaceChildren();
@@ -375,7 +377,6 @@ function openBoardSetup(view, opener, goal = false) {
 function filterWork(view, name) {
   if (!isCurrentBoard(view) || (name && !member(view, name))) return;
   const previous = view.filter;
-  planActions.collapsePlanSelection(view);
   view.filter = name;
   if (view.details && !view.operation) taskActions.closeTaskDetails(view, false);
   renderBoardRegions(view);
@@ -417,6 +418,7 @@ function readBoard(view) {
       view.state = state;
       renderBoard(view, boardActions);
       restoreTerminalBoardVisit(view);
+      teamActions.readTeamWorktrees(view);
     }
   }).finally(() => { view.read = null; });
   return view.read;
@@ -730,7 +732,6 @@ document.addEventListener("keydown", (event) => {
   else if (view.startDialog || view.operation || view.resultDetail !== null || view.details || view.agentDrawer) {
     closeDrawer(view);
   }
-  else if (view.planSelection.expandedPlan) planActions.closePlanDetail(view);
   else if (view.planOverview) closeDrawer(view);
   else leaveAgentBoard();
 });

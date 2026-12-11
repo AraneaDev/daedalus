@@ -535,11 +535,15 @@ async function fillGoalDraft(board, title, reviewerPane) {
   return goal;
 }
 
+// The created goal opens in the goal drawer with its lead's terminal and brief; Close returns to the board.
 async function waitForGoalHandoff(board, goal) {
   await goal.waitFor({ state: "hidden" });
-  await board.getByText("Waiting for plan", { exact: true }).waitFor();
-  await board.getByRole("button", { name: "Open lead terminal", exact: true }).waitFor();
-  await board.getByRole("button", { name: "Copy lead brief", exact: true }).waitFor();
+  const drawer = board.getByRole("dialog", { name: "Details", exact: true });
+  await drawer.getByText("Waiting for plan", { exact: true }).waitFor();
+  await drawer.getByRole("button", { name: "Open lead terminal", exact: true }).waitFor();
+  await drawer.getByRole("button", { name: "Copy lead brief", exact: true }).waitFor();
+  await board.locator("#board-plan-overview").click();
+  await drawer.waitFor({ state: "hidden" });
 }
 
 async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, pageErrors) {
@@ -605,8 +609,10 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
   assert.equal(build.task.id, "build");
   await board.getByText("browser-worker has a managed task to finish or recover.", { exact: true }).waitFor();
   assert.equal(await board.getByRole("button", { name: "Claim next · browser-worker", exact: true }).count(), 0);
-  await board.getByRole("list", { name: "Task progress" })
-    .getByText("In progress (1)", { exact: true }).waitFor();
+  // The goal drawer shows each task's state.
+  await board.locator("#board-goal-line").click();
+  await goalDrawer.locator(".board-goal-table").getByText("In progress", { exact: true }).waitFor();
+  await board.locator("#board-plan-overview").click();
   const reconnected = await browser.newPage({ viewport: { width: 390, height: 780 } });
   reconnected.on("pageerror", (error) => pageErrors.push(error.message));
   try {
@@ -615,34 +621,35 @@ async function exerciseGoalPlan(page, browser, launchUrl, workspace, shell, page
     await reconnected.goto(location.href);
     await reconnected.getByRole("button", { name: "Agent Board", exact: true }).click();
     const second = reconnected.getByRole("region", { name: "Agent Board", exact: true });
-    await second.getByRole("button", { name: "View plan details" }).click();
-    await second.getByRole("heading", { name: "In progress (1)", exact: true }).waitFor();
+    const secondDrawer = second.getByRole("dialog", { name: "Details", exact: true });
+    const secondTable = secondDrawer.locator(".board-goal-table");
+    await second.locator("#board-goal-line").click();
+    await secondTable.getByText("In progress", { exact: true }).waitFor();
 
     const commit = "0939e8f09de61bde87684380798b952f180a158e";
     const evidence = { summary: "Build checks passed", artifacts: [
       { kind: "git_commit", value: commit }, { kind: "test_summary", value: "All 12 tests passed" },
     ] };
     plan(["report", pending.id, "build", build.attempt_id, "browser-worker", "completed"], evidence);
-    await second.getByRole("button", { name: "Read-only · browser-reviewer · Review patch" }).click();
-    await second.getByText(commit, { exact: true }).waitFor();
-    await second.getByRole("button", { name: "Hide plan details", exact: true }).click();
+    await secondTable.getByRole("button", { name: "Review patch", exact: true }).click();
+    await secondDrawer.getByText(commit, { exact: true }).waitFor();
+    await second.locator("#board-plan-overview").click();
     await second.getByRole("button", { name: "Claim next · browser-worker", exact: true }).waitFor();
     const review = plan(["claim", pending.id, "browser-reviewer"]).claim;
     assert.deepEqual(review.prerequisites, [{ task_id: "build", result: evidence }]);
     plan(["report", pending.id, "review", review.attempt_id, "browser-reviewer", "completed"],
       { summary: "Approved the exact commit", artifacts: [] });
-    await second.getByRole("button", { name: "Plan history" }).click();
-    await second.getByRole("button", {
+    // The finished goal is in the goal drawer's history; its plan opens in the drawer.
+    await second.locator("#board-goal-line").filter({ hasNotText: "Build and review" }).waitFor();
+    await second.locator("#board-goal-line").click();
+    await secondDrawer.getByRole("button", {
       name: "View plan details · Build and review the workspace patch", exact: true,
     }).click();
-    const expandedHistory = second.getByRole("button", {
-      name: "Hide plan details · Build and review the workspace patch", exact: true,
-    });
-    await expandedHistory.waitFor();
-    assert.equal(await expandedHistory.getAttribute("aria-expanded"), "true");
-    const archivedGoal = second.getByRole("region", { name: "Goal details", exact: true });
-    await archivedGoal.getByRole("button", { name: "Read-only · browser-reviewer · Review patch", exact: true }).click();
-    await archivedGoal.getByText("Approved the exact commit", { exact: true }).waitFor();
+    await secondDrawer.locator("#board-drawer-title").getByText("Build and review the workspace patch", { exact: true })
+      .waitFor();
+    await secondTable.getByRole("button", { name: "Review patch", exact: true }).click();
+    await secondDrawer.getByText("Approved the exact commit", { exact: true }).waitFor();
+    await second.locator("#board-plan-overview").click();
 
     const nextGoal = await fillGoalDraft(second, "Recover an interrupted patch");
     await nextGoal.getByRole("button", { name: "Create goal" }).click();

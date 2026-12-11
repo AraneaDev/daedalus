@@ -94,11 +94,13 @@ function goalLineButton(board, goal) {
     : { name: new RegExp("^Goal · " + escape(goal) + " · \\d+ of \\d+ tasks? done$") });
 }
 
-// The daemon's agent team actions over `state.board`: shapes, starts, added agents and stop.
+// The daemon's agent team actions over `state.board`: shapes, starts, added agents, stop, the
+// answers to agent requests and the team worktrees.
 // `state.teamFailures` maps an agent name to the reason its terminal did not open, once;
 // `state.teamStartedErrors` maps an agent name to a reason given for an agent that did start
 // (a lead that started but is not the lead); `state.teamError` is the reply's `team_error`;
-// `state.teamShapes` holds the saved shapes.
+// `state.teamShapes` holds the saved shapes; `state.teamWorktrees` the listed worktrees, and
+// `state.worktreesFailure` makes their read fail with that message.
 function agentTeamReply(state, request) {
   const board = state.board;
   state.teamShapes ??= [];
@@ -146,10 +148,46 @@ function agentTeamReply(state, request) {
       return { kind: "started", team: board.team ?? null, outcomes: reply(outcomes), goal_error: null, team_error: null };
     }
     case "agent.request.start": {
-      const outcomes = [open(request.agent, 0)];
+      const asked = (board.agent_requests ?? []).find(({ id }) => id === request.request);
+      if (!asked) throw new Error("This agent request is no longer waiting.");
+      // Without an agent the daemon starts what the lead asked for, named after its role.
+      const agent = request.agent ?? {
+        name: asked.role.toLowerCase() + "-" + (board.participants.length + 1), role: asked.role, client: asked.client,
+        model: asked.model ?? null, place: "shared", permissions: "client_default", orchestrator: false,
+      };
+      const outcomes = [open(agent, 0)];
       if (board.team) board.team.members.push(...started(outcomes));
-      if (!outcomes[0].error) board.agent_requests = (board.agent_requests ?? []).filter(({ id }) => id !== request.request);
+      if (!outcomes[0].error) {
+        board.agent_requests = board.agent_requests.filter(({ id }) => id !== request.request);
+        if (board.team) board.team.extra_used += 1;
+      }
       return { kind: "started", team: board.team ?? null, outcomes: reply(outcomes), goal_error: null, team_error: null };
+    }
+    case "agent.request.decline":
+      if (!(board.agent_requests ?? []).some(({ id }) => id === request.request)) {
+        throw new Error("This agent request is no longer waiting.");
+      }
+      board.agent_requests = board.agent_requests.filter(({ id }) => id !== request.request);
+      return { kind: "declined" };
+    case "team.worktrees":
+      if (state.worktreesFailure) throw new Error(state.worktreesFailure);
+      return { kind: "worktrees", worktrees: state.teamWorktrees ?? [] };
+    case "team.worktree.remove": {
+      const status = (state.teamWorktrees ?? []).find(({ path }) => path === request.path);
+      if (!status) throw new Error("This worktree is no longer listed.");
+      if (JSON.stringify(request.confirmed_changes) !== JSON.stringify(status.changes)) {
+        throw new Error("The worktree changed since you confirmed. Review it again.");
+      }
+      if (status.agent_on_board && !request.close_agent) throw new Error("Close the agent's terminal first.");
+      state.teamWorktrees = state.teamWorktrees.filter(({ path }) => path !== request.path);
+      return { kind: "removed", removed: [request.path], kept: [] };
+    }
+    case "team.worktree.remove_clean": {
+      const clean = ({ uncommitted, ahead, error, agent_on_board: onBoard }) =>
+        uncommitted === 0 && ahead === 0 && error == null && !onBoard;
+      const removed = (state.teamWorktrees ?? []).filter(clean).map(({ path }) => path);
+      state.teamWorktrees = (state.teamWorktrees ?? []).filter((status) => !clean(status));
+      return { kind: "removed", removed, kept: [] };
     }
     case "team.stop": {
       const members = board.team?.members ?? [];

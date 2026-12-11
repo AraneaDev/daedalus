@@ -74,22 +74,30 @@ test("Agent team copy matches the shared fixture", async (t) => {
     each("validate_rows", (entry, name) => check(name, model.validateRows(entry.rows), entry.error));
     each("validate_agents", (entry, name) => check(name,
       model.validateAgents(entry.agents, entry.extra_agents, entry.goal), entry.error));
+    check("request_labels", model.requestLabels, cases.request_labels);
+    check("worktree_labels", model.worktreeLabels, cases.worktree_labels);
+    each("worktrees_heading", (entry, name) => check(name, model.worktreesHeading(entry.count), entry.text));
+    each("is_clean", (entry, name) => check(name, model.isClean(entry.status), entry.clean));
+    each("remove_worktree_title", (entry, name) => check(name, model.removeWorktreeTitle(entry.agent), entry.text));
+    each("uncommitted_lost", (entry, name) => check(name, model.uncommittedLost(entry.changes), entry.text));
+    each("closes_agent_terminal", (entry, name) => check(name, model.closesAgentTerminal(entry.agent), entry.text));
+    each("unmerged_branch", (entry, name) => check(name, model.unmergedBranch(entry.branch, entry.base), entry.text));
+    each("ignored_files_deleted", (entry, name) => check(name, model.ignoredFilesDeleted(entry.count), entry.text));
+    each("remove_clean_worktrees", (entry, name) => check(name, model.removeCleanWorktrees(entry.count), entry.text));
+    each("worktree_kept", (entry, name) => check(name, model.worktreeKept(entry.agent, entry.uncommitted), entry.text));
+    each("worktree_path", (entry, name) => check(name, model.worktreePath(entry.path), entry.text));
     return failures;
   }, teamCopy);
   assert.deepEqual(failures, []);
-  // The request and worktree sections belong to the request rows and the Worktrees section.
   const mirrored = [
     "derive_names", "start_summary", "request_title", "worktree_detail", "stop_confirmation", "outcome_line",
     "goal_not_sent", "reserved_name_error", "dialog_labels", "max_row_count", "max_extra_agents",
     "default_extra_agents", "reserved_names", "client_labels", "model_suggestions", "builtin_shapes",
-    "validate_rows", "validate_agents",
+    "validate_rows", "validate_agents", "request_labels", "worktree_labels", "worktrees_heading", "is_clean",
+    "remove_worktree_title", "uncommitted_lost", "closes_agent_terminal", "unmerged_branch", "ignored_files_deleted",
+    "remove_clean_worktrees", "worktree_kept", "worktree_path",
   ];
-  const later = [
-    "request_labels", "worktree_labels", "worktrees_heading", "is_clean", "remove_worktree_title", "uncommitted_lost",
-    "closes_agent_terminal", "unmerged_branch", "ignored_files_deleted", "remove_clean_worktrees", "worktree_kept",
-    "worktree_path",
-  ];
-  assert.deepEqual(Object.keys(teamCopy).sort(), [...mirrored, ...later].sort());
+  assert.deepEqual(Object.keys(teamCopy).sort(), [...mirrored].sort());
 });
 
 test("Agent Board starts a team from a shape and shows each agent's outcome", async (t) => {
@@ -485,4 +493,275 @@ test("Agent Board refuses rows and agents the daemon would refuse, before sendin
   assert.equal(await error.textContent(), "A goal needs a lead. Mark one role as the lead.");
   assert.equal(teamCalls(calls, "team.start").length, 0);
   assert.equal(teamCalls(calls, "team.shape.save").length, 0);
+});
+
+// --- Agent requests, the Worktrees section (Task 14) ---
+
+const requestLabels = teamCopy.request_labels;
+const worktreeLabels = teamCopy.worktree_labels;
+const asked = (id, role, client, model, reason) => ({ id, from: "lead", role, client, model, reason, requested_at_ms: 1 });
+const docsRequest = asked("88888888-0000-4000-8000-000000000001", "docs", "claude", null,
+  "Need docs‮ written​");
+const reviewRequest = asked("88888888-0000-4000-8000-000000000002", "reviewer", "codex", "gpt-6.2-sol",
+  "Second pair of eyes");
+const testRequest = asked("88888888-0000-4000-8000-000000000003", "tester", "claude", null, "");
+// A running team with its lead on the board and the lead's requests waiting.
+const requestBoard = (requests) => (state) => {
+  state.board.orchestrator = "lead";
+  state.board.participants = [lead()];
+  state.board.team = runningTeam(["lead"]);
+  state.board.agent_requests = structuredClone(requests);
+};
+const requestRows = (board) => board.locator('#board-attention-list > [data-attention-kind="request"]');
+const requestRow = (board, request) => requestRows(board).filter({ hasText: request.role + " (" });
+const titleOf = (request, position) => `lead wants another agent: ${
+  request.model ? "Codex · " + request.model : "Claude"} as ${request.role} (${position + 1} of 2 extra)`;
+
+test("Agent Board shows a lead's agent request in Needs you and starts, changes or declines it", async (t) => {
+  const { board, page, calls, state } = await openBoard(t, requestBoard([docsRequest, reviewRequest, testRequest]));
+  const rows = requestRows(board);
+  await rows.first().waitFor();
+  // The requests lead Needs you, in the order they came, each with Change…, Decline and Start it.
+  assert.deepEqual(await rows.locator("h3").allTextContents(),
+    [titleOf(docsRequest, 0), titleOf(reviewRequest, 1), titleOf(testRequest, 2)]);
+  // The reason is shown without the characters that could disguise it; an empty one shows nothing.
+  assert.deepEqual(await rows.locator(".board-meta").allTextContents(),
+    ["Reason: Need docs written", "Reason: Second pair of eyes", ""]);
+  assert.deepEqual(await rows.first().getByRole("button").allTextContents(),
+    [requestLabels.change, requestLabels.decline, requestLabels.start_it]);
+
+  // Start it starts what the lead asked for and the row goes; focus moves to the next row.
+  await requestRow(board, docsRequest).getByRole("button", { name: requestLabels.start_it, exact: true }).click();
+  await poll(() => teamCalls(calls, "agent.request.start").length === 1);
+  const [started] = teamCalls(calls, "agent.request.start");
+  assert.deepEqual([started.request, started.agent, started.cols, started.rows], [docsRequest.id, null, 80, 24]);
+  await requestRow(board, docsRequest).waitFor({ state: "detached" });
+  assert(await focused(requestRow(board, reviewRequest).getByRole("button", { name: requestLabels.change, exact: true })));
+
+  // Decline asks for an optional reason on the row; Escape puts the row back with focus on Decline.
+  const review = requestRow(board, reviewRequest);
+  await review.getByRole("button", { name: requestLabels.decline, exact: true }).click();
+  const reason = review.getByRole("textbox", { name: requestLabels.decline_reason, exact: true });
+  assert(await focused(reason));
+  await reason.fill("Not now");
+  // A background refresh keeps the field, its text and its focus.
+  const reads = teamCalls(calls, "agent.board").length;
+  await refreshBoard(page);
+  await poll(() => teamCalls(calls, "agent.board").length > reads);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert(await focused(reason));
+  assert.equal(await reason.inputValue(), "Not now");
+  await page.keyboard.press("Escape");
+  await reason.waitFor({ state: "detached" });
+  assert(await focused(review.getByRole("button", { name: requestLabels.decline, exact: true })));
+  assert.equal(await board.locator("#board-start-dialog").isVisible(), false);
+  await review.getByRole("button", { name: requestLabels.decline, exact: true }).click();
+  await reason.fill("  Not this sprint  ");
+  await reason.press("Enter");
+  await poll(() => teamCalls(calls, "agent.request.decline").length === 1);
+  const [declined] = teamCalls(calls, "agent.request.decline");
+  assert.deepEqual([declined.request, declined.reason], [reviewRequest.id, "Not this sprint"]);
+  await review.waitFor({ state: "detached" });
+
+  // Change… opens Add agents to the team with what the lead asked for; Start answers the request.
+  await requestRow(board, testRequest).getByRole("button", { name: requestLabels.change, exact: true }).click();
+  const dialog = dialogOf(board, labels.add_agents_to_the_team);
+  assert.equal(await dialog.getByLabel(labels.role, { exact: true }).inputValue(), "tester");
+  await dialog.getByRole("button", { name: labels.start, exact: true }).click();
+  await dialog.getByText(/^tester-\d+ · Started$|^tester · Started$/).waitFor();
+  const answers = teamCalls(calls, "agent.request.start");
+  assert.equal(answers.length, 2);
+  assert.equal(answers[1].request, testRequest.id);
+  assert.equal(answers[1].agent.role, "tester");
+  await requestRows(board).first().waitFor({ state: "detached" });
+  assert.deepEqual(state.board.agent_requests, []);
+});
+
+test("Agent Board answers an agent request once, from its row or from the Start dialog", async (t) => {
+  let release;
+  let gate = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  const { board, page, calls, state } = await openBoard(t, (state) => {
+    requestBoard([docsRequest, reviewRequest, testRequest])(state);
+    state.teamBeforeRequest = async ({ action }) => {
+      if (action.startsWith("agent.request.")) await gate;
+    };
+  });
+  const answers = () => teamCalls(calls, "agent.request.start").length + teamCalls(calls, "agent.request.decline").length;
+  const docs = requestRow(board, docsRequest);
+  await docs.waitFor();
+  // The row's Start it is on its way: neither the row nor Change… answers the request again.
+  await docs.getByRole("button", { name: requestLabels.start_it, exact: true }).click();
+  await poll(() => answers() === 1);
+  await docs.getByRole("button", { name: requestLabels.start_it, exact: true }).click();
+  await docs.getByRole("button", { name: requestLabels.decline, exact: true }).click();
+  assert.equal(await docs.getByRole("textbox").count(), 0);
+  await docs.getByRole("button", { name: requestLabels.change, exact: true }).click();
+  assert.equal(await board.locator("#board-start-dialog").isVisible(), false);
+  assert.equal(answers(), 1);
+  release();
+  await docs.waitFor({ state: "detached" });
+
+  // The dialog's Start is on its way: the row neither starts nor declines the same request.
+  gate = new Promise((resolve) => { release = resolve; });
+  const review = requestRow(board, reviewRequest);
+  await review.getByRole("button", { name: requestLabels.change, exact: true }).click();
+  const dialog = dialogOf(board, labels.add_agents_to_the_team);
+  await dialog.getByRole("button", { name: labels.start, exact: true }).click();
+  await poll(() => answers() === 2);
+  await review.getByRole("button", { name: requestLabels.start_it, exact: true }).dispatchEvent("click");
+  await review.getByRole("button", { name: requestLabels.decline, exact: true }).dispatchEvent("click");
+  assert.equal(await review.getByRole("textbox").count(), 0);
+  assert.equal(answers(), 2);
+  release();
+  // A start from the dialog takes the request off the board at once.
+  await review.waitFor({ state: "detached" });
+  await dialog.getByRole("button", { name: labels.close, exact: true }).click();
+
+  // A refresh that drops a request being declined closes its reason field; focus moves to the region.
+  const tests = requestRow(board, testRequest);
+  await tests.getByRole("button", { name: requestLabels.decline, exact: true }).click();
+  await tests.getByRole("textbox", { name: requestLabels.decline_reason, exact: true }).fill("No");
+  state.board.agent_requests = [];
+  await refreshBoard(page);
+  await tests.waitFor({ state: "detached" });
+  assert(await page.evaluate(() => document.activeElement?.closest("#agent-board") !== null));
+  assert.equal(await page.evaluate(() => boardView.declineDraft ?? null), null);
+  assert.equal(answers(), 2);
+});
+
+const worktree = (agent, values = {}) => ({
+  path: "/fixture/project/.daedalus/worktrees/" + agent, branch: "team/" + agent, base_branch: "master", agent,
+  agent_on_board: false, uncommitted: 0, changes: [], ahead: 0, merged: true, ...values,
+});
+const worktreesSection = (board) => board.locator("#board-worktrees");
+
+test("Agent Board lists team worktrees and names uncommitted changes before removing one", async (t) => {
+  const dirty = worktree("builder-1", {
+    agent_on_board: true, uncommitted: 2, changes: ["src/a.rs", "notes.md"], ahead: 1, merged: false,
+  });
+  const clean = worktree("reviewer");
+  const { board, page, calls, state } = await openBoard(t, (state) => {
+    state.board.orchestrator = "lead";
+    state.board.participants = [lead(), { name: "builder-1", pane: secondPane, online: true, role: "Builder" }];
+    state.board.team = runningTeam(["lead", "builder-1"]);
+    state.teamWorktrees = [dirty, clean];
+  });
+  const section = worktreesSection(board);
+  const heading = section.getByRole("button", { name: "Worktrees · 2", exact: true });
+  await heading.waitFor();
+  // A worktree with changes opens the section by itself.
+  assert.equal(await heading.getAttribute("aria-expanded"), "true");
+  const detail = (status) =>
+    `${status.branch} · ${status.agent}${status.agent_on_board ? " (on the board)" : ""} · ${status.uncommitted
+      ? status.uncommitted + " uncommitted changes" : "no uncommitted changes"} · ${status.ahead} commit${
+      status.ahead === 1 ? "" : "s"} ahead of master`;
+  await section.getByText(detail(dirty), { exact: true }).waitFor();
+  await section.getByText(detail(clean), { exact: true }).waitFor();
+  await section.getByText(dirty.path, { exact: true }).waitFor();
+  const entry = section.locator("[data-focus-group]").filter({ hasText: dirty.path });
+  assert.deepEqual(await entry.getByRole("button").allTextContents(), [worktreeLabels.copy_path, worktreeLabels.remove]);
+
+  const remove = entry.getByRole("button", { name: worktreeLabels.remove, exact: true });
+  await remove.click();
+  const confirm = board.getByRole("dialog", { name: "Remove the worktree for builder-1?", exact: true });
+  for (const line of [
+    "It has 2 uncommitted changes: src/a.rs, notes.md. They will be lost.",
+    "builder-1 is still on the board. Its terminal will be closed first.",
+    "Ignored files in it are deleted too.",
+  ]) await confirm.getByText(line, { exact: true }).waitFor();
+  assert(await focused(confirm.getByRole("button", { name: labels.cancel, exact: true })));
+  // Escape closes the confirmation and returns to Remove.
+  await page.keyboard.press("Escape");
+  await confirm.waitFor({ state: "detached" });
+  assert(await focused(remove));
+
+  await remove.click();
+  const deleteBranch = confirm.getByRole("checkbox", { name: worktreeLabels.also_delete_branch, exact: true });
+  await deleteBranch.check();
+  const unmerged = confirm.getByRole("checkbox", { name: "team/builder-1 is not merged into master. Delete it anyway?",
+    exact: true });
+  await unmerged.waitFor();
+  // Deleting an unmerged branch waits for its own tick.
+  await confirm.getByRole("button", { name: worktreeLabels.remove, exact: true }).click();
+  assert(await focused(unmerged));
+  assert.equal(teamCalls(calls, "team.worktree.remove").length, 0);
+  await unmerged.check();
+  await confirm.getByRole("button", { name: worktreeLabels.remove, exact: true }).click();
+  await poll(() => teamCalls(calls, "team.worktree.remove").length === 1);
+  const [sent] = teamCalls(calls, "team.worktree.remove");
+  assert.deepEqual(sent, {
+    action: "team.worktree.remove", workspace_id: fixture.workspace, path: dirty.path,
+    confirmed_changes: dirty.changes, close_agent: true, delete_branch: true, confirm_unmerged: true,
+  });
+  // The list is read again; with every worktree clean, the section closes.
+  const one = section.getByRole("button", { name: "Worktrees · 1", exact: true });
+  await one.waitFor();
+  assert.equal(await one.getAttribute("aria-expanded"), "false");
+  assert.equal(await section.getByText(clean.path, { exact: true }).count(), 0);
+
+  // A failed read says so under the heading and keeps the list; the same failure again changes nothing.
+  state.worktreesFailure = "Could not read the team's worktrees.";
+  await refreshBoard(page);
+  const failure = section.getByText(state.worktreesFailure, { exact: true });
+  await failure.waitFor();
+  await one.waitFor();
+  await section.evaluate((node) => { node.firstElementChild.dataset.probe = "kept"; });
+  const reads = teamCalls(calls, "team.worktrees").length;
+  await refreshBoard(page);
+  await poll(() => teamCalls(calls, "team.worktrees").length > reads);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await section.locator('[data-probe="kept"]').count(), 1);
+  state.worktreesFailure = null;
+  await refreshBoard(page);
+  await failure.waitFor({ state: "detached" });
+  // With nothing listed, a failed read still shows under the section's name.
+  state.teamWorktrees = [];
+  await refreshBoard(page);
+  await one.waitFor({ state: "detached" });
+  state.worktreesFailure = "Could not read the team's worktrees.";
+  await refreshBoard(page);
+  await section.getByText(worktreeLabels.worktrees, { exact: true }).waitFor();
+  await section.getByText(state.worktreesFailure, { exact: true }).waitFor();
+});
+
+test("Agent Board removes all clean team worktrees", async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  const { board, page, calls } = await openBoard(t, (state) => {
+    state.board.orchestrator = "lead";
+    state.board.participants = [lead()];
+    state.board.team = runningTeam(["lead"]);
+    state.teamWorktrees = [worktree("builder-1"), worktree("builder-2"), worktree("lead", { agent_on_board: true }),
+      worktree("builder-3", { uncommitted: 1, changes: ["a.rs"] })];
+    state.teamBeforeRequest = async ({ action }) => {
+      if (action === "team.worktree.remove_clean") await gate;
+    };
+  });
+  const section = worktreesSection(board);
+  const removeAll = section.getByRole("button", { name: worktreeLabels.remove_all_clean, exact: true });
+  await removeAll.click();
+  // The second step says what else goes and asks once more, Cancel first.
+  await section.getByText("Ignored files in them are deleted too.", { exact: true }).waitFor();
+  const cancel = section.getByRole("button", { name: labels.cancel, exact: true });
+  assert(await focused(cancel));
+  await cancel.click();
+  assert(await focused(removeAll));
+  await removeAll.click();
+  await section.getByRole("button", { name: "Remove 2 clean worktrees", exact: true }).click();
+  await poll(() => teamCalls(calls, "team.worktree.remove_clean").length === 1);
+  // While it is on its way, asking again sends nothing.
+  await removeAll.click();
+  await section.getByRole("button", { name: "Remove 2 clean worktrees", exact: true }).click();
+  assert.equal(teamCalls(calls, "team.worktree.remove_clean").length, 1);
+  assert.deepEqual(teamCalls(calls, "team.worktree.remove_clean")[0], {
+    action: "team.worktree.remove_clean", workspace_id: fixture.workspace,
+  });
+  const reads = teamCalls(calls, "team.worktrees").length;
+  release();
+  // A late reply still reads the list and the board again.
+  await poll(() => teamCalls(calls, "team.worktrees").length > reads);
+  await section.getByRole("button", { name: "Worktrees · 2", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.querySelectorAll("#board-worktrees [data-focus-group]").length), 2);
 });

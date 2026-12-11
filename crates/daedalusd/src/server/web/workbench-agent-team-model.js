@@ -132,6 +132,43 @@ function outcomeLine(outcome, started) {
 
 const goalNotSent = (error) => "The goal was not sent · " + error;
 
+// --- Agent requests and team worktrees ---
+
+// The Needs you row of a lead's request, and its inline decline.
+const requestLabels = { change: "Change…", decline: "Decline", start_it: "Start it", decline_reason: "Reason (optional)" };
+const worktreeLabels = {
+  worktrees: "Worktrees", copy_path: "Copy path", path_copied: "Path copied.", remove: "Remove",
+  remove_all_clean: "Remove all clean", also_delete_branch: "Also delete the branch",
+  close_stops_team: "Stops the team and closes its terminals first.",
+};
+// `board_copy::visible`: Unicode bidirectional controls and zero-width characters taken out.
+const HIDDEN_CHARACTERS = /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2028\u2029\u2060-\u2064\u2066-\u2069\uFEFF]/gu;
+const visibleText = (text) => text.replace(HIDDEN_CHARACTERS, "");
+// The uncommitted changes the removal confirmation names before "and N more".
+const NAMED_CHANGES = 5;
+
+// Clean: nothing uncommitted, nothing ahead and read without an error. `merged` alone says nothing.
+const isClean = (status) => status.uncommitted === 0 && status.ahead === 0 && status.error == null;
+const worktreesHeading = (count) => worktreeLabels.worktrees + " · " + count;
+const worktreePath = (path) => visibleText(path);
+const removeWorktreeTitle = (agent) => "Remove the worktree for " + agent + "?";
+
+function uncommittedLost(changes) {
+  if (!changes.length) return "";
+  let paths = changes.slice(0, NAMED_CHANGES).map(visibleText).join(", ");
+  if (changes.length > NAMED_CHANGES) paths += " and " + (changes.length - NAMED_CHANGES) + " more";
+  return "It has " + plural(changes.length, "uncommitted change", "uncommitted changes") + ": " + paths + ". " +
+    (changes.length === 1 ? "It" : "They") + " will be lost.";
+}
+
+const closesAgentTerminal = (agent) => agent + " is still on the board. Its terminal will be closed first.";
+const unmergedBranch = (branch, base) => branch + " is not merged into " + base + ". Delete it anyway?";
+const ignoredFilesDeleted = (worktrees) =>
+  worktrees === 1 ? "Ignored files in it are deleted too." : "Ignored files in them are deleted too.";
+const removeCleanWorktrees = (count) => "Remove " + plural(count, "clean worktree", "clean worktrees");
+const worktreeKept = (agent, uncommitted) =>
+  agent + "'s worktree has " + plural(uncommitted, "uncommitted change", "uncommitted changes") + " and is kept.";
+
 // --- The Start dialog's draft ---
 
 // What the Start dialog does: New goal is the goal draft; the others start agents.
@@ -362,9 +399,11 @@ function validateAgents(agents, extraAgents, goal) {
 
 export {
   ADD_AGENTS_TO_THE_TEAM, ADD_AN_AGENT, BUILTIN_SHAPES, CLIENTS, DEFAULT_EXTRA_AGENTS, DEFAULT_ROLE, FIRST_SHAPE,
-  MAX_EXTRA_AGENTS, MAX_ROW_COUNT, MODEL_SUGGESTIONS, MODES, NEW_GOAL, PERMISSIONS, PLACES, RESERVED_NAMES,
-  START_A_TEAM, STOP_TEAM, asShape, clientLabel, deleteShapeConfirm, deriveNames, dialogLabels, draftAgents,
-  draftSummary, failedAgents, goalNotSent, isReservedName, modeTitle, nameError, nameTyped, newDraft, outcomeLine,
-  outcomeStarted, recordStart, refreshNames, removeRow, requestTitle, reservedNameError, resetRows, setRow,
-  startSummary, startsTeam, stopConfirmation, validateAgents, validateRows, worktreeDetail,
+  HIDDEN_CHARACTERS, MAX_EXTRA_AGENTS, MAX_ROW_COUNT, MODEL_SUGGESTIONS, MODES, NEW_GOAL, PERMISSIONS, PLACES,
+  RESERVED_NAMES, START_A_TEAM, STOP_TEAM, asShape, clientLabel, closesAgentTerminal, deleteShapeConfirm, deriveNames,
+  dialogLabels, draftAgents, draftSummary, failedAgents, goalNotSent, ignoredFilesDeleted, isClean, isReservedName,
+  modeTitle, nameError, nameTyped, newDraft, outcomeLine, outcomeStarted, recordStart, refreshNames,
+  removeCleanWorktrees, removeRow, removeWorktreeTitle, requestLabels, requestTitle, reservedNameError, resetRows,
+  setRow, startSummary, startsTeam, stopConfirmation, uncommittedLost, unmergedBranch, validateAgents, validateRows,
+  worktreeDetail, worktreeKept, worktreeLabels, worktreePath, worktreesHeading,
 };

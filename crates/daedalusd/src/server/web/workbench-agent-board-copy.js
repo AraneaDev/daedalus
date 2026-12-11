@@ -7,7 +7,7 @@
 // `EventKind::describe` directly; passing it in keeps this module free of DOM code, so node
 // tests can import it. The fixture test passes the real describer.
 
-import { START_A_TEAM } from "./workbench-agent-team-model.js";
+import { HIDDEN_CHARACTERS as hiddenCharacters, START_A_TEAM } from "./workbench-agent-team-model.js";
 
 const PERSON = "the person";
 const TEAM = "the team";
@@ -200,8 +200,6 @@ const asksTitle = (name) => name + " asks";
 // "Needs you · 2".
 const needsHeading = (count) => "Needs you · " + count;
 
-// Unicode bidirectional controls and zero-width characters a request could hide text with.
-const hiddenCharacters = /[\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2028\u2029\u2060-\u2064\u2066-\u2069\uFEFF]/gu;
 // "Reason: {reason}" with the hidden characters taken out; empty when nothing is left to show.
 function requestReason(reason) {
   const clean = reason.replace(hiddenCharacters, "").trim();

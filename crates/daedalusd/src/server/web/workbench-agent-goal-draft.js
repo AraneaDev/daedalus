@@ -116,12 +116,9 @@ function reconcileGoalCreate(view) {
   if (view.requireCheck === "plan") view.requireCheck = false;
   closeBoardOperation(view, false);
   if (archived) {
-    planBoard.clearPlanSelection(view);
-    view.planSelection.showPlanHistory = true;
-    view.planSelection.expandedPlan = planId;
     const status = archived.status === "cancelled" ? "cancelled" : "complete";
     boardStatus("Goal was submitted and is now " + status + ".");
-    focusGoalHeading(view, planId);
+    openCreatedGoal(view, planId);
   } else {
     boardStatus("Goal submitted.");
     showGoalHandoff(view, planId);
@@ -129,16 +126,16 @@ function reconcileGoalCreate(view) {
   return true;
 }
 
+// The goal just created opens in the goal drawer, offering its lead's terminal and brief.
 function showGoalHandoff(view, planId) {
   view.goalHandoff = planId;
-  focusGoalHeading(view, planId);
+  openCreatedGoal(view, planId);
 }
 
-function focusGoalHeading(view, planId) {
+// Once the draft has closed, the goal drawer opens on the created goal, focus on its title.
+function openCreatedGoal(view, planId) {
   queueMicrotask(() => {
-    if (isCurrentBoard(view) && !view.operation) {
-      byId("board-plan").querySelector('.plan-overview[data-focus-group="' + CSS.escape(planId) + '"] > h3')?.focus();
-    }
+    if (isCurrentBoard(view) && !view.operation) planBoard.openGoalPlan(view, planId);
   });
 }
 

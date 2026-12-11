@@ -17,8 +17,6 @@
 .plan-team li + li { margin-block-start: var(--space-1); }
 .plan-counts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
 .plan-counts li { border-inline-start: 2px solid var(--line); padding-inline-start: var(--space-2); }
-.plan-task-groups { display: grid; gap: var(--space-3); margin-block: var(--space-3); }
-.plan-task-groups h3 { font-size: .9rem; }
 .plan-task-details { margin-block-start: var(--space-2); }
 .plan-task-details dd, .plan-cli dd { margin: 0 0 var(--space-2); white-space: pre-wrap; }
 .plan-task-details :is(ol, ul) { padding-inline-start: var(--space-6); }
@@ -65,7 +63,7 @@
   color: var(--secondary);
 }
 @media (forced-colors: active) and (not (pointer: coarse)) {
-  #agent-board button:is([aria-current="true"], [aria-pressed="true"], .plan-task-row > [aria-expanded="true"]) {
+  #agent-board button:is([aria-current="true"], [aria-pressed="true"]) {
     border-inline-start: 3px solid Highlight;
   }
   #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current]) {
@@ -88,7 +86,7 @@
 @media (pointer: coarse) and (forced-colors: active) {
   :is(#agent-board, #settings, #widget-editor, #create-workspace, #setup-review, .dialog-actions) button:is([aria-current="true"], [aria-pressed="true"])::after { border-inline-start-color: Highlight; }
   #agent-board .board-work-card > button[aria-current="true"] { border-inline-start: 3px solid Highlight; }
-  #agent-board button:is([aria-current="true"], [aria-pressed="true"], .plan-task-row > [aria-expanded="true"])::after {
+  #agent-board button:is([aria-current="true"], [aria-pressed="true"])::after {
     border-inline-start: 3px solid Highlight;
   }
   #agent-board button[data-board-policy][aria-pressed="true"]:not([aria-current])::after {
@@ -216,41 +214,10 @@
 #board-attention-empty { margin: 4px 0 0; padding-inline: var(--space-1); }
 #board-attention-more { justify-self: start; margin-inline-start: var(--space-1); }
 #agent-board .plan-overview { padding: 8px; background: var(--board-panel); }
-#board-plan:has(.plan-overview[data-expanded]) ~ :is(#board-work-filter, #board-claim-controls, #board-columns) { display: none; }
-#board-plan[data-overview] > :is(h2, p) { padding-inline: 9px; }
+#board-plan > :is(h2, p) { padding-inline: 9px; }
 #board-plan-overview { justify-content: center; }
 @media (max-width: 400px) {
   #agent-board[data-plan-overview] .board-heading-row { flex-wrap: wrap; gap: 4px; }
-}
-
-
-
-#agent-board .plan-overview[data-expanded] {
-  border: 0; border-radius: 0; background: transparent;
-}
-.plan-detail-bar {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--space-2);
-  margin-bottom: var(--space-2); padding-bottom: var(--space-1); border-bottom: 1px solid var(--line);
-}
-
-#agent-board[data-revision-review] #board-task-actions,
-#agent-board[data-revision-review] #board-attention { display: none; }
-#agent-board[data-revision-review] #board-work { scroll-padding-block-end: 60px; }
-.plan-revision-review, .plan-revision-review .plan-task-row { display: grid; min-width: 0; gap: var(--space-2); }
-.plan-review-actions {
-  position: sticky; inset-block-end: 0; z-index: 1; background: var(--well);
-  padding-block: var(--space-2); border-block-start: 1px solid var(--line);
-}
-.plan-task-row { min-width: 0; }
-#agent-board .plan-task-row > button {
-  width: 100%; text-align: start; font-weight: 400;
-}
-#agent-board .plan-task-row > button[aria-expanded="true"] {
-  color: var(--accent); background: var(--board-active); border-inline-start-color: var(--accent);
-}
-.plan-task-row > .plan-task-details {
-  padding: var(--space-2) var(--space-3); border-inline-start: 1px solid var(--line);
-  background: var(--board-panel);
 }
 #agent-board .plan-team :is(li, button) { width: 100%; }
 /* Work: the filter chip, the claim rows and three columns by stage. The columns sit side by side
@@ -335,6 +302,29 @@
 #agent-board .board-card-actions > button { column-gap: 4px; padding-inline: 6px; }
 .board-agent-card .controls button { flex: none; min-inline-size: 0; justify-content: center; padding-inline: var(--space-3); }
 #board-team-empty, #board-team-next { margin: 0; padding-inline: 9px; color: var(--muted); }
+/* The Worktrees section ends the Team column: a heading that opens and closes it, each worktree
+   with its folder and buttons, the removal confirmation under them, and Remove all clean. */
+#board-worktrees:not([hidden]) { display: grid; gap: var(--space-1); margin-block-start: var(--space-2); }
+#board-worktrees > button.board-worktrees-heading { justify-self: start; }
+#board-worktrees > h4.board-worktrees-heading { margin: 0; padding-inline: 9px; font-size: 1rem; }
+#board-worktrees > p { margin: 0; padding-inline: 9px; }
+#board-worktrees [data-error] { color: var(--danger); }
+#board-worktrees-list { display: grid; gap: var(--space-1); }
+.board-worktree {
+  display: grid; gap: 4px; min-inline-size: 0; padding: 8px; overflow-wrap: anywhere;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--board-panel);
+}
+.board-worktree p { margin: 0; }
+#board-worktrees .controls { gap: 4px; }
+.board-worktree-removal {
+  display: grid; gap: var(--space-1); padding: var(--space-2);
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--base);
+}
+.board-worktree-removal > h4 { margin: 0; font-size: 1rem; }
+.board-worktree-removal > .controls { justify-content: flex-end; }
+/* Declining a request: its reason field takes the row's room, Decline and Cancel beside it. */
+#board-attention-list .board-decline { flex-wrap: wrap; }
+#board-attention-list .board-decline > input { flex: 1 1 12rem; min-inline-size: 0; }
 #board-add-terminal { justify-self: start; }
 .board-panel {
   min-width: 0; padding: 0 var(--space-2) var(--space-2); background: var(--board-panel);

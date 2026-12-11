@@ -1,9 +1,63 @@
-import { byId, on } from "./workbench-ui.js";
+import {
+  ignoredFilesDeleted, isClean, removeCleanWorktrees, worktreeKept, worktreeLabels,
+} from "./workbench-agent-team-model.js";
+import { byId, element, on } from "./workbench-ui.js";
 
 export function createWorkspaceClose({
   activeWorkspace, sidebarWorkspaces, announce, execute, inDialog, refreshWorkspace, rpc, showDialog, swapDialog, workspaceLabel,
 }) {
   let closingWorkspace;
+  // The team of the workspace being closed, read as the dialog opens: whether one runs and the
+  // worktrees its teams made. `read` names the read the dialog waits for.
+  let team = { read: null, running: false, worktrees: [] };
+  const cleanTeamWorktrees = () => team.worktrees.filter(isClean).length;
+  function renderCloseTeam() {
+    const clean = cleanTeamWorktrees();
+    const kept = team.worktrees.filter(({ uncommitted }) => uncommitted > 0)
+      .map(({ agent, uncommitted }) => worktreeKept(agent, uncommitted));
+    const show = (id, text) => {
+      const node = byId(id);
+      node.hidden = !text;
+      if (text && node.textContent !== text) node.textContent = text;
+    };
+    // The team stops first, then the clean worktrees may go, with their ignored files; the
+    // ones with changes are kept, each named.
+    show("close-team-note", team.running ? worktreeLabels.close_stops_team : "");
+    byId("close-team-worktrees-option").hidden = clean === 0;
+    show("close-team-worktrees-label", clean ? removeCleanWorktrees(clean) : "");
+    show("close-team-ignored", clean ? ignoredFilesDeleted(clean) : "");
+    const list = byId("close-team-kept");
+    list.hidden = !kept.length;
+    if (JSON.stringify([...list.children].map((item) => item.textContent)) !== JSON.stringify(kept)) {
+      list.replaceChildren(...kept.map((line) => element("li", line)));
+    }
+    byId("close-team").hidden = !team.running && !clean && !kept.length;
+    describeClose();
+  }
+  // Reads the team of the workspace being closed, not the board's: whether a team runs, and
+  // its worktrees. A failed read offers nothing.
+  async function readCloseTeam(workspace) {
+    const read = {};
+    team = { read, running: false, worktrees: [] };
+    renderCloseTeam();
+    const [board, worktrees] = await Promise.allSettled([
+      execute("agent.board", { workspace_id: workspace.id }).then((value) => rpc(value, "AgentBus")),
+      execute("team.worktrees", { workspace_id: workspace.id }).then((value) => rpc(value, "AgentTeam")),
+    ]);
+    if (team.read !== read || !byId("workspace-close-dialog").open || closingWorkspace?.id !== workspace.id) return;
+    team = {
+      read: null,
+      running: board.status === "fulfilled" && board.value?.team != null,
+      worktrees: worktrees.status === "fulfilled" && worktrees.value?.kind === "worktrees" ? worktrees.value.worktrees : [],
+    };
+    renderCloseTeam();
+  }
+  function describeClose() {
+    const dirty = Boolean(closingWorkspace?.git_status?.dirty);
+    const ids = ["close-workspace-target", "workspace-close-impact", ...(dirty ? ["close-workspace-dirty"] : []),
+      ...["close-team-note", "close-team-ignored"].filter((id) => !byId(id).hidden)];
+    byId("workspace-close-dialog").setAttribute("aria-describedby", ids.join(" "));
+  }
   function composeTeardownAvailable(workspace) {
     return workspace.compose_teardown_available ?? Boolean(workspace.compose_project_name);
   }
@@ -39,6 +93,7 @@ export function createWorkspaceClose({
     updateForceOption();
     if (byId("workspace-menu").open) swapDialog("workspace-menu", "workspace-close-dialog");
     else showDialog("workspace-close-dialog", origin);
+    void readCloseTeam(workspace);
   }
   on("close-workspace", "click", (event) => confirmWorkspaceClose(activeWorkspace(), event.currentTarget));
   function updateWorkspaceCloseReview(detail) {
@@ -73,8 +128,7 @@ export function createWorkspaceClose({
   function updateForceOption() {
     const dirty = Boolean(closingWorkspace?.git_status?.dirty);
     byId("close-workspace-dirty").hidden = !dirty;
-    byId("workspace-close-dialog").setAttribute("aria-describedby",
-      "close-workspace-target workspace-close-impact" + (dirty ? " close-workspace-dirty" : ""));
+    describeClose();
     byId("force-worktree").checked = false;
     byId("force-worktree-option").hidden = !(byId("remove-worktree").checked && dirty);
     renderWorkspaceCloseImpact();
@@ -117,8 +171,8 @@ export function createWorkspaceClose({
           !byId("compose-option").hidden && byId("compose-down").checked,
         remove_worktree: byId("remove-worktree").checked,
         force_remove_worktree: !byId("force-worktree-option").hidden && byId("force-worktree").checked,
-        // The close dialog offers the team's clean worktrees once the team UI exists.
-        remove_clean_team_worktrees: false,
+        // On by default; only when there are clean team worktrees to remove.
+        remove_clean_team_worktrees: cleanTeamWorktrees() > 0 && byId("close-team-worktrees").checked,
       };
       const options = byId("workspace-close-options");
       options.disabled = true;

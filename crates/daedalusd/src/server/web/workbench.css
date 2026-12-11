@@ -2687,6 +2687,13 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   background: color-mix(in srgb, var(--warning) 9%, transparent);
 }
 #compose-close-unavailable { padding-block: 2px; color: var(--muted); }
+/* The team of the workspace being closed: it stops first, its clean worktrees may go with what
+   goes with them, and each worktree with changes is named as kept. */
+#close-team { display: grid; gap: 4px; margin-block-start: var(--space-1); font-size: 13px; }
+#close-team > :is(p, ul) { margin: 0; }
+#close-team > p { color: var(--muted); }
+#close-team > ul { padding-inline-start: 1.2em; color: var(--muted); }
+#close-team-worktrees { --checkbox-ink: var(--danger); }
 #remove-worktree { --checkbox-ink: var(--warning); }
 #force-worktree { --checkbox-ink: var(--danger); }
 .dialog-action-compact { display: none; }

@@ -1,12 +1,15 @@
 import {
   APPROVE_TASK, DISMISS, FOLLOW_UP_TASK, NOTHING_NEEDS_YOU, OPEN_TERMINAL, PERSON, RECONNECT_PARTICIPANT, REGION_NEEDS_YOU,
   REPLY, REVIEW_TASK, asksDetail, asksTitle, blockedDetail, blockedTitle, isBlocked, needsHeading, proposalDetail,
-  reconnectDetail, screenLine, showAllNeeds, waitingTitle,
+  reconnectDetail, requestReason, screenLine, showAllNeeds, waitingTitle,
 } from "./workbench-agent-board-copy.js";
 import {
-  boardActions, boardRegionFocus, boardSetupStep, currentBoardView, isCurrentBoard, leaveAgentBoard, openBoardSetup,
+  boardActions, boardRegionFocus, boardSetupStep, boardStatus, currentBoardView, isCurrentBoard, leaveAgentBoard,
+  openBoardSetup, refreshBoard,
 } from "./workbench-agent-board.js";
 import { boardEvents, boardParticipants, member, orchestrator, proposalById, requireBoard } from "./workbench-agent-model.js";
+import { answeringRequest, holdRequest, openFromRequest, teamRequest } from "./workbench-agent-team.js";
+import { dialogLabels, outcomeLine, requestLabels, requestTitle } from "./workbench-agent-team-model.js";
 import { button, byId, element, stableList, storageGet, storageSet } from "./workbench-ui.js";
 
 // The Needs you band: the setup step while no orchestrator is online, then every decision
@@ -45,6 +48,17 @@ function attentionItems(view) {
   const item = (kind, ids, label, reason, action, target = {}) => ({
     kind, key: JSON.stringify([workspace, kind, ...ids]), label, reason, action, more: [], ...target,
   });
+  // A lead's requests for more agents, in the order they came, while its team runs.
+  const team = state?.team;
+  const requests = team ? (state.agent_requests ?? []).map((asked, position) => item("request", [asked.id],
+    requestTitle(asked, team, position), requestReason(asked.reason ?? ""), requestLabels.change, {
+      requestId: asked.id,
+      more: [
+        [requestLabels.decline, () => openDecline(view, asked.id), "agent.request.decline"],
+        [requestLabels.start_it, () => void answerRequest(view, asked.id, "agent.request.start", REQUEST_START),
+          "agent.request.start"],
+      ],
+    })) : [];
   const { revisions, recoveries, writerHolds } = planActions.planAttentionItems(view, item);
   const proposals = (state?.proposals ?? []).map((proposal) => item("task", [proposal.id], proposal.goal,
     proposalDetail(proposal, nowMs), REVIEW_TASK, {
@@ -104,7 +118,7 @@ function attentionItems(view) {
     }));
   });
 
-  return [...revisions, ...proposals, ...waiting, ...blocked, ...recoveries, ...reconnects, ...writerHolds, ...asks];
+  return [...requests, ...revisions, ...proposals, ...waiting, ...blocked, ...recoveries, ...reconnects, ...writerHolds, ...asks];
 }
 
 function attentionOrigin(list, control) {
@@ -185,6 +199,7 @@ function setupRow(view, step) {
 }
 
 function attentionRow(view, item, index, list, actions) {
+  if (item.kind === "request" && view.declineDraft?.id === item.requestId) return declineRow(view, item, index);
   const row = element("article");
   row.dataset.focusGroup = item.key;
   row.dataset.attentionKind = item.kind;
@@ -214,6 +229,12 @@ function attentionRow(view, item, index, list, actions) {
 
 function renderAttention(view, actions) {
   const list = byId("board-attention-list");
+  // A refresh that drops the request being declined closes its reason field.
+  let refocus = null;
+  if (view.declineDraft && !requestWaits(view, view.declineDraft.id)) {
+    refocus = rowNeighbours(list, requestKey(view, view.declineDraft.id));
+    view.declineDraft = null;
+  }
   const active = document.activeElement;
   const origin = list.contains(active) ? attentionOrigin(list, active) : null;
   const items = attentionItems(view);
@@ -230,15 +251,17 @@ function renderAttention(view, actions) {
   more.hidden = shown >= items.length;
   more.textContent = showAllNeeds(count);
   const visible = items.slice(0, shown);
-  stableList(list, JSON.stringify([visible, step, view.details]), () => [
+  stableList(list, JSON.stringify([visible, step, view.details, view.declineDraft?.id]), () => [
     ...(step ? [setupRow(view, step)] : []),
     ...visible.map((item, index) => attentionRow(view, item, index, list, actions)),
   ]);
   sizeAttentionBand(list);
-  if (origin && !list.contains(document.activeElement.closest("button:enabled"))) {
+  // Focus that stayed on a control (a reason field too) stays; focus that went moves on.
+  if (origin && !list.contains(document.activeElement.closest("button:enabled, input"))) {
     focusAttention(view, origin);
   }
   if (hadMoreFocus && more.hidden) (list.querySelector("button:enabled") ?? boardRegionFocus()).focus();
+  if (refocus) focusNeighbour(list, refocus);
 }
 
 byId("board-attention-more").addEventListener("click", () => {
@@ -266,11 +289,152 @@ function dismiss(view, target) {
   (next?.querySelector("button:enabled") ?? boardRegionFocus()).focus();
 }
 
+// --- Agent requests ---
+
+// A requested agent's terminal opens at 80x24, as for any started agent.
+const REQUEST_START = { agent: null, cols: 80, rows: 24 };
+// The request each workspace's rows are answering: one at a time, as natively.
+const rowAnswers = new Map();
+const requestKey = (view, request) => JSON.stringify([view.workspace, "request", request]);
+const requestWaits = (view, request) => Boolean(view.state?.agent_requests?.some(({ id }) => id === request));
+const rowOf = (list, key) => [...list.children].find((row) => row.dataset.focusGroup === key) ?? null;
+
+// The rows after and before `key`, when focus is on its row: where focus goes once it leaves.
+function rowNeighbours(list, key) {
+  const keys = [...list.children].map((row) => row.dataset.focusGroup);
+  const index = keys.indexOf(key);
+  if (index === -1 || !list.children[index].contains(document.activeElement)) return null;
+  return [keys[index + 1], keys[index - 1]];
+}
+
+// Focus on the next row, else the one before it, else the region focus.
+function focusNeighbour(list, keys) {
+  const control = keys.map((key) => key && rowOf(list, key)?.querySelector("button:enabled")).find(Boolean);
+  (control ?? boardRegionFocus()).focus({ preventScroll: true });
+}
+
+// Takes an answered request off the board until the next read confirms it. Focus on its row
+// moves to the next row, else the one before it, else the region focus.
+function forgetRequest(view, request) {
+  const list = byId("board-attention-list");
+  const refocus = rowNeighbours(list, requestKey(view, request));
+  if (view.state?.agent_requests) view.state.agent_requests = view.state.agent_requests.filter(({ id }) => id !== request);
+  if (view.declineDraft?.id === request) view.declineDraft = null;
+  if (!isCurrentBoard(view)) return;
+  renderAttention(view, boardActions);
+  if (refocus) focusNeighbour(list, refocus);
+}
+
+// Answers a request from its row: Start it or Decline. Not while the rows answer another, nor a
+// request a dialog is answering or the board no longer lists. A failed start leaves the request
+// waiting and says why; answered or not, the reply brings the board up to date.
+async function answerRequest(view, request, action, fields) {
+  const workspace = view.workspace;
+  if (!isCurrentBoard(view) || rowAnswers.has(workspace) || answeringRequest(workspace, request) ||
+      !requestWaits(view, request)) return;
+  rowAnswers.set(workspace, request);
+  const release = holdRequest(workspace, request);
+  let failure = null;
+  try {
+    const reply = await teamRequest(action, { workspace_id: workspace, request, ...fields });
+    const failed = reply.kind === "started" ? reply.outcomes.find(({ error }) => error != null) : null;
+    if (failed) failure = outcomeLine(failed, false);
+  } catch (error) {
+    failure = error.message;
+  } finally {
+    release();
+    rowAnswers.delete(workspace);
+  }
+  const current = currentBoardView();
+  if (!current || !isCurrentBoard(current) || current.workspace !== workspace) return;
+  if (failure) boardStatus(failure, true);
+  else forgetRequest(current, request);
+  void refreshBoard(current);
+}
+
+// Decline asks for an optional reason on the row.
+function openDecline(view, request) {
+  if (!isCurrentBoard(view) || answeringRequest(view.workspace, request) || !requestWaits(view, request)) return;
+  view.declineDraft = { id: request, reason: "" };
+  renderAttention(view, boardActions);
+  rowOf(byId("board-attention-list"), requestKey(view, request))?.querySelector("input")?.focus();
+}
+
+function sendDecline(view) {
+  const draft = view.declineDraft;
+  if (!draft || !isCurrentBoard(view) || rowAnswers.has(view.workspace) || answeringRequest(view.workspace, draft.id)) return;
+  if (!requestWaits(view, draft.id)) {
+    view.declineDraft = null;
+    renderAttention(view, boardActions);
+    boardRegionFocus().focus({ preventScroll: true });
+    return;
+  }
+  void answerRequest(view, draft.id, "agent.request.decline", { reason: draft.reason.trim() || null });
+}
+
+// Puts the row back, with focus on its Decline.
+function cancelDecline(view) {
+  const draft = view.declineDraft;
+  if (!draft) return false;
+  view.declineDraft = null;
+  renderAttention(view, boardActions);
+  rowOf(byId("board-attention-list"), requestKey(view, draft.id))
+    ?.querySelector(`[data-focus-key="${CSS.escape(requestLabels.decline)}"]`)?.focus();
+  return true;
+}
+
+// A request's row while it is being declined: its reason field, Decline and Cancel.
+function declineRow(view, item, index) {
+  const row = element("article");
+  row.dataset.focusGroup = item.key;
+  row.dataset.attentionKind = item.kind;
+  const title = element("h3", item.label);
+  title.id = "board-attention-label-" + index;
+  const reason = element("p", item.reason);
+  reason.className = "board-meta";
+  reason.id = "board-attention-reason-" + index;
+  const field = element("input");
+  field.type = "text";
+  field.maxLength = 2048;
+  field.value = view.declineDraft.reason;
+  field.placeholder = requestLabels.decline_reason;
+  field.setAttribute("aria-label", requestLabels.decline_reason);
+  field.setAttribute("aria-describedby", title.id + " " + reason.id);
+  field.dataset.focusKey = "decline-reason";
+  field.addEventListener("input", () => {
+    if (view.declineDraft?.id === item.requestId) view.declineDraft.reason = field.value;
+  });
+  field.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    sendDecline(view);
+  });
+  // Escape closes the reason field, the innermost layer, before anything else on the board.
+  row.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelDecline(view);
+  });
+  const send = button(requestLabels.decline, () => sendDecline(view), "agent.request.decline");
+  send.classList.add("danger");
+  send.dataset.focusKey = "send-decline";
+  const cancel = button(dialogLabels.cancel, () => cancelDecline(view));
+  cancel.dataset.focusKey = "cancel-decline";
+  const controls = element("div");
+  controls.className = "controls board-decline";
+  controls.append(field, send, cancel);
+  row.append(textBlock(title, reason), controls);
+  return row;
+}
+
 function openAttention(view, key, origin) {
   if (!isCurrentBoard(view) || !origin) return;
   const target = attentionItems(view).find((item) => item.key === key);
   if (!target || target.disabled) return;
-  if (target.kind === "asks") {
+  if (target.kind === "request") {
+    openFromRequest(view, target.requestId);
+  } else if (target.kind === "asks") {
     dismiss(view, target);
   } else if (target.kind === "task") {
     boardActions.showTaskDetails(view, target.taskId, origin);
@@ -285,4 +449,4 @@ function openAttention(view, key, origin) {
   }
 }
 
-export { focusAttention, openAttention, renderAttention, startAgentAttention, syncSetupStep };
+export { cancelDecline, focusAttention, forgetRequest, openAttention, renderAttention, startAgentAttention, syncSetupStep };
