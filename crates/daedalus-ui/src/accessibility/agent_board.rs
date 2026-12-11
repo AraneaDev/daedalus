@@ -220,7 +220,7 @@ fn describe_action(
             set_disclosure(child, expanded);
         }
         Action::Edit(EditorKind::Dispatch) => {
-            child.set_description("Send a standalone task to one participant.");
+            child.set_description(board_copy::DISPATCH_DESCRIPTION);
         }
         Action::ConversationAgentPicker => {
             child.set_label(board_copy::AGENT_PICKER);

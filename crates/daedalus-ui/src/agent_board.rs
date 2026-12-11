@@ -80,7 +80,7 @@ pub fn cancellation_blocker(
             .task(id)
             .is_some_and(|task| board.participant_online(&task.to))
     {
-        Some("The participant reconnected. Review the current assignment.")
+        Some(daedalus_proto::board_copy::REDISPATCH_RECONNECTED)
     } else if !board
         .orchestrator
         .as_ref()
@@ -966,7 +966,7 @@ pub fn feedback(state: &AppState) -> Option<(&str, bool)> {
         return Some((message, *failed));
     }
     if panel.snapshot.is_none() && panel.supported {
-        Some(("Loading workspace participants…", false))
+        Some((daedalus_proto::board_copy::LOADING_AGENTS, false))
     } else if !panel.supported && !panel.plans_supported {
         Some(("Update the daemon to use the Agent Board.", false))
     } else {

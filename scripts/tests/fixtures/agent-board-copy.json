@@ -1957,7 +1957,18 @@
   "confirm_terminal_stopped": "Confirm terminal stopped",
   "claim_next": "Claim next",
   "team_refreshing": "Refreshing the team…",
-  "team_refreshed": "Team refreshed."
+  "team_refreshed": "Team refreshed.",
+  "agent_reconnected": "Agent reconnected.",
+  "agent_changed": "This agent changed. Review the Team list.",
+  "claim_gone": "This agent is offline or the task is no longer claimed.",
+  "redispatch_reconnected": "The agent reconnected. Review the current assignment.",
+  "goal_agents_changed": "The agents on the board changed. Review your draft before creating the goal.",
+  "claim_offline": "The agent is offline. Reconnect before claiming.",
+  "claim_managed_busy": "This agent has a managed task to finish or recover.",
+  "availability_changed": "Agent or terminal availability changed. Check Team and try again.",
+  "unexpected_agent_list": "Unexpected agent list.",
+  "loading_agents": "Loading workspace agents…",
+  "dispatch_description": "Send a standalone task to one agent."
  },
  "show_tasks_for": [
   {

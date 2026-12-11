@@ -198,7 +198,7 @@ test("Agent Board reconnects a claimed assignment and confirms cancellation befo
   await assertResponsiveBoardFields(page, reconnect, ["Replacement Agent terminal"]);
   await reconnect.getByLabel("Replacement Agent terminal").selectOption(secondPane);
   await reconnect.getByRole("button", { name: "Reconnect participant", exact: true }).click();
-  await board.getByText("Participant reconnected.", { exact: true }).waitFor();
+  await board.getByText("Agent reconnected.", { exact: true }).waitFor();
   await board.getByRole("button", { name: task.goal, exact: true }).click();
   await board.getByRole("button", { name: "Report result", exact: true }).click();
   const report = board.getByRole("region", { name: "Report result", exact: true });

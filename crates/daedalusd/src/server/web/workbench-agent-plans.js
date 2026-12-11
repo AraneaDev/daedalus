@@ -3,7 +3,7 @@ import { openStartDialog } from "./workbench-agent-team.js";
 import { MODES } from "./workbench-agent-team-model.js";
 import { closeResultDetails } from "./workbench-agent-conversation.js";
 import {
-  BACK_TO_PLAN, CONFIRM_TERMINAL_STOPPED, GOAL_TABLE, HISTORY, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, SEND_BACK,
+  BACK_TO_PLAN, CONFIRM_TERMINAL_STOPPED, GOAL_AGENTS_CHANGED, GOAL_TABLE, HISTORY, OPEN_TERMINAL, REVIEW, REVIEW_RECOVERY, SEND_BACK,
   approveRevision, goalPill, markLabel, recoveryDetail, revisionChanges, revisionTitle,
 } from "./workbench-agent-board-copy.js";
 import {
@@ -616,8 +616,7 @@ function planCommand(view, command) {
   const online = (name) => participants.some((member) => member.name === name && member.online);
   if (command.kind === "create") {
     requireBoard(!active, "Another goal is active in this workspace.");
-    requireBoard(online(command.lead) && command.team.every(online),
-      "The participant roster changed. Review your draft before creating the goal.");
+    requireBoard(online(command.lead) && command.team.every(online), GOAL_AGENTS_CHANGED);
   } else if (command.kind === "confirm_stopped") {
     requireBoard(holds.some(({ pane, can_confirm }) => pane === command.pane && can_confirm),
       "The terminal status changed. Review the latest plan before continuing.");

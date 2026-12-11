@@ -7,7 +7,9 @@ import {
   activeTask, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
   proposalById, requireBoard, taskById,
 } from "./workbench-agent-model.js";
-import { CANCEL_TASK, CONFIRM_CANCELLATION } from "./workbench-agent-board-copy.js";
+import {
+  AGENT_CHANGED, AGENT_RECONNECTED, CANCEL_TASK, CLAIM_GONE, CONFIRM_CANCELLATION, REDISPATCH_RECONNECTED,
+} from "./workbench-agent-board-copy.js";
 import { availableAgentPanes, requireAvailablePane } from "./workbench-agent-drawer.js";
 import { paneOptions } from "./workbench-agent-picker.js";
 import {
@@ -188,7 +190,7 @@ function openFinishTask(view, task) {
     fields.append(choices);
   }, () => {
     requireBoard(activeTask(view, task.id)?.claimed && member(view, task.to)?.online,
-      "This participant is offline or the task is no longer claimed.");
+      CLAIM_GONE);
     const outcome = new FormData(byId("board-operation-form")).get("finish-outcome");
     requireBoard(outcome === "completed" || outcome === "blocked", "Choose a task outcome.");
     return { name: task.to, task: task.id, outcome, result: readNonEmpty("finish-result", "Enter a result.") };
@@ -205,7 +207,7 @@ function cancellationBlocker(view, task, stage, redispatch) {
   const current = taskById(view, task.id);
   const now = current && (proposalById(view, task.id) ? "proposal" : current.claimed ? "claimed" : "queued");
   if (now !== stage) return "The task changed. Return to review its current state.";
-  if (redispatch && member(view, task.to)?.online) return "The participant reconnected. Review the current assignment.";
+  if (redispatch && member(view, task.to)?.online) return REDISPATCH_RECONNECTED;
   if (!orchestrator(view)?.online) return "Select an online orchestrator in Team before canceling.";
   return null;
 }
@@ -230,7 +232,7 @@ function openCancelTask(view, task, redispatch) {
     const wasProposal = stage === "proposal";
     requireBoard(current && Boolean(proposalById(view, task.id)) === wasProposal && current.claimed === task.claimed,
       "The task changed. Review its current details before canceling.");
-    requireBoard(!redispatch || !member(view, task.to)?.online, "The participant reconnected. Review the current assignment.");
+    requireBoard(!redispatch || !member(view, task.to)?.online, REDISPATCH_RECONNECTED);
     requireBoard(from?.online, "Select an online orchestrator before canceling.");
     return { from: from.name, task: task.id };
   }, (_, selected) => {
@@ -251,11 +253,11 @@ function openReconnect(view, entry) {
     requiredSelect(fields, "reconnect-terminal", "Replacement Agent terminal", [], "");
   }, async () => {
     const current = member(view, name);
-    requireBoard(current?.pane === oldPane && !current.online, "This participant changed. Review the Team list.");
+    requireBoard(current?.pane === oldPane && !current.online, AGENT_CHANGED);
     const pane = valueOf("reconnect-terminal");
     await requireAvailablePane(view, pane);
     return { name, pane, deliver_brief: true };
-  }, () => "Participant reconnected.", () =>
+  }, () => AGENT_RECONNECTED, () =>
     updateRequiredOptions("reconnect-terminal", paneOptions(availableAgentPanes(view)), "Choose a replacement terminal"));
 }
 function backBoardOperation(view) {

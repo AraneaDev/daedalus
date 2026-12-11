@@ -1225,12 +1225,10 @@ fn offline_task_drawer_explains_reconnect_and_retires_stale_redispatch() {
     // A refresh reads the conversation too.
     answer_poll(&mut w, id, snapshot);
     let inspector = render(&w);
-    assert!(
-        inspector
-            .items
-            .iter()
-            .any(|item| item.label.contains("participant reconnected"))
-    );
+    assert!(inspector.items.iter().any(|item| {
+        item.label
+            .contains(daedalus_proto::board_copy::REDISPATCH_RECONNECTED)
+    }));
     assert!(
         !inspector
             .items

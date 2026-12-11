@@ -1408,7 +1408,7 @@ mod tests {
         let explanation = Item {
             clip: None,
             rect: Rect::new(0., 0., 300., 40.),
-            label: "Finish or cancel this participant’s assignments before removing them.".into(),
+            label: daedalus_proto::board_copy::REMOVE_BLOCKED_BY_TASKS.into(),
             description: None,
             appearance: Appearance::Explanation,
             action: None,

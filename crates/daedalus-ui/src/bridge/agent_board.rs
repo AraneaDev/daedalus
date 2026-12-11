@@ -298,9 +298,7 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
                     same_name.is_some()
                 }
             {
-                return Err(
-                    "Participant or terminal availability changed. Check Team and try again.",
-                );
+                return Err(daedalus_proto::board_copy::AVAILABILITY_CHANGED);
             }
         }
         Request::SelectOrchestrator { name } if !board.participant_online(name) => {
@@ -323,10 +321,10 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
             return Err(stale_task);
         }
         Request::Claim { name } if !board.participant_online(name) => {
-            return Err("The participant is offline. Reconnect before claiming.");
+            return Err(daedalus_proto::board_copy::CLAIM_OFFLINE);
         }
         Request::Claim { name } if board.managed_busy.contains(name) => {
-            return Err("This participant has a managed task to finish or recover.");
+            return Err(daedalus_proto::board_copy::CLAIM_MANAGED_BUSY);
         }
         Request::Finish { name, task: id, .. }
             if !board.participant_online(name)
@@ -356,7 +354,7 @@ fn validate(board: &Board, request: &Request, check: AgentBoardCheck) -> Result<
                     .chain(&board.proposals)
                     .any(|task| task.to == *name) =>
         {
-            return Err("Finish or cancel the participant’s assignments before removing them.");
+            return Err(daedalus_proto::board_copy::REMOVE_BLOCKED_BY_TASKS);
         }
         // The person sends from outside the board; an agent sender must be online. A
         // message to the team needs no participant of that name.
@@ -458,7 +456,9 @@ impl Operation {
             match read_reply(endpoint, token, action, || self.scope.is_current()).await {
                 Ok(reply) => {
                     if self.request == Request::List && !matches!(reply, Reply::Members { .. }) {
-                        return Some(result_event(Err("Unexpected participant roster.".into())));
+                        return Some(result_event(Err(
+                            daedalus_proto::board_copy::UNEXPECTED_AGENT_LIST.into(),
+                        )));
                     }
                     detail(UiEvent::AgentBoardDetail {
                         workspace_id: self.workspace_id,

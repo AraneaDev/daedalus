@@ -297,6 +297,17 @@ const CONFIRM_TERMINAL_STOPPED = "Confirm terminal stopped";
 const CLAIM_NEXT = "Claim next";
 const TEAM_REFRESHING = "Refreshing the team…";
 const TEAM_REFRESHED = "Team refreshed.";
+const AGENT_RECONNECTED = "Agent reconnected.";
+const AGENT_CHANGED = "This agent changed. Review the Team list.";
+const CLAIM_GONE = "This agent is offline or the task is no longer claimed.";
+const REDISPATCH_RECONNECTED = "The agent reconnected. Review the current assignment.";
+const GOAL_AGENTS_CHANGED = "The agents on the board changed. Review your draft before creating the goal.";
+const CLAIM_OFFLINE = "The agent is offline. Reconnect before claiming.";
+const CLAIM_MANAGED_BUSY = "This agent has a managed task to finish or recover.";
+const AVAILABILITY_CHANGED = "Agent or terminal availability changed. Check Team and try again.";
+const UNEXPECTED_AGENT_LIST = "Unexpected agent list.";
+const LOADING_AGENTS = "Loading workspace agents…";
+const DISPATCH_DESCRIPTION = "Send a standalone task to one agent.";
 const teamAndWorkLabels = {
   add_an_open_terminal: ADD_AN_OPEN_TERMINAL, add_to_board: ADD_TO_BOARD, no_agents: NO_AGENTS,
   start_an_agent_terminal: START_AN_AGENT_TERMINAL, show_all: SHOW_ALL, show_all_in_conversation: SHOW_ALL_IN_CONVERSATION,
@@ -305,7 +316,11 @@ const teamAndWorkLabels = {
   reconnect_participant: RECONNECT_PARTICIPANT, open_terminal: OPEN_TERMINAL, reconnect: RECONNECT,
   blocked_pill: BLOCKED_PILL, interrupted_pill: INTERRUPTED_PILL, review_recovery: REVIEW_RECOVERY,
   confirm_terminal_stopped: CONFIRM_TERMINAL_STOPPED, claim_next: CLAIM_NEXT, team_refreshing: TEAM_REFRESHING,
-  team_refreshed: TEAM_REFRESHED,
+  team_refreshed: TEAM_REFRESHED, agent_reconnected: AGENT_RECONNECTED, agent_changed: AGENT_CHANGED,
+  claim_gone: CLAIM_GONE, redispatch_reconnected: REDISPATCH_RECONNECTED, goal_agents_changed: GOAL_AGENTS_CHANGED,
+  claim_offline: CLAIM_OFFLINE, claim_managed_busy: CLAIM_MANAGED_BUSY,
+  availability_changed: AVAILABILITY_CHANGED, unexpected_agent_list: UNEXPECTED_AGENT_LIST,
+  loading_agents: LOADING_AGENTS, dispatch_description: DISPATCH_DESCRIPTION,
 };
 
 // The Needs you button that approves a plan revision: "Approve revision 2".
@@ -598,7 +613,8 @@ export {
   taskPill, terminalTail, threadEmpty, threadPlaceholder,
 };
 export {
-  ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_PICKER, APPROVE_TASK, BLOCKED_PILL, CHECK_FOR_NEW_EVENTS, CLAIM_NEXT,
+  ADD_AN_OPEN_TERMINAL, ADD_TO_BOARD, AGENT_CHANGED, AGENT_PICKER, AGENT_RECONNECTED, APPROVE_TASK, BLOCKED_PILL,
+  CHECK_FOR_NEW_EVENTS, CLAIM_GONE, CLAIM_NEXT, DISPATCH_DESCRIPTION, GOAL_AGENTS_CHANGED, REDISPATCH_RECONNECTED,
   COMPOSE_LABEL, COMPOSE_PLACEHOLDER, CONFIRM_TERMINAL_STOPPED, CONVERSATION_EMPTY, CONVERSATION_GAP,
   CONVERSATION_LOADING, CONVERSATION_NO_MATCH, CONVERSATION_SHOW_EVERYTHING, COPY_BRIEF, DETAILS, DISMISS, EVERYONE, FILTER_ALL,
   FIRST_RUN_ALREADY, FIRST_RUN_BODY, FIRST_RUN_STEPS, FIRST_RUN_TITLE, firstRunStep,

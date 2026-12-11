@@ -669,6 +669,30 @@ pub const CLAIM_NEXT: &str = "Claim next";
 pub const TEAM_REFRESHING: &str = "Refreshing the team…";
 /// The Team column once the agents were read.
 pub const TEAM_REFRESHED: &str = "Team refreshed.";
+/// The board status once Reconnect took the replacement terminal.
+pub const AGENT_RECONNECTED: &str = "Agent reconnected.";
+/// Reconnect refused because the agent changed while the dialog was open.
+pub const AGENT_CHANGED: &str = "This agent changed. Review the Team list.";
+/// Report result refused because the agent went offline or its claim went away.
+pub const CLAIM_GONE: &str = "This agent is offline or the task is no longer claimed.";
+/// Redispatch refused because the recipient came back online.
+pub const REDISPATCH_RECONNECTED: &str = "The agent reconnected. Review the current assignment.";
+/// Create goal refused because the agents on the board changed under the draft.
+pub const GOAL_AGENTS_CHANGED: &str =
+    "The agents on the board changed. Review your draft before creating the goal.";
+/// Claim next refused for an offline agent.
+pub const CLAIM_OFFLINE: &str = "The agent is offline. Reconnect before claiming.";
+/// Claim next refused while the agent holds a plan task.
+pub const CLAIM_MANAGED_BUSY: &str = "This agent has a managed task to finish or recover.";
+/// Add to board refused because the agent or the terminal changed under the dialog.
+pub const AVAILABILITY_CHANGED: &str =
+    "Agent or terminal availability changed. Check Team and try again.";
+/// A board read that did not return the agents.
+pub const UNEXPECTED_AGENT_LIST: &str = "Unexpected agent list.";
+/// The board before its first read lands.
+pub const LOADING_AGENTS: &str = "Loading workspace agents…";
+/// The accessible description of the task button.
+pub const DISPATCH_DESCRIPTION: &str = "Send a standalone task to one agent.";
 
 /// The Team column when reading the agents failed.
 pub fn team_refresh_failed(error: &str) -> String {
@@ -1323,6 +1347,17 @@ mod tests {
             ("claim_next", CLAIM_NEXT),
             ("team_refreshing", TEAM_REFRESHING),
             ("team_refreshed", TEAM_REFRESHED),
+            ("agent_reconnected", AGENT_RECONNECTED),
+            ("agent_changed", AGENT_CHANGED),
+            ("claim_gone", CLAIM_GONE),
+            ("redispatch_reconnected", REDISPATCH_RECONNECTED),
+            ("goal_agents_changed", GOAL_AGENTS_CHANGED),
+            ("claim_offline", CLAIM_OFFLINE),
+            ("claim_managed_busy", CLAIM_MANAGED_BUSY),
+            ("availability_changed", AVAILABILITY_CHANGED),
+            ("unexpected_agent_list", UNEXPECTED_AGENT_LIST),
+            ("loading_agents", LOADING_AGENTS),
+            ("dispatch_description", DISPATCH_DESCRIPTION),
         ] {
             assert_eq!(labels[key].as_str(), Some(value), "{key}");
         }

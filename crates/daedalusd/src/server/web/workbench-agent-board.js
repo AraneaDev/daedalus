@@ -1,6 +1,6 @@
 import {
-  REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, SETUP_STEPS, TEAM_REFRESHED,
-  TEAM_REFRESHING, goalLine, teamRefreshFailed,
+  DISPATCH_DESCRIPTION, REGION_CONVERSATION, REGION_DRAWER, REGION_NEEDS_YOU, REGION_TEAM, REGION_WORK, SETUP_STEPS,
+  TEAM_REFRESHED, TEAM_REFRESHING, goalLine, teamRefreshFailed,
 } from "./workbench-agent-board-copy.js";
 import {
   boardParticipants, dispatchLabel, emptyEventPage, member, onlineMembers, orchestrator, proposalById,
@@ -696,7 +696,7 @@ function renderDispatchEntry(view) {
   const hadFocus = document.activeElement === entry;
   const drafting = view.operation?.action === "agent.dispatch";
   entry.textContent = dispatchLabel(view.state?.mode);
-  entry.title = "Send a standalone task to one participant.";
+  entry.title = DISPATCH_DESCRIPTION;
   entry.hidden = drafting || !orchestrator(view)?.online;
   entry.disabled = entry.hidden;
   if (hadFocus && entry.hidden && !drafting) boardRegionFocus().focus({ preventScroll: true });
