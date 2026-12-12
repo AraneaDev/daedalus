@@ -22,7 +22,7 @@ jobs:
           python3 scripts/check_docs_screenshots.py docs/screenshots
           python3 scripts/check_docs_screenshots.py "$RUNNER_TEMP/docs-screenshots"
           install -m644 -- "$RUNNER_TEMP"/docs-screenshots/*.png docs/screenshots/
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
