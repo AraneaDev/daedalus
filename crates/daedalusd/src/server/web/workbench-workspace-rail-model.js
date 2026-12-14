@@ -55,6 +55,7 @@ function workspaceBranch(workspace) {
 }
 
 const workspaceAgentLabels = {
+  blocked: ["Blocked", "warning"], working: ["Working", "accent"], done: ["Done", "success"],
   starting: ["Starting", "accent"], busy: ["Busy", "warning"], idle: ["Idle", "success"],
   thinking: ["Thinking", "accent"], waiting_for_approval: ["Needs reply", "warning"], error: ["Error", "danger"],
 };
@@ -63,12 +64,15 @@ function workspaceAgent(workspace) {
   // Mirrors the desktop rail: a stopped workspace says so until it is started again.
   if (workspace.stopped) return ["Stopped", "muted"];
   const agents = (workspace.panes ?? []).filter(({ role }) => role === "agent");
-  if (agents.some((pane) => typeof pane.status === "string" && pane.agent_state === "waiting_for_approval")) {
-    return workspaceAgentLabels.waiting_for_approval;
+  for (const pane of agents) {
+    const state = pane.program_status?.state ?? pane.agent_state;
+    if (typeof pane.status === "string" && pane.status !== "exited" &&
+        (state === "blocked" || state === "waiting_for_approval")) return workspaceAgentLabels[state];
   }
   const latest = agents.at(-1);
   if (!latest) return ["No Agent terminal", "muted"];
-  const state = latest.agent_state === "waiting_for_approval" ? latest.status : latest.agent_state ?? latest.status;
+  const signal = latest.program_status?.state ?? latest.agent_state;
+  const state = signal === "waiting_for_approval" || signal === "blocked" ? latest.status : signal ?? latest.status;
   return Object.hasOwn(workspaceAgentLabels, state) ? workspaceAgentLabels[state] : ["Exited", "muted"];
 }
 

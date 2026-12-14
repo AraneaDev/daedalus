@@ -322,3 +322,236 @@ test("browser inbox rejects a stale reconnect after the replacement pane exits",
   assert(!calls.some(({ request }) => request.action === "agent.join"));
   assert.deepEqual(errors, []);
 });
+
+test("browser alerts open the exact blocked runner with notifications denied and suppress replay", async (t) => {
+  const first = workspace(fixture.workspace, "Main", "Mercury", fixture.pane);
+  first.panes[0].agent_state = "idle";
+  const second = workspace(spawnedPane, "Preview", "Venus", secondPane);
+  const runner = second.panes[0];
+  runner.role = "runner";
+  runner.agent_state = null;
+  const { page, state, calls, errors } = await start(t, first, async (page, state) => {
+    state.workspaces = [first, second];
+    await page.context().grantPermissions([]);
+  });
+  assert.equal(await page.evaluate(() => Notification.permission), "denied");
+  await page.waitForFunction(() => workspaceId);
+  runner.program_status = { state: "blocked", revision: 1 };
+  const notices = page.locator("#inbox-alerts > div");
+  await notices.waitFor();
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await notices.count(), 1);
+  assert.match(await notices.innerText(), /Blocked.*Reviewer.*Venus/);
+  assert.equal(await page.evaluate(() => workspaceId), first.id);
+  await notices.locator("button").first().click();
+  await page.waitForFunction((id) => document.getElementById("pane-id").textContent === id, secondPane);
+  assert.equal(await page.evaluate(() => workspaceId), second.id);
+  state.daemonCursor = { epoch: replacementPane, sequence: 0 };
+  await page.evaluate(() => refreshAll());
+  await page.reload();
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await notices.count(), 0);
+  assert(!calls.some(({ request }) => ["terminal.send_bytes", "terminal.paste", "agent.approve"].includes(request.action)));
+  assert.deepEqual(errors, []);
+});
+
+test("browser Done reports take precedence and have independent completion receipts", async (t) => {
+  const { page, first, second, errors } = await setup(t);
+  const pane = second.panes[0];
+  first.panes[0].agent_state = "idle";
+  const report = async (state, revision) => {
+    pane.program_status = { state, revision };
+    await page.evaluate(() => refreshWorkspace(true));
+  };
+  await report("working", 1);
+  await open(page);
+  const row = page.locator("#inbox-results article").filter({ hasText: "Venus" });
+  assert.match(await row.innerText(), /Working/);
+  await report("done", 2);
+  assert.match(await row.innerText(), /Done/);
+  await row.getByRole("button", { name: "Mark read" }).click();
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await open(page);
+  assert.equal(await row.count(), 0);
+  await report("idle", 3);
+  assert.match(await row.innerText(), /Idle/);
+  await page.keyboard.press("Escape");
+  pane.status = { exited: { code: 0 } };
+  await report("done", 4);
+  const alert = page.locator("#inbox-alerts [data-state=done]");
+  await alert.locator("button").first().click();
+  await page.waitForFunction((id) => document.getElementById("pane-id").textContent === id, secondPane);
+  await page.locator("#back-to-inbox").click();
+  await page.locator("#agent-inbox[aria-busy=false]").waitFor();
+  assert.equal(await row.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("browser inbox alerts mute independently without hiding reports or replaying muted work", async (t) => {
+  const { page, first, second, errors } = await setup(t);
+  const notices = page.locator("#inbox-alerts > div");
+  await open(page);
+  await page.locator("#alert-blocked").uncheck();
+  await page.keyboard.press("Escape");
+  first.panes[0].program_status = { state: "blocked", revision: 1 };
+  second.panes[0].program_status = { state: "done", revision: 1 };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.match(await notices.innerText(), /Done/);
+  await open(page);
+  assert.equal(await page.locator("#inbox-results article").count(), 2);
+  await page.locator("#alert-done").uncheck();
+  await page.locator("#alert-blocked").check();
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await notices.count(), 0);
+  first.panes[0].program_status = { state: "blocked", revision: 3 };
+  second.panes[0].program_status = { state: "done", revision: 3 };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.match(await notices.innerText(), /Blocked/);
+  await notices.getByRole("button", { name: "Dismiss" }).click();
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await notices.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("browser alerts reject stale fallback targets and changed program revisions", async (t) => {
+  const { page, first, second, errors } = await setup(t);
+  const alert = page.locator("#inbox-alerts button").filter({ hasText: "Venus" });
+  const stale = await alert.elementHandle();
+  second.panes[0].id = replacementPane;
+  await stale.evaluate((node) => node.click());
+  await page.locator("#status").getByText(/no longer available/).waitFor();
+  assert.equal(await page.evaluate(() => workspaceId), first.id);
+  second.panes[0].program_status = { state: "done", revision: 1 };
+  await page.evaluate(() => refreshWorkspace(true));
+  const done = await alert.elementHandle();
+  second.panes[0].program_status.revision++;
+  await done.evaluate((node) => node.click());
+  await page.waitForFunction((node) => !node.isConnected, done);
+  assert.equal(await page.evaluate(() => workspaceId), first.id);
+  assert.deepEqual(errors, []);
+});
+
+test("browser alerts deduplicate a waiting agent and explicit report, then clear stale waits on exit", async (t) => {
+  const { page, second, errors } = await setup(t);
+  const alert = page.locator("#inbox-alerts > div").filter({ hasText: "Venus" });
+  await alert.getByRole("button", { name: "Dismiss" }).click();
+  const pane = second.panes[0];
+  pane.program_status = { state: "blocked", revision: 1 };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await alert.count(), 0);
+  pane.program_status = { state: "working", revision: 2 };
+  await page.evaluate(() => refreshWorkspace(true));
+  delete pane.program_status;
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.match(await alert.innerText(), /Waiting for approval/);
+  pane.status = { exited: { code: 0 } };
+  pane.program_status = { state: "blocked", revision: 3 };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await alert.count(), 0);
+  await open(page);
+  assert.equal(await page.locator("#inbox-results article").filter({ hasText: "Venus" }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("browser dismissed revisions survive temporary overrides while active waits stay clickable", async (t) => {
+  const { page, first, second, errors } = await setup(t);
+  const notices = page.locator("#inbox-alerts > div");
+  const waiting = notices.filter({ hasText: "Venus" });
+  await waiting.waitFor();
+  first.panes[0].program_status = { state: "done", revision: 3 };
+  second.panes[0].program_status = { state: "blocked", revision: 2 };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.match(await waiting.innerText(), /Blocked/);
+  await waiting.locator("button").first().click();
+  await page.waitForFunction((id) => workspaceId === id, second.id);
+  await notices.getByRole("button", { name: "Dismiss" }).click();
+  for (const workspace of [first, second]) {
+    workspace.panes[0].agent_state = "idle";
+    delete workspace.panes[0].program_status;
+  }
+  await page.evaluate(() => refreshWorkspace(true));
+  await page.reload();
+  await page.evaluate(() => refreshWorkspace(true));
+  first.panes[0].program_status = { state: "done", revision: 3 };
+  second.panes[0].program_status = { state: "blocked", revision: 2 };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await notices.count(), 0);
+  first.panes[0].program_status.revision++;
+  second.panes[0].program_status.revision++;
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await notices.count(), 2);
+  assert.deepEqual(errors, []);
+});
+
+test("browser exited reports omit pin actions even when discovery supports them", async (t) => {
+  const { page, first, second, errors } = await setup(t);
+  await page.route("**/api/v2/actions", (route) =>
+    route.fulfill({ json: { version: 2, actions: [{ id: "terminal.set_pinned" }] } }));
+  first.panes[0].program_status = { state: "done", revision: 1 };
+  second.panes[0].program_status = { state: "error", revision: 1 };
+  await page.evaluate(() => refreshWorkspace(true));
+  await open(page);
+  const pins = page.locator('#inbox-results [data-agent-action="terminal.set_pinned"]');
+  assert.equal(await pins.count(), 2);
+  first.panes[0].status = { exited: { code: 0 } };
+  second.panes[0].status = { exited: { code: 1 } };
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await page.locator("#inbox-results article").count(), 2);
+  assert.equal(await pins.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("browser split header and workspace rail prefer program reports over inferred waiting", async (t) => {
+  const { page, first, errors } = await setup(t);
+  await page.getByRole("button", { name: "Split terminals", exact: true }).click();
+  const badge = page.locator("#terminal-agent-status");
+  await badge.waitFor();
+  const rail = page.locator("#workspace-state-" + first.id);
+  for (const [revision, label] of ["Working", "Done", "Blocked"].entries()) {
+    first.panes[0].program_status = { state: label.toLowerCase(), revision: revision + 1 };
+    await page.evaluate(() => refreshWorkspace(true));
+    assert.equal(await badge.textContent(), label);
+    assert.equal(await rail.textContent(), label);
+  }
+  delete first.panes[0].program_status;
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await badge.textContent(), "Approval");
+  assert.equal(await rail.textContent(), "Needs reply");
+  assert.deepEqual(errors, []);
+});
+
+test("browser Done reads survive an inbox scan under an override and expire on revision or removal", async (t) => {
+  const { page, second, errors } = await setup(t);
+  const pane = second.panes[0];
+  const refresh = async () => {
+    await page.evaluate(() => refreshWorkspace(true));
+    await page.locator("#agent-inbox[aria-busy=false]").waitFor();
+  };
+  const receipts = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("daedalus.inbox.viewed")));
+  const done = { state: "done", revision: 3 };
+  pane.program_status = done;
+  await page.evaluate(() => refreshWorkspace(true));
+  await open(page);
+  const row = page.locator("#inbox-results article").filter({ hasText: "Venus" });
+  await row.getByRole("button", { name: "Mark read" }).click();
+  delete pane.program_status;
+  pane.agent_state = "idle";
+  await refresh();
+  assert.match(await row.innerText(), /Idle/);
+  pane.program_status = done;
+  pane.agent_state = "waiting_for_approval";
+  await refresh();
+  assert.equal(await row.count(), 0);
+  pane.program_status = { state: "done", revision: 5 };
+  await refresh();
+  assert.match(await row.innerText(), /Done/);
+  assert.deepEqual(await receipts(), []);
+  await row.getByRole("button", { name: "Mark read" }).click();
+  second.panes = [];
+  await refresh();
+  assert.deepEqual(await receipts(), []);
+  assert.deepEqual(errors, []);
+});

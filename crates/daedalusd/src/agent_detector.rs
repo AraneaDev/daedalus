@@ -1,4 +1,6 @@
+mod provider;
 use daedalus_proto::AgentState;
+use provider::Provider;
 use std::time::{Duration, Instant};
 
 const MAX_TAIL_BYTES: usize = 2048;
@@ -113,11 +115,6 @@ fn strip_escapes(bytes: &[u8]) -> (Vec<u8>, usize) {
     (out, bytes.len())
 }
 
-fn contains_input_prompt(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    INPUT_PROMPT_PATTERNS.iter().any(|pat| lower.contains(pat))
-}
-
 fn contains_spinner_or_thinking(text: &str) -> bool {
     if text.chars().any(|c| SPINNER_GLYPHS.contains(&c)) {
         return true;
@@ -147,6 +144,7 @@ fn recent_tail_window(tail: &str) -> &str {
 /// Pure, debounced state machine detecting [`AgentState`] for a `PaneRole::Agent` PTY stream.
 #[derive(Debug, Clone)]
 pub struct AgentStateDetector {
+    provider: Option<Provider>,
     state: AgentState,
     tail: String,
     /// Unterminated escape sequence from the end of the previous read.
@@ -170,11 +168,28 @@ impl AgentStateDetector {
     /// Creates a new detector with an explicit initial timestamp (useful for deterministic tests).
     pub fn with_now(now: Instant) -> Self {
         Self {
+            provider: None,
             state: AgentState::Idle,
             tail: String::new(),
             pending_escape: Vec::new(),
             last_output: now,
             override_state: None,
+        }
+    }
+
+    pub(crate) fn configure(&mut self, argv: &[String]) {
+        self.provider = Provider::load(argv);
+    }
+
+    pub(crate) fn overridden(&self) -> bool {
+        self.override_state.is_some()
+    }
+
+    fn contains_input_prompt(&self, text: &str) -> bool {
+        let lower = text.to_ascii_lowercase();
+        match &self.provider {
+            Some(rule) => rule.matches(&lower),
+            None => INPUT_PROMPT_PATTERNS.iter().any(|pat| lower.contains(pat)),
         }
     }
 
@@ -232,9 +247,13 @@ impl AgentStateDetector {
 
         self.last_output = now;
 
-        let clean_has_prompt = contains_input_prompt(&clean);
-        let clean_has_active_marker = contains_spinner_or_thinking(&clean);
         let clean_has_substantive = clean.chars().any(|c| !c.is_whitespace());
+        let clean = match self.provider.as_mut() {
+            Some(provider) => provider.filter(&mut self.tail, clean),
+            None => clean,
+        };
+        let clean_has_prompt = self.contains_input_prompt(&clean);
+        let clean_has_active_marker = contains_spinner_or_thinking(&clean);
 
         // Once the agent resumes spinning/thinking after a prompt, clear the old
         // tail window so the previous prompt does not keep re-triggering WaitingForApproval.
@@ -254,7 +273,7 @@ impl AgentStateDetector {
         }
 
         let window = recent_tail_window(&self.tail);
-        let next_state = if contains_input_prompt(window) {
+        let next_state = if self.contains_input_prompt(window) {
             AgentState::WaitingForApproval
         } else if clean_has_active_marker || clean_has_substantive {
             AgentState::Thinking
@@ -532,5 +551,90 @@ mod tests {
             det.observe_output(b"Allow this command? (y/n)", t0),
             Some(AgentState::WaitingForApproval)
         );
+    }
+
+    #[test]
+    fn provider_fixtures_measure_false_prompts_and_misses() {
+        let config = r#"
+            [[provider]]
+            command = ["env", "MODE=review", "claude"]
+            prompts = ["Allow once", "Continue this tool?"]
+            ignore = ["example:", "printf"]
+
+            [[provider]]
+            command = ["codex"]
+            prompts = ["Would you like to run the following command?", "Do you want to proceed?"]
+        "#;
+        let wrapped = &["/usr/bin/env", "MODE=review", "claude", "--resume"][..];
+        let codex = &["/opt/bin/codex"][..];
+        let fixtures = [
+            (wrapped, "Allow once", true),
+            (wrapped, "Continue this tool?", true),
+            (wrapped, "Example: Allow once", false),
+            (wrapped, "printf 'Allow once'", false),
+            (wrapped, "Changes were approved", false),
+            (codex, "Would you like to run the following command?", true),
+            (codex, "Do you want to proceed?", true),
+            (codex, "Run this command in a new terminal.", false),
+            (
+                &["env", "MODE=other", "claude"][..],
+                "Permission required",
+                true,
+            ),
+        ];
+        for (settings, expected) in [(None, (4, 2)), (Some(config), (0, 0))] {
+            let mut errors = (0, 0);
+            for (argv, text, waiting) in fixtures {
+                let mut detector = AgentStateDetector::new();
+                if let Some(settings) = settings {
+                    let argv: Vec<_> = argv.iter().map(|arg| arg.to_string()).collect();
+                    detector.provider = Provider::select(settings, &argv).unwrap();
+                }
+                for chunk in text.as_bytes().chunks(4) {
+                    detector.observe_output(chunk, Instant::now());
+                }
+                let detected = detector.state() == AgentState::WaitingForApproval;
+                errors.0 += usize::from(detected && !waiting);
+                errors.1 += usize::from(!detected && waiting);
+            }
+            assert_eq!(errors, expected);
+        }
+    }
+
+    #[test]
+    fn invalid_provider_settings_do_not_replace_generic_detection() {
+        for text in [
+            "bad toml",
+            "[[provider]]\ncommand=['env']\nprompts=[]",
+            "[[provider]]\ncommand=['env']\nprompts=[' ']",
+            "[[provider]]\ncommand=['env']\nprompts=['yes']\nother=1",
+        ] {
+            assert!(Provider::select(text, &["env".into()]).is_err());
+        }
+    }
+
+    #[test]
+    fn provider_ignore_outlives_the_tail_and_resets_at_newline() {
+        let config = r#"
+            [[provider]]
+            command = ["tool"]
+            prompts = ["Allow once"]
+            ignore = ["Example:"]
+        "#;
+        for size in [4, 4096] {
+            let mut detector = AgentStateDetector::new();
+            detector.provider = Provider::select(config, &["tool".into()]).unwrap();
+            let text = format!("Example:{}Allow once", " ".repeat(3000));
+            for chunk in text.as_bytes().chunks(size) {
+                detector.observe_output(chunk, Instant::now());
+                assert_ne!(detector.state(), AgentState::WaitingForApproval);
+            }
+            detector.observe_output(b"\nAllow once", Instant::now());
+            assert_eq!(detector.state(), AgentState::WaitingForApproval);
+        }
+        for phrase in ["Example:", "Allow once"] {
+            let bad = config.replace(phrase, &"x".repeat(APPROVAL_WINDOW_BYTES + 1));
+            assert!(Provider::select(&bad, &["tool".into()]).is_err());
+        }
     }
 }

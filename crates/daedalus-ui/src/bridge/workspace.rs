@@ -1079,6 +1079,7 @@ mod tests {
             last_exit_code: None,
             has_failure_trace: false,
             pinned: false,
+            program_status: None,
             agent_state: None,
             tab_activity: None,
             launch_preset: None,

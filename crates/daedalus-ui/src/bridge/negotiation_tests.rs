@@ -61,6 +61,7 @@ async fn launch_hint_only_fills_missing_agent_metadata_for_older_daemons() {
         last_exit_code: None,
         has_failure_trace: false,
         pinned: false,
+        program_status: None,
         agent_state: None,
         tab_activity: None,
         launch_preset: None,

@@ -406,12 +406,10 @@ impl TerminalControls {
                     .map_or_else(|| status.to_owned(), |text| format!("{text}. {status}"));
                 tab.set_description(description);
             }
-            if let Some(agent) = state
-                .panes
-                .get(&id)
-                .and_then(|pane| pane.summary.agent_state)
-            {
-                let status = agent.header_description();
+            if let Some(agent) = state.panes.get(&id).and_then(|pane| {
+                daedalus_ui::state::inbox::InboxStatus::from_summary(&pane.summary)
+            }) {
+                let status = agent.description();
                 let description = match tab.description() {
                     Some(text) => format!("{text}. {status}"),
                     None => status.to_owned(),

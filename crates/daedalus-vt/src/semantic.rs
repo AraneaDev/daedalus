@@ -70,6 +70,7 @@ pub struct TrackedOutcome {
 }
 
 pub struct CommandTracker {
+    programs: crate::program_status::Programs,
     activity: Option<daedalus_proto::types::TerminalActivity>,
     pane_id: PaneId,
     engine: Box<dyn VtEngine>,
@@ -87,6 +88,7 @@ pub struct CommandTracker {
 impl CommandTracker {
     pub fn new(pane_id: PaneId, engine: Box<dyn VtEngine>) -> Self {
         Self {
+            programs: Default::default(),
             activity: None,
             pane_id,
             engine,
@@ -121,6 +123,10 @@ impl CommandTracker {
         self.activity.as_ref()
     }
 
+    pub fn program_status(&self) -> Option<daedalus_proto::ProgramStatus> {
+        self.programs.status
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> TrackedOutcome {
         let mut outcome = TrackedOutcome::default();
         let mut start = 0;
@@ -133,6 +139,8 @@ impl CommandTracker {
                 if let Some(r) = &mut self.runner {
                     r.feed(&bytes[start..=i]);
                 }
+                self.programs
+                    .feed(&bytes[start..=i], &mut outcome.terminal_replies);
                 let events = self.engine.feed(&bytes[start..=i]);
                 self.process_events(events, &mut outcome);
                 start = i + 1;
@@ -143,6 +151,8 @@ impl CommandTracker {
             if let Some(r) = &mut self.runner {
                 r.feed(&bytes[start..]);
             }
+            self.programs
+                .feed(&bytes[start..], &mut outcome.terminal_replies);
             let events = self.engine.feed(&bytes[start..]);
             self.process_events(events, &mut outcome);
         }
@@ -166,6 +176,7 @@ impl CommandTracker {
                     outcome.status_changed.push((self.status, self.cwd.clone()));
                 }
                 SemanticEvent::PromptStart => {
+                    self.programs.end_command();
                     if !matches!(self.status, PaneStatus::Exited { .. }) {
                         self.status = PaneStatus::Idle;
                         outcome.status_changed.push((self.status, self.cwd.clone()));
@@ -227,6 +238,7 @@ impl CommandTracker {
         if let Some(r) = &mut self.runner {
             r.finish(code);
         }
+        self.programs.end_command();
         self.status = PaneStatus::Exited { code };
     }
 

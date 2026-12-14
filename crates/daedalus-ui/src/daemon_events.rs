@@ -33,6 +33,9 @@ impl DaedalusApp {
             self.state.workbench = None;
         }
         self.state.connection = ConnectionState::Connected;
+        if self.state.workspace_list_loaded {
+            self.state.observe_inbox_alerts(&self.ui_config);
+        }
         if previous != ConnectionState::Connected {
             self.run_pane_search();
             if self.state.active_overlay() == Some(daedalus_ui::state::ActiveOverlay::Settings)
@@ -443,6 +446,8 @@ impl DaedalusApp {
                 pane_id,
                 state,
             } => {
+                // The membership update carries both signals. Wait for it before
+                // alerting so inference cannot race a simultaneous OSC report.
                 self.state.apply_agent_state(workspace_id, pane_id, state);
             }
             UiEvent::WorkspaceRuntimeUpdated {
@@ -673,6 +678,7 @@ impl DaedalusApp {
                 self.state.register_pane_preserving_tab(summary);
             }
         }
+        self.state.observe_inbox_alerts(&self.ui_config);
         self.schedule_resize_flush();
     }
 
@@ -682,6 +688,7 @@ impl DaedalusApp {
         self.live_snapshot_retries.remove(&pane_id);
         self.setup_installer_finished(pane_id, None);
         self.state.remove_session(pane_id);
+        self.state.observe_inbox_alerts(&self.ui_config);
         if let Some(daedalus_ui::agent_board::Action::Attention(target)) =
             &self.state.agent_board.focused
             && target.resolve(&self.state).is_none()
@@ -725,6 +732,7 @@ impl DaedalusApp {
         }
         self.restore_session_names(&workspaces);
         self.state.set_workspaces(workspaces);
+        self.state.observe_inbox_alerts(&self.ui_config);
         self.resize_requests
             .retain(|pane_id, _| self.state.panes.contains_key(pane_id));
         self.deferred_snapshot_needed
@@ -808,6 +816,7 @@ impl DaedalusApp {
             window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
         }
         if let Some((id, code)) = ended {
+            self.state.observe_inbox_alerts(&self.ui_config);
             self.setup_installer_finished(id, code);
         }
         if let Some(pane_id) = changed_pane {

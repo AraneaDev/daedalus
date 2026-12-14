@@ -52,6 +52,7 @@ pub(super) struct PaneOutput {
     pub(super) pane_id: PaneId,
     pub(super) tracker: CommandTracker,
     pub(super) detector: Option<AgentStateDetector>,
+    announced_program: Option<daedalus_proto::ProgramStatus>,
     seq: u64,
     pub(super) dirty: bool,
     pub(super) runner_metadata_dirty: bool,
@@ -122,6 +123,7 @@ impl PaneOutput {
                 tracker
             },
             detector: (role == PaneRole::Agent).then(AgentStateDetector::new),
+            announced_program: None,
             seq: 0,
             dirty: false,
             runner_metadata_dirty: false,
@@ -136,7 +138,26 @@ impl PaneOutput {
         }
     }
 
-    pub(super) fn emit_agent_state(&self, state: Option<AgentState>) {
+    pub(super) fn program_status(&self) -> Option<daedalus_proto::ProgramStatus> {
+        if self
+            .detector
+            .as_ref()
+            .is_some_and(AgentStateDetector::overridden)
+        {
+            return None;
+        }
+        self.tracker.program_status()
+    }
+
+    /// Keep terminal reports out of the Board and journal's agent state.
+    /// Membership watchers also cover panes without a grid subscription.
+    pub(super) fn publish_status(&mut self, state: Option<AgentState>) {
+        let program = self.program_status();
+        if self.announced_program != program || (state.is_some() && program.is_none()) {
+            self.announced_program = program;
+            let _ = self.events.send(ServerEvent::WorkspaceMembershipChanged);
+        }
+
         if let Some(state) = state {
             self.journal.record(daedalus_proto::ActivityKind::Agent {
                 pane_id: self.pane_id,
@@ -254,10 +275,11 @@ impl PaneOutput {
                 has_failure_trace,
             });
         }
-        if let Some(detector) = self.detector.as_mut() {
-            let state = detector.observe_output(bytes, Instant::now());
-            self.emit_agent_state(state);
-        }
+        let state = self
+            .detector
+            .as_mut()
+            .and_then(|detector| detector.observe_output(bytes, now));
+        self.publish_status(state);
     }
 
     pub(super) fn tick_runner_metadata(&mut self) {
@@ -444,10 +466,11 @@ impl PaneOutput {
         }
         self.dirty |= self.role == PaneRole::Runner;
         self.flush_delta();
-        if let Some(detector) = self.detector.as_mut() {
-            let state = detector.observe_exit(exit_code);
-            self.emit_agent_state(state);
-        }
+        let state = self
+            .detector
+            .as_mut()
+            .and_then(|detector| detector.observe_exit(exit_code));
+        self.publish_status(state);
         self.journal.record(daedalus_proto::ActivityKind::Exit {
             pane_id: self.pane_id,
             role: self.role,
@@ -471,6 +494,60 @@ impl PaneOutput {
 mod tests {
     use super::*;
     use tokio::sync::broadcast;
+
+    #[test]
+    fn program_status_respects_overrides_and_never_issues_input() {
+        let (events, mut receiver) = broadcast::channel(16);
+        let mut output = PaneOutput::new(
+            WorkspaceId::new(),
+            PaneId::new(),
+            PaneRole::Agent,
+            80,
+            10,
+            EventPublisher::new(events),
+            Default::default(),
+        );
+        let now = Instant::now();
+        let (writer, mut writes) = mpsc::channel(8);
+        for _ in 0..2 {
+            output.feed_at(
+                b"\x1b]7501;state=blocked:kind=permission:msg=eWVz\x07",
+                &writer,
+                now,
+                0,
+            );
+        }
+        let blocked = output.program_status().unwrap();
+        assert_eq!(blocked.state, daedalus_proto::ProgramState::Blocked);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(ServerEvent::WorkspaceMembershipChanged)
+        ));
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(output.detector.as_ref().unwrap().state(), AgentState::Idle);
+        output.feed_at(b"Working...", &writer, now, 0);
+        assert_eq!(output.program_status(), Some(blocked));
+        let state = output.detector.as_mut().unwrap().set_override(
+            AgentState::Idle,
+            now,
+            Duration::from_secs(30),
+        );
+        output.publish_status(state);
+        assert_eq!(output.program_status(), None);
+        output.feed_at(b"\x1b]7501;state=done\x07", &writer, now, 0);
+        assert_eq!(output.program_status(), None);
+        let state = output
+            .detector
+            .as_mut()
+            .unwrap()
+            .observe_tick(now + Duration::from_secs(31));
+        output.publish_status(state);
+        assert_eq!(
+            output.program_status().unwrap().state,
+            daedalus_proto::ProgramState::Done
+        );
+        assert!(writes.try_recv().is_err());
+    }
 
     #[test]
     fn retain_frame_evicts_oldest_past_frame_budget_and_keeps_totals() {
