@@ -109,6 +109,7 @@ impl CommandTracker {
     }
 
     pub fn start_direct_command(&mut self) {
+        self.programs.reset_records();
         self.status = PaneStatus::Busy;
         if self.runner_enabled {
             self.runner = Some(crate::runner::RunnerObserver::new());

@@ -65,7 +65,7 @@ function pruneReceipts(entries, retainedBoardKeys = null) {
       viewed.delete(key);
     } else if (target[1] === "pane") {
       const pane = entry.panes.find(({ id }) => id === target[2]);
-      if (!pane || pane.program_status?.revision > target[4]) viewed.delete(key);
+      if (!pane || (pane.program_status?.state === "done" && pane.program_status.revision > target[4])) viewed.delete(key);
     } else if (retainedBoardKeys && boards.get(workspace)?.historyLoaded && !retainedBoardKeys.has(key)) {
       viewed.delete(key);
     }

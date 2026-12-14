@@ -35,7 +35,10 @@ printf '\033]7501;state=done\007'
 printf '\033]7501;state=clear\007'
 ```
 
-A new shell prompt clears working and blocked states. For an interactive demonstration, run
+A new shell prompt clears working and blocked states. Starting the next command clears
+retained completions and errors in shells with command tracking.
+
+For an interactive demonstration, run
 the following command, leave it waiting while you visit another workspace, then return to
 the terminal and press Enter.
 

@@ -23,8 +23,8 @@ enum Parse {
 pub(super) struct Programs {
     parse: Parse,
     body: Vec<u8>,
-    // Oldest first. Only the id and state are required for presentation.
-    records: Vec<(String, ProgramState)>,
+    // Oldest first. Revealing a hidden record must preserve its revision.
+    records: Vec<(String, ProgramStatus)>,
     revision: u64,
     pub status: Option<ProgramStatus>,
 }
@@ -44,8 +44,7 @@ impl Programs {
                 }
                 (Escape, b'P' | b'X' | b'^' | b'_') => Skip,
                 (Escape, b'c') => {
-                    self.records.clear();
-                    self.refresh();
+                    self.reset_records();
                     Ground
                 }
                 (Osc, 7) | (Terminator, b'\\') => {
@@ -81,11 +80,28 @@ impl Programs {
             return;
         };
         if let Some(state) = state {
-            self.records.retain(|(key, _)| key != id);
+            let previous = self
+                .records
+                .iter()
+                .position(|(key, _)| key == id)
+                .map(|index| self.records.remove(index));
+            let record = match previous {
+                Some(record) if record.1.state == state => record,
+                _ => {
+                    self.revision = self.revision.saturating_add(1);
+                    (
+                        id.to_owned(),
+                        ProgramStatus {
+                            state,
+                            revision: self.revision,
+                        },
+                    )
+                }
+            };
             if self.records.len() == RECORD_LIMIT {
                 self.records.remove(0);
             }
-            self.records.push((id.to_owned(), state));
+            self.records.push(record);
         } else if id.is_empty() {
             self.records.clear();
         } else {
@@ -96,32 +112,30 @@ impl Programs {
         self.refresh();
     }
 
+    pub fn reset_records(&mut self) {
+        self.records.clear();
+        self.status = None;
+    }
+
     pub fn end_command(&mut self) {
         self.records
-            .retain(|(_, state)| matches!(state, ProgramState::Done | ProgramState::Error));
+            .retain(|(_, status)| matches!(status.state, ProgramState::Done | ProgramState::Error));
         self.refresh();
     }
 
     fn refresh(&mut self) {
         // Surface a blocked worker even when its parent is still running.
-        let state = self
+        self.status = self
             .records
             .iter()
-            .map(|(_, state)| *state)
-            .max_by_key(|s| match s {
+            .map(|(_, status)| *status)
+            .max_by_key(|s| match s.state {
                 ProgramState::Blocked => 4,
                 ProgramState::Error => 3,
                 ProgramState::Working => 2,
                 ProgramState::Done => 1,
                 ProgramState::Idle => 0,
             });
-        if self.status.map(|s| s.state) != state {
-            self.revision = self.revision.saturating_add(1);
-            self.status = state.map(|state| ProgramStatus {
-                state,
-                revision: self.revision,
-            });
-        }
     }
 }
 
@@ -223,17 +237,40 @@ mod tests {
             tracker.program_status(),
             Some(ProgramStatus {
                 state: Done,
-                revision: 4
+                revision: 2
             })
         );
         tracker.feed(b"\x1b]7501;state=working:id=aa\x07\x1b]7501;state=done:id=aa\x07");
-        assert_eq!(tracker.program_status().unwrap().revision, 6);
+        assert_eq!(tracker.program_status().unwrap().revision, 5);
         for byte in b"\x1b]7501;state=clear\x07" {
             tracker.feed(&[*byte]);
         }
         assert_eq!(tracker.program_status(), None);
         tracker
             .feed(b"\x1b]7501;state=idle:state=error:msg=SGk\x07\x1b]7501;state=blocked:id=b\x07");
+        tracker.feed(b"\x1b]133;C\x07");
+        assert_eq!(tracker.program_status(), None);
+        tracker.feed(b"\x1b]7501;state=done:id=a\x07");
+        let done = tracker.program_status().unwrap();
+        assert_eq!(done.state, Done);
+        assert!(done.revision > 5);
+        tracker.feed(b"\x1b]7501;state=working:id=b\x07");
+        let working = tracker.program_status().unwrap();
+        assert_eq!(working.state, Working);
+        tracker.feed(b"\x1b]7501;state=working:id=b\x07");
+        assert_eq!(tracker.program_status(), Some(working));
+        tracker.feed(b"\x1b]7501;state=clear:id=b\x07");
+        assert_eq!(tracker.program_status(), Some(done));
+
+        // Command boundaries must take effect in stream order, even across a split ST.
+        tracker.feed(b"\x1b]7501;state=error\x07\x1b]133;C\x1b");
+        tracker.feed(b"\\\x1b]7501;state=working\x07");
+        assert_eq!(tracker.program_status().unwrap().state, Working);
+        tracker.feed(b"\x1b]7501;state=error\x07\x1b]133;C\x07\x1b]7501;state=done:id=a\x07");
+        let next_done = tracker.program_status().unwrap();
+        assert_eq!(next_done.state, Done);
+        assert!(next_done.revision > working.revision);
+        tracker.feed(b"\x1b]7501;state=error\x07\x1b]7501;state=blocked:id=b\x07");
         tracker.mark_exited(Some(0));
         assert_eq!(tracker.program_status().unwrap().state, Error);
     }

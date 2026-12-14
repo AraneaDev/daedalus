@@ -245,7 +245,8 @@ pub enum ProgramState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProgramStatus {
     pub state: ProgramState,
-    /// Increases when the visible state changes, even within a single PTY read.
+    /// Identifies a program's state transition. Uncovering a previously hidden
+    /// report restores its original revision.
     pub revision: u64,
 }
 

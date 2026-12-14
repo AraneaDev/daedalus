@@ -545,6 +545,12 @@ test("browser Done reads survive an inbox scan under an override and expire on r
   pane.agent_state = "waiting_for_approval";
   await refresh();
   assert.equal(await row.count(), 0);
+  pane.program_status = { state: "working", revision: 4 };
+  await refresh();
+  assert.match(await row.innerText(), /Working/);
+  pane.program_status = done;
+  await refresh();
+  assert.equal(await row.count(), 0);
   pane.program_status = { state: "done", revision: 5 };
   await refresh();
   assert.match(await row.innerText(), /Done/);
