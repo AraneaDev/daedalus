@@ -228,6 +228,7 @@ impl DaemonServer {
             event_tx,
             state_store,
         ));
+        registry.start_automation();
         let listener = IpcListener::bind_endpoint(endpoint).await?;
         let external_hook = match events_socket_path {
             Some(events_path) => {
@@ -725,6 +726,7 @@ mod tests {
             ClientMessage::Ping,
             bus(own, Bus::Board),
             bus(own, Bus::Claim { name: "a".into() }),
+            action(ActionRequest::AutomationStatus { workspace_id: own }),
             action(ActionRequest::AgentPlanGet { workspace_id: own }),
             action(ActionRequest::AgentTimeline {
                 workspace_id: own,
@@ -753,6 +755,14 @@ mod tests {
                     mode: ApprovalMode::AutoStart,
                 },
             ),
+            action(ActionRequest::AutomationStatus {
+                workspace_id: other,
+            }),
+            action(ActionRequest::AutomationLifetime {
+                workspace_id: own,
+                helper: daedalus_proto::PaneId::new(),
+                stop_with_parent: true,
+            }),
             action(ActionRequest::AgentPlanGet {
                 workspace_id: other,
             }),

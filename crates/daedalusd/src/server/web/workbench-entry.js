@@ -2,6 +2,7 @@
 // top-level listener order.
 import * as workspaceSurfaces from "./workbench-workspace-surfaces.js";
 import "./workbench-recovery.js";
+import "./workbench-automation.js";
 import * as templateLibrary from "./workbench-template-library-ui.js";
 import { clearSharingReview, showSharing } from "./workbench-sharing.js";
 import { resetStatusEditor } from "./workbench-status-editor.js";

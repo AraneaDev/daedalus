@@ -1267,3 +1267,78 @@ async fn terminal_image_bridge_rejects_reconnect_and_sends_only_one_typed_paste(
     );
     conn.close().await;
 }
+
+#[tokio::test]
+async fn automation_bridge_requires_negotiated_actions_and_the_original_connection() {
+    use daedalus_proto::actions_v2::{
+        ActionReply, ActionRequest, ActionValue, AutomationState, EventCursor,
+    };
+    let (stream, mut peer) = ipc_pair().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+    let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
+    let workspace_id = WorkspaceId::new();
+    let request = ActionRequest::AutomationLifetime {
+        workspace_id,
+        helper: PaneId::new(),
+        stop_with_parent: true,
+    };
+    let command = |connection| UiCommand::Automation {
+        request: Box::new(request.clone()),
+        session: 5,
+        connection,
+    };
+    conn.capabilities.action_v2_ids = vec!["automation.status".into(), "automation.rule".into()];
+    for connection in [conn.session_id, uuid::Uuid::new_v4()] {
+        tokio::time::timeout(WAIT, handle_command(&conn, &sink, command(connection)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(UiEvent::Automation { result: Err(_), .. })
+        ));
+        if !super::automation::supported(&conn) {
+            conn.capabilities
+                .action_v2_ids
+                .push("automation.lifetime".into());
+        }
+    }
+    let server = async {
+        let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+        let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+            panic!("expected typed action")
+        };
+        assert_eq!(call.request, request);
+        assert!(call.request_id.is_some());
+        assert_eq!(call.session_id, Some(conn.session_id));
+        write_frame(
+            &mut peer,
+            &ServerMessage::Response {
+                id: frame.id,
+                result: Ok(ResponsePayload::ActionV2(Box::new(ActionReply {
+                    cursor: EventCursor {
+                        epoch: uuid::Uuid::new_v4(),
+                        sequence: 1,
+                    },
+                    result: ActionValue::Automation(AutomationState::default()),
+                }))),
+            },
+        )
+        .await
+        .unwrap();
+    };
+    tokio::time::timeout(WAIT, async {
+        let (result, ()) = tokio::join!(
+            handle_command(&conn, &sink, command(conn.session_id)),
+            server
+        );
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(events.try_recv(),Ok(UiEvent::Automation{session:5,result:Ok(_),connection,workspace_id:id}) if id==workspace_id && connection==conn.session_id)
+    );
+    conn.close().await;
+}

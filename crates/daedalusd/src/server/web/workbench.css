@@ -2828,3 +2828,16 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #personal-terminal p { margin: 0; overflow-wrap: anywhere; }
 #personal-terminal .controls button { white-space: normal; }
 #personal-palette { font-family: var(--mono); min-width: 0; }
+
+#automation { overflow-wrap: anywhere; }
+#automation section, #automation-create {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+  margin-top: var(--space-3);
+}
+#automation h3 { margin: 0; }
+#automation label, #automation p, #automation button { margin-top: var(--space-2); }
+#automation button { white-space: normal; }
+#automation select { max-width: 100%; min-width: 0; width: 100%; }
+#automation ul { padding-inline-start: var(--space-4); }
+#automation-status:empty { display: none; }

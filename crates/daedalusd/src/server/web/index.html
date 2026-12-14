@@ -480,6 +480,35 @@
     </form>
   </dialog>
 
+  <dialog id="automation" aria-labelledby="automation-title">
+    <header>
+      <h2 id="automation-title" class="dialog-icon" data-icon="activity">Automation and helpers</h2>
+      <button type="button" class="dialog-icon" data-icon="close" data-close aria-label="Close"></button>
+    </header>
+    <p id="automation-project"></p>
+    <p id="automation-status" role="status"></p>
+    <div id="automation-summary"></div>
+    <form id="automation-create">
+      <h3>New rule</h3>
+      <label>When<select id="automation-trigger">
+        <option value="runner_failed">Runner fails</option>
+        <option value="blocked">Terminal needs attention</option>
+        <option value="done">Program finishes</option>
+      </select></label>
+      <label>In terminal<select id="automation-source" required></select></label>
+      <label>Then<select id="automation-action">
+        <option value="forward_failure">Paste the failure into an Agent</option>
+        <option value="record">Record the event</option>
+      </select></label>
+      <label>Destination<select id="automation-target" required></select></label>
+      <p>Rules apply to these exact terminals until the daemon stops. Forwarding pastes output without pressing Enter. Review it before submitting.</p>
+      <div class="dialog-actions">
+        <button type="button" id="automation-refresh">Refresh</button>
+        <button type="submit" class="primary" data-agent-action="automation.rule">Enable rule</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="recovery" aria-labelledby="recovery-heading">
     <header>
       <h2 id="recovery-heading" class="dialog-icon" data-icon="history">Recovery</h2>
@@ -499,6 +528,7 @@
         <button id="choose-saved-runners" type="button" data-agent-action="setup.launch_runner" hidden class="dialog-icon" data-icon="launch">Run saved tests</button>
         <button id="open-project-actions" type="button" aria-haspopup="dialog" hidden class="dialog-icon" data-icon="launch">Project actions</button>
         <button id="workspace-menu-settings" type="button" data-agent-action="settings.get" class="dialog-icon" data-icon="settings">Workspace settings</button>
+        <button id="open-automation" type="button" aria-haspopup="dialog" class="dialog-icon" data-icon="activity" data-agent-action="automation.status" hidden>Automation and helpers</button>
         <button id="open-recovery" type="button" aria-haspopup="dialog" class="dialog-icon" data-icon="history" data-agent-action="recovery.list">Recovery</button>
         <button id="open-worktrees" type="button" data-agent-action="worktree.list" class="dialog-icon" data-icon="branch">Worktrees</button>
         <button id="open-status-editor" type="button" data-agent-action="status.publish" class="dialog-icon" data-icon="activity">Manage status</button>

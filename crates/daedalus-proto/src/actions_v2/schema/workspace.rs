@@ -1,3 +1,4 @@
+use super::super::{AutomationReport, AutomationRule, AutomationState, HelperLink};
 use super::super::{RecoveryEntry, RecoveryState};
 use super::super::{TerminalTask, TerminalTasks};
 use super::{Shape, fields, json, object};
@@ -342,3 +343,22 @@ record!(TerminalTask {
     vertical: bool,
     ratio: u16,
 });
+
+record!(AutomationRule { id: uuid::Uuid, source: PaneId, trigger: String, action: String, target: Option<PaneId>, enabled: bool, });
+
+record!(AutomationReport {
+    rule: uuid::Uuid,
+    at_ms: u64,
+    message: String,
+});
+
+record!(HelperLink {
+    parent: PaneId,
+    parent_name: String,
+    helper: PaneId,
+    name: String,
+    stop_with_parent: bool,
+    status: String,
+});
+
+record!(AutomationState { rules: Vec<AutomationRule>, reports: Vec<AutomationReport>, helpers: Vec<HelperLink>, });

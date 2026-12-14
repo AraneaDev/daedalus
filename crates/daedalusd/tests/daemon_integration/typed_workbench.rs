@@ -30,7 +30,7 @@ pub(super) struct TypedFixture {
     task: tokio::task::JoinHandle<std::io::Result<()>>,
     next_id: u64,
     session: Uuid,
-    evidence_scenario: Option<&'static str>,
+    pub(super) evidence_scenario: Option<&'static str>,
 }
 
 impl TypedFixture {
@@ -1840,3 +1840,7 @@ mod recovery;
 
 #[path = "typed_workbench/terminal_tasks.rs"]
 mod terminal_tasks;
+
+#[cfg(unix)]
+#[path = "typed_workbench/automation.rs"]
+mod automation;

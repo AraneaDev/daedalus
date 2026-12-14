@@ -8,7 +8,6 @@ use daedalus_ui::{
     bridge::UiCommand,
     state::{ConnectionState, RecoveryChoice, SessionAction},
 };
-use unicode_width::UnicodeWidthChar;
 
 fn row(choice: RecoveryChoice, label: impl Into<String>) -> SessionAction {
     SessionAction::Recovery {
@@ -17,28 +16,8 @@ fn row(choice: RecoveryChoice, label: impl Into<String>) -> SessionAction {
     }
 }
 
-// Keep output inert and visibly separate from every actionable row.
 fn lines(rows: &mut Vec<SessionAction>, text: &str) {
-    for line in text.lines() {
-        let mut part = String::from("│ ");
-        let mut width = 0;
-        for c in line.chars() {
-            let c = match c {
-                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' => '�',
-                c if c.is_control() => ' ',
-                c => c,
-            };
-            let n = c.width().unwrap_or(1);
-            if width + n > 30 {
-                rows.push(row(Notice, part));
-                part = String::from("│ ");
-                width = 0;
-            }
-            width += n;
-            part.push(c);
-        }
-        rows.push(row(Notice, part));
-    }
+    super::session_actions::notice_lines(rows, text, |part| row(Notice, part));
 }
 
 fn terminal_label(entry: &RecoveryEntry) -> String {

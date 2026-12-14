@@ -215,6 +215,20 @@ impl DaedalusApp {
                 task,
                 result,
             } => self.receive_task_shell(workspace_id, navigation, task, result),
+            UiEvent::AutomationCapability(connection) => {
+                if self.state.daemon_features.automation != connection
+                    && self.state.action_palette.is_automation()
+                {
+                    self.state.action_palette.close();
+                }
+                self.state.daemon_features.automation = connection;
+            }
+            UiEvent::Automation {
+                workspace_id,
+                session,
+                connection,
+                result,
+            } => self.receive_automation(workspace_id, session, connection, result),
             UiEvent::RecoveryCapability(supported) => {
                 self.state.daemon_features.recovery = supported
             }
