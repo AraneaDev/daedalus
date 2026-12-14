@@ -74,6 +74,7 @@ fn preset(id: &str) -> Assignment {
 
 fn summary(workspace_id: WorkspaceId) -> PaneSummary {
     PaneSummary {
+        assignment_id: None,
         id: PaneId::new(),
         workspace_id,
         role: PaneRole::Service,

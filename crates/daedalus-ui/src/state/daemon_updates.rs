@@ -43,12 +43,14 @@ impl AppState {
                 status,
                 cwd,
             } => {
+                let focused = self.panel_focus();
                 if let Some(pane) = self.panes.get_mut(&pane_id) {
                     pane.summary.status = status;
                     if cwd.is_some() {
                         pane.summary.cwd = cwd;
                     }
                 }
+                self.restore_panel_focus(focused);
 
                 None
             }
@@ -70,12 +72,14 @@ impl AppState {
             }
             ServerEvent::PaneExited { pane_id, exit_code } => {
                 let status = PaneStatus::Exited { code: exit_code };
+                let focused = self.panel_focus();
                 if let Some(pane) = self.panes.get_mut(&pane_id) {
                     pane.summary.status = status;
                     if exit_code.is_some() {
                         pane.summary.last_exit_code = exit_code;
                     }
                 }
+                self.restore_panel_focus(focused);
 
                 None
             }

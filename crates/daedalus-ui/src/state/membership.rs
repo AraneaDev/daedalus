@@ -54,7 +54,10 @@ impl AppState {
             if let Some(pane_id) = previous_focus.filter(|id| live_panes.contains(id)) {
                 // Keep the existing focus even if the user never explicitly selected
                 // this role's tab and the daemon appended a sibling.
-                self.select_role_pane(workspace_id, self.focused_role, pane_id);
+                if self.panel_preset(self.focused_role).is_none() {
+                    self.select_role_pane(workspace_id, self.panes[&pane_id].summary.role, pane_id);
+                }
+                self.restore_panel_focus(Some(pane_id));
             } else if previous_focus.is_some() || previously_empty {
                 self.focus_available_session();
             }
@@ -77,6 +80,7 @@ impl AppState {
 
     /// Inserts or updates a single workspace and synchronizes its pane summaries.
     pub fn upsert_workspace(&mut self, ws: WorkspaceInfo) {
+        let focused = self.panel_focus();
         let ws = self.cache_workspace(ws);
         self.panes
             .retain(|id, pane| pane.summary.workspace_id != ws.id || ws.panes.contains(id));
@@ -99,6 +103,7 @@ impl AppState {
             self.retire_workspace_navigation();
             self.active_workspace_id = Some(ws_id);
         }
+        self.restore_panel_focus(focused);
         self.refresh_close_workspace();
     }
 
@@ -154,6 +159,7 @@ impl AppState {
 
     /// Records the new pane in workspace order and preserves an existing terminal grid.
     pub fn register_pane(&mut self, summary: PaneSummary, select_tab: bool) {
+        let focused = self.panel_focus();
         if let Some(ws) = self
             .workspaces
             .iter_mut()
@@ -166,6 +172,9 @@ impl AppState {
             self.select_role_pane(summary.workspace_id, summary.role, summary.id);
         }
         self.cache_pane(summary);
+        if !select_tab {
+            self.restore_panel_focus(focused);
+        }
     }
 
     pub fn register_pane_preserving_tab(&mut self, summary: PaneSummary) {

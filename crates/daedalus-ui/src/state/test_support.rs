@@ -30,6 +30,7 @@ pub(crate) fn row_text(row: &GridRow) -> String {
 
 pub(crate) fn make_pane_summary(ws_id: WorkspaceId, role: PaneRole) -> PaneSummary {
     PaneSummary {
+        assignment_id: None,
         id: PaneId::new(),
         workspace_id: ws_id,
         role,

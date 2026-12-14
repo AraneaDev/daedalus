@@ -85,6 +85,7 @@ record!(PaneSummary {
     launch_preset: String,
     tab_activity: PaneTabActivity,
     program_status: ProgramStatus,
+    assignment_id: String,
     session_name: String,
     default_shell_fallback: String,
     pinned: bool,

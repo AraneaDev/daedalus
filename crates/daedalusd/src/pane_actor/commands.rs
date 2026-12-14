@@ -212,6 +212,7 @@ impl PaneCommands {
                         .or_else(|| output.tracker.last_exit_code()),
                     has_failure_trace: output.failure_trace().is_some(),
                     launch_preset: self.launch_preset.clone(),
+                    assignment_id: None,
                     session_name: None,
                     default_shell_fallback: None,
                     pinned: output.pinned && !observed_exit,

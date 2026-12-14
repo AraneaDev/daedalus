@@ -83,7 +83,7 @@ impl DaedalusApp {
         let (x, y) = self.pointer.position;
         let (cell_w, cell_h) = metrics.cell;
         let layout = self.layout_for(metrics);
-        let Some(pane_rect) = layout.pane(surface.role) else {
+        let Some(pane_rect) = layout.pane(self.state.focused_role) else {
             return;
         };
 
@@ -131,6 +131,7 @@ mod tests {
         let id = PaneId::new();
         let role = PaneRole::Runner;
         let mut pane = PaneViewState::from_summary(PaneSummary {
+            assignment_id: None,
             id,
             role,
             workspace_id: WorkspaceId::new(),

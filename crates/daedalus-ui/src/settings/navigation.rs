@@ -208,6 +208,17 @@ impl SettingsDialog {
                     }
                     Page::Preferences => self.preference_control(c),
                     Page::Workspace => match c {
+                        PanelPreset(_) => {
+                            self.toggle_picker(c);
+                            SettingsAction::None
+                        }
+                        ChoosePanelPreset(panel, index) => {
+                            self.workspace_draft.panels[panel as usize] =
+                                index.map(|i| self.panel_presets()[i].id.clone());
+                            self.workspace_draft.saved = false;
+                            self.finish_picker_choice(PanelPreset(panel));
+                            SettingsAction::None
+                        }
                         WorkspaceSplit => {
                             self.workspace_draft.split = !self.workspace_draft.split;
                             self.workspace_draft.saved = false;

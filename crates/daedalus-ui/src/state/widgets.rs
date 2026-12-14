@@ -59,11 +59,14 @@ impl AppState {
 
     /// Single-line summary shared by terminal headers, the focused view and accessibility.
     pub fn widget_label(&self, role: PaneRole) -> Option<String> {
+        self.widget_label_for(role, self.pane_for_role(role))
+    }
+
+    pub fn widget_label_for(&self, role: PaneRole, pane: Option<&PaneViewState>) -> Option<String> {
         if !self.widget_present(role) {
             return None;
         }
         let ws = self.active_workspace()?;
-        let pane = self.pane_for_role(role);
         let (preset, name) = self.widget_identity(role, ws, pane)?;
         let Some(pane) = pane else {
             return Some(format!("{name} · No terminal"));

@@ -14,6 +14,7 @@ const splitNames = {
 const splitHolder = byId("terminal-layout");
 const splitHandles = [byId("terminal-divider"), byId("terminal-row-divider")];
 const splitRoles = ["agent", "service", "runner"];
+const sideNames = { service: "Upper panel", runner: "Lower panel" };
 const splitSelections = new Map();
 let sharedLayout;
 
@@ -65,6 +66,10 @@ function currentSplitValues() {
   if (splitDrag) values[splitDrag.key] = splitDrag.value;
   return readSplitValues({ splits: values });
 }
+function hasPanelPresets() {
+  const layout = sharedLayout.cachedSettingsState(session.workspaceId)?.document.layout;
+  return Boolean(layout?.upper_preset || layout?.lower_preset);
+}
 function drawSplitValues(values) {
   const { column, right_row: service, upper, lower } = values;
   for (const [track, fraction] of Object.entries({
@@ -78,8 +83,10 @@ function drawSplitValues(values) {
     handle.setAttribute("aria-valuemin", String(min / 10));
     handle.setAttribute("aria-valuemax", String(max / 10));
     handle.setAttribute("aria-valuenow", String(values[key] / 10));
-    if (key === "lower") handle.setAttribute("aria-valuetext", `${(1000 - lower) / 10}% Runner height`);
-    else handle.removeAttribute("aria-valuetext");
+    if (key === "lower") {
+      const label = hasPanelPresets() ? "Lower panel" : "Runner";
+      handle.setAttribute("aria-valuetext", `${(1000 - lower) / 10}% ${label} height`);
+    } else handle.removeAttribute("aria-valuetext");
   }
   updateSplitDimensions();
 }
@@ -92,15 +99,18 @@ function stopSplitDrag() {
 }
 function syncSplitHandles(active) {
   const stacked = getComputedStyle(splitHolder).getPropertyValue("--split-stacked").trim() === "1";
+  const names = hasPanelPresets()
+    ? { ...splitNames, right_row: "Side panel heights", upper: "Main panel height", lower: "Lower panel divider" }
+    : splitNames;
   const keys = stacked ? ["upper", "lower"] : ["column", "right_row"];
   if (splitDrag && (!active || splitDrag.workspace !== session.workspaceId || splitDrag.generation !== session.workspaceGeneration ||
     splitDrag.key !== keys[splitHandles.indexOf(splitDrag.handle)])) stopSplitDrag();
   for (const [index, handle] of splitHandles.entries()) {
     const key = keys[index];
     handle.hidden = !active;
-    if (handle.dataset.splitKey === key) continue;
+    if (handle.dataset.splitKey === key && handle.getAttribute("aria-label") === names[key]) continue;
     handle.dataset.splitKey = key;
-    handle.setAttribute("aria-label", splitNames[key]);
+    handle.setAttribute("aria-label", names[key]);
     handle.setAttribute("aria-orientation", key === "column" ? "vertical" : "horizontal");
   }
   if (active) drawSplitValues(currentSplitValues());
@@ -116,6 +126,39 @@ on("toggle-split", "click", () => {
   renderSplitLayout();
 });
 
+// Slot keys are the original grid areas. Only the defaults depend on the pane role.
+function resolveSplitSlots(panes, live, selected, { layout, assignments }) {
+  const slots = new Map();
+  const missing = {};
+  const presets = { service: layout.upper_preset, runner: layout.lower_preset };
+  for (const [slot, id] of Object.entries(presets)) {
+    if (!id) continue;
+    const preset = assignments?.find((item) => item.id === id);
+    const matches = panes.filter(([pane]) => pane.assignment_id === id && !slots.has(pane.id));
+    const match = matches.findLast(([pane]) => typeof pane.status === "string" && pane.status !== "exited") ?? matches.at(-1);
+    if (preset && match) slots.set(match[0].id, slot);
+    else missing[slot] = preset
+      ? `Start ${preset.name} with Save & launch in Launch presets.`
+      : "Missing preset. Choose another in Workspace settings.";
+  }
+  // The tabs and Inbox can open a displaced Service or Runner in the main panel.
+  // Visiting a pinned terminal must leave the other panels where they were.
+  if (!slots.has(live.id)) {
+    const slot = presets[live.role] ? "agent" : live.role;
+    selected.defaults[slot] = live.id;
+  }
+  for (const slot of splitRoles) {
+    if (presets[slot]) continue;
+    const available = panes.filter(([pane]) => !slots.has(pane.id));
+    const preferred = presets.service || presets.runner ? selected.defaults[slot] : selected[slot];
+    const remembered = available.find(([pane]) => pane.id === preferred &&
+      (pane.role === slot || (slot === "agent" && presets[pane.role])));
+    const match = remembered ?? available.findLast(([pane]) => pane.role === slot);
+    if (match) slots.set(match[0].id, slot);
+  }
+  return { slots, missing };
+}
+
 function renderSplitLayout() {
   const holder = splitHolder;
   const paneArea = byId("split-terminals");
@@ -125,7 +168,7 @@ function renderSplitLayout() {
   const panes = labeledPanes(session.activeWorkspace?.panes ?? []);
   const livePane = panes.find(([pane]) => pane.id === session.paneId)?.[0];
   const liveRole = livePane?.role;
-  const selected = splitSelections.get(session.workspaceId) ?? {};
+  const selected = splitSelections.get(session.workspaceId) ?? { defaults: {} };
   if (liveRole) {
     selected[liveRole] = session.paneId;
     splitSelections.set(session.workspaceId, selected);
@@ -147,28 +190,35 @@ function renderSplitLayout() {
   paneArea.hidden = !active;
   if (!active) {
     delete holder.dataset.activeRole;
+    delete holder.dataset.activeSlot;
     placeAddAgentButton(liveRole === "agent" ? liveTerminalHeader : null);
     restoreSplitFocus(focus, false, paneArea, toggle, canSplit);
     return;
   }
   holder.dataset.activeRole = liveRole;
-  const representatives = splitRoles.map((role) =>
-    panes.find(([pane]) => pane.role === role && pane.id === selected[role]) ??
-    panes.findLast(([pane]) => pane.role === role));
-  const primaryIds = new Set(representatives.filter(Boolean).map(([pane]) => pane.id));
+  const { slots, missing } = resolveSplitSlots(panes, livePane, selected, state.document);
+  const liveSlot = slots.get(livePane.id);
+  holder.dataset.activeSlot = liveSlot;
   const passive = panes.filter(([pane]) => pane.id !== session.paneId);
   const activeIds = new Set(passive.map(([pane]) => pane.id));
   for (const id of splitPaneCache.keys()) {
     if (!activeIds.has(id)) splitPaneCache.delete(id);
   }
-  const headers = passive.map(([pane, name]) => splitPaneHeader(pane, name, state.document.pane_widgets));
-  const signature = JSON.stringify([session.workspaceId, session.workspaceGeneration, liveRole, [...primaryIds], headers]);
+  const headers = passive.map(([pane, label]) => {
+    const header = splitPaneHeader(pane, label, state.document.pane_widgets);
+    if (hasPanelPresets() && header.name !== label && panes.some(([other]) => other.id !== pane.id && other.role === pane.role)) {
+      header.name += " · " + label;
+    }
+    return header;
+  });
+  const signature = JSON.stringify([session.workspaceId, session.workspaceGeneration, liveSlot, [...slots], missing, headers]);
   const changed = paneArea.dataset.signature !== signature;
   if (changed) {
     paneArea.dataset.signature = signature;
-    reconcileSplitCards(paneArea, extrasArea, { passive, activeIds, headers, primaryIds, liveRole });
+    reconcileSplitCards(paneArea, extrasArea, { passive, activeIds, headers, slots, missing, liveSlot });
   }
-  const agentHeader = liveRole === "agent" ? liveTerminalHeader : paneArea.querySelector('[data-slot="agent"] > header');
+  const agentHeader = liveRole === "agent" ? liveTerminalHeader :
+    paneArea.querySelector('.split-empty[data-slot="agent"] > header, header:has([data-role="agent"])');
   placeAddAgentButton(agentHeader);
   restoreSplitFocus(focus, true, paneArea, toggle, canSplit);
   updateSplitDimensions();
@@ -209,9 +259,9 @@ function syncSplitToggle(canSplit, active) {
   return toggle;
 }
 
-// Brings the split cards in line with the passive panes: one card per pane, the role
-// representatives in their slots (or an empty card), the rest in the extras area.
-function reconcileSplitCards(paneArea, extrasArea, { passive, activeIds, headers, primaryIds, liveRole }) {
+// Brings the split cards in line with the passive panes: one card per pane, the selected
+// terminals in their slots (or an empty card), the rest in the extras area.
+function reconcileSplitCards(paneArea, extrasArea, { passive, activeIds, headers, slots, missing, liveSlot }) {
   const selection = JSON.stringify([session.workspaceId, session.workspaceGeneration]);
   if (paneArea.dataset.workspace !== selection) {
     paneArea.dataset.workspace = selection;
@@ -232,18 +282,17 @@ function reconcileSplitCards(paneArea, extrasArea, { passive, activeIds, headers
     action.dataset.status = status;
     card.querySelector(".split-pane-status").textContent = "· " + statusLabel;
     updateAgentHeaderBadge(card.querySelector(".terminal-agent-status"), agentState);
-    if (primaryIds.has(pane.id)) {
-      card.dataset.slot = pane.role;
-      primaryCards.set(pane.role, card);
+    if (slots.has(pane.id)) {
+      card.dataset.slot = slots.get(pane.id);
+      primaryCards.set(card.dataset.slot, card);
     } else {
       delete card.dataset.slot;
       extras.push(card);
     }
   });
-  const empty = new Map([...paneArea.querySelectorAll(".split-empty")].map((card) => [card.dataset.slot, card]));
-  const slots = splitRoles.filter((role) => role !== liveRole).map((role) =>
-    primaryCards.get(role) ?? empty.get(role) ?? createEmptySplitCard(role));
-  reconcileSplitChildren(paneArea, [...slots, extrasArea]);
+  const cardsBySlot = splitRoles.filter((slot) => slot !== liveSlot).map((slot) =>
+    primaryCards.get(slot) ?? createEmptySplitCard(slot, missing[slot]));
+  reconcileSplitChildren(paneArea, [...cardsBySlot, extrasArea]);
   reconcileSplitChildren(extrasArea, extras);
   extrasArea.hidden = extras.length === 0;
 }
@@ -265,12 +314,13 @@ function reconcileSplitChildren(parent, children) {
   while (parent.children.length > children.length) parent.lastElementChild.remove();
 }
 
-function createEmptySplitCard(role) {
+function createEmptySplitCard(role, hint) {
   const card = element("section");
   card.className = "split-empty";
   card.dataset.slot = role;
-  card.setAttribute("aria-label", roleLabels[role] + " terminal");
-  card.append(element("header", roleLabels[role]));
+  card.setAttribute("aria-label", hint ? sideNames[role] : roleLabels[role] + " terminal");
+  card.append(element("header", hint ? sideNames[role] : roleLabels[role]));
+  if (hint) card.append(element("p", hint));
   return card;
 }
 
@@ -461,7 +511,7 @@ async function flushSplitWrites(workspace, queue) {
 }
 
 function splitDragExtent(key) {
-  const slot = (role) => (splitHolder.dataset.activeRole === role
+  const slot = (role) => (splitHolder.dataset.activeSlot === role
     ? byId("terminal-area")
     : splitHolder.querySelector('#split-terminals > [data-slot="' + role + '"]')
   )?.getBoundingClientRect();

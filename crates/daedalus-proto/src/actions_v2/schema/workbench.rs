@@ -62,6 +62,9 @@ record!(PaneWidgets {} defaulted {
 record!(WorkbenchLayout {} defaulted {
     split_view: bool,
     splits: BTreeMap<String, u16>,
+} optional {
+    upper_preset: String,
+    lower_preset: String,
 });
 
 record!(WidgetTemplate {
