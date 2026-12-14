@@ -315,3 +315,6 @@
     grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.45fr);
   }
 }
+
+.VPNav, .VPSidebar, .VPButton, .VPHero .name { font-family: var(--vp-font-family-mono); }
+.vp-doc a[href]::after, .VPNav a[href]::after { display: none !important; }
