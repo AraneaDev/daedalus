@@ -423,3 +423,81 @@ async fn recovery_offers_a_fresh_shell_after_an_expired_native_session() {
     assert_eq!(entries[0].pane_id, fresh.id);
     assert!(entries[0].resume.is_none());
 }
+
+#[tokio::test]
+async fn recovery_reserves_before_spawn_and_rolls_back_a_failed_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let executable = root.join("codex");
+    let script = "#!/bin/sh\necho launch >> starts\necho 'prior output'\nexec /bin/cat\n";
+    fs::write(&executable, script).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        root.join(".daedalus.toml"),
+        format!("[env]\nPATH = {:?}\n", root),
+    )
+    .unwrap();
+    let first = registry(root);
+    let id = first
+        .create_workspace("fixture".into(), root.into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    first.recovery_history(id, Some(true)).await.unwrap();
+    let original = first
+        .spawn_pane(
+            id,
+            PaneRole::Agent,
+            Some(vec![
+                executable.to_str().unwrap().into(),
+                "resume".into(),
+                Uuid::new_v4().to_string(),
+            ]),
+            None,
+            80,
+            24,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let handle = first.get_pane(original.id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.activity().await.unwrap().last_output.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    first.close_all().await;
+    let second = registry(root);
+    second.restore_persisted_workspaces().await.unwrap();
+    let before = list(&second, id).await;
+    assert_eq!(before.entries[0].history, "prior output");
+    let state = root.join("private/state.json");
+    let backup = root.join("private/previous.json");
+    fs::rename(&state, &backup).unwrap();
+    fs::create_dir(&state).unwrap();
+    let open = || second.recovery_open(id, original.id, true, 80, 24);
+    assert!(matches!(open().await, Err(ProtoError::IoError(_))));
+    assert!(second.list_workspaces().await[0].panes.is_empty());
+    assert_eq!(list(&second, id).await, before);
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&backup, &state).unwrap();
+    let saved = fs::read(&state).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o600)).unwrap();
+    let failure = open().await;
+    assert!(
+        matches!(failure, Err(ProtoError::SpawnFailed(_))),
+        "{failure:?}"
+    );
+    assert_eq!(fs::read(&state).unwrap(), saved);
+    assert_eq!(list(&second, id).await, before);
+    assert_eq!(fs::read_to_string(root.join("starts")).unwrap(), "launch\n");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let fresh = open().await.unwrap();
+    assert_ne!(fresh.id, original.id);
+    let committed = fs::read_to_string(&state).unwrap();
+    assert!(committed.contains(&fresh.id.to_string()));
+    assert!(!committed.contains(&original.id.to_string()) && !committed.contains("prior output"));
+    second.close_all().await;
+}

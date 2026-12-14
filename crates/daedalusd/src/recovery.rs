@@ -130,9 +130,6 @@ pub(crate) fn normalize(workspaces: &mut [crate::persistence::PersistedWorkspace
     let mut budget = HISTORY_TOTAL;
     let mut seen = std::collections::HashSet::new();
     for ws in workspaces {
-        if ws.stopped {
-            ws.recovery.panes.clear();
-        }
         ws.recovery.panes.retain(|pane| seen.insert(pane.id));
         for pane in &mut ws.recovery.panes {
             pane.name.retain(plain);

@@ -115,7 +115,7 @@ impl Registry {
         launch.cwd = Some(saved.cwd.clone());
         launch.replaces = saved.resumed.then_some(pane_id);
         launch.recovery = Some(saved);
-        self.install_pane(launch).await
+        self.commit_recovery_launch(launch, pane_id).await
     }
 
     pub(crate) async fn recovery_discard(
@@ -222,5 +222,105 @@ impl Registry {
         if changed {
             self.persist_state().await;
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::persistence::StateStore;
+    use crate::registry::workspace_close::{
+        WorkspaceCleanupCommands, WorkspaceCloseOptions, WorktreeRemoval,
+    };
+    use crate::shell_integration::ShellIntegration;
+    use crate::supervisor::{IsolationMode, Supervisor};
+    use daedalus_proto::PaneRole;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn recovery_after_stop_keeps_new_panes_and_failed_close_preserves_dormant_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("compose.yml"), "services: {}\n").unwrap();
+        let registry = || {
+            Registry::new_with_state_store(
+                Supervisor::with_mode(IsolationMode::PgidFallback),
+                ShellIntegration::prepare(root).unwrap(),
+                tokio::sync::broadcast::channel(64).0,
+                Some(StateStore::new(root.join("private/state.json"))),
+            )
+        };
+        let first = registry();
+        let id = first
+            .create_workspace("fixture".into(), root.into(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        first.recovery_history(id, Some(true)).await.unwrap();
+        first
+            .stop_workspace_with(id, |_, _, _| Ok(()))
+            .await
+            .unwrap();
+        let pane = first
+            .spawn_pane(
+                id,
+                PaneRole::Service,
+                Some(vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "echo history; exec /bin/cat".into(),
+                ]),
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let handle = first.get_pane(pane.id).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while handle.activity().await.unwrap().last_output.is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        first.close_all().await;
+        let second = registry();
+        second.restore_persisted_workspaces().await.unwrap();
+        let before = second.recovery_list(id).await.unwrap();
+        assert_eq!(before.entries.len(), 1);
+        assert_eq!(before.entries[0].pane_id, pane.id);
+        assert_eq!(before.entries[0].history, "history");
+        second
+            .spawn_pane(id, PaneRole::Runner, None, None, 80, 24, Default::default())
+            .await
+            .unwrap();
+        let result = second
+            .close_workspace_internal(
+                id,
+                WorkspaceCloseOptions {
+                    compose_down: true,
+                    worktree: WorktreeRemoval::Keep,
+                    persist: true,
+                },
+                WorkspaceCleanupCommands {
+                    compose_down: |_, _, _| Err("injected failure".into()),
+                    ..Default::default()
+                },
+                &mut false,
+            )
+            .await;
+        assert!(result.unwrap_err().to_string().contains("injected failure"));
+        assert_eq!(second.recovery_list(id).await.unwrap(), before);
+        second.close_all().await;
+        let third = registry();
+        third.restore_persisted_workspaces().await.unwrap();
+        assert_eq!(third.recovery_list(id).await.unwrap(), before);
+        third
+            .stop_workspace_with(id, |_, _, _| Ok(()))
+            .await
+            .unwrap();
+        assert!(third.recovery_list(id).await.unwrap().entries.is_empty());
     }
 }

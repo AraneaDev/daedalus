@@ -235,13 +235,20 @@ impl Registry {
                 .filter_map(|id| panes.remove(&id))
                 .collect();
             if persist {
-                ws.recovery.panes.clear();
+                // Cleanup can still fail. Keep dormant entries until the
+                // workspace itself has been successfully removed.
+                for handle in &handles {
+                    ws.recovery.remove(handle.id());
+                }
                 ws.default_panes.record_drained(&handles);
             }
             handles
         };
         let had_panes = !handles.is_empty();
         *committed = had_panes;
+        if persist && had_panes {
+            self.persist_state().await;
+        }
         for handle in handles {
             self.stop_workspace_pane(&handle).await;
         }

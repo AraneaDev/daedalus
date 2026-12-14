@@ -19,6 +19,7 @@ pub(super) enum PaneInstallKind {
 /// Everything `install_pane` needs to start one pane.
 pub(super) struct PaneLaunch {
     pub(super) workspace_id: WorkspaceId,
+    pub(super) pane_id: PaneId,
     pub(super) role: PaneRole,
     pub(super) command: Option<Vec<String>>,
     pub(super) shell: Option<String>,
@@ -48,6 +49,7 @@ impl PaneLaunch {
     ) -> Self {
         Self {
             workspace_id,
+            pane_id: PaneId::new(),
             role,
             command,
             shell: None,
@@ -474,9 +476,13 @@ impl Registry {
         Ok(pane)
     }
 
-    async fn install_without_save(&self, launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
+    pub(super) async fn install_without_save(
+        &self,
+        launch: PaneLaunch,
+    ) -> Result<PaneSummary, ProtoError> {
         let PaneLaunch {
             workspace_id,
+            pane_id,
             role,
             command,
             shell,
@@ -514,7 +520,6 @@ impl Registry {
         let (cols, rows) = native_terminal_grid_dimensions(cols, rows)?;
         merged_env.extend(pane_env);
 
-        let pane_id = PaneId::new();
         let resume = Session::recognize(role, command.as_deref());
         let cwd = cwd.unwrap_or(root_dir);
         let launch = self.shell_integration.build_launch_spec_with_env(
