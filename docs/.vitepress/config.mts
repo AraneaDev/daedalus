@@ -4,11 +4,23 @@ const repository = 'https://github.com/AraneaDev/daedalus'
 const releases = `${repository}/releases/latest`
 const base = (process.env.PAGES_BASE_PATH || '/daedalus/').replace(/([^/])$/, '$1/')
 
+const card = 'https://araneadev.github.io/daedalus/og-image.png'
+const cardAlt = "Daedalus — A workspace for each Git branch"
+
 export default defineConfig({
   title: 'Daedalus',
   description: 'A workbench for coding agents, development services, and tests.',
   base,
-  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }]],
+  head: [
+    ['meta', { property: 'og:image', content: card }],
+    ['meta', { property: 'og:image:alt', content: cardAlt }],
+    ['meta', { property: 'og:image:width', content: '1200' }],
+    ['meta', { property: 'og:image:height', content: '630' }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+    ['meta', { name: 'twitter:image', content: card }],
+    ['meta', { name: 'twitter:image:alt', content: cardAlt }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}mark.svg` }],
+  ],
   markdown: {
     theme: { light: 'github-light', dark: 'github-dark-default' },
     config(md) {
@@ -22,7 +34,7 @@ export default defineConfig({
     },
   },
   themeConfig: {
-    logo: '/daedalus-mark.svg',
+    logo: '/mark.svg',
     nav: [
       { text: 'Guide', link: '/guide/getting-started' },
       { text: 'Reference', link: '/reference/actions' },
