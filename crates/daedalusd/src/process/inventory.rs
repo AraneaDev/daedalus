@@ -220,6 +220,33 @@ impl ProcessTree {
 #[cfg(any(target_os = "linux", windows))]
 impl ProcessTree {
     pub(crate) fn descendants_including_roots(&self, roots: &[u32]) -> HashSet<u32> {
+        #[cfg(target_os = "linux")]
+        {
+            self.walk(roots, |_, _| true)
+        }
+        #[cfg(windows)]
+        {
+            self.descendants_with_start_times(roots, super::monitor_root::process_start_time)
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn descendants_with_start_times(
+        &self,
+        roots: &[u32],
+        mut start_time: impl FnMut(u32) -> Option<u128>,
+    ) -> HashSet<u32> {
+        // Windows keeps the creator PID even after it exits. A reused PID
+        // must not inherit the previous owner's children. Check each edge
+        // before following it, including branches with newer grandchildren.
+        let mut starts = HashMap::new();
+        let mut started = |pid| *starts.entry(pid).or_insert_with(|| start_time(pid));
+        self.walk(roots, |parent, child| {
+            matches!((started(parent), started(child)), (Some(p), Some(c)) if p <= c)
+        })
+    }
+
+    fn walk(&self, roots: &[u32], mut accept: impl FnMut(u32, u32) -> bool) -> HashSet<u32> {
         let mut collected = HashSet::new();
         let mut queue = VecDeque::new();
         for &root in roots {
@@ -231,7 +258,7 @@ impl ProcessTree {
         while let Some(pid) = queue.pop_front() {
             if let Some(children) = self.children_by_ppid.get(&pid) {
                 for &child in children {
-                    if collected.insert(child) {
+                    if accept(pid, child) && collected.insert(child) {
                         queue.push_back(child);
                     }
                 }
@@ -368,6 +395,36 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::process::Stdio;
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn recycled_parent_pid_does_not_import_an_unrelated_tree() {
+        // PID 10 was reused after spawning 20. The old branch includes another
+        // workspace (30) that can be newer than the new owner of PID 10.
+        let tree = ProcessTree {
+            children_by_ppid: HashMap::from([
+                (10, vec![11, 20]),
+                (11, vec![12, 21]),
+                (20, vec![30]),
+                (30, vec![31]),
+            ]),
+        };
+        let started = |pid| match pid {
+            10 | 11 => Some(100),
+            12 => Some(101),
+            20 => Some(50),
+            30 | 31 => Some(110),
+            _ => None,
+        };
+        assert_eq!(
+            tree.descendants_with_start_times(&[10], started),
+            HashSet::from([10, 11, 12])
+        );
+        assert_eq!(
+            tree.descendants_with_start_times(&[10, 30], started),
+            HashSet::from([10, 11, 12, 30, 31])
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
