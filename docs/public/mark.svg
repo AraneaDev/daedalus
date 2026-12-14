@@ -1,6 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <title>Daedalus · 工</title>
+  <title>Daedalus · 巧</title>
   <rect width="64" height="64" rx="8" fill="#08090b"/>
-  <path d="M12 13H51M32 13V51M5 52H59" fill="none" stroke="#3bff9e" stroke-width="4" stroke-linejoin="miter"/>
+  <g fill="none" stroke="#3bff9e" stroke-width="5.8" stroke-linecap="square" stroke-linejoin="round">
+    <path d="M12 22H24" />
+    <path d="M18 22V42" />
+    <path d="M11 45L25 40" />
+    <path d="M30 14H52" />
+    <path d="M37.75 15L34 30H50L48 44C47 49 44 51 38 50" />
+  </g>
   <circle cx="56" cy="8" r="3" fill="#957aff"/>
 </svg>
