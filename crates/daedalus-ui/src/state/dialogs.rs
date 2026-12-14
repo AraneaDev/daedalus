@@ -3,6 +3,7 @@ mod agent_picker;
 mod close_terminal;
 mod close_workspace;
 mod commands;
+mod machines;
 mod stop_workspace;
 mod worktree;
 
@@ -14,5 +15,6 @@ pub use commands::{
     AgentReplacement, AutomationChoice, CommandGroup, GlobalCommand, ImageUpload, RecoveryChoice,
     RuleKind, SessionAction, TerminalMenuAction, WorkspaceLaunchAction,
 };
+pub use machines::{MachineChoice, MachinePicker};
 pub use stop_workspace::StopWorkspaceModalState;
 pub use worktree::{WorktreeControl, WorktreeModalState};

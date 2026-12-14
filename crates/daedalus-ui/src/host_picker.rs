@@ -1,0 +1,291 @@
+//! Snapshot the catalog when the palette opens. A monitor update must never
+//! move a different host under a pending Enter or accessibility activation.
+use super::{DaedalusApp, host_runtime::MachineRow};
+use daedalus_proto::{
+    AgentState, PaneStatus,
+    hosts::HostEdit,
+    types::{ProgramState, ProgramStatus},
+};
+use daedalus_ui::state::{
+    MachineChoice as Choice, MachinePicker, SessionAction, inbox::InboxStatus,
+};
+
+fn row(choice: Choice, label: impl Into<String>) -> SessionAction {
+    SessionAction::Machine {
+        choice,
+        label: label.into(),
+    }
+}
+
+pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
+    let mut priority = Vec::new();
+    let mut machines = Vec::new();
+    let mut workspaces = Vec::new();
+    let mut edits = Vec::new();
+    for host in hosts {
+        let MachineRow {
+            id,
+            name,
+            connection,
+            enabled,
+            active,
+            primary,
+            endpoint,
+            error,
+            ..
+        } = host;
+        let open = |workspace, pane| Choice::Open {
+            id,
+            connection,
+            workspace,
+            pane,
+        };
+        let status = if !enabled {
+            "Review before connecting"
+        } else if let Some(error) = &error {
+            error
+        } else if connection.is_none() {
+            "Connecting"
+        } else {
+            "Connected"
+        };
+        let current = if active { " · Current" } else { "" };
+        machines.push(row(
+            if enabled {
+                open(None, None)
+            } else {
+                Choice::Review { id, enabled: true }
+            },
+            format!("{name}{current} · {status} · {endpoint}"),
+        ));
+        if !primary {
+            if enabled {
+                edits.push(row(Choice::Test(id), format!("Test connection · {name}")));
+            }
+            edits.push(row(Choice::Rename(id), format!("Rename · {name}")));
+            if !active {
+                let action = if enabled { "Disable" } else { "Enable" };
+                edits.push(row(
+                    Choice::Review {
+                        id,
+                        enabled: !enabled,
+                    },
+                    format!("{action} monitoring · {name}"),
+                ));
+                edits.push(row(Choice::Remove(id), format!("Remove · {name}")));
+            }
+        }
+        if connection.is_none() || !enabled {
+            continue;
+        }
+        for workspace in host.workspaces {
+            let path = format!("{name} / {}", workspace.name);
+            workspaces.push(row(
+                open(Some(workspace.id), None),
+                format!("{path} · Workspace {}", workspace.id.short()),
+            ));
+            for pane in workspace.panes {
+                let status = InboxStatus::from_summary(&pane);
+                let attention = status.is_some_and(|s| {
+                    s.waiting()
+                        || matches!(
+                            s,
+                            InboxStatus::Agent(AgentState::Error)
+                                | InboxStatus::Report(ProgramStatus {
+                                    state: ProgramState::Done | ProgramState::Error,
+                                    ..
+                                })
+                        )
+                });
+                let status = status
+                    .map(InboxStatus::header_label)
+                    .unwrap_or(match pane.status {
+                        PaneStatus::Exited { .. } => "Exited",
+                        _ => "Terminal",
+                    });
+                let pin = if pane.pinned { "Pinned · " } else { "" };
+                let title = pane.session_name.unwrap_or_else(|| pane.role.to_string());
+                let item = row(
+                    open(Some(workspace.id), Some(pane.id)),
+                    format!("{pin}{status} · {path} / {title}"),
+                );
+                if pane.pinned || attention {
+                    priority.push(item);
+                } else {
+                    workspaces.push(item);
+                }
+            }
+        }
+    }
+    priority.extend(machines);
+    priority.extend([
+        row(Choice::Add, "Add SSH machine"),
+        row(Choice::Import, "Import ~/.ssh/config · monitoring off"),
+        row(Choice::Refresh, "Refresh machines"),
+    ]);
+    priority.extend(workspaces);
+    priority.extend(edits);
+    priority
+}
+
+impl DaedalusApp {
+    pub(super) fn open_machines(&mut self) {
+        let choices = machine_choices(self.machine_rows());
+        self.show_machine_picker(MachinePicker {
+            title: "Machines",
+            hint: "Search machines, workspaces, pane IDs or actions",
+            search: true,
+            choices,
+        });
+    }
+
+    fn show_machine_picker(&mut self, picker: MachinePicker) {
+        self.open_session_choices(picker.choices.clone());
+        self.state.action_palette.machine_picker = Some(picker);
+    }
+
+    fn machine_field(
+        &mut self,
+        title: &'static str,
+        hint: &'static str,
+        choice: Choice,
+        action: impl Into<String>,
+    ) {
+        self.show_machine_picker(MachinePicker {
+            title,
+            hint,
+            search: false,
+            choices: vec![row(choice, action)],
+        });
+    }
+
+    pub(super) fn confirm_machine(&mut self, selected: usize) {
+        let palette = &mut self.state.action_palette;
+        let Some(SessionAction::Machine { choice, .. }) = palette
+            .session_actions
+            .as_ref()
+            .and_then(|rows| rows.get(selected))
+        else {
+            return;
+        };
+        let choice = choice.clone();
+        let value = palette.query.trim().to_owned();
+        palette.close();
+        if let Err(message) = self.run_machine_choice(choice, value) {
+            self.show_toast(message, true);
+        }
+        self.request_redraw();
+    }
+
+    fn run_machine_choice(&mut self, choice: Choice, value: String) -> Result<(), String> {
+        match choice {
+            Choice::Refresh => self.open_machines(),
+            Choice::Open {
+                id,
+                connection,
+                workspace,
+                pane,
+            } => self.choose_machine(id, connection, workspace, pane),
+            Choice::Test(id) => self.test_machine(id)?,
+            Choice::Import => {
+                let path = self
+                    .ssh_config_path()
+                    .ok_or("Cannot locate ~/.ssh/config")?;
+                self.edit_machine(HostEdit::Import { path })?;
+                self.open_machines();
+            }
+            Choice::Add => self.machine_field(
+                "Add machine",
+                "Display name",
+                Choice::Name,
+                "Next · SSH endpoint",
+            ),
+            Choice::Name => {
+                if value.is_empty() {
+                    return Err("Enter a machine name.".into());
+                }
+                self.machine_field(
+                    "SSH endpoint",
+                    "ssh://user@host · No password",
+                    Choice::Endpoint(value),
+                    "Next · Optional token variable",
+                );
+            }
+            Choice::Endpoint(name) => {
+                if daedalus_proto::remote::SshTarget::parse(&value).is_err() {
+                    return Err("Enter a valid ssh:// endpoint without a password.".into());
+                }
+                let action = format!("Save and monitor · {name} · {value}");
+                self.machine_field(
+                    "Token variable (optional)",
+                    "DAEDALUS_HOST_TOKEN_… · Never enter a token",
+                    Choice::Save {
+                        name,
+                        endpoint: value,
+                    },
+                    action,
+                );
+            }
+            Choice::Save { name, endpoint } => {
+                self.edit_machine(HostEdit::Add {
+                    name,
+                    endpoint,
+                    token_env: (!value.is_empty()).then_some(value),
+                })?;
+                self.open_machines();
+            }
+            Choice::SaveName(id) => {
+                self.edit_machine(HostEdit::Rename { id, name: value })?;
+                self.open_machines();
+            }
+            Choice::Monitor { id, enabled } => {
+                self.edit_machine(HostEdit::Enable { id, enabled })?;
+                self.open_machines();
+            }
+            Choice::ConfirmRemove(id) => {
+                self.edit_machine(HostEdit::Remove { id })?;
+                self.open_machines();
+            }
+            Choice::Rename(id) | Choice::Review { id, .. } | Choice::Remove(id) => {
+                let host = self
+                    .machine_rows()
+                    .into_iter()
+                    .find(|h| h.id == id && !h.primary)
+                    .ok_or("Machine unavailable. Reopen Machines.")?;
+                let (action, confirm) = match choice {
+                    Choice::Rename(_) => {
+                        self.machine_field(
+                            "Rename machine",
+                            "New display name",
+                            Choice::SaveName(id),
+                            format!("Rename {}", host.name),
+                        );
+                        return Ok(());
+                    }
+                    Choice::Review { enabled, .. } => (
+                        if enabled {
+                            "Enable SSH monitoring"
+                        } else {
+                            "Disable monitoring"
+                        },
+                        Choice::Monitor { id, enabled },
+                    ),
+                    _ => ("Remove", Choice::ConfirmRemove(id)),
+                };
+                self.show_machine_picker(MachinePicker {
+                    title: "Review machine",
+                    hint: "Select an action to confirm",
+                    search: false,
+                    choices: vec![
+                        row(Choice::Refresh, "Cancel"),
+                        row(
+                            confirm,
+                            format!("{action} · {} · {}", host.name, host.endpoint),
+                        ),
+                    ],
+                });
+            }
+        }
+        Ok(())
+    }
+}

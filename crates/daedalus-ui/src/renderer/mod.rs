@@ -243,6 +243,9 @@ impl GpuRenderer {
         self.text_renderer.font_size()
     }
 
+    pub fn clear_terminal_cache(&mut self) {
+        self.text_renderer.clear_terminal_cache();
+    }
     pub fn set_font_size(&mut self, font_size: f32) -> bool {
         self.text_renderer.set_font_size(font_size)
     }

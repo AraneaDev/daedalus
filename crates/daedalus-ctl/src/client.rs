@@ -124,10 +124,11 @@ impl DaemonClient {
                 .request(ClientMessage::Authenticate {
                     token: token.to_string(),
                 })
-                .await?
+                .await
             {
-                ResponsePayload::Ok => {}
-                other => return Err(format!("unexpected authenticate response: {other:?}").into()),
+                Ok(ResponsePayload::Ok) => {}
+                // Even an unexpected payload or codec error may echo the secret.
+                _ => return Err("daemon authentication failed".into()),
             }
         }
 
@@ -280,6 +281,37 @@ mod tests {
         let endpoint = listener.local_endpoint();
         let (client, stream) = tokio::join!(DaemonClient::connect(&endpoint), listener.accept());
         (client.unwrap(), stream.unwrap())
+    }
+
+    #[tokio::test]
+    async fn authentication_failures_never_display_the_peers_response() {
+        let secret = "private-token";
+        for result in [
+            Err(daedalus_proto::ProtoError::Unauthorized(secret.into())),
+            Ok(ResponsePayload::Pong(daedalus_proto::PongInfo {
+                version: secret.into(),
+                ..Default::default()
+            })),
+        ] {
+            let mut listener = IpcListener::bind(Path::new("tcp://127.0.0.1:0"))
+                .await
+                .unwrap();
+            let endpoint = listener.local_endpoint();
+            let peer = async {
+                let mut stream = listener.accept().await.unwrap();
+                let req: Request = read_frame(&mut stream).await.unwrap().unwrap();
+                write_frame(&mut stream, &ServerMessage::Response { id: req.id, result })
+                    .await
+                    .unwrap();
+            };
+            let (response, ()) = tokio::join!(
+                DaemonClient::connect_with_auth(&endpoint, Some(secret)),
+                peer
+            );
+            let error = response.err().expect("expected authentication failure");
+            assert_eq!(error.to_string(), "daemon authentication failed");
+            assert!(!format!("{error:?}").contains(secret));
+        }
     }
 
     #[tokio::test]

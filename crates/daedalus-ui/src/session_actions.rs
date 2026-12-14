@@ -316,7 +316,8 @@ impl DaedalusApp {
                     FailureReviewOrigin::Sessions,
                 )
             }
-            SessionAction::ImageReview { .. }
+            SessionAction::Machine { .. }
+            | SessionAction::ImageReview { .. }
             | SessionAction::Task { .. }
             | SessionAction::Automation { .. }
             | SessionAction::Recovery { .. }
@@ -381,6 +382,10 @@ impl DaedalusApp {
 
     pub(super) fn confirm_workspace_action(&mut self) {
         let selected = self.state.action_palette.selected_index;
+        if self.state.action_palette.machine_picker.is_some() {
+            self.confirm_machine(selected);
+            return;
+        }
         if self.state.action_palette.image_upload.is_some() {
             self.confirm_terminal_image(selected);
             return;

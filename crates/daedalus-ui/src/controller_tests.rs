@@ -12,6 +12,7 @@ use winit::{
 
 mod close_workspace;
 mod command_palette;
+mod machine_picker;
 mod stop_workspace;
 
 mod pointer_input;
@@ -35,6 +36,7 @@ mod agent_board;
 mod automation;
 
 mod coverage_paths;
+mod machines;
 mod membership;
 mod recovery;
 

@@ -316,26 +316,3 @@ impl TaskPicker {
         }
     }
 }
-
-impl super::ActionPaletteState {
-    pub fn has_query(&self) -> bool {
-        self.global || self.task_picker.is_some()
-    }
-
-    pub(super) fn filter_tasks(&mut self) {
-        let Some(picker) = &self.task_picker else {
-            return;
-        };
-        let query = self.query.to_lowercase();
-        self.session_actions = Some(
-            picker
-                .choices
-                .iter()
-                .filter(|row| {
-                    picker.prompt.is_some() || row.label().to_lowercase().contains(&query)
-                })
-                .cloned()
-                .collect(),
-        );
-    }
-}
