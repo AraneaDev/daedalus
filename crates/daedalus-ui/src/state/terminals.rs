@@ -132,7 +132,7 @@ impl AppState {
         };
         if let Some(id) = target {
             self.select_position(role, id);
-        } else if self.panel_preset(role).is_none() {
+        } else if !self.custom_panels() {
             self.focused_role = role;
         }
         self.close_search();

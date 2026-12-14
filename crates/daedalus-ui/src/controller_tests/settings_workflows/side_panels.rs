@@ -313,3 +313,33 @@ fn side_panels_keep_the_exact_focused_terminal_across_relaunch_exit_and_absent_r
     assert_eq!(w.app.state.focused_pane_id(), Some(newest));
     assert_eq!(w.app.state.pane_id_at(PaneRole::Service), Some(original));
 }
+
+#[test]
+fn side_panels_absent_agent_shortcut_cannot_redirect_input_to_a_displaced_service() {
+    let (mut ws, mut snapshot) = panels();
+    ws.panes.retain(|pane| pane.assignment_id.is_some());
+    for pane in &mut ws.panes {
+        pane.role = PaneRole::Service;
+        pane.agent_state = None;
+    }
+    for preset in &mut snapshot.document.assignments {
+        preset.role = PaneRole::Service;
+    }
+    let pinned = ws.panes[0].id;
+    let displaced = ws.panes[1].id;
+    snapshot.document.layout.upper_preset = Some("first".into());
+    let mut w = modern_client(ws);
+    load(&mut w, snapshot);
+    w.app.state.settings.close();
+    w.app
+        .activate_session(daedalus_ui::layout::HitTarget::SelectSession(displaced));
+    assert_eq!(w.app.state.pane_id_at(PaneRole::Agent), Some(displaced));
+    w.app.state.focus_clicked_pane(PaneRole::Service);
+    assert_eq!(w.app.state.focused_pane_id(), Some(pinned));
+    w.app.handle_ui_action(UiAction::FocusRole(PaneRole::Agent));
+    assert_eq!(w.app.state.focused_pane_id(), Some(pinned));
+    w.commands.try_iter().for_each(drop);
+    w.app
+        .handle_ui_action(UiAction::SendBytes(b"still pinned".to_vec()));
+    assert!(matches!(w.command(), UiCommand::SendInput { pane_id, .. } if pane_id == pinned));
+}
