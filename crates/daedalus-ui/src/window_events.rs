@@ -77,8 +77,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         let theme_name = self.theme_preference.resolve(self.system_theme);
         self.ui_config.theme = theme_name;
         self.state.set_theme(theme_name);
-        let theme = Theme::from_preset(theme_name);
-        let renderer = match GpuRenderer::new(
+        let mut theme = Theme::from_preset(theme_name);
+        let prefs = &self.ui_config.personalization;
+        prefs.apply_palette(&mut theme);
+        let mut renderer = match GpuRenderer::new(
             Arc::clone(&window),
             theme,
             self.ui_config.font_size,
@@ -106,6 +108,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         self.state.recap.focus(self.focused);
         window.request_redraw();
         self.window = Some(window);
+        renderer.set_spacing(prefs.cell_width, prefs.line_height);
         self.renderer = Some(renderer);
         self.bridge = Some(Box::new(move |command| bridge.send(command)));
     }
@@ -243,6 +246,14 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_workbench();
+        if self
+            .state
+            .task_views
+            .refresh_at
+            .is_some_and(|due| due <= Instant::now())
+        {
+            self.refresh_tasks();
+        }
         self.poll_agent_board(Instant::now());
         self.poll_inbox(Instant::now());
         self.sync_history_visit();
@@ -319,6 +330,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
         if let Some(deadline) = next_deadline
             .into_iter()
+            .chain(self.state.task_views.refresh_at)
             .chain(self.history.deadline())
             .chain(self.action_feed.deadline())
             .chain(self.workbench_sync.widget_refresh_at)

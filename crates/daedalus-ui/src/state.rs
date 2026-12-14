@@ -15,6 +15,7 @@ mod membership;
 mod palette;
 mod positions;
 mod search;
+pub mod tasks;
 mod terminals;
 mod view;
 mod widgets;
@@ -25,8 +26,8 @@ pub use crate::pane_view::PaneViewState;
 pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentPickerChoice, AgentReplacement, CloseTerminalModalState,
-    CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup, GlobalCommand, PickerState,
-    RecoveryChoice, SessionAction, StopWorkspaceModalState, TerminalMenuAction,
+    CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup, GlobalCommand, ImageUpload,
+    PickerState, RecoveryChoice, SessionAction, StopWorkspaceModalState, TerminalMenuAction,
     WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
 pub use search::{SearchControl, SearchState};
@@ -150,6 +151,7 @@ pub struct TerminalTabScope {
 /// Top-level UI application state shared between input handling, daemon bridge events, and rendering.
 #[derive(Debug)]
 pub struct AppState {
+    pub task_views: tasks::TaskViews,
     pub persistence_health: Option<daedalus_proto::PersistenceHealth>,
     pub connection: ConnectionState,
     pub workspace_list_loaded: bool,
@@ -286,6 +288,7 @@ impl AppState {
             selected_panes: HashMap::new(),
             terminal_navigation: 0,
             terminal_tab_scroll: None,
+            task_views: Default::default(),
             zoomed: true,
             remote_host: None,
             failure_recipients: None,

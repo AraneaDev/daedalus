@@ -1,3 +1,5 @@
+mod launch_directory;
+
 use super::{Registry, WorkspaceRecord};
 use crate::pane_actor::{PaneHandle, native_terminal_grid_dimensions};
 use crate::recovery::{SavedPane, Session};
@@ -521,6 +523,16 @@ impl Registry {
         merged_env.extend(pane_env);
 
         let resume = Session::recognize(role, command.as_deref());
+        let selected = cwd
+            .as_deref()
+            .filter(|_| command.is_none() || recovery.is_some())
+            .map(|path| {
+                launch_directory::LaunchDirectory::open(path, self.supervisor.isolation_mode())
+            })
+            .transpose()
+            .map_err(|error| {
+                ProtoError::SpawnFailed(format!("Cannot open the selected directory: {error}"))
+            })?;
         let cwd = cwd.unwrap_or(root_dir);
         let launch = self.shell_integration.build_launch_spec_with_env(
             command.as_deref(),
@@ -534,13 +546,21 @@ impl Registry {
                 workspace_id,
                 pane_id,
                 role,
-                &cwd,
+                selected.as_ref().map_or(cwd.as_path(), |dir| &dir.path),
                 cols,
                 rows,
                 &launch,
                 &merged_env,
             )
             .map_err(ProtoError::SpawnFailed)?;
+        if let Some(directory) = selected
+            && !directory.still_current(&cwd)
+        {
+            spawned.handle.teardown();
+            return Err(ProtoError::SpawnFailed(
+                "The selected directory changed during launch.".into(),
+            ));
+        }
         if let Some(preset) = preset {
             spawned.launch_preset = Some(preset.to_owned());
         } else if spawned.launch_preset.is_none() {
@@ -585,6 +605,9 @@ impl Registry {
                 return Err(ProtoError::WorkspaceNotFound(workspace_id));
             };
             let mut panes = self.panes.write().await;
+            if let Some(old) = recovery.as_ref().map(|saved| saved.id).or(old_pane_id) {
+                ws.recovery.update_task_pane(old, Some(pane_id));
+            }
             let previous = old_pane_id.and_then(|old| {
                 ws.pane_ids.retain(|id| *id != old);
                 if recovery.is_none() {

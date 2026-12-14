@@ -99,7 +99,7 @@ macro_rules! define_actions {
 
         impl std::fmt::Debug for ActionRequest {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                if self.kind().is_client_local() || matches!(self.kind(), ActionKind::ClientRequestStatus | ActionKind::AgentPlanApply) {
+                if self.kind().is_client_local() || matches!(self.kind(), ActionKind::ClientRequestStatus | ActionKind::AgentPlanApply | ActionKind::TerminalPasteImage) {
                     return formatter.debug_struct("ActionRequest").field("action", &self.id()).finish_non_exhaustive();
                 }
                 match self {
@@ -210,6 +210,10 @@ define_actions! {
     RecoveryDiscard { workspace_id: WorkspaceId, pane_id: PaneId } => "recovery.discard", true;
     RecoveryHistory { workspace_id: WorkspaceId, enabled: bool } => "recovery.history", true;
     RecoveryClear { workspace_id: WorkspaceId } => "recovery.clear", true;
+    TerminalTasks { workspace_id: WorkspaceId } => "terminal.tasks", false;
+    TerminalSaveTasks { workspace_id: WorkspaceId, tasks: TerminalTasks } => "terminal.save_tasks", true;
+    TerminalNewShell { workspace_id: WorkspaceId, sibling: Option<PaneId>, cwd: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.new_shell", true;
+    TerminalPasteImage { workspace_id: WorkspaceId, pane_id: PaneId, png: String } => "terminal.paste_image", true;
     TerminalSetPinned { workspace_id: WorkspaceId, pane_id: PaneId, pinned: bool } => "terminal.set_pinned", true;
     TerminalInput { pane_id: PaneId, text: String, submit: bool } => "terminal.input", true;
     TerminalBytes { pane_id: PaneId, data: Vec<u8> } => "terminal.send_bytes", true;
@@ -356,6 +360,7 @@ pub enum ActionValue {
     Provisioned(ProvisionedWorkspace),
     Setup(SetupLaunch),
     Recovery(RecoveryState),
+    Tasks(TerminalTasks),
     Terminal(TerminalUpdate),
     ResizeOwner { owner: Option<Uuid> },
     Forwarded { exit_code: i32 },
@@ -379,6 +384,29 @@ pub struct RecoveryEntry {
     pub history: String,
     /// Descriptive label only. Clients cannot supply a command or session identifier.
     pub resume: Option<String>,
+}
+
+/// Shared terminal organization. Selected tab, focus and zoom belong to a viewer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalTasks {
+    pub revision: u64,
+    pub tabs: Vec<TerminalTask>,
+    pub parked: Vec<PaneId>,
+    /// Display names keyed by the canonical pane UUID.
+    pub names: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalTask {
+    pub id: Uuid,
+    pub name: String,
+    pub panes: Vec<PaneId>,
+    /// Stack panes from top to bottom when true, left to right otherwise.
+    pub vertical: bool,
+    /// First pane's percentage of the split axis.
+    pub ratio: u16,
 }
 
 impl From<ResponsePayload> for ActionValue {

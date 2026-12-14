@@ -1,3 +1,4 @@
+import { playAlert } from "./workbench-personalization.js";
 import { button, byId, element, storageGet, storageSet } from "./workbench-ui.js";
 
 // In-page notices remain available even if system notifications are denied.
@@ -35,6 +36,7 @@ export function dismissAlert(key) {
 
 export function syncAlerts(workspaces, items, activate) {
   const current = new Map();
+  let notify = false;
   // Overrides temporarily hide program reports. Retain the highest revision
   // until the pane disappears, independently of any visible or muted alert.
   for (const workspace of workspaces) {
@@ -63,7 +65,9 @@ export function syncAlerts(workspaces, items, activate) {
     open.title = item.pane;
     row.append(open, button("Dismiss", () => row.remove()));
     notices.append(row);
+    notify = true;
   }
+  if (notify) playAlert();
   const active = new Set(items.map(({ key }) => key));
   for (const row of [...notices.children]) if (!active.has(row.dataset.key)) row.remove();
   const serialized = JSON.stringify([...current]);

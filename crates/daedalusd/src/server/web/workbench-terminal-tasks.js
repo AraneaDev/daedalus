@@ -1,0 +1,311 @@
+import { button, byId, cycleNavigation, on } from "./workbench-ui.js";
+
+// Only the daemon's revisioned document crosses viewers. The selected pane per
+// tab and zoom stay with this viewer, even when a remote edit reorders panes.
+export function createTerminalTasks({
+  session, request, execute, actionRpc, announce, labeledPanes, render, setPane,
+  showDialog, inDialog, focusTerminalCapture,
+}) {
+  const organizer = byId("terminal-organizer");
+  const list = byId("task-panes");
+  const preview = byId("task-preview");
+  const bar = byId("terminal-tasks");
+  const tabs = byId("task-tabs");
+  let view;
+  let catalog;
+  let reviewed;
+  let peekSequence = 0;
+
+  const workspace = () => session.activeWorkspace;
+  const current = (v) => v && v === view && v.id === session.workspaceId &&
+    v.generation === session.workspaceGeneration && v.epoch === session.daemonEpoch;
+  const layout = () => current(view) ? view.tasks : null;
+  const active = () => layout()?.tabs.find((tab) => tab.id === view.tab);
+  const owner = (id) => layout()?.tabs.find((tab) => tab.panes.includes(id))?.id ?? "";
+  const parked = (id) => layout()?.parked.includes(id);
+  const live = (id) => workspace()?.panes.some((pane) => pane.id === id);
+
+  function reset() {
+    if (organizer.open) organizer.close();
+    bar.hidden = true;
+    view = { id: session.workspaceId, generation: session.workspaceGeneration, epoch: session.daemonEpoch,
+      tab: "", focus: new Map(), zoom: new Set(), lastRead: 0 };
+  }
+  document.addEventListener("workbench:workspace-pending", reset);
+
+  // Read membership before selecting an initial PTY. A parked pane must not
+  // receive keyboard focus, a resize or even a snapshot on a fresh page.
+  async function prepare(workspace) {
+    if (!current(view)) reset();
+    const v = view;
+    if (!workspace || v.tasks || v.legacy) return;
+    v.membership = workspace.panes.map(({ id }) => id).join();
+    v.preparing ??= refresh(true).finally(() => { v.preparing = null; });
+    await v.preparing;
+    if (current(v) && !v.tasks && !v.legacy) {
+      throw new Error("Cannot check parked terminals. Refresh to retry.");
+    }
+  }
+
+  function observe() {
+    if (!current(view)) reset();
+    if (!workspace()) return;
+    const membership = workspace().panes.map(({ id }) => id).join();
+    if (view.membership !== membership || Date.now() - view.lastRead > 12000) {
+      view.membership = membership;
+      void refresh();
+    }
+  }
+
+  async function refresh(initial = false) {
+    const v = view;
+    if (!current(v) || !v.id || v.membership === undefined) return;
+    v.lastRead = Date.now();
+    if (v.reading) { v.again = true; return; }
+    v.reading = true;
+    try {
+      if (!catalog || catalog.epoch !== v.epoch) {
+        catalog = { epoch: v.epoch, promise: request("/api/v2/actions") };
+      }
+      const { actions } = await catalog.promise;
+      if (!current(v)) return;
+      v.image = actions.some(({ id }) => id === "terminal.paste_image");
+      if (!actions.some(({ id }) => id === "terminal.tasks")) {
+        v.legacy = true;
+        return;
+      }
+      const tasks = await execute("terminal.tasks", { workspace_id: v.id });
+      if (initial && current(v)) {
+        v.tasks = tasks;
+        v.initial = true;
+        if (session.paneId && !parked(session.paneId)) follow(session.paneId);
+      } else publish(v, tasks);
+    } catch (error) {
+      if (current(v)) {
+        catalog = null;
+        if (v.tasks) announce(error.message, true);
+      }
+    } finally {
+      v.reading = false;
+      if (current(v) && v.again) { v.again = false; void refresh(); }
+    }
+  }
+  document.addEventListener("workbench:events", ({ detail }) => {
+    if (detail.gap || detail.events.some((event) =>
+      event.workspace_id === session.workspaceId && event.action === "terminal.save_tasks")) void refresh();
+  });
+  document.addEventListener("workbench:view", () => void refresh());
+
+  function publish(v, tasks) {
+    if (!current(v) || (v.tasks && tasks.revision <= v.tasks.revision)) return;
+    v.tasks = tasks;
+    if (!active()) v.tab = "";
+    if (session.paneId && !parked(session.paneId)) follow(session.paneId);
+    const lostFocus = parked(session.paneId) && document.activeElement === byId("terminal-capture");
+    if (lostFocus) document.activeElement.blur();
+    render();
+    if (lostFocus) byId("organize-terminals").focus({ preventScroll: true });
+  }
+
+  function follow(id) {
+    if (!layout() || !id) return;
+    view.tab = owner(id);
+    view.focus.set(view.tab, id);
+    drawTabs();
+  }
+  function visible(entries) {
+    if (!layout()) return entries;
+    const task = active();
+    const available = entries.filter(([pane]) => !parked(pane.id) && owner(pane.id) === view.tab);
+    if (task) available.sort(([a], [b]) => task.panes.indexOf(a.id) - task.panes.indexOf(b.id));
+    return available;
+  }
+  function fallback(preferred) {
+    if (!layout()) return preferred;
+    if (view.initial) {
+      view.initial = false;
+      const target = preferred && !parked(preferred) ? preferred : workspace().panes.find(({ id }) => !parked(id))?.id;
+      if (target) view.tab = owner(target);
+    }
+    const entries = visible(labeledPanes(workspace().panes));
+    const remembered = view.focus.get(view.tab) ?? preferred;
+    return entries.find(([pane]) => pane.id === remembered)?.[0].id ?? entries[0]?.[0].id ?? null;
+  }
+  function choose(id) {
+    view.initial = false;
+    view.tab = id;
+    setPane(fallback(null));
+    render();
+    void refresh();
+  }
+  function drawTabs() {
+    bar.hidden = !layout();
+    if (bar.hidden) return;
+    const entries = [["", "Workspace"], ...layout().tabs.map(({ id, name }) => [id, name])];
+    const signature = JSON.stringify(entries);
+    if (tabs.dataset.signature !== signature) {
+      tabs.dataset.signature = signature;
+      tabs.replaceChildren(...entries.map(([id, name]) => {
+        const node = button(name, () => choose(id));
+        node.dataset.id = id;
+        node.title = name;
+        return node;
+      }));
+    }
+    for (const node of tabs.children) {
+      if (node.dataset.id === view.tab) node.setAttribute("aria-current", "page");
+      else node.removeAttribute("aria-current");
+    }
+  }
+  on("task-tabs", "keydown", (event) => cycleNavigation(event, "task-tabs", view.tab, choose));
+
+  async function save(base, edit) {
+    if (!base || base !== layout()) throw new Error("Terminal tasks changed. Reopen Organize to review them.");
+    const v = view;
+    const tasks = structuredClone(base);
+    edit(tasks);
+    try {
+      const result = await execute("terminal.save_tasks", { workspace_id: v.id, tasks });
+      if (!current(v)) throw new Error("Workspace changed.");
+      publish(v, result);
+    } catch (error) {
+      if (current(v)) void refresh();
+      throw error;
+    }
+  }
+  function resize(ratio) {
+    const id = active().id;
+    void save(layout(), (tasks) => { tasks.tabs.find((tab) => tab.id === id).ratio = ratio; })
+      .catch((error) => { announce(error.message, true); render(); });
+  }
+  function toggleZoom() {
+    if (!view.zoom.delete(view.tab)) view.zoom.add(view.tab);
+    render();
+  }
+
+  function resetPreview() {
+    peekSequence++;
+    preview.hidden = true;
+    preview.textContent = "";
+  }
+  function updateSelection() {
+    resetPreview();
+    const id = list.value;
+    for (const key of ["task-peek", "task-open", "task-park", "task-label", "task-rename-pane", "task-move"]) {
+      byId(key).disabled = !id;
+    }
+    byId("task-label").value = layout().names[id] ?? "";
+    byId("task-park").textContent = parked(id) ? "Restore" : "Park";
+    byId("task-open").disabled = !id || parked(id);
+    byId("task-swap").disabled = !id || !active() || owner(id) !== view.tab || parked(id) ||
+      id === session.paneId || !session.paneId;
+  }
+  function filter() {
+    const query = byId("task-search").value.trim().toLowerCase();
+    const selected = list.value || session.paneId;
+    list.replaceChildren();
+    for (const [pane, name] of labeledPanes(workspace().panes)) {
+      const group = layout().tabs.find((tab) => tab.id === owner(pane.id))?.name ?? "Workspace";
+      const label = [group, name, parked(pane.id) ? "Parked" : "", pane.id].filter(Boolean).join(" · ");
+      if (label.toLowerCase().includes(query)) list.add(new Option(label, pane.id));
+    }
+    list.value = selected;
+    if (!list.value && list.length) list.selectedIndex = 0;
+    updateSelection();
+  }
+  on("task-search", "input", filter);
+  on("task-panes", "change", updateSelection);
+  on("terminal-organizer", "close", resetPreview);
+  on("organize-terminals", "click", () => {
+    if (!layout()) return;
+    reviewed = { tasks: layout(), tab: view.tab, pane: session.paneId };
+    for (const id of ["task-search", "task-name"]) byId(id).value = "";
+    byId("task-status").textContent = "";
+    const destination = byId("task-destination");
+    destination.replaceChildren(new Option("Workspace", ""));
+    for (const task of layout().tabs) destination.add(new Option(task.name, task.id));
+    destination.value = view.tab;
+    byId("task-settings").hidden = !active();
+    byId("task-current-name").value = active()?.name ?? "";
+    byId("task-remove").disabled = Boolean(active()?.panes.length);
+    for (const direction of ["horizontal", "vertical"]) {
+      byId("task-" + direction).setAttribute("aria-pressed", String(active()?.vertical === (direction === "vertical")));
+    }
+    list.value = session.paneId;
+    filter();
+    showDialog("terminal-organizer");
+    void refresh();
+  });
+  on("task-peek", "click", async () => {
+    const id = list.value;
+    const sequence = ++peekSequence;
+    preview.hidden = false;
+    preview.textContent = "Reading terminal…";
+    try {
+      const grid = await actionRpc("terminal.snapshot", { pane_id: id }, "Snapshot");
+      if (sequence !== peekSequence) return;
+      if (!live(id) || grid.pane_id !== id) throw new Error("Terminal unavailable.");
+      preview.textContent = grid.rows_data.map((row) => row.cells.map((cell) => cell.text).join("").trimEnd()).join("\n");
+      preview.scrollTop = preview.scrollHeight;
+    } catch (error) {
+      if (sequence === peekSequence) preview.textContent = error.message;
+    }
+  });
+  function perform(control, run) {
+    on("task-" + control, "click", (event) => {
+      void inDialog("terminal-organizer", "task-status", event.currentTarget, async () => {
+        const id = list.value;
+        if (reviewed.tasks !== layout() || reviewed.tab !== view.tab || reviewed.pane !== session.paneId || (id && !live(id))) {
+          throw new Error("The selection changed. Reopen Organize to review it.");
+        }
+        await run(id);
+        organizer.close();
+      });
+    });
+  }
+  perform("open", (id) => { organizer.close(); setPane(id); focusTerminalCapture(); });
+  function change(control, edit) {
+    perform(control, (id) => save(reviewed.tasks, (tasks) => {
+      edit(tasks, tasks.tabs.find((tab) => tab.id === reviewed.tab), id);
+    }));
+  }
+  change("park", (tasks, _, id) => {
+    if (tasks.parked.includes(id)) tasks.parked = tasks.parked.filter((pane) => pane !== id);
+    else tasks.parked.push(id);
+  });
+  change("rename-pane", (tasks, _, id) => {
+    const name = byId("task-label").value.trim();
+    if (name) tasks.names[id] = name;
+    else delete tasks.names[id];
+  });
+  function move(tasks, id, destination) {
+    if (!id) return;
+    for (const tab of tasks.tabs) {
+      tab.panes = tab.panes.filter((pane) => pane !== id);
+      if (tab.id === destination) tab.panes.push(id);
+    }
+  }
+  change("move", (tasks, _, id) => move(tasks, id, byId("task-destination").value));
+  change("create", (tasks, _, id) => {
+    const name = byId("task-name").value.trim();
+    if (!name) throw new Error("Enter a task name.");
+    const tab = { id: crypto.randomUUID(), name, panes: [], vertical: false, ratio: 50 };
+    tasks.tabs.push(tab);
+    move(tasks, id, tab.id);
+  });
+  change("swap", (_, tab, id) => {
+    const a = tab.panes.indexOf(id);
+    const b = tab.panes.indexOf(reviewed.pane);
+    [tab.panes[a], tab.panes[b]] = [tab.panes[b], tab.panes[a]];
+  });
+  change("rename", (_, tab) => { tab.name = byId("task-current-name").value.trim(); });
+  change("remove", (tasks, current) => { tasks.tabs = tasks.tabs.filter((tab) => tab.id !== current.id); });
+  change("vertical", (_, tab) => { tab.vertical = true; });
+  change("horizontal", (_, tab) => { tab.vertical = false; });
+
+  return { prepare, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
+    supportsImage: () => current(view) && view.image,
+    zoomed: () => view?.zoom.has(view.tab),
+    join: (base, tab, id) => save(base, (tasks) => move(tasks, id, tab)),
+  };
+}

@@ -349,6 +349,9 @@ impl Registry {
         if launch.command.is_none() {
             pane.resume = None;
         }
+        target
+            .recovery
+            .update_task_pane(old_id, Some(launch.pane_id));
         let rejected = self.snapshot_rejected.clone();
         let (mode, store) = tokio::task::spawn_blocking(move || {
             write_snapshot(&store, &mut mode, &rejected, &state).map_err(|error| {
@@ -387,7 +390,10 @@ impl Registry {
     pub(super) async fn edit_recovery(
         &self,
         id: WorkspaceId,
-        edit: impl FnOnce(&mut crate::recovery::Recovery, &[daedalus_proto::PaneId]),
+        edit: impl FnOnce(
+            &mut crate::recovery::Recovery,
+            &[daedalus_proto::PaneId],
+        ) -> Result<(), ProtoError>,
     ) -> Result<bool, ProtoError> {
         let mut mode = self.persist_lock.clone().lock_owned().await;
         let mut state = self.persistence_snapshot().await;
@@ -396,7 +402,7 @@ impl Registry {
             .get(&id)
             .ok_or(ProtoError::WorkspaceNotFound(id))?;
         let mut recovery = ws.recovery.clone();
-        edit(&mut recovery, &ws.pane_ids);
+        edit(&mut recovery, &ws.pane_ids)?;
         if recovery == ws.recovery {
             return Ok(false);
         }
@@ -405,6 +411,8 @@ impl Registry {
             .iter_mut()
             .find(|ws| ws.id == id)
             .ok_or(ProtoError::WorkspaceNotFound(id))?;
+        let tasks_changed = recovery.tasks != ws.recovery.tasks;
+        let event_tx = self.event_tx.clone();
         target.recovery = recovery.clone();
         let store = self.state_store.clone();
         let rejected = self.snapshot_rejected.clone();
@@ -418,6 +426,9 @@ impl Registry {
                 .get_mut(&id)
                 .ok_or(ProtoError::WorkspaceNotFound(id))?
                 .recovery = recovery;
+            if tasks_changed {
+                let _ = event_tx.send(daedalus_proto::ServerEvent::WorkspaceMembershipChanged);
+            }
             Ok(true)
         })
         .await

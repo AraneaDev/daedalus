@@ -13,6 +13,7 @@ mod recovery;
 mod runtime_observation;
 mod settings_actions;
 mod status;
+mod terminal;
 mod widget_actions;
 mod widget_runtime;
 mod workbench_config;

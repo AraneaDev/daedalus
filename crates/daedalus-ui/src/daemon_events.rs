@@ -91,6 +91,14 @@ impl DaedalusApp {
 
     pub(super) fn handle_daemon_event(&mut self, event: UiEvent) {
         let ctx = self.before_daemon_event(&event);
+        let refresh_tasks = matches!(
+            &event,
+            UiEvent::Connected
+                | UiEvent::WorkspaceMembershipLoaded(_)
+                | UiEvent::WorkspacesLoaded(_)
+                | UiEvent::PaneClosed { .. }
+                | UiEvent::PaneSpawned { .. }
+        );
         match event {
             UiEvent::LocalPrompt(prompt) => self.on_local_prompt(prompt),
             UiEvent::RunLocalAction(prompt) => self.run_local_action(*prompt),
@@ -171,6 +179,42 @@ impl DaedalusApp {
             } => {
                 self.receive_diagnostics(workspace_id, ticket, *result);
             }
+            UiEvent::PasteImageCapability(session) => {
+                self.state.daemon_features.image_session = session
+            }
+            UiEvent::ImagePasted {
+                session,
+                pane_id,
+                result,
+            } => {
+                if self.state.daemon_features.image_session == Some(session) {
+                    match result {
+                        Ok(()) => self.show_toast(
+                            format!("PNG path pasted in terminal {}.", pane_id.short()),
+                            false,
+                        ),
+                        Err(error) => self.show_toast(error, true),
+                    }
+                }
+            }
+            UiEvent::TasksCapability(supported) => {
+                if !supported {
+                    self.state.task_views = Default::default();
+                }
+                self.state.task_views.supported = supported;
+            }
+            UiEvent::TerminalTasks {
+                workspace_id,
+                navigation,
+                select,
+                result,
+            } => self.receive_tasks(workspace_id, navigation, select, result),
+            UiEvent::TaskShell {
+                workspace_id,
+                navigation,
+                task,
+                result,
+            } => self.receive_task_shell(workspace_id, navigation, task, result),
             UiEvent::RecoveryCapability(supported) => {
                 self.state.daemon_features.recovery = supported
             }
@@ -486,6 +530,9 @@ impl DaedalusApp {
             }
         }
 
+        if refresh_tasks {
+            self.refresh_tasks();
+        }
         self.after_daemon_event(ctx);
     }
 
@@ -821,7 +868,7 @@ impl DaedalusApp {
                 .is_some_and(|p| p.unread_attention)
             && let Some(window) = &self.window
         {
-            play_notification_ping();
+            play_notification_ping(self.ui_config.personalization.sound);
             window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
         }
         if let Some((id, code)) = ended {

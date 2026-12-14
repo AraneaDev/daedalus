@@ -1837,3 +1837,6 @@ mod coordination;
 
 #[path = "typed_workbench/recovery.rs"]
 mod recovery;
+
+#[path = "typed_workbench/terminal_tasks.rs"]
+mod terminal_tasks;

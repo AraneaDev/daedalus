@@ -106,6 +106,7 @@ impl DaedalusApp {
         let actions = [
             (Recovery, self.state.daemon_features.recovery),
             (Sessions, true),
+            (Tasks, self.state.tasks().is_some()),
             (RunTests, self.state.active_test_workspace().is_some()),
             (ProjectActions, !self.state.active_actions().is_empty()),
             (Settings, true),
@@ -139,6 +140,7 @@ impl DaedalusApp {
         match action {
             WorkspaceLaunchAction::Recovery => self.open_recovery(),
             WorkspaceLaunchAction::Sessions => self.open_sessions(),
+            WorkspaceLaunchAction::Tasks => self.open_tasks(),
             WorkspaceLaunchAction::AddTerminal => self.open_terminal_form(),
             WorkspaceLaunchAction::RunTests => self.run_saved_tests(),
             WorkspaceLaunchAction::ProjectActions => self.toggle_action_palette(),
@@ -283,7 +285,9 @@ impl DaedalusApp {
                     FailureReviewOrigin::Sessions,
                 )
             }
-            SessionAction::Recovery { .. }
+            SessionAction::ImageReview { .. }
+            | SessionAction::Task { .. }
+            | SessionAction::Recovery { .. }
             | SessionAction::Terminal { .. }
             | SessionAction::WorkspaceActivity { .. } => {
                 unreachable!()
@@ -345,6 +349,14 @@ impl DaedalusApp {
 
     pub(super) fn confirm_workspace_action(&mut self) {
         let selected = self.state.action_palette.selected_index;
+        if self.state.action_palette.image_upload.is_some() {
+            self.confirm_terminal_image(selected);
+            return;
+        }
+        if self.state.action_palette.task_picker.is_some() {
+            self.confirm_task(selected);
+            return;
+        }
         if self.state.action_palette.inbox_selection_removed {
             self.state.action_palette.inbox_selection_removed = false;
             self.state.inbox.notice = Some("Agent is no longer available");

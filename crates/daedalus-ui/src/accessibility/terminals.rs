@@ -367,7 +367,7 @@ impl TerminalControls {
         let focused = state
             .focused_pane_id()
             .filter(|_| !state.image_preview_selected());
-        for (id, label) in state.terminal_tabs(ws) {
+        for (id, label) in state.visible_terminal_tabs(ws) {
             let base = self.pane_base(id);
             let selected = Some(id) == focused;
             let mut tab = named(Role::Tab, &label);

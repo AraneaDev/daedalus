@@ -147,7 +147,10 @@ fn bounded_osc_parser_preserves_full_hyperlinks_and_directory_names() {
     assert_eq!(vt.snapshot(PaneId::new(), 0).rows_data[0].links[0].url, url);
     assert_eq!(
         vt.feed(b"\x1b]7;file:///tmp/one;two\x07"),
-        vec![SemanticEvent::CwdChanged(PathBuf::from("/tmp/one;two"))]
+        vec![SemanticEvent::CwdChanged {
+            host: String::new(),
+            path: PathBuf::from("/tmp/one;two")
+        }]
     );
 }
 

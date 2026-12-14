@@ -1,0 +1,423 @@
+use super::*;
+use daedalus_proto::actions_v2::{ActionRequest, TerminalTask, TerminalTasks};
+use daedalus_ui::state::SessionAction;
+use daedalus_ui::state::tasks::{TaskChoice, TaskPrompt};
+use uuid::Uuid;
+
+fn fixture() -> (Workbench, WorkspaceInfo, TerminalTasks) {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Shells");
+    for pane in &mut ws.panes {
+        pane.role = PaneRole::Agent;
+    }
+    for _ in 0..2 {
+        ws.panes.push(PaneSummary {
+            id: PaneId::new(),
+            ..ws.panes[0].clone()
+        });
+    }
+    let tasks = TerminalTasks {
+        revision: 7,
+        tabs: vec![
+            TerminalTask {
+                id: Uuid::new_v4(),
+                name: "Deploy".into(),
+                panes: ws.panes[..4].iter().map(|pane| pane.id).collect(),
+                vertical: false,
+                ratio: 40,
+            },
+            TerminalTask {
+                id: Uuid::new_v4(),
+                name: "Check".into(),
+                panes: vec![],
+                vertical: true,
+                ratio: 50,
+            },
+        ],
+        ..Default::default()
+    };
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    w.app.handle_daemon_event(UiEvent::TasksCapability(true));
+    w.app.refresh_tasks();
+    let UiCommand::TerminalTasks {
+        request,
+        navigation,
+        select,
+    } = w.command()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        *request,
+        ActionRequest::TerminalTasks {
+            workspace_id: ws.id
+        }
+    );
+    w.app.handle_daemon_event(UiEvent::TerminalTasks {
+        workspace_id: ws.id,
+        navigation,
+        select,
+        result: Ok(tasks.clone()),
+    });
+    (w, ws, tasks)
+}
+
+fn choose(w: &mut Workbench, target: TaskChoice) {
+    if !w.app.state.action_palette.open {
+        w.app.open_tasks();
+    }
+    let palette = &mut w.app.state.action_palette;
+    palette.selected_index = palette
+        .session_actions
+        .as_ref()
+        .unwrap()
+        .iter()
+        .position(|row| matches!(row,SessionAction::Task{choice,..} if *choice==target))
+        .expect("task action");
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+}
+
+fn submit(w: &mut Workbench, prompt: TaskPrompt, text: &str) {
+    choose(w, TaskChoice::Prompt(prompt));
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText(text.into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+}
+
+fn saved(w: &mut Workbench) -> TerminalTasks {
+    loop {
+        let UiCommand::TerminalTasks {
+            request,
+            navigation,
+            select,
+        } = w.command()
+        else {
+            panic!()
+        };
+        if let ActionRequest::TerminalSaveTasks {
+            workspace_id,
+            mut tasks,
+        } = *request
+        {
+            assert_eq!(tasks.revision, w.app.state.tasks().unwrap().revision);
+            tasks.revision += 1;
+            w.app.handle_daemon_event(UiEvent::TerminalTasks {
+                workspace_id,
+                navigation,
+                select,
+                result: Ok(tasks.clone()),
+            });
+            return tasks;
+        }
+    }
+}
+
+#[test]
+fn terminal_tasks_search_and_focus_same_role_tabs_per_viewer() {
+    let (mut w, ws, tasks) = fixture();
+    let mut second = Workbench::new();
+    second.app.state.set_workspaces(vec![ws.clone()]);
+    second.app.state.update_tasks(ws.id, tasks.clone());
+    second.app.state.switch_task(Some(tasks.tabs[0].id));
+    w.app.open_tasks();
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText("dEpLoY".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert_eq!(w.app.state.task().unwrap().id, tasks.tabs[0].id);
+    assert_eq!(w.app.state.task_positions(), tasks.tabs[0].panes[..3]);
+    let target = ws.panes[3].id;
+    w.app.activate_session(HitTarget::SelectSession(target));
+    assert_eq!(w.app.state.focused_role, PaneRole::Runner);
+    assert_eq!(w.app.state.focused_process_role(), PaneRole::Agent);
+    w.app.handle_ui_action(UiAction::ToggleZoom);
+    assert!(w.app.state.zoomed());
+    assert!(!second.app.state.zoomed());
+    assert_eq!(second.app.state.focused_pane_id(), Some(ws.panes[0].id));
+    w.app.handle_ui_action(UiAction::SendBytes(vec![65]));
+    assert!(matches!(w.command(), UiCommand::TerminalTasks { .. }));
+    assert!(matches!(w.command(),UiCommand::SendInput{pane_id,..} if pane_id==target));
+    let mut reordered = tasks.clone();
+    reordered.tabs[0].panes.reverse();
+    reordered.revision += 1;
+    w.app.state.update_tasks(ws.id, reordered);
+    assert_eq!(w.app.state.focused_pane_id(), Some(target));
+    assert_eq!(w.app.state.focused_role, PaneRole::Agent);
+    assert!(w.app.state.zoomed());
+    w.app.handle_ui_action(UiAction::ToggleZoom);
+    for width in [340, 1240] {
+        let layout = w.app.layout_for(ViewportMetrics {
+            size: winit::dpi::PhysicalSize::new(width, 700),
+            scale_factor: 1.,
+            cell: (8., 16.),
+        });
+        assert_eq!(layout.panes.len(), 3);
+        assert!(layout.panes[0].outer.right() <= layout.panes[1].outer.x);
+        assert!(
+            layout
+                .task_tabs
+                .iter()
+                .any(|tab| tab.selected && tab.label == "Deploy")
+        );
+        assert!(layout.dividers(1.).is_empty());
+    }
+    w.app.handle_daemon_event(UiEvent::TasksCapability(false));
+    assert!(w.app.state.tasks().is_none());
+}
+
+#[test]
+fn terminal_save_tasks_moves_swaps_resizes_parks_and_restores_by_id() {
+    use TaskChoice::*;
+    let (mut w, ws, tasks) = fixture();
+    let pane = ws.panes[0].id;
+    let other = ws.panes[1].id;
+    w.app.state.switch_task(Some(tasks.tabs[0].id));
+    choose(&mut w, Swap(pane, other));
+    assert_eq!(saved(&mut w).tabs[0].panes[0], other);
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+    choose(&mut w, Split(true));
+    assert!(saved(&mut w).tabs[0].vertical);
+    submit(&mut w, TaskPrompt::Ratio, "60");
+    assert_eq!(saved(&mut w).tabs[0].ratio, 60);
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(900, 700),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    });
+    assert!(layout.panes[0].outer.bottom() <= layout.panes[1].outer.y);
+    assert!((layout.panes[0].outer.height / layout.panes[1].outer.height - 3.).abs() < 0.01);
+    submit(&mut w, TaskPrompt::Name(pane), "Worker A");
+    assert_eq!(saved(&mut w).names[&pane.to_string()], "Worker A");
+    choose(&mut w, Move(pane, Some(tasks.tabs[1].id)));
+    let moved = saved(&mut w);
+    assert!(!moved.tabs[0].panes.contains(&pane));
+    assert_eq!(moved.tabs[1].panes, vec![pane]);
+    w.app.state.panes.get_mut(&pane).unwrap().viewport_rows = vec![daedalus_proto::GridRow {
+        links: vec![],
+        wraps: false,
+        wrap_column: None,
+        row_index: 0,
+        abs_row: 1,
+        cells: vec![daedalus_proto::Cell {
+            text: "hello".into(),
+            ..Default::default()
+        }],
+    }];
+    w.app.open_tasks();
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText(pane.to_string()));
+    assert_eq!(w.app.state.palette_len(), 1);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(
+        w.app
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|row| row.label() == "hello")
+    );
+    choose(&mut w, Park(pane));
+    assert_eq!(saved(&mut w).parked, vec![pane]);
+    assert!(w.app.state.focused_pane_id().is_none());
+    assert!(w.app.state.panes.contains_key(&pane));
+    choose(&mut w, Peek(pane));
+    choose(&mut w, Keep(pane));
+    assert!(saved(&mut w).parked.is_empty());
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+    submit(&mut w, TaskPrompt::Create, "Third");
+    assert_eq!(saved(&mut w).tabs[2].name, "Third");
+    submit(&mut w, TaskPrompt::Rename, "Review");
+    assert_eq!(saved(&mut w).tabs[2].name, "Review");
+}
+
+#[test]
+fn terminal_new_shell_targets_selected_sibling_and_explicit_daemon_directory() {
+    let (mut w, ws, tasks) = fixture();
+    let pane = ws.panes[1].id;
+    w.app.activate_session(HitTarget::SelectSession(pane));
+    for cwd in [
+        None,
+        Some("/daemon/project"),
+        Some("/daemon/project with spaces  "),
+    ] {
+        if let Some(path) = cwd {
+            submit(&mut w, TaskPrompt::Directory, path);
+        } else {
+            choose(&mut w, TaskChoice::Shell);
+        }
+        loop {
+            let UiCommand::TerminalTasks {
+                request, select, ..
+            } = w.command()
+            else {
+                panic!()
+            };
+            if matches!(*request, ActionRequest::TerminalTasks { .. }) {
+                continue;
+            }
+            assert!(
+                matches!(*request,ActionRequest::TerminalNewShell{workspace_id,sibling:Some(id),cwd:ref path,..} if workspace_id==ws.id && id==pane && path.as_deref()==cwd)
+            );
+            assert_eq!(select, Some((Some(tasks.tabs[0].id), None)));
+            break;
+        }
+    }
+    choose(&mut w, TaskChoice::Prompt(TaskPrompt::Directory));
+    w.app.state.switch_task(None);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText("/wrong".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(!w.commands.try_iter().any(|cmd|matches!(cmd,UiCommand::TerminalTasks{request,..} if matches!(*request,ActionRequest::TerminalNewShell{..}))));
+}
+
+#[test]
+fn terminal_paste_image_confirms_exact_target_and_rejects_stale_navigation() {
+    use base64::prelude::*;
+    let (mut w, ws, tasks) = fixture();
+    let session = Uuid::new_v4();
+    w.app
+        .handle_daemon_event(UiEvent::PasteImageCapability(Some(session)));
+    let pane = ws.panes[1].id;
+    let path = w.root.path().join("photo.png");
+    let png=BASE64_STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    w.app.activate_session(HitTarget::SelectSession(pane));
+    let review = |w: &mut Workbench| {
+        w.app
+            .review_terminal_image(pane, w.app.state.terminal_navigation(), &path)
+    };
+    for invalid in [vec![0; 1024 * 1024 + 1], b"bad image".to_vec()] {
+        std::fs::write(&path, invalid).unwrap();
+        review(&mut w);
+        assert!(w.app.state.action_palette.image_upload.is_none());
+        assert!(w.idle());
+    }
+    std::fs::write(&path, &png).unwrap();
+    review(&mut w);
+    assert!(w.idle());
+    let rows = w.app.state.action_palette.session_actions.as_ref().unwrap();
+    assert!(rows.iter().any(|r| r.label() == ws.id.to_string()));
+    assert!(rows.iter().any(|r| r.label() == pane.to_string()));
+    let confirm = rows.len() - 1;
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(w.idle());
+    review(&mut w);
+    std::fs::write(&path, b"replaced").unwrap();
+    w.app.confirm_terminal_image(confirm);
+    assert!(
+        matches!(w.command(),UiCommand::PasteImage(upload) if upload.workspace==ws.id && upload.pane==pane && upload.session==session && upload.png==png)
+    );
+    assert!(w.idle());
+    w.app.handle_daemon_event(UiEvent::ImagePasted {
+        session,
+        pane_id: pane,
+        result: Err("denied".into()),
+    });
+    assert_eq!(w.app.state.toast.current.as_ref().unwrap().0, "denied");
+    std::fs::write(&path, &png).unwrap();
+    review(&mut w);
+    w.app.state.switch_task(Some(tasks.tabs[1].id));
+    w.app.confirm_terminal_image(confirm);
+    assert!(w.idle());
+    w.app.activate_session(HitTarget::SelectSession(pane));
+    review(&mut w);
+    w.app
+        .handle_daemon_event(UiEvent::PasteImageCapability(Some(Uuid::new_v4())));
+    w.app.confirm_terminal_image(confirm);
+    assert!(w.idle());
+    review(&mut w);
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    assert!(w.app.state.action_palette.image_upload.is_none());
+    assert!(w.idle());
+}
+
+fn assert_input_paused(w: &mut Workbench) {
+    w.app
+        .handle_ui_action(UiAction::SendBytes(b"typing".to_vec()));
+    w.app.commit_text("日本語".into());
+    w.app.handle_ui_action(UiAction::PasteClipboard);
+    w.app
+        .send_focused_terminal_input(|pane_id| UiCommand::Paste {
+            pane_id,
+            data: b"clipboard".to_vec(),
+        });
+    assert!(!w.commands.try_iter().any(|cmd| matches!(
+        cmd,
+        UiCommand::SendInput { .. } | UiCommand::SendTerminalText { .. } | UiCommand::Paste { .. }
+    )));
+}
+
+#[test]
+fn remote_task_parking_suspends_input_until_an_explicit_terminal_selection() {
+    let (mut w, ws, mut tasks) = fixture();
+    w.app.state.switch_task(Some(tasks.tabs[0].id));
+    let first = ws.panes[0].id;
+    let second = ws.panes[1].id;
+    assert_eq!(w.app.state.focused_pane_id(), Some(first));
+    tasks.parked.push(first);
+    tasks.revision += 1;
+    w.app.handle_daemon_event(UiEvent::TerminalTasks {
+        workspace_id: ws.id,
+        navigation: w.app.state.terminal_navigation(),
+        select: None,
+        result: Ok(tasks.clone()),
+    });
+    assert_eq!(w.app.state.focused_pane_id(), Some(second));
+    assert!(
+        w.app
+            .state
+            .toast
+            .current
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("resume input")
+    );
+    assert_input_paused(&mut w);
+    // Refreshes and unrelated navigation can't authorize the fallback pane.
+    w.app.state.advance_terminal_navigation();
+    tasks.revision += 1;
+    w.app.state.update_tasks(ws.id, tasks);
+    assert_input_paused(&mut w);
+    w.app.activate_session(HitTarget::SelectSession(second));
+    w.app.commit_text("confirmed".into());
+    assert!(matches!(w.command(),UiCommand::SendTerminalText{pane_id,..} if pane_id==second));
+}
+
+#[test]
+fn initial_task_read_and_reconnect_block_input_until_verified_even_after_an_error() {
+    let mut w = Workbench::new();
+    let ws = workspace("Delayed tasks");
+    let id = ws.id;
+    let first = ws.panes[0].id;
+    w.app.handle_daemon_event(UiEvent::TasksCapability(true));
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.refresh_tasks();
+    assert!(matches!(w.command(), UiCommand::TerminalTasks { .. }));
+    assert_eq!(w.app.state.focused_pane_id(), None);
+    assert_input_paused(&mut w);
+    w.app
+        .receive_tasks(id, 0, None, Err("temporarily unavailable".into()));
+    assert_input_paused(&mut w);
+    let tasks = TerminalTasks {
+        parked: vec![first],
+        revision: 12,
+        ..Default::default()
+    };
+    w.app.receive_tasks(id, 0, None, Ok(tasks.clone()));
+    let pane = w.app.state.focused_pane_id().unwrap();
+    assert_ne!(pane, first);
+    w.app.commit_text("verified".into());
+    assert!(matches!(w.command(),UiCommand::SendTerminalText{pane_id,..} if pane_id==pane));
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    w.app.handle_daemon_event(UiEvent::TasksCapability(true));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    assert_input_paused(&mut w);
+    w.app.receive_tasks(id, 0, None, Ok(tasks));
+    w.app.commit_text("verified again".into());
+    assert!(matches!(w.command(),UiCommand::SendTerminalText{pane_id,..} if pane_id==pane));
+    w.app.handle_daemon_event(UiEvent::TasksCapability(false));
+    w.app.state.focus_clicked_pane(PaneRole::Agent);
+    w.app.commit_text("legacy".into());
+    assert!(matches!(w.command(),UiCommand::SendTerminalText{pane_id,..} if pane_id==first));
+}

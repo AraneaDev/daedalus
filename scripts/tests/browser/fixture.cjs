@@ -120,6 +120,8 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
     }
     if (path === "/api/v2/actions") {
       const actions = [];
+      if (state.images) actions.push({ id: "terminal.paste_image" });
+      if (state.tasks) actions.push({ id: "terminal.tasks" }, { id: "terminal.save_tasks" }, { id: "terminal.new_shell" });
       if (state.checkedDispatch) actions.push({ id: "agent.dispatch_checked" });
       if (state.anchoredHistory) actions.push({ id: "terminal.scrollback_at" });
       send({ version: 2, actions });
@@ -588,6 +590,22 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
           ...snapshot, pane_id: data.pane_id, rows_data: [row("Fallback snapshot", 0, 12), ...snapshot.rows_data.slice(1)],
         });
         break;
+      case "terminal.tasks":
+        if (state.tasksError) {
+          send({ error: { code: "unavailable", message: "Unavailable" } }, 503);
+          return;
+        }
+        result = { type: "tasks", value: state.tasks };
+        break;
+      case "terminal.save_tasks":
+        if (state.tasks.revision !== data.tasks.revision) {
+          send({ error: { code: "invalid_request", message: "Terminal tasks changed." } }, 400);
+          return;
+        }
+        state.tasks = { ...data.tasks, revision: data.tasks.revision + 1 };
+        result = { type: "tasks", value: state.tasks };
+        break;
+      case "terminal.new_shell": result = addPane(spawnedPane, "agent", data); break;
       case "terminal.spawn": result = addPane(spawnedPane, data.role, data); break;
       case "terminal.replace_agent":
         state.workspace.panes = state.workspace.panes.filter(({ id }) => id !== data.old_pane_id);
@@ -687,6 +705,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         break;
       case "terminal.send_bytes":
       case "terminal.paste":
+      case "terminal.paste_image":
       case "terminal.resize": result = { type: "rpc", value: "Ok" }; break;
       default: send({ error: { code: "invalid_request", message: data.action + " is unsupported in this fixture" } }, 400); return;
     }

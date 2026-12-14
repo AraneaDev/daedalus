@@ -21,6 +21,7 @@ fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
         TerminalMenuAction::Interrupt => WorkbenchIcon::Interrupt,
         TerminalMenuAction::Copy => WorkbenchIcon::Copy,
         TerminalMenuAction::Paste => WorkbenchIcon::Clipboard,
+        TerminalMenuAction::PasteImage => WorkbenchIcon::Image,
         TerminalMenuAction::AgentPresets | TerminalMenuAction::ReplaceAgent => {
             WorkbenchIcon::Settings
         }
@@ -31,6 +32,8 @@ fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
 
 fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
     match action {
+        SessionAction::ImageReview { .. } => WorkbenchIcon::Image,
+        SessionAction::Task { .. } => WorkbenchIcon::Split,
         SessionAction::Launch { .. }
         | SessionAction::RunSavedRunner { .. }
         | SessionAction::ReplaceAgent { .. }
@@ -40,7 +43,7 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
         SessionAction::Terminal { action, .. } => terminal_menu_icon(*action),
         SessionAction::Workspace { action, .. } => match action {
             WorkspaceLaunchAction::Recovery => WorkbenchIcon::History,
-            WorkspaceLaunchAction::Sessions => WorkbenchIcon::Split,
+            WorkspaceLaunchAction::Tasks | WorkspaceLaunchAction::Sessions => WorkbenchIcon::Split,
             WorkspaceLaunchAction::AddTerminal => WorkbenchIcon::Add,
             WorkspaceLaunchAction::RunTests
             | WorkspaceLaunchAction::ProjectActions
@@ -73,7 +76,9 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
         GlobalCommand::Recovery => Some(WorkbenchIcon::History),
         GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
-        GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
+        GlobalCommand::ReloadPersonalization | GlobalCommand::WorkspaceSettings => {
+            Some(WorkbenchIcon::Settings)
+        }
         GlobalCommand::WorkspaceSessions | GlobalCommand::ToggleTerminalLayout => {
             Some(WorkbenchIcon::Split)
         }
@@ -110,6 +115,8 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
 fn picker_kind(state: &AppState, global: bool, palette: bool) -> PickerKind {
     if global {
         PickerKind::Global
+    } else if state.action_palette.image_upload.is_some() {
+        PickerKind::PasteImage
     } else if state.action_palette.is_replace_agent_picker() {
         PickerKind::ReplacePreset
     } else if state.action_palette.is_recovery() {
@@ -161,8 +168,10 @@ impl TextRenderer {
         let kind = picker_kind(state, global, palette);
         let s = layout.unit;
         let font_scale = s / self.scale_factor;
-        if global {
-            let (title, hint) = if state.action_palette.inbox {
+        if palette && state.action_palette.has_query() {
+            let (title, hint) = if let Some(task) = &state.action_palette.task_picker {
+                task.labels()
+            } else if state.action_palette.inbox {
                 (state.inbox.heading(), state.inbox_hint())
             } else {
                 kind.labels(s < self.scale_factor)
@@ -204,7 +213,9 @@ impl TextRenderer {
         if layout.visible.is_empty() {
             let row = layout.row(0);
             self.push_modal_line(ChromeLineSpec {
-                text: if state.action_palette.inbox {
+                text: if state.action_palette.task_picker.is_some() {
+                    "No matching tasks or terminals."
+                } else if state.action_palette.inbox {
                     "No agents need you"
                 } else if global {
                     "No matching commands. Change the search."
@@ -280,7 +291,13 @@ impl TextRenderer {
                 global_command_icon(commands[idx])
             } else if matches!(
                 session_action,
-                Some(SessionAction::Recovery {
+                Some(
+                    SessionAction::ImageReview { confirm: None, .. }
+                        | SessionAction::Task {
+                            choice: crate::state::tasks::TaskChoice::Output,
+                            ..
+                        }
+                ) | Some(SessionAction::Recovery {
                     choice: crate::state::RecoveryChoice::Notice,
                     ..
                 }) | Some(SessionAction::WorkspaceActivity {

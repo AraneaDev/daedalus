@@ -115,6 +115,76 @@ Saved history is read-only. Opening a shell never sends the saved text to it.
 they are relaunched. Turn recording off to remove saved output and stop recording future
 terminals too. Neither action clears the scrollback of a running terminal.
 
+## Organize terminals by task
+
+Open **Tasks ▾** on desktop or use the task controls in the
+browser. Create two tasks, for example **Build** and **Review**. Select a terminal in
+**Workspace**, move it to Build, then repeat for Review. Search by task name, terminal
+name or ID. Give terminals distinct names if several run the same agent.
+
+Open **New shell** beside a running terminal to inherit its current directory. If the
+daemon cannot find that directory, choose an absolute path on the daemon host. With no
+sibling, a new shell starts in the workspace directory. Saved presets keep their own
+launch settings.
+
+- Split a task side by side or stack the panes. Resize the leading pane between 15% and
+  85% and swap terminals to change their order. Use tabs to reach additional terminals.
+- **Peek** shows a read-only preview. Park a running terminal to hide it, then restore
+  it to its task. Parking leaves the process running and consuming resources. Close
+  the terminal separately to stop it.
+- Task membership, names, order, splits and parking are shared. Focus and zoom belong
+  to each viewer. If someone edits the layout while you are arranging it, refresh and
+  repeat your change against the latest layout.
+- After a daemon restart, use recovery to reopen terminals in their saved positions.
+  Parking does not keep processes alive across a restart.
+
+### Paste a screenshot
+
+Choose **Paste PNG path…** on desktop or **Paste image** in the browser,
+select a PNG up to 1 MiB and check the workspace and terminal
+before confirming. The daemon validates the PNG, saves it on its own machine and pastes
+the file path without pressing Enter. Review the input before submitting it.
+If you disconnect after confirming, check the terminal before trying again. A fully
+received upload can finish even if you missed the reply.
+
+The file remains in `terminal-images` next to the daemon state file until you remove it.
+On a remote connection this sends the image to the remote machine. Check screenshots for
+sensitive information first. Clearing terminal history leaves these files in place.
+
+### Personalize the desktop terminal
+
+Edit the desktop client's `config.toml`, then use **Reload personalization from config.toml**
+in the action palette. A failed reload keeps your previous settings. Remove the sections
+below and reload to reset. The browser has separate local preferences.
+
+```toml
+[personalization]
+line_height = 1.15
+cell_width = 1.05
+scroll_speed = 1.5
+sound = "alert"
+palette = [
+  "#161821", "#e27878", "#b4be82", "#e2a478",
+  "#84a0c6", "#a093c7", "#89b8c2", "#c6c8d1",
+  "#6b7089", "#e98989", "#c0ca8e", "#e9b189",
+  "#91acd1", "#ada0d3", "#95c4ce", "#d2d4de"
+]
+
+[personalization.keys]
+zoom = "F"
+find = "Z"
+```
+
+Line height and cell width accept multipliers from 0.8 to 2.0. Scroll speed accepts
+0.25 to 8.0. Supply all 16 ANSI colors or omit the palette to use the theme.
+Choose `ping`, `alert` or `silent`. Audible notifications also require sound to be enabled.
+
+Shortcuts use Control+Shift on Windows and Linux or Command+Shift on macOS, plus one
+letter. Q is reserved. Change both entries together to swap keys. The available names
+are `left`, `down`, `up`, `right`, `zoom`, `sidebar`, `actions`, `sessions`, `agent_picker`,
+`worktree`, `close_workspace`, `toggle_running`, `close_terminal`, `find`, `new_workspace`,
+`settings`, `copy`, `paste`, `forward_failure`, `next_failure` and `tests`.
+
 ## Work with branches
 
 Use the **+ Worktree** button to open a branch in its own workspace. If you request Compose

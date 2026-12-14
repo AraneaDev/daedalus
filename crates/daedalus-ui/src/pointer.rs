@@ -258,6 +258,8 @@ impl DaedalusApp {
                     self.scroll_sidebar(list, list.scroll_offset + direction * list.page_height());
                 }
             }
+            HitTarget::TaskMenu => self.open_tasks(),
+            HitTarget::TaskTab(task) => self.choose_task(task),
             HitTarget::ToggleLayout => self.handle_ui_action(UiAction::ToggleZoom),
             HitTarget::ToggleSidebar => self.handle_ui_action(UiAction::ToggleSidebar),
             HitTarget::SidebarPanel(panel) => {

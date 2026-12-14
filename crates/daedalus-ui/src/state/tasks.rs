@@ -1,0 +1,333 @@
+//! Shared task membership and local panel selection. Task order never changes on focus.
+use super::{AppState, WorkspaceView};
+use daedalus_proto::{
+    PaneId, PaneRole, WorkspaceId,
+    actions_v2::{TerminalTask, TerminalTasks},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
+use uuid::Uuid;
+
+const POSITIONS: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
+
+#[derive(Default, Debug)]
+pub struct TaskViews {
+    pub supported: bool,
+    pub refresh_at: Option<Instant>,
+    pub pending: Option<WorkspaceId>,
+    pub shared: HashMap<WorkspaceId, TerminalTasks>,
+    // A cached layout may predate a reconnect. Only a reply on this connection
+    // verifies which terminals can receive input.
+    pub(super) verified: HashSet<WorkspaceId>,
+    pub(super) paused: HashSet<WorkspaceId>,
+    selected: HashMap<WorkspaceId, Uuid>,
+    views: HashMap<(WorkspaceId, Uuid), LocalView>,
+    default_focus: HashMap<WorkspaceId, PaneId>,
+}
+
+#[derive(Default, Debug)]
+struct LocalView {
+    zoomed: bool,
+    // Move the three-position window when a tab outside it is selected.
+    start: usize,
+    focus: Option<PaneId>,
+}
+
+impl AppState {
+    pub fn task_membership_verified(&self, workspace: WorkspaceId) -> bool {
+        self.task_views.verified.contains(&workspace)
+    }
+
+    pub fn terminal_input_notice(&self) -> Option<&'static str> {
+        let ws = self.active_workspace_id?;
+        if self.task_views.supported && !self.task_views.verified.contains(&ws) {
+            return Some("Waiting for terminal tasks before accepting input.");
+        }
+        self.task_views
+            .paused
+            .contains(&ws)
+            .then_some("Terminal changed. Select a terminal to resume input.")
+    }
+
+    /// Only a deliberate user selection can authorize the new input destination.
+    pub fn confirm_terminal_focus(&mut self) {
+        if let Some(ws) = self.active_workspace_id
+            && self.task_views.paused.contains(&ws)
+            && self.focused_pane_id().is_some()
+        {
+            self.task_views.paused.remove(&ws);
+        }
+    }
+
+    pub fn tasks(&self) -> Option<&TerminalTasks> {
+        self.task_views.shared.get(&self.active_workspace_id?)
+    }
+
+    pub fn task(&self) -> Option<&TerminalTask> {
+        let id = self.task_views.selected.get(&self.active_workspace_id?)?;
+        self.tasks()?.tabs.iter().find(|tab| tab.id == *id)
+    }
+
+    pub fn task_zoomed(&self) -> Option<bool> {
+        Some(
+            self.task_views
+                .views
+                .get(&(self.active_workspace_id?, self.task()?.id))
+                .is_some_and(|view| view.zoomed),
+        )
+    }
+
+    pub(super) fn toggle_task_zoom(&mut self, id: Uuid) {
+        let Some(ws) = self.active_workspace_id else {
+            return;
+        };
+        let view = self.task_views.views.entry((ws, id)).or_default();
+        view.zoomed = !view.zoomed;
+    }
+
+    pub fn parked(&self, id: PaneId) -> bool {
+        self.tasks().is_some_and(|tasks| tasks.parked.contains(&id))
+    }
+
+    pub fn task_of(&self, id: PaneId) -> Option<Uuid> {
+        self.tasks()?
+            .tabs
+            .iter()
+            .find(|tab| tab.panes.contains(&id))
+            .map(|tab| tab.id)
+    }
+
+    pub(super) fn available_in_default(&self, ws: &WorkspaceView, id: PaneId) -> bool {
+        self.task_views
+            .shared
+            .get(&ws.id)
+            .map_or(!self.task_views.supported, |tasks| {
+                !tasks.parked.contains(&id) && !tasks.tabs.iter().any(|tab| tab.panes.contains(&id))
+            })
+    }
+
+    pub(super) fn task_members(&self) -> impl Iterator<Item = PaneId> + '_ {
+        self.task()
+            .into_iter()
+            .flat_map(|tab| tab.panes.iter().copied())
+            .filter(|id| {
+                !self.parked(*id)
+                    && self.panes.get(id).is_some_and(|pane| {
+                        Some(pane.summary.workspace_id) == self.active_workspace_id
+                    })
+            })
+    }
+
+    pub fn task_positions(&self) -> Vec<PaneId> {
+        let Some(tab) = self.task() else {
+            return Vec::new();
+        };
+        let start = self
+            .task_views
+            .views
+            .get(&(self.active_workspace_id.expect("task workspace"), tab.id))
+            .map_or(0, |view| view.start)
+            .min(self.task_members().count().saturating_sub(3));
+        self.task_members().skip(start).take(3).collect()
+    }
+
+    pub(super) fn task_position_id(&self, position: PaneRole) -> Option<PaneId> {
+        self.task_positions()
+            .get(POSITIONS.iter().position(|p| *p == position)?)
+            .copied()
+    }
+
+    pub fn visible_terminal_tabs(&self, ws: &WorkspaceView) -> Vec<(PaneId, String)> {
+        let mut tabs = self.terminal_tabs(ws);
+        if self.task().is_some() {
+            let mut labels: HashMap<_, _> = tabs.into_iter().collect();
+            self.task_members()
+                .filter_map(|id| Some((id, labels.remove(&id)?)))
+                .collect()
+        } else {
+            tabs.retain(|(id, _)| self.available_in_default(ws, *id));
+            tabs
+        }
+    }
+
+    pub(super) fn remember_task_focus(&mut self) {
+        let Some(ws) = self.active_workspace_id else {
+            return;
+        };
+        let focus = self.focused_pane_id();
+        if let Some(task) = self.task().map(|tab| tab.id) {
+            self.task_views.views.entry((ws, task)).or_default().focus = focus;
+        } else if let Some(id) = focus
+            && self.tasks().is_some()
+        {
+            self.task_views.default_focus.insert(ws, id);
+        }
+    }
+
+    pub(super) fn reveal_task_pane(&mut self, pane: PaneId) -> bool {
+        let Some(ws) = self.active_workspace_id else {
+            return false;
+        };
+        let Some(id) = self.task_of(pane) else {
+            self.task_views.selected.remove(&ws);
+            return false;
+        };
+        self.task_views.selected.insert(ws, id);
+        let Some(index) = self.task_members().position(|p| p == pane) else {
+            return true;
+        };
+        let count = self.task_members().count();
+        let view = self.task_views.views.entry((ws, id)).or_default();
+        view.start = view
+            .start
+            .min(count.saturating_sub(3))
+            .clamp(index.saturating_sub(2), index);
+        view.focus = Some(pane);
+        self.focused_role = POSITIONS[index - view.start];
+        true
+    }
+
+    pub fn switch_task(&mut self, target: Option<Uuid>) {
+        let Some(ws) = self.active_workspace_id else {
+            return;
+        };
+        self.remember_task_focus();
+        self.advance_terminal_navigation();
+        self.close_search();
+        self.clear_divider_focus();
+        self.terminal_tab_scroll = None;
+        self.task_views.selected.remove(&ws);
+        if let Some(id) = target.filter(|id| {
+            self.tasks()
+                .is_some_and(|tasks| tasks.tabs.iter().any(|tab| tab.id == *id))
+        }) {
+            self.task_views.selected.insert(ws, id);
+        }
+        self.restore_task_focus();
+    }
+
+    pub(super) fn restore_task_focus(&mut self) {
+        if let Some(tab) = self.task() {
+            let focus = self
+                .task_views
+                .views
+                .get(&(self.active_workspace_id.expect("task workspace"), tab.id))
+                .and_then(|view| view.focus)
+                .filter(|id| self.task_members().any(|pane| pane == *id))
+                .or_else(|| self.task_members().next());
+            self.focused_role = PaneRole::Agent;
+            if let Some(id) = focus {
+                self.reveal_task_pane(id);
+            }
+        } else if let Some(ws) = self.active_workspace()
+            && let Some(&id) = self.task_views.default_focus.get(&ws.id)
+            && ws.panes.contains(&id)
+            && self.available_in_default(ws, id)
+            && let Some(pane) = self.panes.get(&id)
+        {
+            self.select_position(pane.summary.role, id);
+        } else {
+            self.focus_available_session();
+        }
+    }
+
+    pub fn update_tasks(&mut self, workspace: WorkspaceId, tasks: TerminalTasks) {
+        let focus = self.focused_pane_id();
+        self.task_views
+            .views
+            .retain(|(ws, id), _| *ws != workspace || tasks.tabs.iter().any(|tab| tab.id == *id));
+        self.task_views.shared.insert(workspace, tasks);
+        self.task_views.verified.insert(workspace);
+        if Some(workspace) != self.active_workspace_id {
+            return;
+        }
+        if let Some(id) = focus.filter(|id| !self.parked(*id)) {
+            self.select_position(self.panes[&id].summary.role, id);
+        } else {
+            self.restore_task_focus();
+        }
+        if focus != self.focused_pane_id() {
+            if focus.is_some() {
+                self.task_views.paused.insert(workspace);
+                if let Some(message) = self.terminal_input_notice() {
+                    self.show_toast(message, true);
+                }
+            }
+            self.advance_terminal_navigation();
+            self.close_search();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskChoice {
+    Show(Option<Uuid>),
+    Prompt(TaskPrompt),
+    Apply(TaskPrompt),
+    Split(bool),
+    Swap(PaneId, PaneId),
+    Move(PaneId, Option<Uuid>),
+    Park(PaneId),
+    Peek(PaneId),
+    Keep(PaneId),
+    Shell,
+    Output,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskPrompt {
+    Create,
+    Rename,
+    Name(PaneId),
+    Directory,
+    Ratio,
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskPicker {
+    pub revision: u64,
+    pub navigation: u64,
+    pub choices: Vec<super::SessionAction>,
+    pub prompt: Option<TaskPrompt>,
+    pub preview: bool,
+}
+
+impl TaskPicker {
+    pub fn labels(&self) -> (&'static str, &'static str) {
+        use TaskPrompt::*;
+        match self.prompt {
+            Some(Create) => ("New task", "Task name"),
+            Some(Rename) => ("Rename task", "Task name"),
+            Some(Name(_)) => ("Rename terminal", "Terminal name"),
+            Some(Directory) => ("New shell", "Absolute directory on daemon host"),
+            Some(Ratio) => ("Resize split", "First pane’s share (15–85%)"),
+            None if self.preview => ("Read-only preview", "Filter output or actions"),
+            None => ("Terminal tasks", "Search tasks, terminals, IDs or actions"),
+        }
+    }
+}
+
+impl super::ActionPaletteState {
+    pub fn has_query(&self) -> bool {
+        self.global || self.task_picker.is_some()
+    }
+
+    pub(super) fn filter_tasks(&mut self) {
+        let Some(picker) = &self.task_picker else {
+            return;
+        };
+        let query = self.query.to_lowercase();
+        self.session_actions = Some(
+            picker
+                .choices
+                .iter()
+                .filter(|row| {
+                    picker.prompt.is_some() || row.label().to_lowercase().contains(&query)
+                })
+                .cloned()
+                .collect(),
+        );
+    }
+}

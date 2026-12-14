@@ -79,6 +79,7 @@ pub enum UiAction {
     NewWorkspace,
     WorkspaceSettings,
     OpenWorkspaceSharing(WorkspaceId),
+    ReloadPersonalization,
     ToggleStandardTheme,
     SwitchWorkspaceNext,
     SwitchWorkspacePrev,
@@ -474,7 +475,7 @@ pub fn windows_terminal_shortcut(key: &Key, mods: ModifiersState) -> Option<UiAc
     }
 }
 
-fn translate_primary_shift_char(ch: &str) -> UiAction {
+pub(crate) fn translate_primary_shift_char(ch: &str) -> UiAction {
     match ch.to_ascii_lowercase().as_str() {
         "h" => UiAction::FocusDir(FocusDirection::Left),
         "j" => UiAction::FocusDir(FocusDirection::Down),

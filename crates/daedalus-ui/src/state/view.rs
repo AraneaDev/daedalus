@@ -87,6 +87,7 @@ pub struct ToastState {
 /// Optional features the connected daemon reported.
 #[derive(Debug, Default)]
 pub struct DaemonFeatures {
+    pub image_session: Option<uuid::Uuid>,
     pub worktree_discovery: bool,
     pub workbench: bool,
     pub recovery: bool,

@@ -1,0 +1,179 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { fixture, poll, secondPane, spawnedPane, replacementPane, installerPane, start, userWorkspace } = require("./fixture.cjs");
+
+const task = (panes) => ({ id: crypto.randomUUID(), name: "Review", panes, vertical: false, ratio: 50 });
+const empty = () => ({ revision: 1, tabs: [], names: {}, parked: [] });
+const launch = (t, tasks, ids = [fixture.pane, secondPane]) =>
+  start(t, { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    state.tasks = tasks;
+  });
+const organize = (page) => page.click("#organize-terminals");
+const select = (page, id) => page.selectOption("#task-panes", id);
+const active = (page, id) => page.locator('#terminals [aria-current="true"][data-id="' + id + '"]').waitFor();
+
+test("terminal tasks move rename swap split peek park and restore by pane ID", async (t) => {
+  const { page, state, calls, errors } = await launch(t, empty());
+  state.terminalTail = (id) => ["Only " + id];
+  await organize(page);
+  await page.fill("#task-name", "Build");
+  await page.click("#task-create");
+  await page.getByRole("button", { name: "Build", exact: true }).waitFor();
+  await organize(page);
+  await select(page, secondPane);
+  await page.click("#task-move");
+  await page.locator('[data-task-axis="horizontal"]').waitFor();
+  await organize(page);
+  await select(page, secondPane);
+  await page.fill("#task-label", "Worker");
+  await page.click("#task-rename-pane");
+  await page.getByRole("button", { name: "Focus Worker terminal" }).waitFor();
+  await organize(page);
+  await page.fill("#task-search", "Worker");
+  await page.click("#task-swap");
+  await page.locator('[data-active-slot="service"]').waitFor();
+  assert.deepEqual(state.tasks.tabs[0].panes, [secondPane, fixture.pane]);
+  await organize(page);
+  await page.click("#task-vertical");
+  const divider = page.locator('#terminal-divider[aria-orientation="horizontal"]');
+  await divider.press("ArrowDown");
+  await poll(() => state.tasks.tabs[0].ratio === 53);
+  await organize(page);
+  await page.fill("#task-search", secondPane);
+  await page.click("#task-peek");
+  await page.getByText("Only " + secondPane).waitFor();
+  await active(page, fixture.pane);
+  await page.click("#task-park");
+  await page.locator("#split-terminals").waitFor({ state: "hidden" });
+  assert.deepEqual(state.tasks.parked, [secondPane]);
+  assert(!calls.some(({ request }) => request.action === "terminal.close"));
+  await organize(page);
+  await select(page, secondPane);
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await page.locator('[data-task-axis="vertical"]').waitFor();
+  await organize(page);
+  await select(page, secondPane);
+  await page.click("#task-open");
+  await active(page, secondPane);
+  await page.keyboard.press("a");
+  await poll(() => calls.some(({ request }) => request.action === "terminal.input" && request.pane_id === secondPane));
+  assert.deepEqual(errors, []);
+});
+
+test("terminal tasks preserve independent focus and zoom across viewers", async (t) => {
+  const ids = [fixture.pane, secondPane, replacementPane, installerPane];
+  const { page, state, calls, errors } = await launch(t, { ...empty(), tabs: [task(ids)] }, ids);
+  await page.locator('[data-task-count="3"]').waitFor();
+  assert.equal(await page.locator("#split-terminals .split-pane").count(), 2);
+  const viewer = await page.context().browser().newPage();
+  viewer.setDefaultTimeout(4000);
+  await viewer.goto(page.url() + "#" + "b".repeat(32));
+  await viewer.locator('[data-task-count="3"]').waitFor();
+  await viewer.getByTestId("terminal-" + installerPane).click();
+  await viewer.click("#toggle-split");
+  await active(viewer, installerPane);
+  await active(page, fixture.pane);
+  await organize(page);
+  await page.fill("#task-current-name", "Build");
+  await page.click("#task-rename");
+  await poll(() => state.tasks.tabs[0].name === "Build");
+  await viewer.click("#task-tabs [aria-current]");
+  await viewer.getByRole("button", { name: "Build", exact: true }).waitFor();
+  assert.equal(await viewer.locator("#split-terminals").isVisible(), false);
+  await active(viewer, installerPane);
+  await page.locator('[data-task-count="3"]').waitFor();
+  assert.equal(calls.filter(({ request }) => request.action === "terminal.save_tasks").length, 1);
+  assert(!calls.find(({ request, request_id }) => request.action === "terminal.tasks" && request_id !== null));
+  assert.deepEqual(errors, []);
+});
+
+for (const cwd of [null, "/tmp/test workspace "]) {
+  test(cwd ? "adjacent shells honor absolute paths on the host" : "adjacent shells inherit a sibling or use the chosen directory", async (t) => {
+    const { page, state, calls, errors } = await launch(t, { ...empty(), tabs: [task([fixture.pane])] });
+    await page.click("#task-shell");
+    if (cwd) await page.fill("#pane-cwd", cwd);
+    await page.click("#start-terminal");
+    await active(page, spawnedPane);
+    assert.deepEqual(state.tasks.tabs[0].panes, [fixture.pane, spawnedPane]);
+    const { request } = calls.find(({ request }) => request.action === "terminal.new_shell");
+    assert.equal(request.sibling, fixture.pane);
+    assert.equal(request.cwd, cwd);
+    assert.equal(request.workspace_id, fixture.workspace);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("stale adjacent shell selections do not launch or retarget", async (t) => {
+  const { page, calls } = await launch(t, empty());
+  await page.click("#task-shell");
+  await page.evaluate((id) => setPane(id), secondPane);
+  await page.click("#start-terminal");
+  await page.locator("#pane-status").getByText(/selection/).waitFor();
+  assert(!calls.some(({ request }) => ["terminal.new_shell", "terminal.spawn"].includes(request.action)));
+});
+
+test("task conflicts preserve remote membership and do not replay stale edits", async (t) => {
+  const { page, state, calls } = await launch(t, empty());
+  await organize(page);
+  await page.fill("#task-name", "Local edit");
+  await page.route("**/api/v2/actions/terminal.save_tasks", async (route) => {
+    state.tasks = { ...empty(), revision: 2, tabs: [task([secondPane])] };
+    await route.continue();
+  });
+  await page.click("#task-create");
+  await page.locator("#task-status").getByText(/changed/).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#task-tabs").getByText("Review").click();
+  await active(page, secondPane);
+  assert.equal(calls.filter(({ request }) => request.action === "terminal.save_tasks").length, 1);
+});
+
+test("compact tasks keep parked jobs separate and preserve dormant IDs when restoring", async (t) => {
+  const { page, state, errors, calls } = await launch(t, {
+    ...empty(), parked: [fixture.pane, secondPane], tabs: [task([fixture.pane, replacementPane])],
+  });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.locator("#empty-state").getByText("No visible terminals").waitFor();
+  assert(!calls.some(({ request }) => ["terminal.snapshot", "terminal.updates", "terminal.resize"].includes(request.action)));
+  await page.locator("#task-tabs").getByText("Review").click();
+  await organize(page);
+  await select(page, fixture.pane);
+  assert(await page.locator("#terminal-organizer").evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth));
+  await page.click("#task-park");
+  await active(page, fixture.pane);
+  assert.deepEqual(state.tasks.parked, [secondPane]);
+  assert.deepEqual(state.tasks.tabs[0].panes, [fixture.pane, replacementPane]);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(errors, []);
+});
+
+test("compact task tabs switch groups and reveal the selected split inside the viewport", async (t) => {
+  const tabs = [task([fixture.pane, secondPane]), { ...task([installerPane]), name: "Build" }];
+  const { page, errors } = await launch(t, { ...empty(), tabs }, [fixture.pane, secondPane, installerPane]);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.locator('[data-task-axis="horizontal"]').waitFor();
+  await page.getByTestId("terminal-" + secondPane).click();
+  await active(page, secondPane);
+  const area = await page.locator("#terminal-area").boundingBox();
+  assert(area.x >= -1 && area.x + area.width <= 321, JSON.stringify(area));
+  await page.locator("#task-tabs").getByText("Build").click();
+  await active(page, installerPane);
+  await page.locator("#task-tabs").getByText("Review").click();
+  await active(page, secondPane);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(errors, []);
+});
+
+test("failed task read cannot select or resize a potentially parked terminal", async (t) => {
+  const { page, state, calls } = await start(t, userWorkspace, async (_, state) => {
+    state.tasks = { ...empty(), parked: [fixture.pane, secondPane] };
+    state.tasksError = true;
+  });
+  await poll(() => calls.some(({ request }) => request.action === "terminal.tasks"));
+  await page.getByText(/Cannot check parked terminals/).first().waitFor();
+  state.tasksError = false;
+  await page.reload();
+  await page.locator("#empty-state").getByText("No visible terminals").waitFor();
+  assert(!calls.some(({ request }) => ["terminal.snapshot", "terminal.updates", "terminal.resize", "terminal.input"].includes(request.action)));
+});

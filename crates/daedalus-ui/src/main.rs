@@ -20,7 +20,9 @@ mod session_actions;
 mod setup;
 mod terminal_commands;
 mod terminal_history;
+mod terminal_image;
 mod terminal_search;
+mod terminal_tasks;
 mod viewport;
 mod widget_actions;
 mod window_events;
@@ -163,11 +165,30 @@ struct DaedalusApp {
 }
 
 /// Sound is delegated to the desktop and respects the user's system sound settings.
-fn play_notification_ping() {
+fn play_notification_ping(sound: daedalus_ui::personalization::Sound) {
+    use daedalus_ui::personalization::Sound;
+    if sound == Sound::Silent {
+        return;
+    }
+    let alert = sound == Sound::Alert;
     #[cfg(target_os = "linux")]
-    let command = ("canberra-gtk-play", &["--id", "message-new-instant"][..]);
+    let command = (
+        "canberra-gtk-play",
+        if alert {
+            &["--id", "dialog-warning"][..]
+        } else {
+            &["--id", "message-new-instant"][..]
+        },
+    );
     #[cfg(target_os = "macos")]
-    let command = ("afplay", &["/System/Library/Sounds/Ping.aiff"][..]);
+    let command = (
+        "afplay",
+        if alert {
+            &["/System/Library/Sounds/Sosumi.aiff"][..]
+        } else {
+            &["/System/Library/Sounds/Ping.aiff"][..]
+        },
+    );
     #[cfg(target_os = "windows")]
     {
         #[link(name = "user32")]
@@ -176,7 +197,7 @@ fn play_notification_ping() {
         }
         // SAFETY: MessageBeep takes a predefined sound identifier and no pointers.
         unsafe {
-            MessageBeep(0x40);
+            MessageBeep(if alert { 0x30 } else { 0x40 });
         }
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -278,6 +299,7 @@ impl DaedalusApp {
             }
             *hint = active;
         }
+        self.refresh_tasks();
         self.retire_inactive_snapshot_retries();
         if let Some(workspace_id) = active {
             self.retry_deferred_snapshots(workspace_id);
@@ -311,6 +333,18 @@ impl DaedalusApp {
     }
 
     fn send_command(&self, cmd: UiCommand) -> bool {
+        // Mouse reports, IME, clipboard and direct input share the same gate.
+        if matches!(
+            cmd,
+            UiCommand::SendInput { .. }
+                | UiCommand::SendTerminalText { .. }
+                | UiCommand::Paste { .. }
+                | UiCommand::PasteImage(_)
+        ) && (self.state.connection != ConnectionState::Connected
+            || self.state.terminal_input_notice().is_some())
+        {
+            return false;
+        }
         self.bridge.as_ref().is_some_and(|bridge| bridge(cmd))
     }
 
@@ -473,7 +507,9 @@ impl DaedalusApp {
                 self.prepare_active_workbench_layout();
                 self.state.toggle_zoom();
                 self.sync_divider_layout();
-                self.save_workbench_layout();
+                if self.state.task().is_none() {
+                    self.save_workbench_layout();
+                }
                 self.schedule_resize_flush();
                 self.request_redraw();
             }
@@ -514,6 +550,7 @@ impl DaedalusApp {
             UiAction::RunCargo(preset) => self.run_cargo_preset(preset),
             UiAction::WorkspaceSettings => self.open_workspace_settings(),
             UiAction::OpenWorkspaceSharing(workspace) => self.open_workspace_sharing(workspace),
+            UiAction::ReloadPersonalization => self.reload_personalization(),
             UiAction::ToggleStandardTheme => self.toggle_standard_theme(),
             UiAction::NewWorkspace => self.create_new_workspace(),
             UiAction::OpenFailedRun(workspace) => self.open_sidebar_failure(workspace),

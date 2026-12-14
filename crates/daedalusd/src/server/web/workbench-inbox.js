@@ -283,15 +283,15 @@ async function activate(item, alertCurrent) {
     selected = item.key;
     if (dialog.open) dialog.close();
     byId("workspace-views").append(back);
-    selectInboxWorkspace(workspace, view ? null : item.pane);
+    if (!await selectInboxWorkspace(workspace, view ? null : item.pane)) return;
     if (view) review(item, view);
-    else {
+    else if (session.paneId === item.pane) {
       if (item.alert === "done") markRead(item);
       else dismissAlert(item.key);
       focusTerminalCapture();
     }
   } catch {
-    if (alertCurrent) {
+    if (alertCurrent || !dialog.open) {
       announce("This pane or its status is no longer available.", true);
       void refreshWorkspace(true);
     } else if (dialog.open) {

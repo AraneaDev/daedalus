@@ -12,7 +12,7 @@ impl OverlayQuads<'_> {
         let s = self.s;
         let border_w = self.border_w;
         let (screen_w, screen_h) = screen;
-        let global = overlay == ActiveOverlay::ActionPalette && state.action_palette.global;
+        let global = overlay == ActiveOverlay::ActionPalette && state.action_palette.has_query();
         let (layout, selected) = if overlay == ActiveOverlay::ActionPalette {
             (
                 action_palette_choices_layout(screen_w, screen_h, s, state),

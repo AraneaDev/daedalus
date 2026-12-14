@@ -1,3 +1,5 @@
+import { personal } from "./workbench-personalization.js";
+
 export function createTerminalInput({
   screen, viewport, capture, currentPane, currentGrid, historyOffset,
   execute, announce, pollTerminal, followLiveForInput, scrollHistory, metrics, returnToLive,
@@ -137,7 +139,11 @@ export function createTerminalInput({
     if (event.isComposing || event.keyCode === 229) return;
     const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey;
     const control = event.key.toLowerCase();
-    if (shortcut && control === "k" && event.shiftKey) return;
+    if (shortcut && event.shiftKey && ["k", "f", "x"].includes(control)) {
+      // Retired application shortcuts must never turn into terminal control bytes.
+      event.preventDefault();
+      return;
+    }
     if (shortcut && control === "f") {
       event.preventDefault();
       event.stopPropagation();
@@ -262,11 +268,19 @@ export function createTerminalInput({
       return;
     }
     if ((event.deltaY < 0 && viewport.scrollTop > 0) ||
-        (event.deltaY > 0 && viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight)) return;
+        (event.deltaY > 0 && viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight)) {
+      if (personal.scroll !== 1) {
+        event.preventDefault();
+        const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? metrics().line
+          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? viewport.clientHeight : 1;
+        viewport.scrollTop += event.deltaY * unit * personal.scroll;
+      }
+      return;
+    }
     if (!historyOffset() && event.deltaY > 0) return;
     event.preventDefault();
     const unitsPerLine = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? metrics().line : 1;
-    const lines = Math.max(1, Math.ceil(Math.abs(event.deltaY) / unitsPerLine));
+    const lines = Math.max(1, Math.ceil(Math.abs(event.deltaY) * personal.scroll / unitsPerLine));
     void scrollHistory(-Math.sign(event.deltaY), lines);
   }, { passive: false });
 

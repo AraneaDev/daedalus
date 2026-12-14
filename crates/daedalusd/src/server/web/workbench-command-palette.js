@@ -1,3 +1,4 @@
+import { personal } from "./workbench-personalization.js";
 import { imageTabId } from "./workbench-image-preview.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 import { movedProjectOrder } from "./workbench-workspace-rail-model.js";
@@ -160,9 +161,9 @@ export function createCommandPalette({
         command("Terminal actions", showTerminalMenu, hasTerminal, null, { icon: "terminal-actions" }),
         command("Inspect runner failure", showFailure, terminalView && paneSummary()?.role === "runner", "terminal.failure_trace"),
         command("Close terminal", closeSelectedTerminal, hasTerminal && !imagePreview.selected(), "terminal.close",
-          { shortcut: "Shift+X", description: "Stops the selected terminal process after confirmation." }),
+          { shortcut: "Shift+" + personal.keys.close.toUpperCase(), description: "Stops the selected terminal process after confirmation." }),
         command("Close image preview", closeSelectedTerminal, hasTerminal && imagePreview.selected(), null,
-          { keywords: "close terminal", icon: "close", shortcut: "Shift+X" }),
+          { keywords: "close terminal", icon: "close", shortcut: "Shift+" + personal.keys.close.toUpperCase() }),
       ],
       App: [
         command(byId("theme-tooltip").textContent, toggleTheme, true, null, { keywords: "change theme", icon: byId("theme").dataset.icon }),
@@ -272,19 +273,31 @@ export function createCommandPalette({
   });
   document.addEventListener("keydown", (event) => {
     if (event.isComposing || event.keyCode === 229 || !event.shiftKey || event.altKey ||
-        event.ctrlKey === event.metaKey || event.key.toLowerCase() !== "x" ||
-        !paneId() || byId("terminals-view").hidden) return;
+        event.ctrlKey === event.metaKey) return;
+    const key = event.key.toLowerCase();
     const target = event.target;
+    if (key === personal.keys.commands && commands.open) {
+      event.preventDefault();
+      if (!event.repeat) toggleCommands();
+      return;
+    }
     if (dialogs.some((dialog) => dialog.open) ||
         (target !== capture && target instanceof Element && target.closest("input, textarea, select, [contenteditable]"))) return;
+    const actions = {
+      commands: toggleCommands, close: closeSelectedTerminal, find: () => toggleSearch({ open: true }),
+      zoom: () => { if (!byId("toggle-split").parentElement.hidden) byId("toggle-split").click(); },
+      actions: showTerminalMenu,
+    };
+    const action = Object.keys(actions).find((name) => personal.keys[name] === key);
+    if (!action || (action !== "commands" && (!paneId() || byId("terminals-view").hidden))) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) closeSelectedTerminal();
+    if (!event.repeat) actions[action]();
   }, { capture: true });
 
   document.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
-    if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.altKey &&
+    if (!event.shiftKey && event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.altKey &&
         (event.target !== capture || event.metaKey || event.shiftKey)) {
       event.preventDefault();
       if (!event.repeat) toggleCommands();

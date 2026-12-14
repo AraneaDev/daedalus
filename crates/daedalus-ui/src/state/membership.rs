@@ -43,6 +43,13 @@ impl AppState {
         self.test_workspaces
             .retain(|id| workspaces.iter().any(|ws| ws.id == *id));
         self.workspaces = workspaces;
+        let present =
+            |id: &daedalus_proto::WorkspaceId| self.workspaces.iter().any(|ws| ws.id == *id);
+        self.task_views.verified.retain(present);
+        self.task_views.paused.retain(present);
+        self.task_views
+            .shared
+            .retain(|id, _| self.workspaces.iter().any(|ws| ws.id == *id));
         self.inbox.retain(&self.workspaces);
         self.spawning_workspaces
             .retain(|ws_id| self.workspaces.iter().any(|ws| ws.id == *ws_id));

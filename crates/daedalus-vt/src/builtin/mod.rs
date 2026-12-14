@@ -284,9 +284,12 @@ impl Perform for PerformerState {
             b"7" if osc_fields_complete(params) => {
                 let uri_bytes = params[1..].join(&b';');
                 if let Ok(uri) = std::str::from_utf8(&uri_bytes)
-                    && let Some(path) = parse_osc7_file_uri(uri)
+                    && let Some((host, path)) = parse_osc7_file_uri(uri)
                 {
-                    self.pending_events.push(SemanticEvent::CwdChanged(path));
+                    self.pending_events.push(SemanticEvent::CwdChanged {
+                        host: host.to_owned(),
+                        path,
+                    });
                 }
             }
             b"133" => {
@@ -399,7 +402,7 @@ fn sgr_color(components: &[u16]) -> Option<Color> {
     }
 }
 
-pub fn parse_osc7_file_uri(uri: &str) -> Option<PathBuf> {
+pub fn parse_osc7_file_uri(uri: &str) -> Option<(&str, PathBuf)> {
     let rest = uri.strip_prefix("file://")?;
     let slash_idx = rest.find('/')?;
     let raw_path = &rest[slash_idx..];
@@ -415,7 +418,7 @@ pub fn parse_osc7_file_uri(uri: &str) -> Option<PathBuf> {
     } else {
         decoded.as_str()
     };
-    Some(PathBuf::from(normalized))
+    Some((&rest[..slash_idx], PathBuf::from(normalized)))
 }
 
 fn percent_decode(input: &str) -> String {
