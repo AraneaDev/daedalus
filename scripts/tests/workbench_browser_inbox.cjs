@@ -297,3 +297,28 @@ test("browser inbox clears intentional completion reads without warning or retar
   await page.locator("#inbox-results [aria-current=true]:focus").waitFor();
   assert.deepEqual(errors, []);
 });
+
+test("browser inbox rejects a stale reconnect after the replacement pane exits", async (t) => {
+  const { page, state, first, calls, errors } = await setup(t);
+  const { agentBoardReply } = require("./fixtures/agent-board.cjs");
+  const original = first.panes[0];
+  original.status = { exited: { code: 0 } };
+  state.board.participants = [{ name: "Reviewer", pane: original.id, online: true }];
+  state.board.tasks = [{ id: spawnedPane, from: "lead", to: "Reviewer", goal: "Review release",
+    done_when: "Reviewed", artifacts: [], claimed: false, created_at_ms: Date.now() }];
+  await open(page);
+  const reconnect = page.locator("#inbox-results [data-kind=reconnect] button");
+  const stale = await reconnect.elementHandle();
+  const replacement = { ...original, id: replacementPane, status: "idle" };
+  first.panes.push(replacement);
+  agentBoardReply(state.board, first, { action: "agent.join", name: "Reviewer", pane: replacementPane });
+  replacement.status = { exited: { code: 0 } };
+  await stale.evaluate((button) => button.click());
+  await page.locator("#inbox-status").getByText("Agent is no longer available").waitFor();
+  assert.equal(await page.evaluate(() => Boolean(boardView)), false);
+  await page.locator('#inbox-results [data-kind=reconnect] button[title="' + replacementPane + '"]').waitFor();
+  await reconnect.click();
+  await page.locator('[data-attention-kind="reconnect"] button:focus').waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.join"));
+  assert.deepEqual(errors, []);
+});

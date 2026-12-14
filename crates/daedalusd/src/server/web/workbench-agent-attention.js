@@ -97,10 +97,11 @@ function attentionItems(view) {
   const assignments = new Map();
   const reconnects = [];
   for (const { to } of state?.tasks ?? []) assignments.set(to, (assignments.get(to) ?? 0) + 1);
-  for (const { name, online: present } of boardParticipants(view)) {
+  for (const { name, pane, online: present } of boardParticipants(view)) {
     const count = assignments.get(name);
     if (!present && count) {
-      reconnects.push(item("reconnect", [name], name, reconnectDetail(count), RECONNECT_PARTICIPANT, { participant: name }));
+      reconnects.push(item("reconnect", [name, pane], name, reconnectDetail(count), RECONNECT_PARTICIPANT,
+        { participant: name, pane }));
     }
   }
 
