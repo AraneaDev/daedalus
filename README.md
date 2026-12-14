@@ -12,7 +12,14 @@
 [Tool page](https://aranea.dev/tools/daedalus)
 
 [![Release](https://img.shields.io/github/v/release/AraneaDev/daedalus?label=release)](https://github.com/AraneaDev/daedalus/releases)
+[![Tool page](https://img.shields.io/badge/tool%20page-aranea.dev-0b7285)](https://aranea.dev/tools/daedalus)
 [![CI](https://img.shields.io/github/actions/workflow/status/AraneaDev/daedalus/ci.yml?branch=master&label=CI)](https://github.com/AraneaDev/daedalus/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/AraneaDev/daedalus?label=license)](LICENSE)
+[![Language](https://img.shields.io/github/languages/top/AraneaDev/daedalus)](https://github.com/AraneaDev/daedalus)
+[![Last commit](https://img.shields.io/github/last-commit/AraneaDev/daedalus?label=last%20commit)](https://github.com/AraneaDev/daedalus/commits/master)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-364fc7)](#install)
+[![Conventional Commits](https://img.shields.io/badge/commits-conventional-fe5196?logo=conventionalcommits&logoColor=white)](https://www.conventionalcommits.org/)
+[![Status](https://img.shields.io/badge/status-released-2b8a3e)](#install)
 
 </div>
 <!-- rumdl-enable MD033 MD041 -->
