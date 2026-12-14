@@ -119,7 +119,7 @@ impl PaneCommands {
         match command {
             PaneCmd::SendInput { data, reply } => {
                 self.last_input = Some(Instant::now());
-                let resolves = data.iter().any(|b| matches!(b, 3 | 10 | 13));
+                let resolves = resolves_pending_trace(&data);
                 if self.queue_input(data, reply) && resolves {
                     self.pending_trace = false;
                 }
@@ -370,4 +370,18 @@ fn scrollback_at(
         rows,
         page,
     }
+}
+
+// A pasted newline, Ctrl+J or Alt+Enter can edit a draft without submitting it.
+fn resolves_pending_trace(data: &[u8]) -> bool {
+    matches!(data, [3] | [13])
+}
+
+#[test]
+fn automation_draft_requires_standalone_enter_or_cancel() {
+    for input in [b"\x1b\r".as_slice(), b"a\nb", b"\n", b"a\rb", b"a\x03"] {
+        assert!(!resolves_pending_trace(input));
+    }
+    assert!(resolves_pending_trace(b"\r"));
+    assert!(resolves_pending_trace(b"\x03"));
 }
