@@ -205,6 +205,7 @@ define_actions! {
     SpawnPane { workspace_id: WorkspaceId, role: PaneRole, command: Option<Vec<String>>, shell: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows, env: HashMap<String,String> } => "terminal.spawn", true;
     ReplaceAgent { workspace_id: WorkspaceId, old_pane_id: Option<PaneId>, command: Option<Vec<String>>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.replace_agent", true;
     ClosePane { pane_id: PaneId } => "terminal.close", true;
+    TerminalSetPinned { workspace_id: WorkspaceId, pane_id: PaneId, pinned: bool } => "terminal.set_pinned", true;
     TerminalInput { pane_id: PaneId, text: String, submit: bool } => "terminal.input", true;
     TerminalBytes { pane_id: PaneId, data: Vec<u8> } => "terminal.send_bytes", true;
     TerminalPaste { pane_id: PaneId, text: String } => "terminal.paste", true;

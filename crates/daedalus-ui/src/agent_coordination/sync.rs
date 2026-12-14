@@ -15,7 +15,7 @@ use uuid::Uuid;
 const TAIL_REFRESH: Duration = Duration::from_secs(2);
 
 impl DaedalusApp {
-    pub(super) fn sync_agent_board_workspace(&mut self) {
+    pub(crate) fn sync_agent_board_workspace(&mut self) {
         let id = self.state.active_workspace_id;
         let panel = &mut self.state.agent_board;
         if self.state.workspaces.len() < 2

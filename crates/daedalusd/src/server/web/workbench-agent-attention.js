@@ -82,7 +82,7 @@ function attentionItems(view) {
     const event = events.findLast((entry) => entry.kind === "task_finished" && entry.name === name &&
       entry.outcome === "blocked");
     if (!event) continue;
-    blocked.push(item("blocked", [event.sequence], blockedTitle(name), blockedDetail(event.at_ms ?? 0, nowMs, event.result),
+    blocked.push(item("blocked", [event.sequence, pane], blockedTitle(name), blockedDetail(event.at_ms ?? 0, nowMs, event.result),
       OPEN_TERMINAL, {
         pane,
         more: [[FOLLOW_UP_TASK, () => {
@@ -458,4 +458,4 @@ function openAttention(view, key, origin) {
   }
 }
 
-export { cancelDecline, focusAttention, forgetRequest, openAttention, renderAttention, startAgentAttention, syncSetupStep };
+export { attentionItems, cancelDecline, focusAttention, forgetRequest, openAttention, renderAttention, startAgentAttention, syncSetupStep };

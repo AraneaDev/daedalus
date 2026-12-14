@@ -574,6 +574,20 @@ impl Registry {
             .ok_or(ProtoError::PaneNotFound(pane_id))
     }
 
+    pub(crate) async fn set_pane_pinned(
+        &self,
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        pinned: bool,
+    ) -> Result<bool, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
+        let handle = self.get_pane(pane_id).await?;
+        if handle.workspace_id() != workspace_id {
+            return Err(ProtoError::PaneNotFound(pane_id));
+        }
+        handle.set_pinned(pinned).await
+    }
+
     pub async fn close_pane(&self, pane_id: PaneId) -> Result<(), ProtoError> {
         let workspace_id = self.get_pane(pane_id).await?.workspace_id();
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;

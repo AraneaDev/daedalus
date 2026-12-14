@@ -22,6 +22,7 @@ FRAMED_ACTIONS = {
     "setup.launch_reviewed",
     "setup.save_and_launch",
     "terminal.resize",
+    "terminal.set_pinned",
     "terminal.take_resize_ownership",
 }
 

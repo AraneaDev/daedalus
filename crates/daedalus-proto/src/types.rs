@@ -255,6 +255,9 @@ pub struct PaneSummary {
     /// The failed command's error, returned only when default provisioning started a shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_shell_fallback: Option<String>,
+    /// Shared by all viewers for the lifetime of this live terminal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

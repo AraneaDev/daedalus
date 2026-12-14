@@ -446,13 +446,13 @@ pub struct Pending {
     pub write: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AttentionTarget {
     pub(super) workspace: WorkspaceId,
     pub(super) kind: Target,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Target {
     Task(Uuid),
     Revision(Uuid, u64),

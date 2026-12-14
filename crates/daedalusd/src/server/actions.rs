@@ -156,6 +156,21 @@ async fn execute_domain(
     origin: ActionOrigin,
 ) -> Result<(ActionValue, Option<WorkspaceId>, bool), ProtoError> {
     match request {
+        ActionRequest::TerminalSetPinned {
+            workspace_id,
+            pane_id,
+            pinned,
+        } => {
+            if !is_person(origin) {
+                return Err(ProtoError::Unauthorized(
+                    "Only the person can pin or unpin terminals.".into(),
+                ));
+            }
+            let changed = registry
+                .set_pane_pinned(workspace_id, pane_id, pinned)
+                .await?;
+            Ok((ResponsePayload::Ok.into(), Some(workspace_id), changed))
+        }
         ActionRequest::InspectSession {} => {
             let session_id = session.filter(|id| !id.is_nil()).ok_or_else(|| {
                 ProtoError::InvalidRequest("Provide a non-nil UI session_id.".into())

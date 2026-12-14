@@ -44,6 +44,7 @@ pub(super) struct PaneOutput {
     retained_bytes: usize,
     pub(super) direct_runner: Option<DirectRunner>,
     pub(super) direct_failure: Option<FailureTrace>,
+    pub(super) pinned: bool,
     received_output: bool,
     journal: crate::journal::Journal,
     pub(super) role: PaneRole,
@@ -111,6 +112,7 @@ impl PaneOutput {
             retained_bytes: 0,
             direct_runner: None,
             direct_failure: None,
+            pinned: false,
             received_output: false,
             tracker: {
                 let mut tracker = CommandTracker::new(pane_id, engine);
@@ -400,8 +402,19 @@ impl PaneOutput {
         }
     }
 
+    pub(super) fn set_pinned(&mut self, pinned: bool) -> bool {
+        if self.pinned == pinned {
+            return false;
+        }
+        self.pinned = pinned;
+        // Wake viewers that reconcile pane summaries, including on process exit.
+        let _ = self.events.send(ServerEvent::WorkspaceMembershipChanged);
+        true
+    }
+
     pub(super) fn finish(&mut self, exit_code: Option<i32>) {
         self.tracker.mark_exited(exit_code);
+        self.set_pinned(false);
         if let (Some(runner), Some(code)) = (self.direct_runner.take(), exit_code)
             && code != 0
             && self.tracker.last_failure_trace().is_none()

@@ -169,7 +169,7 @@ document.addEventListener("workbench:workspace-unavailable", () => {
   }
 });
 
-function showAgentBoard(focus = true) {
+function showAgentBoard(focus = true, snapshot = null) {
   if (!session.workspaceId || session.activeWorkspace?.id !== session.workspaceId) return;
   if (boardView && isCurrentBoard(boardView)) {
     if (focus) byId("board-heading").focus();
@@ -227,6 +227,14 @@ function showAgentBoard(focus = true) {
   attentionActions.renderAttention(view, boardActions);
   planActions.renderGoalEntry(view);
   if (focus) byId("board-heading").focus();
+  if (snapshot) {
+    // The inbox has already re-read and matched the exact decision or result.
+    view.state = snapshot.state;
+    view.timeline = snapshot.timeline;
+    view.plans = snapshot.plans;
+    view.needsExpanded = true;
+    renderBoard(view, boardActions);
+  }
   void refreshBoard(view, { explicit: true });
 }
 on("open-board", "click", () => showAgentBoard());

@@ -92,7 +92,7 @@ fn validate_conpty_dimensions(cols: u16, rows: u16) -> Result<(), ProtoError> {
     Ok(())
 }
 
-fn agent_state_target_is_live(status: PaneStatus, observed_exit: bool) -> bool {
+fn pane_is_live(status: PaneStatus, observed_exit: bool) -> bool {
     !observed_exit && !matches!(status, PaneStatus::Exited { .. })
 }
 
@@ -144,6 +144,10 @@ enum PaneCmd {
     },
     GetFailureTrace {
         reply: oneshot::Sender<Option<FailureTrace>>,
+    },
+    SetPinned {
+        pinned: bool,
+        reply: oneshot::Sender<Result<bool, ProtoError>>,
     },
     GetSummary {
         reply: oneshot::Sender<PaneSummary>,
@@ -400,6 +404,15 @@ impl PaneHandle {
             .as_ref()
             .filter(|root| root.live_pid().is_some())
             .cloned()
+    }
+
+    pub(crate) async fn set_pinned(&self, pinned: bool) -> Result<bool, ProtoError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::SetPinned { pinned, reply: tx })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?
     }
 
     pub async fn summary(&self) -> Result<PaneSummary, ProtoError> {

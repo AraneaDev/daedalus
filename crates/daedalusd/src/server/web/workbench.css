@@ -2719,3 +2719,24 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   #workspace-close-form .dialog-actions button,
   #workspace-close-options > .checkbox { min-height: var(--control-touch-height); }
 }
+
+#agent-inbox[open] { display: flex; flex-direction: column; gap: var(--space-2); overflow: hidden; }
+#agent-inbox > header { margin: 0; }
+#inbox-status, #inbox-errors { color: var(--muted); overflow-wrap: anywhere; }
+#inbox-errors { color: var(--warning); max-height: 15vh; overflow: auto; }
+#inbox-results { min-block-size: 0; overflow: auto; }
+#inbox-results article {
+  display: flex; align-items: center; gap: var(--space-2); padding-block: var(--space-1);
+  border-block-start: 1px solid var(--line);
+}
+#inbox-results article > button:first-child {
+  flex: 1; min-inline-size: 0; text-align: start; white-space: normal; overflow-wrap: anywhere;
+  display: grid; justify-items: start; gap: var(--space-1); border-color: transparent; background: transparent;
+}
+#inbox-results article > button:first-child::before { content: none; }
+#inbox-results article > button:first-child:is(:hover, [aria-current]) { background: var(--tint); }
+#inbox-results small { color: var(--muted); font-size: 12px; }
+#inbox-results strong { color: var(--accent); }
+@media (max-width: 380px) {
+  #workspace-views:has(#back-to-inbox:not([hidden])) button { padding-inline: var(--space-1); }
+}

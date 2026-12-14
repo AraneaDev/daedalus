@@ -9,6 +9,7 @@ const actionLabels = {
   "setup.launch_reviewed": "Launched terminal assignments", "setup.launch_runner": "Started saved runner",
   "setup.install": "Started installer",
   "terminal.spawn": "Started terminal", "terminal.close": "Closed terminal",
+  "terminal.set_pinned": "Changed terminal pin",
   "terminal.input": "Sent terminal input", "terminal.send_bytes": "Sent terminal input",
   "terminal.paste": "Pasted terminal input", "terminal.resize": "Resized terminal",
   "terminal.take_resize_ownership": "Took control of terminal size", "terminal.replace_agent": "Replaced agent",

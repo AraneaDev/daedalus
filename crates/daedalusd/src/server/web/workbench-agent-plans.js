@@ -241,7 +241,7 @@ function planAttentionItems(view, item) {
   const writerHolds = [];
   for (const { pane, can_confirm } of holds) {
     if (currentWriterPanes.has(pane)) continue;
-    const terminal = paneSummary(pane);
+    const terminal = view.panes ? view.panes.find(({ id }) => id === pane) : paneSummary(pane);
     const participant = plans.participants.find((entry) => entry.pane === pane);
     const label = participant ? participant.name + " terminal" : "Terminal " + pane;
     const disabled = !can_confirm && !terminal;
