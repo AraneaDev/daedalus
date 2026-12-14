@@ -55,7 +55,7 @@ fn process_start_time(pid: u32) -> Option<u128> {
 }
 
 #[cfg(windows)]
-fn process_start_time(pid: u32) -> Option<u128> {
+pub(super) fn process_start_time(pid: u32) -> Option<u128> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, FILETIME},
         System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
