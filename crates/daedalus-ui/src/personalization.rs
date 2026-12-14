@@ -90,11 +90,14 @@ const ACTIONS: &[(&str, char)] = &[
 
 fn letter(value: &str) -> Result<char, String> {
     match value.as_bytes() {
-        [key] if key.is_ascii_alphabetic() && !key.eq_ignore_ascii_case(&b'q') => {
+        [key]
+            if key.is_ascii_alphabetic()
+                && !matches!(key.to_ascii_lowercase(), b'q' | b'g' | b'y') =>
+        {
             Ok(key.to_ascii_lowercase() as char)
         }
         _ => Err(format!(
-            "Use one Primary+Shift letter other than the reserved Q, got {value:?}"
+            "Use one Primary+Shift letter other than the reserved G, Q or Y, got {value:?}"
         )),
     }
 }
@@ -228,6 +231,8 @@ mod tests {
         for bad in [
             "keys.zoom='f'",
             "keys.zoom='q'",
+            "keys.zoom='G'",
+            "keys.find='y'",
             "keys.unknown='i'",
             "cell_width=nan",
             "scroll_speed=99.0",

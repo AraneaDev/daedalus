@@ -180,7 +180,7 @@ Line height and cell width accept multipliers from 0.8 to 2.0. Scroll speed acce
 Choose `ping`, `alert` or `silent`. Audible notifications also require sound to be enabled.
 
 Shortcuts use Control+Shift on Windows and Linux or Command+Shift on macOS, plus one
-letter. Q is reserved. Change both entries together to swap keys. The available names
+letter. G, Q and Y are reserved. Change both entries together to swap keys. The available names
 are `left`, `down`, `up`, `right`, `zoom`, `sidebar`, `actions`, `sessions`, `agent_picker`,
 `worktree`, `close_workspace`, `toggle_running`, `close_terminal`, `find`, `new_workspace`,
 `settings`, `copy`, `paste`, `forward_failure`, `next_failure` and `tests`.
