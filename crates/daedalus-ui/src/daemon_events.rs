@@ -787,6 +787,7 @@ impl DaedalusApp {
             self.send_setup_migration(migration);
         }
         self.restore_session_names(&workspaces);
+        let previous_navigation = self.state.terminal_navigation();
         self.state.set_workspaces(workspaces);
         self.state.observe_inbox_alerts(&self.ui_config);
         self.resize_requests
@@ -795,7 +796,7 @@ impl DaedalusApp {
             .retain(|pane_id| self.state.panes.contains_key(pane_id));
         self.retire_inactive_snapshot_retries();
         self.prune_layout_saves();
-        self.reconcile_setup_installer();
+        self.reconcile_setup_installer(previous_navigation);
     }
 
     fn agent_output_pane(&self, event: &ServerEvent) -> Option<PaneId> {

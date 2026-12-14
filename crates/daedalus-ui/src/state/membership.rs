@@ -83,6 +83,9 @@ impl AppState {
                 self.select_workspace(ws.id);
             }
         }
+        if previous_focus.is_some() {
+            self.reconcile_shared_focus(previous_focus);
+        }
     }
 
     /// Inserts or updates a single workspace and synchronizes its pane summaries.

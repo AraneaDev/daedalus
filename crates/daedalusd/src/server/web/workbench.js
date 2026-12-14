@@ -485,6 +485,9 @@ function setPane(id, { automatic = false } = {}) {
   }
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
   const previewHadFocus = byId("image-peek").contains(document.activeElement);
+  // Remote closure must not transfer a partially typed command to another PTY.
+  const lostCapture = automatic && session.paneId && document.activeElement === capture;
+  if (lostCapture) capture.blur();
   const outputHadFocus = automatic && screen.contains(document.activeElement);
   if (automatic) imagePreview.cancelRead();
   const imageTab = imagePreview.tab();
@@ -516,7 +519,7 @@ function setPane(id, { automatic = false } = {}) {
     (workspaceRail.hidden ? railToggle : byId(create)).focus();
   }
   if (id && previewHadFocus) focusTerminalCapture();
-  else if (id && outputHadFocus && document.activeElement === document.body) {
+  else if (id && (lostCapture || (outputHadFocus && document.activeElement === document.body))) {
     byId("terminals").querySelector('.terminal-tab-select[aria-current="true"]')?.focus({ preventScroll: true });
   }
   if (id) void pollTerminal();

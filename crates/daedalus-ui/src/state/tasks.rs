@@ -248,8 +248,16 @@ impl AppState {
         } else {
             self.restore_task_focus();
         }
-        if focus != self.focused_pane_id() {
-            if focus.is_some() {
+        self.reconcile_shared_focus(focus);
+    }
+
+    /// Membership and layout replies arrive independently. The first one to
+    /// replace a focused terminal must block input to its automatic successor.
+    pub(super) fn reconcile_shared_focus(&mut self, previous: Option<PaneId>) {
+        if previous != self.focused_pane_id() {
+            if previous.is_some()
+                && let Some(workspace) = self.active_workspace_id
+            {
                 self.task_views.paused.insert(workspace);
                 if let Some(message) = self.terminal_input_notice() {
                     self.show_toast(message, true);

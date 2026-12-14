@@ -177,3 +177,15 @@ test("failed task read cannot select or resize a potentially parked terminal", a
   await page.locator("#empty-state").getByText("No visible terminals").waitFor();
   assert(!calls.some(({ request }) => ["terminal.snapshot", "terminal.updates", "terminal.resize", "terminal.input"].includes(request.action)));
 });
+
+test("remote removal of the focused pane suspends typing until deliberate selection", async (t) => {
+  const { page, state, calls } = await launch(t, { ...empty(), tabs: [task([fixture.pane, secondPane])] });
+  await active(page, fixture.pane);
+  await page.locator("#terminal-capture").focus();
+  state.workspace.panes = state.workspace.panes.filter(({ id }) => id !== fixture.pane);
+  state.eventGap = true;
+  await active(page, secondPane);
+  await page.keyboard.press("a");
+  assert.notEqual(await page.evaluate(() => document.activeElement.id), "terminal-capture");
+  assert(!calls.some(({ request }) => request.action === "terminal.input"));
+});

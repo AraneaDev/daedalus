@@ -1280,8 +1280,10 @@ fn personalization_applies_swapped_shortcuts_only_outside_overlays() {
             false,
         );
     };
+    w.app.prepare_active_workbench_layout();
+    let before = w.app.state.zoomed();
     press(&mut w, KeyCode::KeyF, "F");
-    assert!(w.app.state.zoomed());
+    assert_ne!(w.app.state.zoomed(), before);
     assert!(w.app.state.active_overlay().is_none());
     press(&mut w, KeyCode::KeyZ, "Z");
     assert!(matches!(
@@ -1289,5 +1291,5 @@ fn personalization_applies_swapped_shortcuts_only_outside_overlays() {
         Some(daedalus_ui::state::ActiveOverlay::Search)
     ));
     press(&mut w, KeyCode::KeyF, "F");
-    assert!(w.app.state.zoomed());
+    assert_ne!(w.app.state.zoomed(), before);
 }

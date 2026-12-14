@@ -421,3 +421,33 @@ fn initial_task_read_and_reconnect_block_input_until_verified_even_after_an_erro
     w.app.commit_text("legacy".into());
     assert!(matches!(w.command(),UiCommand::SendTerminalText{pane_id,..} if pane_id==first));
 }
+
+#[test]
+fn remote_task_closure_pauses_input_before_and_after_the_task_reply() {
+    let (mut w, mut ws, mut tasks) = fixture();
+    w.app.state.switch_task(Some(tasks.tabs[0].id));
+    let first = ws.panes.remove(0).id;
+    let second = ws.panes[0].id;
+    let workspace_id = ws.id;
+    assert_eq!(w.app.state.focused_pane_id(), Some(first));
+
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![ws]));
+    assert_eq!(w.app.state.focused_pane_id(), Some(second));
+    assert_input_paused(&mut w);
+
+    tasks.tabs[0].panes.retain(|pane| *pane != first);
+    tasks.revision += 1;
+    w.app.handle_daemon_event(UiEvent::TerminalTasks {
+        workspace_id,
+        navigation: w.app.state.terminal_navigation(),
+        select: None,
+        result: Ok(tasks),
+    });
+    assert_eq!(w.app.state.focused_pane_id(), Some(second));
+    assert_input_paused(&mut w);
+
+    w.app.activate_session(HitTarget::SelectSession(second));
+    w.app.commit_text("confirmed".into());
+    assert!(matches!(w.command(),UiCommand::SendTerminalText{pane_id,..} if pane_id==second));
+}
