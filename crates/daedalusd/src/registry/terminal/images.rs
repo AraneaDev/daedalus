@@ -72,10 +72,11 @@ fn save(directory: &Path, bytes: &[u8]) -> Result<Upload, ProtoError> {
     #[cfg(unix)]
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     let failed = |e: io::Error| ProtoError::IoError(format!("Cannot save terminal image: {e}"));
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    builder.mode(0o700);
-    if let Err(e) = builder.create(directory)
+    let created = fs::DirBuilder::new().mode(0o700).create(directory);
+    #[cfg(not(unix))]
+    let created = fs::create_dir(directory);
+    if let Err(e) = created
         && e.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(failed(e));
