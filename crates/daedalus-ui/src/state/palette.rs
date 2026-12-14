@@ -40,6 +40,10 @@ impl AppState {
                 WorkspaceActivity,
                 connected && workspace && self.daemon_features.workspace_activity,
             ),
+            (
+                Recovery,
+                connected && workspace && self.daemon_features.recovery,
+            ),
             (WorkspaceSessions, connected && workspace),
             (RunTests, self.active_test_workspace().is_some()),
             (NextWorkspace, self.workspaces.len() > 1),

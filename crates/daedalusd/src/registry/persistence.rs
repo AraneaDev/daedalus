@@ -317,6 +317,48 @@ impl Registry {
         }
     }
 
+    /// Publish the edit only after the private snapshot is replaced. The caller
+    /// holds the lifecycle lock, and the write guard excludes a concurrent capture.
+    pub(super) async fn edit_recovery(
+        &self,
+        id: WorkspaceId,
+        edit: impl FnOnce(&mut crate::recovery::Recovery, &[daedalus_proto::PaneId]),
+    ) -> Result<bool, ProtoError> {
+        let mut mode = self.persist_lock.clone().lock_owned().await;
+        let mut state = self.persistence_snapshot().await;
+        let mut workspaces = self.workspaces.clone().write_owned().await;
+        let ws = workspaces
+            .get(&id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?;
+        let mut recovery = ws.recovery.clone();
+        edit(&mut recovery, &ws.pane_ids);
+        if recovery == ws.recovery {
+            return Ok(false);
+        }
+        let target = state
+            .workspaces
+            .iter_mut()
+            .find(|ws| ws.id == id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?;
+        target.recovery = recovery.clone();
+        let store = self.state_store.clone();
+        let rejected = self.snapshot_rejected.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(store) = store {
+                write_snapshot(&store, &mut mode, &rejected, &state).map_err(|error| {
+                    ProtoError::IoError(format!("Failed to save terminal recovery: {error}"))
+                })?;
+            }
+            workspaces
+                .get_mut(&id)
+                .ok_or(ProtoError::WorkspaceNotFound(id))?
+                .recovery = recovery;
+            Ok(true)
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(format!("Recovery save failed: {error}")))?
+    }
+
     pub(super) async fn persist_project_setup(
         &self,
         root_dir: PathBuf,

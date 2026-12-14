@@ -14,6 +14,7 @@ mod local_actions;
 mod pointer;
 mod preferences;
 mod recap_navigation;
+mod recovery;
 mod runner_failure;
 mod session_actions;
 mod setup;
@@ -361,6 +362,13 @@ impl DaedalusApp {
     }
 
     fn ensure_active_workspace_panes(&mut self) {
+        // Selecting a workspace after a restart must leave its offers dormant.
+        if !self.state.daemon_features.recovery {
+            self.start_default_panes();
+        }
+    }
+
+    fn start_default_panes(&mut self) {
         let Some(ws) = self.state.active_dormant_workspace() else {
             return;
         };
@@ -520,6 +528,7 @@ impl DaedalusApp {
             UiAction::SwitchWorkspacePrev => self.switch_workspace_by(-1),
             UiAction::StopWorkspace => self.stop_active_workspace(),
             UiAction::WorkspaceStop(action) => self.stop_workspace_action(action),
+            UiAction::OpenRecovery => self.open_recovery(),
             UiAction::StartWorkspace => self.start_active_workspace(),
             UiAction::ToggleWorkspaceRunning => {
                 if self.state.active_startable_workspace().is_some() {

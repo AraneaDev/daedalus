@@ -171,6 +171,15 @@ impl DaedalusApp {
             } => {
                 self.receive_diagnostics(workspace_id, ticket, *result);
             }
+            UiEvent::RecoveryCapability(supported) => {
+                self.state.daemon_features.recovery = supported
+            }
+            UiEvent::Recovery {
+                workspace_id,
+                session,
+                result,
+                notice,
+            } => self.receive_recovery(workspace_id, session, result, notice),
             UiEvent::JournalCapability(supported) => {
                 self.history.connection(supported);
                 self.state.daemon_features.workspace_activity = supported;

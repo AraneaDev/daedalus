@@ -1,0 +1,425 @@
+use super::*;
+use crate::persistence::StateStore;
+use crate::shell_integration::ShellIntegration;
+use crate::supervisor::{IsolationMode, Supervisor};
+use daedalus_proto::actions_v2::RecoveryState;
+use daedalus_proto::{Assignment, PaneId, PaneRole, PaneSummary};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::Duration;
+use uuid::Uuid;
+
+fn registry(root: &Path) -> Registry {
+    Registry::new_with_state_store(
+        Supervisor::with_mode(IsolationMode::PgidFallback),
+        ShellIntegration::prepare(root).unwrap(),
+        tokio::sync::broadcast::channel(64).0,
+        Some(StateStore::new(root.join("private/state.json"))),
+    )
+}
+
+fn call(request: ActionRequest) -> ActionCall {
+    ActionCall {
+        session_id: Some(Uuid::new_v4()),
+        request_id: Some(Uuid::new_v4()),
+        request,
+    }
+}
+
+async fn person(registry: &Registry, request: ActionRequest) -> Result<ActionValue, ProtoError> {
+    Ok(
+        execute(registry, call(request), ActionOrigin::HumanAuthenticated)
+            .await?
+            .result,
+    )
+}
+
+async fn list(registry: &Registry, workspace_id: WorkspaceId) -> RecoveryState {
+    let ActionValue::Recovery(state) =
+        person(registry, ActionRequest::RecoveryList { workspace_id })
+            .await
+            .unwrap()
+    else {
+        panic!("expected recovery list")
+    };
+    state
+}
+
+fn opened(reply: ActionValue) -> PaneSummary {
+    let ActionValue::Rpc(payload) = reply else {
+        panic!("expected RPC")
+    };
+    let ResponsePayload::PaneSpawned(pane) = *payload else {
+        panic!("expected pane")
+    };
+    pane
+}
+
+async fn until(check: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn typed_recovery_restarts_dormant_resumes_once_and_never_replays_assignments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let executable = root.join("claude");
+    let launches = root.join("launches");
+    fs::write(&executable, "#!/bin/sh\necho \"$*\" >> launches\nprintf '\\033[31mRendered output\\033[0m\\n'\nexec /bin/cat\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        root.join(".daedalus.toml"),
+        format!("[env]\nPATH = {:?}\n", root),
+    )
+    .unwrap();
+    let first = registry(root);
+    let workspace_id = first
+        .create_workspace_with_mode("fixture".into(), root.into(), Default::default(), true)
+        .await
+        .unwrap()
+        .id;
+    let history = |enabled| ActionRequest::RecoveryHistory {
+        workspace_id,
+        enabled,
+    };
+    assert!(!list(&first, workspace_id).await.history_enabled);
+    person(&first, history(true)).await.unwrap();
+    let session = Uuid::new_v4();
+    let mut setup = Vec::new();
+    for role in PaneRole::ALL {
+        let mut argv = vec![executable.to_str().unwrap().to_owned(), role.label().into()];
+        if role == PaneRole::Agent {
+            argv = vec![
+                executable.to_str().unwrap().into(),
+                "--session-id".into(),
+                session.to_string(),
+                "--private-flag".into(),
+            ];
+        }
+        setup.push(Assignment {
+            id: format!("panel-{role}"),
+            name: format!("Assigned {role}"),
+            role,
+            argv,
+        });
+    }
+    first
+        .set_project_setup(workspace_id, setup.clone())
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for expected in setup {
+        let pane = opened(
+            person(
+                &first,
+                ActionRequest::LaunchAssignment {
+                    workspace_id,
+                    expected,
+                    cols: 80,
+                    rows: 24,
+                },
+            )
+            .await
+            .unwrap(),
+        );
+        ids.push(pane.id);
+    }
+    until(|| fs::read_to_string(&launches).is_ok_and(|s| s.lines().count() == 3)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            first.refresh_recovery().await;
+            let file = fs::read_to_string(root.join("private/state.json")).unwrap();
+            if file.matches("Rendered output").count() == 3 {
+                let state: serde_json::Value = serde_json::from_str(&file).unwrap();
+                let recovery = state["workspaces"][0]["recovery"].to_string();
+                assert!(!recovery.contains("--private-flag") && !recovery.contains("PATH"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    first.close_all().await;
+    let second = registry(root);
+    second.restore_persisted_workspaces().await.unwrap();
+    let ws = second.list_workspaces().await.remove(0);
+    assert!(ws.panes.is_empty() && !ws.needs_default_panes());
+    let saved = list(&second, workspace_id).await;
+    assert_eq!(
+        saved.entries.iter().map(|p| p.pane_id).collect::<Vec<_>>(),
+        ids
+    );
+    assert_eq!(
+        saved.entries[0].resume,
+        Some(format!("Claude Code · {session}"))
+    );
+    assert!(
+        saved
+            .entries
+            .iter()
+            .all(|p| p.history == "Rendered output" && p.available)
+    );
+    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 3);
+    let open = |pane_id, resume| ActionRequest::RecoveryOpen {
+        workspace_id,
+        pane_id,
+        resume,
+        cols: 80,
+        rows: 24,
+    };
+    assert!(person(&second, open(ids[1], true)).await.is_err());
+    let service = opened(person(&second, open(ids[1], false)).await.unwrap());
+    assert_eq!(service.assignment_id.as_deref(), Some("panel-service"));
+    assert!(
+        second
+            .get_pane(service.id)
+            .await
+            .unwrap()
+            .assignment()
+            .is_none()
+    );
+    let (a, b) = tokio::join!(
+        person(&second, open(ids[0], true)),
+        person(&second, open(ids[0], true))
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let agent = opened(a.or(b).unwrap());
+    assert_ne!(agent.id, ids[0]);
+    assert_eq!(agent.role, PaneRole::Agent);
+    until(|| fs::read_to_string(&launches).is_ok_and(|s| s.lines().count() == 4)).await;
+    assert_eq!(
+        fs::read_to_string(&launches)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+        format!("--resume {session}")
+    );
+    second.close_pane(service.id).await.unwrap();
+    person(&second, ActionRequest::RecoveryClear { workspace_id })
+        .await
+        .unwrap();
+    second.close_all().await;
+    let third = registry(root);
+    third.restore_persisted_workspaces().await.unwrap();
+    let saved = list(&third, workspace_id).await;
+    assert_eq!(
+        saved.entries.iter().map(|p| p.pane_id).collect::<Vec<_>>(),
+        [agent.id, ids[2]]
+    );
+    assert!(saved.history_enabled && saved.entries.iter().all(|p| p.history.is_empty()));
+    let discard = || ActionRequest::RecoveryDiscard {
+        workspace_id,
+        pane_id: ids[2],
+    };
+    person(&third, discard()).await.unwrap();
+    assert!(person(&third, discard()).await.is_err());
+    person(&third, history(false)).await.unwrap();
+    third.stop_workspace(workspace_id).await.unwrap();
+    assert!(list(&third, workspace_id).await.entries.is_empty());
+    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 4);
+}
+
+#[tokio::test]
+async fn typed_recovery_requires_person_even_for_history_reads() {
+    let directory = tempfile::tempdir().unwrap();
+    let registry = registry(directory.path());
+    let workspace_id = WorkspaceId::new();
+    let pane_id = PaneId::new();
+    for request in [
+        ActionRequest::RecoveryList { workspace_id },
+        ActionRequest::RecoveryOpen {
+            workspace_id,
+            pane_id,
+            resume: false,
+            cols: 80,
+            rows: 24,
+        },
+        ActionRequest::RecoveryHistory {
+            workspace_id,
+            enabled: true,
+        },
+        ActionRequest::RecoveryClear { workspace_id },
+        ActionRequest::RecoveryDiscard {
+            workspace_id,
+            pane_id,
+        },
+    ] {
+        assert!(matches!(
+            execute(
+                &registry,
+                call(request),
+                ActionOrigin::AutomationAuthenticated
+            )
+            .await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn recovery_keeps_missing_directories_and_never_leaks_opted_out_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let nested = root.join("child");
+    fs::create_dir(&nested).unwrap();
+    let first = registry(root);
+    let workspace_id = first
+        .create_workspace("one".into(), root.into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    let other = first
+        .create_workspace("two".into(), root.into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    person(
+        &first,
+        ActionRequest::RecoveryHistory {
+            workspace_id: other,
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let command = format!(
+        "printf '\\033]7;file://localhost{}\\007secret-output\\n'; exec /bin/cat",
+        nested.display()
+    );
+    let pane_id = first
+        .spawn_pane(
+            workspace_id,
+            PaneRole::Runner,
+            Some(vec!["/bin/sh".into(), "-c".into(), command]),
+            None,
+            80,
+            24,
+            Default::default(),
+        )
+        .await
+        .unwrap()
+        .id;
+    let handle = first.get_pane(pane_id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.summary().await.unwrap().cwd.as_ref() != Some(&nested) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    first.close_all().await;
+    fs::remove_dir(&nested).unwrap();
+    let raw = fs::read_to_string(root.join("private/state.json")).unwrap();
+    assert!(!raw.contains("secret-output"));
+    let second = registry(root);
+    second.restore_persisted_workspaces().await.unwrap();
+    let saved = list(&second, workspace_id).await;
+    assert!(!saved.history_enabled && !saved.entries[0].available);
+    assert_eq!(saved.entries[0].cwd, nested.to_str().unwrap());
+    assert!(list(&second, other).await.entries.is_empty());
+    assert!(
+        person(
+            &second,
+            ActionRequest::RecoveryDiscard {
+                workspace_id: other,
+                pane_id
+            }
+        )
+        .await
+        .is_err()
+    );
+    let open = || ActionRequest::RecoveryOpen {
+        workspace_id,
+        pane_id,
+        resume: false,
+        cols: 80,
+        rows: 24,
+    };
+    assert!(person(&second, open()).await.is_err());
+    assert_eq!(list(&second, workspace_id).await.entries.len(), 1);
+    fs::create_dir(&nested).unwrap();
+    let fresh = opened(person(&second, open()).await.unwrap());
+    assert_ne!(fresh.id, pane_id);
+    assert_eq!(fresh.role, PaneRole::Runner);
+    second.close_all().await;
+}
+
+#[tokio::test]
+async fn recovery_offers_a_fresh_shell_after_an_expired_native_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let executable = root.join("codex");
+    fs::write(&executable, "#!/bin/sh\nexit 42\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        root.join(".daedalus.toml"),
+        format!("[env]\nPATH = {:?}\n", root),
+    )
+    .unwrap();
+    let first = registry(root);
+    let workspace_id = first
+        .create_workspace("fixture".into(), root.into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    let session = Uuid::new_v4();
+    let original = first
+        .spawn_pane(
+            workspace_id,
+            PaneRole::Agent,
+            Some(vec![
+                executable.to_str().unwrap().into(),
+                "resume".into(),
+                session.to_string(),
+            ]),
+            None,
+            80,
+            24,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    first.close_all().await;
+    let second = registry(root);
+    second.restore_persisted_workspaces().await.unwrap();
+    let open = |pane_id, resume| ActionRequest::RecoveryOpen {
+        workspace_id,
+        pane_id,
+        resume,
+        cols: 80,
+        rows: 24,
+    };
+    let failed = opened(person(&second, open(original.id, true)).await.unwrap());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while list(&second, workspace_id).await.entries.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let state = list(&second, workspace_id).await;
+    assert_eq!(state.entries.len(), 1);
+    assert_eq!(state.entries[0].pane_id, failed.id);
+    assert!(state.entries[0].resume.is_none());
+    assert!(person(&second, open(failed.id, true)).await.is_err());
+    let fresh = opened(person(&second, open(failed.id, false)).await.unwrap());
+    assert_ne!(fresh.id, failed.id);
+    assert!(list(&second, workspace_id).await.entries.is_empty());
+    assert_eq!(second.list_workspaces().await[0].panes.len(), 1);
+    second.close_all().await;
+    let third = registry(root);
+    third.restore_persisted_workspaces().await.unwrap();
+    let entries = list(&third, workspace_id).await.entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].pane_id, fresh.id);
+    assert!(entries[0].resume.is_none());
+}

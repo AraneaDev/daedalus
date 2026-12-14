@@ -20,6 +20,7 @@ pub(super) enum PickerKind {
     TerminalActions,
     SavedRunners,
     WorkspaceActions,
+    Recovery,
     WorkspaceActivity,
     Recipient,
     ReportRecipient,
@@ -36,6 +37,7 @@ impl PickerKind {
             Self::Global => WorkbenchIcon::CommandSearch,
             Self::Sessions => WorkbenchIcon::Split,
             Self::TerminalActions => WorkbenchIcon::TerminalActions,
+            Self::Recovery => WorkbenchIcon::History,
             Self::WorkspaceActivity => WorkbenchIcon::Activity,
             Self::Recipient | Self::ReportRecipient => WorkbenchIcon::Forward,
         }
@@ -52,6 +54,7 @@ impl PickerKind {
             Self::TerminalActions => ("Terminal actions", "↑↓ choose · Enter confirms · Esc"),
             Self::SavedRunners => ("Saved runners", "↑↓ choose · Enter starts · Esc"),
             Self::WorkspaceActions => ("Workspace actions", "↑↓ choose · Enter opens · Esc"),
+            Self::Recovery => ("Recovery", "↑↓ scroll · Enter selects · Esc"),
             Self::WorkspaceActivity => ("Workspace activity", "↑↓ scroll · Enter opens · Esc"),
             Self::Recipient => (
                 "Send failure to agent",
@@ -381,6 +384,7 @@ mod picker_tests {
                 PickerKind::TerminalActions,
                 PickerKind::SavedRunners,
                 PickerKind::WorkspaceActions,
+                PickerKind::Recovery,
                 PickerKind::WorkspaceActivity,
                 PickerKind::Recipient,
                 PickerKind::ReportRecipient,

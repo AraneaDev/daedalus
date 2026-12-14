@@ -302,6 +302,11 @@ fn description(kind: ActionKind) -> &'static str {
         SpawnPane => "Start a terminal with explicit launch options",
         ReplaceAgent => "Replace the reviewed Agent terminal",
         ClosePane => "Close a terminal and stop its process",
+        RecoveryList => "Inspect dormant terminals and saved history (person only)",
+        RecoveryOpen => "Open a fresh shell or resume a specific saved agent session (person only)",
+        RecoveryDiscard => "Forget a dormant terminal and its history (person only)",
+        RecoveryHistory => "Enable or disable workspace history recording (person only)",
+        RecoveryClear => "Clear saved terminal history for the workspace (person only)",
         TerminalSetPinned => "Pin or unpin a live terminal for all viewers (person only)",
         TerminalInput => "Send text and optionally Enter to the terminal",
         TerminalBytes => "Send encoded key or mouse input to the terminal",
@@ -513,7 +518,8 @@ fn output(kind: ActionKind) -> Value {
                     "description": "RGBA bytes in row order, four bytes per pixel."}
             })),
         ),
-        Install | LaunchAssignment | LaunchRunner | SpawnPane | ReplaceAgent => {
+        RecoveryList => result("recovery", super::RecoveryState::reply_shape()),
+        RecoveryOpen | Install | LaunchAssignment | LaunchRunner | SpawnPane | ReplaceAgent => {
             rpc("PaneSpawned", PaneSummary::shape())
         }
         GetSettings => rpc("Workbench", WorkbenchState::reply_shape()),
@@ -585,8 +591,9 @@ fn output(kind: ActionKind) -> Value {
         | AgentSend
         | AgentSetNudges => agent_bus(ReplyShape::Updated),
         CloseWorkspace | StopWorkspace | SetProjectOrder | RunWorkspaceAction | ClosePane
-        | TerminalSetPinned | TerminalInput | TerminalBytes | TerminalPaste | TerminalResize
-        | PublishStatus | ClearStatus | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
+        | RecoveryDiscard | RecoveryHistory | RecoveryClear | TerminalSetPinned | TerminalInput
+        | TerminalBytes | TerminalPaste | TerminalResize | PublishStatus | ClearStatus
+        | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
     }
 }
 

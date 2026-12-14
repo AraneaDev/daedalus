@@ -40,6 +40,7 @@ fn catalog_and_json_decoder_enforce_typed_terminal_dimensions() {
         "setup.launch_reviewed",
         "setup.install",
         "terminal.spawn",
+        "recovery.open",
         "terminal.replace_agent",
         "terminal.resize",
         "widget.activate",
@@ -323,4 +324,27 @@ fn project_order_action_is_a_mutating_workspace_action_with_an_ok_reply() {
     );
     let missing = json!({"request_id": null, "session_id": null, "request": {"action": "workspace.set_project_order"}});
     assert!(ActionCall::from_json(missing.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn recovery_requires_an_explicit_choice_and_never_accepts_session_or_command_overrides() {
+    let mut call = json!({
+        "request_id": Uuid::new_v4(),
+        "request": {"action":"recovery.open", "workspace_id": Uuid::new_v4(),
+            "pane_id": Uuid::new_v4(), "cols":80, "rows":24}
+    });
+    let accepted =
+        |value: &serde_json::Value| ActionCall::from_json(value.to_string().as_bytes()).is_ok();
+    assert!(!accepted(&call));
+    for resume in [true, false] {
+        call["request"]["resume"] = json!(resume);
+        assert!(accepted(&call));
+        for key in ["session_id", "command", "argv", "cwd", "env"] {
+            let mut invalid = call.clone();
+            invalid["request"][key] = json!("override");
+            assert!(!accepted(&invalid));
+        }
+    }
+    call["request_id"] = json!(null);
+    assert!(!accepted(&call));
 }

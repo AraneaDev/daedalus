@@ -1,3 +1,4 @@
+use super::super::{RecoveryEntry, RecoveryState};
 use super::{Shape, fields, json, object};
 use crate::{RecentProject, SetupInspection, terminal_grid::*, types::*};
 use std::{
@@ -311,4 +312,18 @@ record!(RecentProject {
     root_dir: PathBuf,
     last_used: u64,
     has_setup: bool,
+});
+
+record!(RecoveryState {
+    history_enabled: bool,
+    entries: Vec<RecoveryEntry>,
+});
+record!(RecoveryEntry {
+    pane_id: PaneId,
+    role: PaneRole,
+    name: String,
+    cwd: String,
+    available: bool,
+    history: String,
+    resume: Option<String>,
 });

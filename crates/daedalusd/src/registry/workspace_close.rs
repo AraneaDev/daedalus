@@ -235,6 +235,7 @@ impl Registry {
                 .filter_map(|id| panes.remove(&id))
                 .collect();
             if persist {
+                ws.recovery.panes.clear();
                 ws.default_panes.record_drained(&handles);
             }
             handles
@@ -403,6 +404,7 @@ impl Registry {
     /// Closes all active workspaces and their PTY panes during daemon shutdown
     /// without clearing persisted `state.json`.
     pub async fn close_all(&self) {
+        self.refresh_recovery().await;
         let ws_ids: Vec<WorkspaceId> = self.workspaces.read().await.keys().copied().collect();
         for id in ws_ids {
             let _ = self

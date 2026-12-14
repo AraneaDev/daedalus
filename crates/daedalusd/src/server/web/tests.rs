@@ -475,6 +475,7 @@ async fn published_catalog_describes_live_workbench_replies() {
     for request in [
         V2Request::WorkspaceList {},
         V2Request::WorkspaceState { workspace_id },
+        V2Request::RecoveryList { workspace_id },
         V2Request::InspectWorkspace { workspace_id },
         V2Request::InspectSession {},
         V2Request::GetSettings { workspace_id },
@@ -929,7 +930,15 @@ async fn live_http_catalog_explains_workspace_pane_and_session_eligibility() {
             .await,
     );
     assert_unavailable(&scoped, "settings.get", "Select an available workspace.");
+    assert_unavailable(&scoped, "recovery.open", "Select an available workspace.");
     assert_unavailable(&scoped, "session.inspect", "Identify the UI session.");
+    let dormant: Value = json_ok(
+        web.get(&format!("/api/v2/actions?workspace_id={}", second.id))
+            .await,
+    );
+    for id in ["recovery.list", "recovery.open", "recovery.discard"] {
+        assert_eq!(catalog_entry(&dormant, id)["available"], true, "{id}");
+    }
     let scoped: Value = json_ok(
         web.get(&format!(
             "/api/v2/actions?workspace_id={}&pane_id={}",

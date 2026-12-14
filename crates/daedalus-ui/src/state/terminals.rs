@@ -41,6 +41,12 @@ impl AppState {
         if self.spawning_workspaces.contains(&workspace.id) {
             return Some(("Starting terminals…", None));
         }
+        if workspace.panes.is_empty() && self.daemon_features.recovery && !workspace.stopped {
+            return Some((
+                "No terminals open",
+                Some("Choose Launch → Recovery to review saved terminals."),
+            ));
+        }
         if workspace.needs_default_panes() {
             return Some((
                 "Default terminals are still pending",

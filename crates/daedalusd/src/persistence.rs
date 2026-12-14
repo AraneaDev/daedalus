@@ -42,6 +42,8 @@ pub struct PersistedWorkspace {
     /// Saved assignment IDs a stopped reviewed-setup workspace relaunches on start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relaunch_assignments: Vec<String>,
+    #[serde(default, skip_serializing_if = "crate::recovery::Recovery::empty")]
+    pub recovery: crate::recovery::Recovery,
 }
 
 impl PersistedWorkspace {
@@ -217,7 +219,7 @@ impl StateStore {
         let mut contents = String::new();
         file.read_to_string(&mut contents)?;
 
-        let state: PersistedState = serde_json::from_str(&contents).map_err(|e| {
+        let mut state: PersistedState = serde_json::from_str(&contents).map_err(|e| {
             io::Error::new(ErrorKind::InvalidData, format!("invalid state.json: {e}"))
         })?;
         if state.version != STATE_VERSION {
@@ -229,6 +231,7 @@ impl StateStore {
                 ),
             ));
         }
+        crate::recovery::normalize(&mut state.workspaces);
         Ok(Some(state))
     }
 
@@ -468,6 +471,7 @@ mod tests {
                 compose_requires_caller_environment: true,
                 stopped: false,
                 relaunch_assignments: Vec::new(),
+                recovery: Default::default(),
             }],
             ..PersistedState::default()
         };
@@ -568,6 +572,7 @@ mod tests {
                 compose_requires_caller_environment: false,
                 stopped: false,
                 relaunch_assignments: Vec::new(),
+                recovery: Default::default(),
             }],
             ..PersistedState::default()
         };
@@ -589,6 +594,7 @@ mod tests {
                 compose_requires_caller_environment: false,
                 stopped: false,
                 relaunch_assignments: Vec::new(),
+                recovery: Default::default(),
             }],
             ..PersistedState::default()
         };

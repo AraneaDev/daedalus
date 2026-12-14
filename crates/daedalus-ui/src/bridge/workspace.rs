@@ -688,7 +688,7 @@ pub(super) fn emit_spawned_pane(
     });
 }
 
-async fn publish_pane(
+pub(super) async fn publish_pane(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     summary: daedalus_proto::PaneSummary,

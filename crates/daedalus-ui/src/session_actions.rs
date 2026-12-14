@@ -104,6 +104,7 @@ impl DaedalusApp {
             return;
         }
         let actions = [
+            (Recovery, self.state.daemon_features.recovery),
             (Sessions, true),
             (RunTests, self.state.active_test_workspace().is_some()),
             (ProjectActions, !self.state.active_actions().is_empty()),
@@ -136,6 +137,7 @@ impl DaedalusApp {
         use daedalus_ui::settings::Control;
 
         match action {
+            WorkspaceLaunchAction::Recovery => self.open_recovery(),
             WorkspaceLaunchAction::Sessions => self.open_sessions(),
             WorkspaceLaunchAction::AddTerminal => self.open_terminal_form(),
             WorkspaceLaunchAction::RunTests => self.run_saved_tests(),
@@ -157,7 +159,7 @@ impl DaedalusApp {
                 }
             }
             WorkspaceLaunchAction::StartDefaultTerminals => {
-                self.ensure_active_workspace_panes();
+                self.start_default_panes();
                 self.request_redraw();
             }
             WorkspaceLaunchAction::Close => self.open_close_modal_for_workspace(workspace),
@@ -281,7 +283,9 @@ impl DaedalusApp {
                     FailureReviewOrigin::Sessions,
                 )
             }
-            SessionAction::Terminal { .. } | SessionAction::WorkspaceActivity { .. } => {
+            SessionAction::Recovery { .. }
+            | SessionAction::Terminal { .. }
+            | SessionAction::WorkspaceActivity { .. } => {
                 unreachable!()
             }
         };
@@ -368,6 +372,16 @@ impl DaedalusApp {
                 }
                 self.request_redraw();
             }
+            return;
+        }
+        if let Some(SessionAction::Recovery { choice, .. }) = self
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .and_then(|actions| actions.get(selected))
+        {
+            self.activate_recovery(*choice);
             return;
         }
         if let Some(SessionAction::WorkspaceActivity { workspace, row }) = self

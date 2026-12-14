@@ -1,0 +1,226 @@
+use super::Registry;
+use super::panes::{PaneInstallKind, PaneLaunch};
+use crate::recovery::{HISTORY_TOTAL, SavedPane, limit_history};
+use daedalus_proto::actions_v2::{RecoveryEntry, RecoveryState};
+use daedalus_proto::{PaneId, PaneStatus, PaneSummary, ProtoError, WorkspaceId};
+
+impl Registry {
+    /// A native client may report an expired session after spawn has succeeded.
+    /// Keep its terminal visible for inspection and offer only a fresh shell on failure.
+    async fn recovery_offers(
+        &self,
+        id: WorkspaceId,
+        only: Option<PaneId>,
+    ) -> Result<(bool, Vec<SavedPane>), ProtoError> {
+        let (enabled, candidates) = {
+            let map = self.workspaces.read().await;
+            let ws = map.get(&id).ok_or(ProtoError::WorkspaceNotFound(id))?;
+            let candidates = ws
+                .recovery
+                .panes
+                .iter()
+                .filter(|pane| only.is_none_or(|target| target == pane.id))
+                .filter(|pane| pane.resumed || !ws.pane_ids.contains(&pane.id))
+                .cloned()
+                .collect::<Vec<_>>();
+            (ws.recovery.history_enabled, candidates)
+        };
+        let mut offers = Vec::new();
+        for mut pane in candidates {
+            if pane.resumed {
+                let Ok(handle) = self.get_pane(pane.id).await else {
+                    continue;
+                };
+                if !handle
+                    .summary()
+                    .await
+                    .is_ok_and(|s| matches!(s.status, PaneStatus::Exited {code} if code != Some(0)))
+                {
+                    continue;
+                }
+                pane.resume = None;
+            }
+            offers.push(pane);
+        }
+        Ok((enabled, offers))
+    }
+
+    async fn recovery_offer(&self, id: WorkspaceId, pane: PaneId) -> Result<SavedPane, ProtoError> {
+        self.recovery_offers(id, Some(pane))
+            .await?
+            .1
+            .pop()
+            .ok_or(ProtoError::PaneNotFound(pane))
+    }
+
+    pub(crate) async fn recovery_list(&self, id: WorkspaceId) -> Result<RecoveryState, ProtoError> {
+        let (history_enabled, saved) = self.recovery_offers(id, None).await?;
+        tokio::task::spawn_blocking(move || {
+            let entries = saved
+                .into_iter()
+                .map(|pane| RecoveryEntry {
+                    pane_id: pane.id,
+                    role: pane.role,
+                    name: pane.name,
+                    cwd: pane.cwd.to_string_lossy().into_owned(),
+                    available: pane.cwd.is_absolute() && pane.cwd.is_dir(),
+                    history: pane.history,
+                    resume: pane.resume.map(|session| session.label()),
+                })
+                .collect();
+            RecoveryState {
+                history_enabled,
+                entries,
+            }
+        })
+        .await
+        .map_err(|err| ProtoError::Internal(err.to_string()))
+    }
+
+    pub(crate) async fn recovery_open(
+        &self,
+        id: WorkspaceId,
+        pane_id: PaneId,
+        resume: bool,
+        cols: u16,
+        rows: u16,
+    ) -> Result<PaneSummary, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        let saved = self.recovery_offer(id, pane_id).await?;
+        if !saved.cwd.is_absolute()
+            || !tokio::fs::metadata(&saved.cwd)
+                .await
+                .is_ok_and(|m| m.is_dir())
+        {
+            return Err(ProtoError::InvalidRequest(
+                "The saved directory is unavailable.".into(),
+            ));
+        }
+        let command = if resume {
+            Some(
+                saved
+                    .resume
+                    .ok_or_else(|| {
+                        ProtoError::InvalidRequest(
+                            "No recognized session. Open a fresh shell instead.".into(),
+                        )
+                    })?
+                    .argv(),
+            )
+        } else {
+            None
+        };
+        let mut launch =
+            PaneLaunch::new(id, saved.role, command, cols, rows, PaneInstallKind::Extra);
+        launch.cwd = Some(saved.cwd.clone());
+        launch.replaces = saved.resumed.then_some(pane_id);
+        launch.recovery = Some(saved);
+        self.install_pane(launch).await
+    }
+
+    pub(crate) async fn recovery_discard(
+        &self,
+        id: WorkspaceId,
+        pane: PaneId,
+    ) -> Result<(), ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        self.recovery_offer(id, pane).await?;
+        self.edit_recovery(id, |recovery, _| recovery.remove(pane))
+            .await?;
+        Ok(())
+    }
+
+    /// None means clear without changing the workspace preference.
+    pub(crate) async fn recovery_history(
+        &self,
+        id: WorkspaceId,
+        enabled: Option<bool>,
+    ) -> Result<bool, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        self.edit_recovery(id, |recovery, live| {
+            if let Some(value) = enabled {
+                recovery.history_enabled = value;
+            }
+            if enabled != Some(true) {
+                for pane in &mut recovery.panes {
+                    pane.history.clear();
+                    pane.excluded = live.contains(&pane.id);
+                }
+            }
+        })
+        .await
+    }
+
+    /// Query each actor without holding registry locks. Check consent, membership and
+    /// exclusion again at publication so an in-flight read cannot undo a clear.
+    pub(crate) async fn refresh_recovery(&self) {
+        if self.state_store.is_none() {
+            return;
+        }
+        let (work, mut budget) = {
+            let map = self.workspaces.read().await;
+            let deferred = self.deferred_workspaces.read().await;
+            let panes = self.panes.read().await;
+            let mut work = Vec::new();
+            let mut budget = HISTORY_TOTAL;
+            for snapshot in map
+                .values()
+                .map(|w| &w.recovery)
+                .chain(deferred.iter().map(|w| &w.recovery))
+            {
+                for saved in &snapshot.panes {
+                    budget = budget.saturating_sub(saved.history.len());
+                    if let Some(handle) = panes.get(&saved.id) {
+                        work.push((
+                            handle.clone(),
+                            snapshot.history_enabled && !saved.excluded,
+                            saved.captured,
+                        ));
+                    }
+                }
+            }
+            (work, budget)
+        };
+        let mut changed = false;
+        for (pane, record, captured) in work {
+            let Some(update) = pane.recovery(record, captured).await else {
+                continue;
+            };
+            let mut map = self.workspaces.write().await;
+            let Some(ws) = map.get_mut(&pane.workspace_id()) else {
+                continue;
+            };
+            let Some(saved) = ws
+                .recovery
+                .panes
+                .iter_mut()
+                .find(|saved| saved.id == pane.id())
+            else {
+                continue;
+            };
+            if let Some(cwd) = update
+                .cwd
+                .filter(|path| path.is_absolute() && path.to_str().is_some() && path != &saved.cwd)
+            {
+                saved.cwd = cwd;
+                changed = true;
+            }
+            if saved.resumed && update.failed {
+                changed |= saved.resume.take().is_some();
+            }
+            if ws.recovery.history_enabled
+                && !saved.excluded
+                && let Some((at, mut text)) = update.history
+            {
+                budget += saved.history.len();
+                limit_history(&mut text, &mut budget);
+                changed |= saved.history != text;
+                saved.history = text;
+                saved.captured = Some(at);
+            }
+        }
+        if changed {
+            self.persist_state().await;
+        }
+    }
+}

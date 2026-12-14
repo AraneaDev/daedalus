@@ -1,6 +1,7 @@
 // Evaluated first, settings and its surfaces before sharing before status before journal, to keep their
 // top-level listener order.
 import * as workspaceSurfaces from "./workbench-workspace-surfaces.js";
+import "./workbench-recovery.js";
 import * as templateLibrary from "./workbench-template-library-ui.js";
 import { clearSharingReview, showSharing } from "./workbench-sharing.js";
 import { resetStatusEditor } from "./workbench-status-editor.js";

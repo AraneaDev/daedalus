@@ -1,5 +1,6 @@
 use super::{Registry, WorkspaceRecord};
 use crate::pane_actor::{PaneHandle, native_terminal_grid_dimensions};
+use crate::recovery::{SavedPane, Session};
 use daedalus_proto::{
     Assignment, PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId,
 };
@@ -28,6 +29,7 @@ pub(super) struct PaneLaunch {
     pub(super) replaces: Option<PaneId>,
     pub(super) kind: PaneInstallKind,
     pub(super) assignment: Option<Assignment>,
+    pub(super) recovery: Option<SavedPane>,
     /// The folder the pane starts in. `None` means the workspace root.
     pub(super) cwd: Option<PathBuf>,
     /// The launch preset the pane gets, replacing what the program name says.
@@ -55,6 +57,7 @@ impl PaneLaunch {
             replaces: None,
             kind,
             assignment: None,
+            recovery: None,
             cwd: None,
             preset: None,
         }
@@ -183,9 +186,24 @@ impl Registry {
         cols: u16,
         rows: u16,
     ) -> Result<PaneSummary, ProtoError> {
+        let pane = self
+            .install_reviewed_assignment(workspace_id, assignment, cols, rows)
+            .await?;
+        self.persist_state().await;
+        Ok(pane)
+    }
+
+    /// Setup review holds the persistence lock across the entire batch and saves once.
+    pub(super) async fn install_reviewed_assignment(
+        &self,
+        workspace_id: WorkspaceId,
+        assignment: Assignment,
+        cols: u16,
+        rows: u16,
+    ) -> Result<PaneSummary, ProtoError> {
         let command = (!assignment.uses_default_shell()).then(|| assignment.argv.clone());
         let role = assignment.role;
-        self.install_pane(PaneLaunch {
+        self.install_without_save(PaneLaunch {
             assignment: Some(assignment),
             ..PaneLaunch::new(
                 workspace_id,
@@ -451,6 +469,12 @@ impl Registry {
 
     /// The caller holds the workspace lifecycle lock until installation completes.
     pub(super) async fn install_pane(&self, launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
+        let pane = self.install_without_save(launch).await?;
+        self.persist_state().await;
+        Ok(pane)
+    }
+
+    async fn install_without_save(&self, launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
         let PaneLaunch {
             workspace_id,
             role,
@@ -462,6 +486,7 @@ impl Registry {
             replaces: old_pane_id,
             kind,
             assignment,
+            recovery,
             cwd,
             preset,
         } = launch;
@@ -490,6 +515,8 @@ impl Registry {
         merged_env.extend(pane_env);
 
         let pane_id = PaneId::new();
+        let resume = Session::recognize(role, command.as_deref());
+        let cwd = cwd.unwrap_or(root_dir);
         let launch = self.shell_integration.build_launch_spec_with_env(
             command.as_deref(),
             shell.as_deref(),
@@ -502,7 +529,7 @@ impl Registry {
                 workspace_id,
                 pane_id,
                 role,
-                cwd.as_deref().unwrap_or(&root_dir),
+                &cwd,
                 cols,
                 rows,
                 &launch,
@@ -517,7 +544,7 @@ impl Registry {
 
         let command_launch = command
             .filter(|_| matches!(role, PaneRole::Runner | PaneRole::Agent))
-            .map(|argv| (argv, root_dir));
+            .map(|argv| (argv, cwd.clone()));
         let handle = PaneHandle::spawn_journaled(
             workspace_id,
             pane_id,
@@ -532,6 +559,11 @@ impl Registry {
         )
         .with_assignment(assignment);
 
+        let handle = if let Some(saved) = &recovery {
+            handle.recovered(saved.assignment_id.clone(), saved.name.clone())
+        } else {
+            handle
+        };
         let summary = match handle.summary().await {
             Ok(s) => s,
             Err(e) => {
@@ -550,9 +582,40 @@ impl Registry {
             let mut panes = self.panes.write().await;
             let previous = old_pane_id.and_then(|old| {
                 ws.pane_ids.retain(|id| *id != old);
+                if recovery.is_none() {
+                    ws.recovery.remove(old);
+                }
                 panes.remove(&old)
             });
-            ws.pane_ids.push(pane_id);
+            let saved = SavedPane {
+                id: pane_id,
+                role,
+                cwd,
+                name: summary
+                    .session_name
+                    .clone()
+                    .unwrap_or_else(|| role.label().into()),
+                assignment_id: summary.assignment_id.clone(),
+                resume,
+                history: String::new(),
+                excluded: false,
+                captured: None,
+                resumed: recovery.is_some() && resume.is_some(),
+            };
+            if let Some(index) = recovery
+                .as_ref()
+                .and_then(|old| ws.recovery.panes.iter().position(|pane| pane.id == old.id))
+            {
+                ws.recovery.panes[index] = saved;
+                let position = ws.recovery.panes[..index]
+                    .iter()
+                    .filter(|pane| panes.contains_key(&pane.id))
+                    .count();
+                ws.pane_ids.insert(position, pane_id);
+            } else {
+                ws.recovery.panes.push(saved);
+                ws.pane_ids.push(pane_id);
+            }
             ws.default_panes.record_install(role, kind);
             panes.insert(pane_id, handle);
             previous
@@ -604,9 +667,11 @@ impl Registry {
             .get_mut(&handle.workspace_id())
         {
             ws.pane_ids.retain(|id| *id != pane_id);
+            ws.recovery.remove(pane_id);
         }
         self.notify_membership();
         self.stop_workspace_pane(&handle).await;
+        self.persist_state().await;
         Ok(())
     }
 }

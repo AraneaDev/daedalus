@@ -560,6 +560,15 @@ body:has(#agent-board:not([hidden])) .icon-control:has(> #toggle-split) { displa
   flex: 1; min-height: 8rem; padding: 12px;
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--well);
 }
+#recovery { overflow-wrap: anywhere; }
+#recovery section { border-top: 1px solid var(--line); margin-top: var(--space-3); padding-top: var(--space-3); }
+#recovery h3 { margin: 0; }
+#recovery p, #recovery .dialog-actions, #recovery details { margin-top: var(--space-2); }
+#recovery pre {
+  padding: var(--space-2); background: var(--well); max-height: 35dvh; overflow: auto;
+  white-space: pre-wrap; user-select: text; margin-block: var(--space-2);
+}
+#recovery button { white-space: normal; min-width: 0; }
 #empty-heading { font-size: 14px; font-weight: 600; line-height: 20px; }
 #empty-hint { color: var(--muted); font-size: 13px; line-height: 19px; }
 #empty-state button {
