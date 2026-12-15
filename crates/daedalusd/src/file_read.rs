@@ -51,6 +51,23 @@ pub(crate) fn open_workspace_path(
     directory: bool,
 ) -> Result<File, daedalus_proto::ProtoError> {
     use daedalus_proto::ProtoError;
+    let root = root
+        .strip_prefix("/")
+        .map_err(|_| ProtoError::Unauthorized("Workspace path denied".into()))?;
+    // Refuse links in the canonical root even after registration.
+    let anchor = File::open("/").map_err(|e| ProtoError::IoError(e.to_string()))?;
+    let root = open_relative(anchor, root, true)?;
+    open_relative(root, relative, directory)
+}
+
+/// Resolve a child below an already validated directory descriptor.
+#[cfg(unix)]
+pub(crate) fn open_relative(
+    mut file: File,
+    relative: &Path,
+    directory: bool,
+) -> Result<File, daedalus_proto::ProtoError> {
+    use daedalus_proto::ProtoError;
     use nix::fcntl::{AtFlags, OFlag, openat};
     use nix::sys::stat::{Mode, SFlag, fstatat};
     use std::path::Component;
@@ -62,21 +79,10 @@ pub(crate) fn open_workspace_path(
         | OFlag::O_NOFOLLOW
         | OFlag::O_NONBLOCK
         | OFlag::O_NOCTTY;
-    if (!directory && relative.file_name().is_none())
-        || relative.as_os_str().len() > 4096
-        || !root.is_absolute()
-    {
+    if (!directory && relative.file_name().is_none()) || relative.as_os_str().len() > 4096 {
         return Err(denied());
     }
-    // The registry supplies the canonical root. Refuse links even if an
-    // ancestor of the checkout was replaced after registration.
-    let mut file = File::open("/").map_err(io)?;
-    let mut parts = root
-        .strip_prefix("/")
-        .map_err(|_| denied())?
-        .components()
-        .chain(relative.components())
-        .peekable();
+    let mut parts = relative.components().peekable();
     while let Some(part) = parts.next() {
         if part == Component::CurDir {
             continue;

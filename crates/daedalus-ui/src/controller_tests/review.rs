@@ -315,3 +315,130 @@ fn phase_01_files_refreshes_cwd_and_retires_exited_panes() {
             .contains(&GlobalCommand::Files)
     );
 }
+
+#[test]
+fn phase_02_changes_navigation() {
+    use daedalus_proto::actions_v2::{ChangeSet, ChangedPath, DiffSection, LineCounts};
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![workspace("Review")]);
+    w.app.handle_daemon_event(UiEvent::FilesCapability(true));
+    w.app.handle_ui_action(UiAction::OpenFiles);
+    let (ticket, _) = request(&w);
+    reply(
+        &mut w,
+        ticket,
+        FileReply::Page(page("", "note", FileKind::File)),
+    );
+    assert!(!labels(&w).iter().any(|label| label == "Changes"));
+    assert!(
+        !w.app
+            .state
+            .global_palette_commands()
+            .contains(&GlobalCommand::Changes)
+    );
+    w.app.handle_daemon_event(UiEvent::ChangesCapability(true));
+    assert!(
+        w.app
+            .state
+            .global_palette_commands()
+            .contains(&GlobalCommand::Changes)
+    );
+    choose(&mut w, "Follow focused pane");
+    let (ticket, _) = request(&w);
+    reply(
+        &mut w,
+        ticket,
+        FileReply::Page(page("", "note", FileKind::File)),
+    );
+    choose(&mut w, "Changes");
+    let (ticket, ActionRequest::ListChanges { pane_id, .. }) = request(&w) else {
+        panic!()
+    };
+    reply(
+        &mut w,
+        ticket,
+        FileReply::Changes(ChangeSet {
+            relative: "project".into(),
+            branch: Some("topic".into()),
+            head: None,
+            revision: "abc".into(),
+            entries: vec![
+                ChangedPath {
+                    conflicted: true,
+                    path: "blocked".into(),
+                    old_path: None,
+                    index: "U".into(),
+                    worktree: "U".into(),
+                    staged: None,
+                    unstaged: None,
+                },
+                ChangedPath {
+                    conflicted: false,
+                    path: "new name".into(),
+                    old_path: Some("original".into()),
+                    index: "R".into(),
+                    worktree: "M".into(),
+                    staged: Some(LineCounts {
+                        added: 1,
+                        deleted: 2,
+                    }),
+                    unstaged: Some(LineCounts {
+                        added: 2,
+                        deleted: 1,
+                    }),
+                },
+            ],
+        }),
+    );
+    assert!(labels(&w).iter().any(|l| l.contains("topic")));
+    assert_eq!(
+        labels(&w)
+            .iter()
+            .filter(|label| label.contains("blocked"))
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["Unresolved conflict · blocked"]
+    );
+    assert!(
+        labels(&w)
+            .iter()
+            .any(|l| l.contains("original") && l.contains("+1") && l.contains("-2"))
+    );
+    choose(&mut w, "Unstaged");
+    let (
+        ticket,
+        ActionRequest::PreviewDiff {
+            pane_id: target,
+            section: DiffSection::Unstaged,
+            path,
+            revision,
+            ..
+        },
+    ) = request(&w)
+    else {
+        panic!()
+    };
+    assert_eq!(pane_id, target);
+    assert_eq!(path, "new name");
+    assert_eq!(revision, "abc");
+    reply(
+        &mut w,
+        ticket,
+        FileReply::Preview(FilePreview {
+            text: Some("+working".into()),
+            truncated: false,
+            size: 8,
+        }),
+    );
+    assert!(labels(&w).contains(&"+working".to_string()));
+    choose(&mut w, "Back to Changes");
+    let (ticket, ActionRequest::ListChanges { .. }) = request(&w) else {
+        panic!()
+    };
+    w.app.state.focus_role_shortcut(PaneRole::Service);
+    w.app.handle_daemon_event(UiEvent::FilesRead {
+        ticket,
+        result: Err("obsolete".into()),
+    });
+    assert!(!w.app.state.action_palette.open);
+}

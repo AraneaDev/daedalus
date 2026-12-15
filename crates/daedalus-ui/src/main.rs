@@ -561,7 +561,8 @@ impl DaedalusApp {
                 }
                 self.activate_agent_board(action);
             }
-            UiAction::OpenFiles => self.open_files(),
+            UiAction::OpenFiles => self.open_review(daedalus_ui::state::FileChoice::List(None, 0)),
+            UiAction::OpenChanges => self.open_review(daedalus_ui::state::FileChoice::Changes),
             UiAction::OpenWorkspaceActivity => {
                 if let Some(workspace) = self.state.active_workspace_id {
                     self.open_workspace_activity(workspace);

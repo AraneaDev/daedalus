@@ -20,6 +20,8 @@ FRAMED_ACTIONS = {
     "automation.lifetime",
     "automation.rule",
     "automation.status",
+    "changes.list",
+    "changes.diff",
     "file.pick_save",
     "files.list",
     "files.preview",

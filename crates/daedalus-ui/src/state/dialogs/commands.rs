@@ -50,6 +50,12 @@ pub enum FileChoice {
     List(Option<String>, usize),
     Text(usize),
     Preview(String, usize),
+    Changes,
+    Diff {
+        revision: String,
+        path: String,
+        section: daedalus_proto::actions_v2::DiffSection,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +264,7 @@ pub enum GlobalCommand {
     WorkspaceActions,
     Recovery,
     Files,
+    Changes,
     WorkspaceActivity,
     WorkspaceSessions,
     AddTerminal,
@@ -300,6 +307,7 @@ impl GlobalCommand {
             Self::WorkspaceActions => "Workspace actions",
             Self::Recovery => "Recovery",
             Self::Files => "Files",
+            Self::Changes => "Changes",
             Self::WorkspaceActivity => "Workspace activity",
             Self::WorkspaceSessions => "Launch or stop sessions",
             Self::AddTerminal => "Add terminal",
@@ -359,6 +367,7 @@ impl GlobalCommand {
             Self::RunTests => "run tests saved runners",
             Self::StopWorkspace => "docker compose stop containers terminals",
             Self::Recovery => "resume restore shell history",
+            Self::Changes => "git diff staged unstaged untracked",
             Self::StartWorkspace => "docker compose start containers terminals",
             _ => "",
         };
@@ -424,6 +433,7 @@ impl GlobalCommand {
             Self::WorkspaceActions => UiAction::OpenWorkspaceActions,
             Self::Recovery => UiAction::OpenRecovery,
             Self::Files => UiAction::OpenFiles,
+            Self::Changes => UiAction::OpenChanges,
             Self::WorkspaceActivity => UiAction::OpenWorkspaceActivity,
             Self::WorkspaceSessions => UiAction::OpenSessions,
             Self::AddTerminal => UiAction::OpenTerminalLaunch,

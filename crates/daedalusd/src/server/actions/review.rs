@@ -8,6 +8,12 @@ pub(super) enum Read {
         offset: usize,
     },
     Preview(String),
+    Changes,
+    Diff {
+        revision: String,
+        path: String,
+        section: daedalus_proto::actions_v2::DiffSection,
+    },
 }
 
 pub(super) async fn read(
@@ -31,18 +37,46 @@ pub(super) async fn read(
     }
     #[cfg(unix)]
     {
-        let follow = matches!(read, Read::List { relative: None, .. });
+        let follow = matches!(
+            read,
+            Read::List { relative: None, .. } | Read::Changes | Read::Diff { .. }
+        );
         let (root, cwd) = registry.review_target(workspace, pane, follow).await?;
-        tokio::task::spawn_blocking(move || match read {
+        let result = match read {
+            Read::Changes => {
+                return crate::review::changes::list(&root, cwd.as_deref())
+                    .await
+                    .map(ActionValue::Changes);
+            }
+            Read::Diff {
+                revision,
+                path,
+                section,
+            } => {
+                return crate::review::changes::diff(
+                    &root,
+                    cwd.as_deref(),
+                    &revision,
+                    &path,
+                    section,
+                )
+                .await
+                .map(ActionValue::FilePreview);
+            }
             Read::List { relative, offset } => {
-                crate::review::list_files(&root, cwd.as_deref(), relative.as_deref(), offset)
-                    .map(ActionValue::Files)
+                tokio::task::spawn_blocking(move || {
+                    crate::review::list_files(&root, cwd.as_deref(), relative.as_deref(), offset)
+                        .map(ActionValue::Files)
+                })
+                .await
             }
             Read::Preview(relative) => {
-                crate::review::preview(&root, &relative).map(ActionValue::FilePreview)
+                tokio::task::spawn_blocking(move || {
+                    crate::review::preview(&root, &relative).map(ActionValue::FilePreview)
+                })
+                .await
             }
-        })
-        .await
-        .map_err(|error| ProtoError::Internal(error.to_string()))?
+        };
+        result.map_err(|error| ProtoError::Internal(error.to_string()))?
     }
 }

@@ -59,6 +59,27 @@ Previews are read-only and show up to 256 KiB of text. Binary files have no text
 Symbolic links and special files cannot be opened. Names that aren't valid UTF-8 are
 omitted. Check for sensitive content before sharing your screen.
 
+### Review Git changes
+
+Focus a terminal in a Git checkout inside the workspace. Open **Files** and select
+**Changes**, or choose **Changes** directly from the desktop command palette.
+Check the branch and repository before reviewing a path.
+A file with both staged and unstaged edits has a separate entry for each. Select a
+staged entry to compare it with the last commit, or an unstaged entry to compare
+the working copy with the index. Untracked files show their current contents.
+Resolve conflicts before previewing affected files. Unstaged symlinks and
+submodules have no preview.
+
+Refresh the list after editing or staging files. Changes checks the revision
+when you select a path. Edits made while Git generates the preview can still
+appear in it. Refresh and reselect the path if another process is editing it.
+Reviewing a diff leaves the index and working copy untouched.
+
+Diff previews show up to 256 KiB. Changes requires UTF-8 paths and a known terminal
+directory. To keep review bounded, it declines lists above 10,000 paths, Git status
+or line counts above 1 MiB per command, or more than 128 MiB of changed working
+files to check for edits.
+
 ## Workspace settings and preferences
 
 Under **Workspace settings → This workspace**, open **Workspace** to rename the workspace,

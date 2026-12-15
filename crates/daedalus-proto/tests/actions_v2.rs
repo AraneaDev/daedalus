@@ -425,3 +425,49 @@ fn phase_01_files_schema_requires_explicit_pane_and_typed_replies() {
         assert!(!reply_matches_schema(schema, &reply));
     }
 }
+
+#[test]
+fn phase_02_changes_schema() {
+    use daedalus_proto::actions_v2::{catalog, reply_matches_schema};
+    let catalog = catalog();
+    let mut request =
+        json!({"action":"changes.list", "workspace_id":Uuid::new_v4(), "pane_id":Uuid::new_v4()});
+    for (action, result) in [
+        (
+            "changes.list",
+            json!({"type":"changes","value":{"relative":"nested","branch":"main","head":null,"revision":"abc",
+        "entries":[{"conflicted":false,"path":"file","old_path":null,"index":"A","worktree":" ","staged":{"added":1,"deleted":0},"unstaged":null}]}}),
+        ),
+        (
+            "changes.diff",
+            json!({"type":"file_preview","value":{"text":"patch","size":5,"truncated":false}}),
+        ),
+    ] {
+        request["action"] = json!(action);
+        if action == "changes.diff" {
+            request["revision"] = json!("abc");
+            request["path"] = json!("file");
+            request["section"] = json!("staged");
+        }
+        let mut call = json!({"request":request});
+        assert!(
+            !ActionCall::from_json(call.to_string().as_bytes())
+                .unwrap()
+                .request
+                .mutates()
+        );
+        call["request"]["pane_id"] = json!(null);
+        assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+        let schema = &catalog
+            .iter()
+            .find(|entry| entry.id == action)
+            .unwrap()
+            .output_schema;
+        let mut reply = json!({"result":result,"cursor":{"epoch":Uuid::new_v4(),"sequence":0}});
+        assert!(reply_matches_schema(schema, &reply));
+        reply["result"]["value"] = json!({});
+        assert!(!reply_matches_schema(schema, &reply));
+    }
+    request["section"] = json!("everything");
+    assert!(ActionCall::from_json(json!({"request":request}).to_string().as_bytes()).is_err());
+}

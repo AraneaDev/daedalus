@@ -2854,7 +2854,8 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 }
 #review :is(header, footer) { display: flex; gap: var(--space-1); align-items: center; flex-wrap: wrap; }
 #review :is(h3, p) { margin: 0; }
-#review h3, #files-status { margin-inline-end: auto; }
+#review button[aria-pressed="true"] { color: var(--accent); background: var(--tint); }
+#changes-mode, #files-status { margin-inline-end: auto; }
 #files-path, #file-status, #files-list bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
 #files-path { color: var(--accent); }
 #files-fallback { color: var(--warning); }

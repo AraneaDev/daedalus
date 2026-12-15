@@ -1,6 +1,8 @@
 //! Viewer-local review drawer. All paths use the daemon's workspace-relative syntax.
 use super::DaedalusApp;
-use daedalus_proto::actions_v2::{ActionRequest, FileKind, FilePage, FilePreview};
+use daedalus_proto::actions_v2::{
+    ActionRequest, ChangeSet, DiffSection, FileKind, FilePage, FilePreview, LineCounts,
+};
 use daedalus_proto::{PaneId, WorkspaceId};
 use daedalus_ui::bridge::{FileReply, UiCommand};
 use daedalus_ui::renderer::text::file_preview_rows;
@@ -83,6 +85,65 @@ fn directory(page: FilePage, offset: usize) -> Vec<SessionAction> {
     rows
 }
 
+fn changes(set: ChangeSet) -> Vec<SessionAction> {
+    let branch = set
+        .branch
+        .as_deref()
+        .or_else(|| {
+            set.head
+                .as_deref()
+                .map(|head| &head[..head.floor_char_boundary(10)])
+        })
+        .unwrap_or("Unborn branch");
+    let mut rows = vec![
+        notice(format!(
+            "{} · ./{} · {} changed",
+            branch.escape_debug(),
+            set.relative.escape_debug(),
+            set.entries.len()
+        )),
+        row("Refresh Changes", FileChoice::Changes),
+        row("Files", FileChoice::List(None, 0)),
+    ];
+    if set.entries.is_empty() {
+        rows.push(notice("Working tree clean."));
+    }
+    for entry in set.entries {
+        let path = entry.path.escape_debug().to_string();
+        let label = entry.old_path.as_ref().map_or_else(
+            || path.clone(),
+            |old| format!("{} → {path}", old.escape_debug()),
+        );
+        if entry.conflicted {
+            rows.push(notice(format!("Unresolved conflict · {label}")));
+            continue;
+        }
+        let mut add = |section, status: &str, counts: Option<LineCounts>| {
+            let stats =
+                counts.map_or_else(String::new, |c| format!(" +{} -{}", c.added, c.deleted));
+            rows.push(row(
+                format!("{section:?} · {status}{stats} · {label}"),
+                FileChoice::Diff {
+                    revision: set.revision.clone(),
+                    path: entry.path.clone(),
+                    section,
+                },
+            ));
+        };
+        if entry.index == "?" {
+            add(DiffSection::Untracked, "?", None);
+        } else {
+            if entry.index != " " {
+                add(DiffSection::Staged, &entry.index, entry.staged);
+            }
+            if entry.worktree != " " {
+                add(DiffSection::Unstaged, &entry.worktree, entry.unstaged);
+            }
+        }
+    }
+    rows
+}
+
 // Page boundaries belong to the source, so changing the font or resizing
 // cannot move bytes to an earlier or later page. Bound single-line files too.
 fn text_pages(mut text: &str) -> impl Iterator<Item = &str> {
@@ -102,13 +163,16 @@ fn text_pages(mut text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl DaedalusApp {
-    pub(super) fn open_files(&mut self) {
+    pub(super) fn open_review(&mut self, choice: FileChoice) {
+        if choice == FileChoice::Changes && !self.state.daemon_features.changes {
+            return;
+        }
         let Some(pane) = self.state.files_pane() else {
             return;
         };
         self.open_session_choices(vec![follow()]);
         self.state.action_palette.context.1 = Some(pane);
-        self.read_files(FileChoice::List(None, 0));
+        self.read_files(choice);
     }
 
     fn file_target(&self) -> Option<(WorkspaceId, PaneId)> {
@@ -122,12 +186,16 @@ impl DaedalusApp {
         if !self.state.action_palette.is_files() {
             self.files = None;
         } else if let Some((_, pane)) = self.file_target() {
-            if self
-                .files
-                .as_ref()
-                .is_some_and(|read| read.cwd != self.state.panes[&pane].summary.cwd)
+            if let Some(read) = &self.files
+                && read.cwd != self.state.panes[&pane].summary.cwd
             {
-                self.read_files(FileChoice::List(None, 0));
+                let choice = if matches!(read.choice, FileChoice::Changes | FileChoice::Diff { .. })
+                {
+                    FileChoice::Changes
+                } else {
+                    FileChoice::List(None, 0)
+                };
+                self.read_files(choice);
             }
         } else {
             self.state.action_palette.close();
@@ -141,6 +209,21 @@ impl DaedalusApp {
         };
         let request = match &choice {
             FileChoice::Notice => return,
+            FileChoice::Changes => ActionRequest::ListChanges {
+                workspace_id,
+                pane_id,
+            },
+            FileChoice::Diff {
+                revision,
+                path,
+                section,
+            } => ActionRequest::PreviewDiff {
+                workspace_id,
+                pane_id,
+                revision: revision.clone(),
+                path: path.clone(),
+                section: *section,
+            },
             FileChoice::Text(start) => {
                 self.render_preview(*start);
                 return;
@@ -190,8 +273,18 @@ impl DaedalusApp {
         }
         read.ticket = None;
         let rows = match (&read.choice, result) {
-            (FileChoice::List(_, offset), Ok(FileReply::Page(page))) => directory(page, *offset),
-            (FileChoice::Preview(..), Ok(FileReply::Preview(preview))) => {
+            (FileChoice::List(_, offset), Ok(FileReply::Page(page))) => {
+                let mut rows = directory(page, *offset);
+                if self.state.daemon_features.changes {
+                    rows.insert(1, row("Changes", FileChoice::Changes));
+                }
+                rows
+            }
+            (FileChoice::Changes, Ok(FileReply::Changes(set))) => changes(set),
+            (
+                FileChoice::Preview(..) | FileChoice::Diff { .. },
+                Ok(FileReply::Preview(preview)),
+            ) => {
                 read.preview = Some(preview);
                 self.render_preview(0);
                 return;
@@ -205,6 +298,9 @@ impl DaedalusApp {
                     ),
                     follow(),
                 ];
+                if self.state.daemon_features.changes {
+                    rows.push(row("Refresh Changes", FileChoice::Changes));
+                }
                 if let FileChoice::Preview(path, offset) = &read.choice {
                     rows.push(row(
                         "Back to folder",
@@ -233,7 +329,7 @@ impl DaedalusApp {
         let metrics = self.viewport_metrics();
 
         let Some(Read {
-            choice: FileChoice::Preview(path, offset),
+            choice,
             preview: Some(preview),
             page,
             ..
@@ -242,14 +338,21 @@ impl DaedalusApp {
             return;
         };
         *page = start;
-        let back = row(
-            "Back to folder",
-            FileChoice::List(Some(parent(path)), *offset),
-        );
-        let mut rows = vec![
-            back.clone(),
-            notice(format!("{} · {} bytes", path.escape_debug(), preview.size)),
-        ];
+        let (back, title) = match choice {
+            FileChoice::Preview(path, offset) => (
+                row(
+                    "Back to folder",
+                    FileChoice::List(Some(parent(path)), *offset),
+                ),
+                format!("{} · {} bytes", path.escape_debug(), preview.size),
+            ),
+            FileChoice::Diff { path, section, .. } => (
+                row("Back to Changes", FileChoice::Changes),
+                format!("{section:?} · {}", path.escape_debug()),
+            ),
+            _ => return,
+        };
+        let mut rows = vec![back.clone(), notice(title)];
         if preview.truncated {
             rows.push(notice("Preview truncated at 256 KiB."));
         }
@@ -258,6 +361,9 @@ impl DaedalusApp {
         }
         match preview.text.as_deref() {
             None => rows.push(notice("Binary file · No text preview.")),
+            Some("") if matches!(choice, FileChoice::Diff { .. }) => {
+                rows.push(notice("No text changes."))
+            }
             Some("") => rows.push(notice("Empty file.")),
             Some(text) => {
                 let (width, height, scale) = metrics.map_or((680., 600., 1.), |v| {

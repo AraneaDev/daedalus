@@ -93,5 +93,6 @@ pub struct DaemonFeatures {
     pub automation: Option<uuid::Uuid>,
     pub recovery: bool,
     pub files: bool,
+    pub changes: bool,
     pub workspace_activity: bool,
 }

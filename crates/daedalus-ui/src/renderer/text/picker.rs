@@ -78,6 +78,7 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         GlobalCommand::AddTerminal => Some(WorkbenchIcon::Add),
         GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
         GlobalCommand::Recovery => Some(WorkbenchIcon::History),
+        GlobalCommand::Changes => Some(WorkbenchIcon::Branch),
         GlobalCommand::Files => Some(WorkbenchIcon::Folder),
         GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
         GlobalCommand::ClientUpdate(_) => Some(WorkbenchIcon::Refresh),
@@ -307,7 +308,8 @@ impl TextRenderer {
                 Some(
                     SessionAction::Files {
                         choice: crate::state::FileChoice::Notice
-                            | crate::state::FileChoice::Preview(..),
+                            | crate::state::FileChoice::Preview(..)
+                            | crate::state::FileChoice::Diff { .. },
                         ..
                     } | SessionAction::ImageReview { confirm: None, .. }
                         | SessionAction::Task {

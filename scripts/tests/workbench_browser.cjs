@@ -150,6 +150,16 @@ async function main() {
       await page.getByText("example.bin", { exact: true }).click();
       await page.getByText(/Binary file/).waitFor();
       assert.equal(await page.textContent("#file-content"), "");
+      execFileSync("git", ["init", "-q", "-b", "review", project]);
+      execFileSync("git", ["-C", project, "add", "--", "review notes/example.txt"]);
+      writeFileSync(join(sample, "example.txt"), "working copy\n");
+      await page.click("#changes-mode");
+      const changes = page.locator("#files-list button");
+      await changes.filter({ hasText: "Unstaged" }).click();
+      await page.locator("#file-content").filter({ hasText: "+working copy" }).waitFor();
+      await changes.filter({ hasText: "Staged · A" }).click();
+      await page.locator("#file-content").filter({ hasText: "+<b>plain text</b>" }).waitFor();
+      assert.equal(await page.locator("#file-content b").count(), 0);
       await page.keyboard.press("Escape");
       await page.locator("#review").waitFor({ state: "hidden" });
       assert.equal(await page.textContent("#pane-id"), pane);

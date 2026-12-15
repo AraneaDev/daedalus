@@ -109,3 +109,74 @@ test("Files clears an exited terminal and discards its pending preview even when
   assert.equal(await page.textContent("#file-status"), "");
   assert.deepEqual(errors, []);
 });
+
+test("Changes lists staged, unstaged and untracked paths and previews the selected revision", async (t) => {
+  const { page, calls, errors } = await start(t, userWorkspace, async (_, state) => {
+    state.files = () => folder("", []);
+    state.changes = ({ action, section }) => {
+      if (action === "changes.diff") return {
+        text: section === "untracked" ? null : "+ <script>\n- removed\n", truncated: false, size: 23,
+      };
+      return { relative: "lib", branch: "feature", head: "da7a", revision: "r1", entries: [
+        { path: "new name", old_path: "old name", index: "R", worktree: "M",
+          staged: { added: 1, deleted: 0 }, unstaged: { added: 0, deleted: 2 } },
+        { path: "merge.txt", conflicted: true, index: "U", worktree: "U" },
+        { path: "data.bin", old_path: null, index: "?", worktree: "?", staged: null, unstaged: null },
+      ] };
+    };
+  });
+  await page.click("#toggle-files");
+  await page.click("#changes-mode");
+  await page.getByText("3 changed files", { exact: true }).waitFor();
+  assert.match(await page.textContent("#files-path"), /lib.*feature/);
+  const items = page.locator("#files-list button");
+  assert.equal(await items.count(), 4);
+  assert(await items.filter({ hasText: "Unresolved conflict" }).isDisabled());
+  assert.match(await items.first().textContent(), /old name → new name.*Staged.*\+1/);
+  await items.nth(1).click();
+  await page.locator("#file-content").waitFor();
+  assert.equal(await page.textContent("#file-content"), "+ <script>\n- removed\n");
+  assert.equal(await page.locator("#file-content script").count(), 0);
+  await items.last().click();
+  await page.getByText(/Binary file/).waitFor();
+  assert.equal(await page.textContent("#file-content"), "");
+  await page.click("#files-mode");
+  await page.getByText("Empty folder").waitFor();
+  const reads = calls.filter(({ request }) => request.action.startsWith("changes."));
+  assert(reads.every(({ request_id, request }) => request_id === null &&
+    request.workspace_id === fixture.workspace && request.pane_id === fixture.pane));
+  assert.deepEqual(reads.slice(1).map(({request: r}) => [r.path, r.section, r.revision]),
+    [["new name", "unstaged", "r1"], ["data.bin", "untracked", "r1"]]);
+  assert.deepEqual(errors, []);
+});
+
+test("Changes discards a pending diff after switching worktrees", async (t) => {
+  let release;
+  const { page, errors } = await start(t, structuredClone(userWorkspace), async (_, state) => {
+    state.files = () => folder("", []);
+    state.changes = ({ action, pane_id }) => {
+      if (action === "changes.diff" && pane_id === fixture.pane) return new Promise((resolve) => {
+        release = () => resolve({ text: "obsolete", size: 8, truncated: false });
+      });
+      if (action === "changes.diff") return { text: "current", size: 7, truncated: false };
+      const branch = pane_id === fixture.pane ? "main" : "fix";
+      return { relative: branch, branch, revision: branch, entries: [
+        { path: "same.txt", old_path: null, index: "?", worktree: "?" },
+      ] };
+    };
+  });
+  await page.click("#toggle-files");
+  await page.click("#changes-mode");
+  await page.getByText("same.txt", { exact: true }).click();
+  await poll(() => release);
+  await page.click('#terminals [data-id="' + secondPane + '"]');
+  await page.locator("#files-path").filter({ hasText: "fix" }).waitFor();
+  await page.getByText("same.txt", { exact: true }).click();
+  await page.locator("#file-content").waitFor();
+  const reply = page.waitForResponse((response) => response.url().endsWith("/changes.diff"));
+  release();
+  await (await reply).finished();
+  await page.evaluate(() => window.refreshWorkspace());
+  assert.equal(await page.textContent("#file-content"), "current");
+  assert.deepEqual(errors, []);
+});

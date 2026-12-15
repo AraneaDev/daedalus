@@ -170,6 +170,41 @@ async fn execute_domain(
         ));
     }
     match request {
+        ActionRequest::ListChanges {
+            workspace_id,
+            pane_id,
+        } => {
+            let value = review::read(
+                registry,
+                origin,
+                workspace_id,
+                pane_id,
+                review::Read::Changes,
+            )
+            .await?;
+            Ok((value, Some(workspace_id), false))
+        }
+        ActionRequest::PreviewDiff {
+            workspace_id,
+            pane_id,
+            revision,
+            path,
+            section,
+        } => {
+            let value = review::read(
+                registry,
+                origin,
+                workspace_id,
+                pane_id,
+                review::Read::Diff {
+                    revision,
+                    path,
+                    section,
+                },
+            )
+            .await?;
+            Ok((value, Some(workspace_id), false))
+        }
         ActionRequest::ListFiles {
             workspace_id,
             pane_id,
@@ -641,6 +676,17 @@ mod tests {
         let workspace_id = WorkspaceId::new();
         let pane_id = daedalus_proto::PaneId::new();
         for request in [
+            ActionRequest::ListChanges {
+                workspace_id,
+                pane_id,
+            },
+            ActionRequest::PreviewDiff {
+                workspace_id,
+                pane_id,
+                revision: "abc".into(),
+                path: "secret".into(),
+                section: daedalus_proto::actions_v2::DiffSection::Untracked,
+            },
             ActionRequest::ListFiles {
                 workspace_id,
                 pane_id,

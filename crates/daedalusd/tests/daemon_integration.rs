@@ -560,7 +560,27 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
         call(preview("preview.png")).await,
         ActionValue::FilePreview(value) if value.text.is_none()
     ));
+    run_git(&project, &["init", "-q"]);
     std::fs::write(project.join("notes.txt"), "review me").unwrap();
+    let ActionValue::Changes(changes) = call(Action::ListChanges {
+        workspace_id,
+        pane_id,
+    })
+    .await
+    else {
+        panic!("expected changed paths")
+    };
+    assert!(
+        changes
+            .entries
+            .iter()
+            .any(|entry| entry.path == "notes.txt" && entry.worktree == "?")
+    );
+    assert!(
+        matches!(call(Action::PreviewDiff {workspace_id,pane_id,revision:changes.revision,path:"notes.txt".into(),section:daedalus_proto::actions_v2::DiffSection::Untracked}).await,
+            ActionValue::FilePreview(value) if value.text.as_deref()==Some("review me")
+        )
+    );
     assert!(matches!(
         call(preview("notes.txt")).await,
         ActionValue::FilePreview(value) if value.text.as_deref() == Some("review me")

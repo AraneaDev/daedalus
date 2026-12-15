@@ -234,6 +234,8 @@ define_actions! {
     ForwardFailure { runner_pane_id: PaneId, agent_pane_id: PaneId } => "terminal.forward_failure", true;
     ListFiles { workspace_id: WorkspaceId, pane_id: PaneId, relative: Option<String>, offset: usize } => "files.list", false;
     PreviewFile { workspace_id: WorkspaceId, pane_id: PaneId, relative: String } => "files.preview", false;
+    ListChanges { workspace_id: WorkspaceId, pane_id: PaneId } => "changes.list", false;
+    PreviewDiff { workspace_id: WorkspaceId, pane_id: PaneId, revision: String, path: String, section: DiffSection } => "changes.diff", false;
     PreviewImage { workspace_id: WorkspaceId, path: String } => "terminal.preview_image", false;
     RunWorkspaceAction { workspace_id: WorkspaceId, action_id: String } => "workspace.run_manifest_action", true;
     GetSettings { workspace_id: WorkspaceId } => "settings.get", false;
@@ -369,6 +371,7 @@ pub enum ActionValue {
     Recovery(RecoveryState),
     Tasks(TerminalTasks),
     Files(FilePage),
+    Changes(ChangeSet),
     FilePreview(FilePreview),
     Automation(AutomationState),
     Terminal(TerminalUpdate),
@@ -546,6 +549,40 @@ pub struct SessionInspection {
     pub origin: ActionOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence_health: Option<crate::PersistenceHealth>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSet {
+    pub relative: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub revision: String,
+    pub entries: Vec<ChangedPath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedPath {
+    pub conflicted: bool,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub index: String,
+    pub worktree: String,
+    pub staged: Option<LineCounts>,
+    pub unstaged: Option<LineCounts>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineCounts {
+    pub added: u64,
+    pub deleted: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffSection {
+    Staged,
+    Unstaged,
+    Untracked,
 }
 
 #[cfg(test)]

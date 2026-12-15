@@ -12,6 +12,8 @@ use nix::{
 };
 use std::{io::Read, path::Path};
 
+pub(crate) mod changes;
+
 const PAGE_SIZE: usize = 200;
 const TEXT_LIMIT: usize = 256 * 1024;
 
@@ -86,11 +88,19 @@ pub(crate) fn list_files(
 
 pub(crate) fn preview(root: &Path, relative: &str) -> Result<FilePreview, ProtoError> {
     let file = open_workspace_path(root, Path::new(relative), false)?;
+    preview_file(file)
+}
+
+fn preview_file(file: std::fs::File) -> Result<FilePreview, ProtoError> {
     let size = file.metadata().map_err(io)?.len();
     let mut bytes = Vec::new();
     file.take(TEXT_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(io)?;
+    Ok(text_preview(bytes, size))
+}
+
+fn text_preview(mut bytes: Vec<u8>, size: u64) -> FilePreview {
     let truncated = bytes.len() > TEXT_LIMIT;
     bytes.truncate(TEXT_LIMIT);
     let text = if bytes.contains(&0) {
@@ -106,11 +116,11 @@ pub(crate) fn preview(root: &Path, relative: &str) -> Result<FilePreview, ProtoE
             Err(_) => None,
         }
     };
-    Ok(FilePreview {
+    FilePreview {
         text,
         truncated,
         size,
-    })
+    }
 }
 
 #[cfg(all(test, unix))]

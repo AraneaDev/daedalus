@@ -1,12 +1,14 @@
 import { button, byId, element, on } from "./workbench-ui.js";
 
-export function createReview({ session, execute, supportsFiles }) {
+export function createReview({ session, execute, supportsFiles, supportsChanges }) {
   const toggle = byId("toggle-files");
   const drawer = byId("review");
   const list = byId("files-list");
   const content = byId("file-content");
   const status = byId("files-status");
   const detail = byId("file-status");
+  const mode = byId("changes-mode");
+  let changes = false;
   let target;
   let page;
   let sequence = 0;
@@ -36,6 +38,8 @@ export function createReview({ session, execute, supportsFiles }) {
   function sync() {
     const pane = session.activeWorkspace?.panes.find(({ id }) => id === session.paneId);
     toggle.hidden = typeof pane?.status !== "string" || pane.status === "exited" || !supportsFiles();
+    mode.hidden = !supportsChanges();
+    if (mode.hidden) changes = false;
     const next = toggle.hidden ? null : {
       workspace_id: session.workspaceId, pane_id: pane.id,
       cwd: pane.cwd, epoch: session.daemonEpoch, generation: session.workspaceGeneration,
@@ -48,7 +52,7 @@ export function createReview({ session, execute, supportsFiles }) {
       drawer.hidden = true;
       toggle.setAttribute("aria-expanded", "false");
     } else if (!drawer.hidden) {
-      browse();
+      refresh();
     }
   }
 
@@ -63,14 +67,14 @@ export function createReview({ session, execute, supportsFiles }) {
     }
   }
 
-  function preview(relative, row) {
+  function preview(relative, row, patch) {
     clearPreview();
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
     row.setAttribute("aria-current", "true");
     detail.textContent = "Reading " + relative + "…";
-    read("files.preview", { relative }, ({ text, truncated, size }) => {
-      const label = text == null ? "Binary file" : !text ? "Empty file" : truncated ? "Preview truncated at 256 KiB" : "";
-      detail.textContent = [relative, size.toLocaleString() + " bytes", label].filter(Boolean).join(" · ");
+    read(patch ? "changes.diff" : "files.preview", patch || { relative }, ({ text, truncated, size }) => {
+      const label = text == null ? "Binary file" : !text ? (patch ? "No text changes" : "Empty file") : truncated ? "Preview truncated at 256 KiB" : "";
+      detail.textContent = [relative, truncated && patch ? "" : size.toLocaleString() + " bytes", label].filter(Boolean).join(" · ");
       if (!text) return;
       content.textContent = text;
       content.hidden = false;
@@ -111,6 +115,52 @@ export function createReview({ session, execute, supportsFiles }) {
     }, status);
   }
 
+  function showChanges(result) {
+    const branch = result.branch || result.head?.slice(0, 10) || "Unborn branch";
+    byId("files-path").textContent = [result.relative || "Workspace root", branch].join(" · ");
+    const count = result.entries.length;
+    status.textContent = count ? count + (count === 1 ? " changed file" : " changed files") : "Working tree clean";
+    const rows = [];
+    function add(entry, section, label, stats) {
+      const path = entry.old_path ? entry.old_path + " → " + entry.path : entry.path;
+      const request = { revision: result.revision, path: entry.path, section };
+      const row = button("", () => preview(label + " · " + path, row, request), "changes.diff");
+      const summary = stats ? label + "  +" + stats.added + " −" + stats.deleted : label;
+      row.append(element("bdi", path), element("small", summary));
+      rows.push(row);
+    }
+    for (const entry of result.entries) {
+      if (entry.conflicted) {
+        const row = element("button");
+        row.type = "button";
+        row.disabled = true;
+        row.append(element("bdi", entry.path), element("small", "Unresolved conflict"));
+        rows.push(row);
+      } else if (entry.index === "?") {
+        add(entry, "untracked", "Untracked");
+      } else {
+        if (entry.index !== " ") add(entry, "staged", "Staged · " + entry.index, entry.staged);
+        if (entry.worktree !== " ") add(entry, "unstaged", "Unstaged · " + entry.worktree, entry.unstaged);
+      }
+    }
+    list.replaceChildren(...rows);
+    list.scrollTop = 0;
+  }
+
+  function refresh() {
+    byId("files-mode").setAttribute("aria-pressed", String(!changes));
+    mode.setAttribute("aria-pressed", String(changes));
+    byId("files-up").hidden = changes;
+    const follow = byId("files-follow");
+    follow.textContent = changes ? "Refresh" : "Follow pane";
+    follow.title = changes ? "Reload the focused repository" : "Reload the terminal’s working directory";
+    content.setAttribute("aria-label", changes ? "Change preview" : "File preview");
+    if (!changes) return browse();
+    clearPage();
+    status.textContent = "Reading Git changes…";
+    read("changes.list", {}, showChanges, status);
+  }
+
   function toggleDrawer() {
     drawer.hidden = !drawer.hidden;
     toggle.setAttribute("aria-expanded", String(!drawer.hidden));
@@ -120,13 +170,16 @@ export function createReview({ session, execute, supportsFiles }) {
       toggle.focus();
     } else {
       byId("files-follow").focus();
-      browse();
+      changes = false;
+      refresh();
     }
   }
 
   on("toggle-files", "click", toggleDrawer);
   on("files-close", "click", toggleDrawer);
-  on("files-follow", "click", () => browse());
+  on("files-mode", "click", () => { changes = false; refresh(); });
+  on("changes-mode", "click", () => { changes = true; refresh(); });
+  on("files-follow", "click", refresh);
   on("files-up", "click", () => browse(page.relative.split("/").slice(0, -1).join("/")));
   on("review", "keydown", (event) => {
     if (event.key !== "Escape") return;

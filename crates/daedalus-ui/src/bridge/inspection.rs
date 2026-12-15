@@ -156,7 +156,10 @@ impl Lane {
                 let ticket = *ticket;
                 let message = (matches!(
                     request.as_ref(),
-                    ActionRequest::ListFiles { .. } | ActionRequest::PreviewFile { .. }
+                    ActionRequest::ListFiles { .. }
+                        | ActionRequest::PreviewFile { .. }
+                        | ActionRequest::ListChanges { .. }
+                        | ActionRequest::PreviewDiff { .. }
                 ) && conn.supports(request.id()))
                 .then(|| conn.action_message(*request.clone()));
                 let endpoint = endpoint.to_owned();
@@ -169,6 +172,7 @@ impl Lane {
                                 .await?;
                         match background_rpc::call(&mut stream, "files", 2, request).await? {
                             ResponsePayload::ActionV2(reply) => match reply.result {
+                                ActionValue::Changes(set) => Ok(super::FileReply::Changes(set)),
                                 ActionValue::Files(page) => Ok(super::FileReply::Page(page)),
                                 ActionValue::FilePreview(preview) => {
                                     Ok(super::FileReply::Preview(preview))

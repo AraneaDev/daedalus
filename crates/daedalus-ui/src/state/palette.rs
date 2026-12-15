@@ -47,6 +47,10 @@ impl AppState {
             (StopTeam, team == Some(true)),
             (NewWorktree, connected && workspace),
             (Files, !board && self.files_pane().is_some()),
+            (
+                Changes,
+                !board && self.daemon_features.changes && self.files_pane().is_some(),
+            ),
             (WorkspaceActions, connected && workspace),
             (
                 WorkspaceActivity,

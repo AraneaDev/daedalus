@@ -40,6 +40,7 @@ pub struct SettingsPresetLaunch {
 #[derive(Debug, Clone)]
 pub enum FileReply {
     Page(daedalus_proto::actions_v2::FilePage),
+    Changes(daedalus_proto::actions_v2::ChangeSet),
     Preview(daedalus_proto::actions_v2::FilePreview),
 }
 
@@ -476,6 +477,7 @@ pub enum UiEvent {
         message: String,
     },
     FilesCapability(bool),
+    ChangesCapability(bool),
     FilesRead {
         ticket: uuid::Uuid,
         result: Result<FileReply, String>,

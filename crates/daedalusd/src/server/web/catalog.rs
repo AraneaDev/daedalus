@@ -73,7 +73,10 @@ pub(super) async fn catalog(registry: &Registry, scope: CatalogScope) -> Value {
                         registry.client_local_unavailable(id, &definition.id)
                     })
             } else if !cfg!(unix)
-                && matches!(definition.id.as_str(), "files.list" | "files.preview")
+                && matches!(
+                    definition.id.as_str(),
+                    "files.list" | "files.preview" | "changes.list" | "changes.diff"
+                )
             {
                 Some("File browsing is unavailable on this daemon host.")
             } else if definition.id == "terminal.preview_image" && !cfg!(unix) {

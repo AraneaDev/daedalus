@@ -120,6 +120,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
     }
     if (path === "/api/v2/actions") {
       const actions = [];
+      if (state.changes) actions.push({ id: "changes.list" }, { id: "changes.diff" });
       if (state.files) actions.push({ id: "files.list" }, { id: "files.preview" });
       if (state.images) actions.push({ id: "terminal.paste_image" });
       if (state.tasks) actions.push({ id: "terminal.tasks" }, { id: "terminal.save_tasks" }, { id: "terminal.new_shell" });
@@ -590,6 +591,10 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         result = rpc("Snapshot", {
           ...snapshot, pane_id: data.pane_id, rows_data: [row("Fallback snapshot", 0, 12), ...snapshot.rows_data.slice(1)],
         });
+        break;
+      case "changes.list":
+      case "changes.diff":
+        result = { type: data.action === "changes.list" ? "changes" : "file_preview", value: await state.changes(data) };
         break;
       case "files.list":
       case "files.preview":

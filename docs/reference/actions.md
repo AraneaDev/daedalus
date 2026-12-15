@@ -37,6 +37,8 @@ All successful replies include an event cursor.
 | `automation.lifetime` | Write | `helper`, `stop_with_parent`, `workspace_id` | `automation` |
 | `automation.rule` | Write | `rule`, `workspace_id` | `automation` |
 | `automation.status` | Read | `workspace_id` | `automation` |
+| `changes.diff` | Read | `pane_id`, `path`, `revision`, `section`, `workspace_id` | `file_preview` |
+| `changes.list` | Read | `pane_id`, `workspace_id` | `changes` |
 | `client.request.status` | Read | `receipt` | `client_status` |
 | `client.sessions.list` | Read | None | `client_sessions` |
 | `clipboard.read_text` | Write | None | `client_receipt` |
