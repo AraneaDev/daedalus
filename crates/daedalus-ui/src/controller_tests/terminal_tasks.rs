@@ -192,6 +192,7 @@ fn terminal_save_tasks_moves_swaps_resizes_parks_and_restores_by_id() {
     assert!(!moved.tabs[0].panes.contains(&pane));
     assert_eq!(moved.tabs[1].panes, vec![pane]);
     w.app.state.panes.get_mut(&pane).unwrap().viewport_rows = vec![daedalus_proto::GridRow {
+        images: Vec::new(),
         links: vec![],
         wraps: false,
         wrap_column: None,

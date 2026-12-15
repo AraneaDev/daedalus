@@ -158,6 +158,7 @@ mod tests {
             agent_state: None,
         });
         pane.viewport_rows.push(GridRow {
+            images: Vec::new(),
             links: Vec::new(),
             wraps: false,
             wrap_column: None,

@@ -6,6 +6,7 @@ use std::{collections::HashMap, path::PathBuf};
 
 pub(crate) fn make_row(row_index: u16, abs_row: u64, text: &str) -> GridRow {
     GridRow {
+        images: Vec::new(),
         links: Vec::new(),
         wraps: false,
         wrap_column: None,

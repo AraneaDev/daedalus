@@ -854,6 +854,7 @@ fn workspace_activity_uses_its_own_cursor_and_opens_the_exact_selected_recording
     let epoch = daedalus_proto::WorkspaceId::new();
     let cursor = |seq| ActivityCursor { epoch, seq };
     let row = |abs_row| GridRow {
+        images: Vec::new(),
         abs_row,
         row_index: 0,
         cells: vec![],

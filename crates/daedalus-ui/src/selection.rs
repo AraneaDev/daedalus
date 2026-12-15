@@ -332,6 +332,7 @@ mod tests {
             cells.push(Cell::default());
         }
         GridRow {
+            images: Vec::new(),
             links: Vec::new(),
             wraps: false,
             wrap_column: None,

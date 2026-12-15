@@ -6,6 +6,7 @@ use daedalus_proto::{
 pub(crate) const MAX_GRID_ROW_BYTES: usize = MAX_FRAME_SIZE - 256 * 1024;
 // Conservative MessagePack bounds for record headers and compact Cell fields,
 // exclusive of cell text and URL bytes.
+const IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const ROW_BYTES: usize = 96;
 const CELL_BYTES: usize = 33;
 const LINK_BYTES: usize = 24;
@@ -18,6 +19,12 @@ pub(crate) fn retained_delta_bytes(delta: &GridDelta) -> usize {
                 .cells
                 .iter()
                 .map(|cell| cell.text.capacity())
+                .sum::<usize>()
+            + row.images.capacity() * size_of::<daedalus_proto::InlineImage>()
+            + row
+                .images
+                .iter()
+                .map(|image| image.png.capacity())
                 .sum::<usize>()
             + row.links.capacity() * size_of::<LinkSpan>()
             + row
@@ -39,12 +46,28 @@ pub(crate) fn retained_delta_bytes(delta: &GridDelta) -> usize {
             .map_or(0, |activity| activity.title.capacity())
 }
 
+// A placement may span many rows but its PNG travels on a single row.
+fn bound_images(rows: &mut [GridRow]) -> usize {
+    let mut remaining = IMAGE_BYTES;
+    for row in rows {
+        row.images.retain(|image| {
+            let Some(left) = remaining.checked_sub(image.png.len() + 128) else {
+                return false;
+            };
+            remaining = left;
+            true
+        });
+    }
+    IMAGE_BYTES - remaining
+}
+
 /// A fixed budget by viewport dimensions keeps snapshots and deltas consistent
 /// even if long text or hyperlinks on a different row change.
 pub(crate) fn bound_viewport(rows: &mut [GridRow], cols: u16, height: u16) -> usize {
-    let per_row = MAX_GRID_ROW_BYTES / usize::from(height.max(1));
+    let per_row = (MAX_GRID_ROW_BYTES - IMAGE_BYTES) / usize::from(height.max(1));
     let available = per_row.saturating_sub(ROW_BYTES + usize::from(cols) * CELL_BYTES);
     FRAME_BYTES
+        + bound_images(rows)
         + rows
             .iter_mut()
             .map(|row| bound_row(row, available))
@@ -54,8 +77,10 @@ pub(crate) fn bound_viewport(rows: &mut [GridRow], cols: u16, height: u16) -> us
 /// A history page can mix rows from different terminal widths. Its cell count
 /// is already bounded by the terminal engine before rows are copied.
 pub(crate) fn bound_history(rows: &mut [GridRow]) {
+    bound_images(rows);
     let cells = rows.iter().map(|row| row.cells.len()).sum::<usize>();
-    let available = MAX_GRID_ROW_BYTES.saturating_sub(rows.len() * ROW_BYTES + cells * CELL_BYTES);
+    let available = (MAX_GRID_ROW_BYTES - IMAGE_BYTES)
+        .saturating_sub(rows.len() * ROW_BYTES + cells * CELL_BYTES);
     if cells > 0 {
         for row in rows {
             let budget = (available as u64 * row.cells.len() as u64 / cells as u64) as usize;
@@ -95,11 +120,38 @@ mod tests {
     use super::*;
     use daedalus_proto::{CellFlags, Color, write_frame};
 
+    #[test]
+    fn inline_placements_share_a_frame_budget() {
+        let image = daedalus_proto::InlineImage {
+            id: 1,
+            col: 0,
+            cols: 1,
+            rows: 1,
+            row_offset: 0,
+            png: "A".repeat(IMAGE_BYTES / 2),
+        };
+        let row = GridRow {
+            images: vec![image],
+            links: vec![],
+            wraps: false,
+            wrap_column: None,
+            row_index: 0,
+            abs_row: 0,
+            cells: vec![Cell::default()],
+        };
+        let mut rows = vec![row.clone(), row];
+        let bytes = bound_viewport(&mut rows, 1, 2);
+        assert!(bytes > IMAGE_BYTES / 2);
+        assert_eq!(rows[0].images.len(), 1);
+        assert!(rows[1].images.is_empty());
+    }
+
     #[tokio::test]
     async fn a_dense_viewport_row_fits_its_encoded_budget() {
         let cols = 512;
         let height = 512;
         let mut row = GridRow {
+            images: Vec::new(),
             links: vec![LinkSpan {
                 start: 5,
                 end: 9,
