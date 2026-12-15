@@ -69,7 +69,7 @@ fn package_installations_only_fetch_metadata_and_link_to_release_notes() {
     assert!(UpdateCommand::Notes.label().contains("release notes"));
 }
 
-fn fixture() -> (tempfile::TempDir, PathBuf) {
+fn fixture() -> Option<(tempfile::TempDir, PathBuf)> {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("portable");
     fs::create_dir(&folder).unwrap();
@@ -88,12 +88,17 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
         fs::set_permissions(folder.join("managed-v1"), fs::Permissions::from_mode(0o600)).unwrap();
     }
     Mode::Automatic.save(dir.path()).unwrap();
-    (dir, exe)
+    #[cfg(unix)]
+    if nix::unistd::Uid::effective().is_root() {
+        assert!(portable::managed(dir.path(), &exe).is_err());
+        return None;
+    }
+    Some((dir, exe))
 }
 
 #[test]
 fn managed_replacement_keeps_previous_image_and_ignores_daemon() {
-    let (dir, exe) = fixture();
+    let Some((dir, exe)) = fixture() else { return };
     let dir = dir.path();
     let daemon = dir.join("portable/daedalusd");
     fs::write(&daemon, b"unchanged").unwrap();
@@ -124,7 +129,7 @@ fn managed_replacement_keeps_previous_image_and_ignores_daemon() {
 
 #[test]
 fn corrupt_partial_mislabeled_or_cancelled_update_leaves_original() {
-    let (dir, exe) = fixture();
+    let Some((dir, exe)) = fixture() else { return };
     let dir = dir.path();
     let digest = "9dd5705a50137d908b547dbb9429c7ff4e3913fa2a899104f5816967bff5b7d7";
     let original = portable::installed_hash(&exe).unwrap();
@@ -150,7 +155,7 @@ fn corrupt_partial_mislabeled_or_cancelled_update_leaves_original() {
 
 #[test]
 fn marker_and_install_location_are_both_required() {
-    let (dir, exe) = fixture();
+    let Some((dir, exe)) = fixture() else { return };
     let dir = dir.path();
     let marker = dir.join("portable/managed-v1");
     assert!(portable::managed(dir, &exe).is_ok());
@@ -194,7 +199,7 @@ fn palette_offers_all_client_controls_without_a_daemon() {
 #[test]
 fn delayed_check_preserves_the_first_upgrade_and_rollback_copy() {
     for installed in ["new client", "different upgrade"] {
-        let (dir, exe) = fixture();
+        let Some((dir, exe)) = fixture() else { return };
         let dir = dir.path();
         let backup = dir.join("portable/daedalus-ui.previous");
         let name = portable::asset(&Version::new(99, 10, 0)).unwrap();
