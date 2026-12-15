@@ -487,6 +487,8 @@ function setPane(id, { automatic = false } = {}) {
   const previewHadFocus = byId("image-peek").contains(document.activeElement);
   // Remote closure must not transfer a partially typed command to another PTY.
   const lostCapture = automatic && session.paneId && document.activeElement === capture;
+  // Blur can synchronously commit an IME range on the departing pane.
+  terminalInput.resetPane();
   if (lostCapture) capture.blur();
   const outputHadFocus = automatic && screen.contains(document.activeElement);
   if (automatic) imagePreview.cancelRead();
@@ -500,7 +502,6 @@ function setPane(id, { automatic = false } = {}) {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyPage: null, historyOffset: 0,
     revealCursor: false,
   });
-  terminalInput.resetPane();
   terminal.historyRequest++;
   clearFindResults();
   terminal.navigation++;
