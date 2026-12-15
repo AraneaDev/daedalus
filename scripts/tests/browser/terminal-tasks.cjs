@@ -433,3 +433,33 @@ test("task tab focus survives remote reordering and a conflicting keyboard move"
   await active(page, fixture.pane);
   assert.deepEqual(errors, []);
 });
+
+test("nested task edits round-trip exact u64 revisions from reads and saves", async (t) => {
+  const sent = [];
+  const { page, errors } = await start(t, userWorkspace, async (page, state) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    state.tasks = { ...empty(), tabs: [task([fixture.pane])] };
+    state.trees = {};
+    let revision = 9007199254740993n;
+    await page.route(/actions\/terminal\.(save_)?task_trees$/, async (route) => {
+      const request = route.request();
+      if (request.postDataJSON().request.layout) {
+        sent.push(request.postData());
+        state.tasks = request.postDataJSON().request.layout.tasks;
+        revision += 2n;
+      }
+      const result = { type: "task_trees", value: { tasks: state.tasks, trees: {} } };
+      const body = JSON.stringify({ cursor: fixture.cursor, result }).replace(/"revision":\d+/, `"revision":${revision}`);
+      await route.fulfill({ contentType: "application/json", body });
+    });
+  });
+  for (const name of ["Build", "Deploy"]) {
+    await organize(page);
+    await page.fill("#task-current-name", name);
+    await page.click("#task-rename");
+    await page.getByRole("button", { name, exact: true }).waitFor();
+  }
+  assert.match(sent[0], /"revision":9007199254740993\b/);
+  assert.match(sent[1], /"revision":9007199254740995\b/);
+  assert.deepEqual(errors, []);
+});

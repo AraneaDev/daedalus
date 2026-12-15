@@ -39,7 +39,7 @@ export function createTransport({ session, sessionId, reconcile }) {
     const headers = { Authorization: "Bearer " + session.token };
     const readTimeout = path.startsWith("/api/v2/actions/changes.") ? 30000 : 6000;
     const options = { headers, signal: AbortSignal.timeout(mutates ? 120000 : readTimeout) };
-    const workbenchData = /^\/api\/v2\/actions\/(?:terminal\.(?:tasks|save_tasks)$|settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
+    const workbenchData = /^\/api\/v2\/actions\/(?:terminal\.(?:save_)?(?:tasks|task_trees)$|settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
     if (payload) {
       options.method = "POST";
       headers["Content-Type"] = "application/json";
