@@ -27,6 +27,20 @@ async fn typed_automation_forwards_one_failure_across_reconnect_and_respects_dis
     .id;
     let other = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
     daemon.wait_for_text(agent, "READY").await;
+    // Printing READY marks the agent as active until the detector observes quiet.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !daemon
+            .state(workspace_id)
+            .await
+            .panes
+            .iter()
+            .any(|pane| pane.id == agent && pane.agent_state == Some(AgentState::Idle))
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("agent never reached idle before the failure");
     let status = || Action::AutomationStatus { workspace_id };
     for enabled in [true, false] {
         let runner = spawned(
