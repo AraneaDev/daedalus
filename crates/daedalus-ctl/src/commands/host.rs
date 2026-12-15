@@ -14,7 +14,7 @@ pub(crate) enum Action {
     /// Add a host and enable background monitoring.
     Add {
         name: String,
-        /// ssh://[user@]host[:port][/remote/socket/path]
+        /// `ssh://[user@]host[:port][/remote/socket/path]`
         endpoint: String,
         /// Name of a DAEDALUS_HOST_TOKEN_* environment variable.
         #[arg(long)]
