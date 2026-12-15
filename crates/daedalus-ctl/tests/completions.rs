@@ -20,13 +20,20 @@ fn completions_include_nested_commands_offline() {
 #[cfg(unix)]
 #[test]
 fn bash_completes_nested_pane_commands() {
+    let script = tempfile::NamedTempFile::new().unwrap();
+    let generated = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"))
+        .args(["completions", "bash"])
+        .stdout(script.reopen().unwrap())
+        .status()
+        .unwrap();
+    assert!(generated.success());
     let output = Command::new("bash")
         .args([
             "--noprofile",
             "--norc",
             "-c",
             r#"
-            source <("$1" completions bash)
+            source "$1" || exit 1
             COMP_WORDS=(daedalus-ctl pane spa)
             COMP_CWORD=2
             read -ra spec <<< "$(complete -p daedalus-ctl)"
@@ -40,10 +47,14 @@ fn bash_completes_nested_pane_commands() {
             exit 1
         "#,
             "bash",
-            env!("CARGO_BIN_EXE_daedalus-ctl"),
         ])
+        .arg(script.path())
         .output()
         .unwrap();
-    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(output.stdout, b"spawn");
 }

@@ -36,10 +36,11 @@ a workspace by directory. Commands that accept a workspace ID can use it without
 Generate completions locally with `daedalus-ctl completions <shell>`. This works
 without a running daemon. Regenerate saved scripts after upgrading the CLI.
 
-For Bash, add this line to `~/.bashrc`.
+For Bash, save the script and add the `source` line to `~/.bashrc`.
 
 ```bash
-source <(daedalus-ctl completions bash)
+daedalus-ctl completions bash > ~/.daedalus-completion.bash
+source ~/.daedalus-completion.bash
 ```
 
 For Zsh, save the function and add its directory to `fpath` before running
