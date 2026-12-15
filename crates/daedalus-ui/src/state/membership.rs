@@ -45,6 +45,7 @@ impl AppState {
         self.workspaces = workspaces;
         let present =
             |id: &daedalus_proto::WorkspaceId| self.workspaces.iter().any(|ws| ws.id == *id);
+        self.sidebar.workspace_ranks.retain(|ws, _| present(ws));
         self.task_views.trees.retain(|ws, _| present(ws));
         self.task_views.verified.retain(present);
         self.task_views.paused.retain(present);

@@ -276,6 +276,32 @@ impl DaedalusApp {
         }
     }
 
+    pub(super) fn task_order(&self) -> Vec<Uuid> {
+        self.state
+            .tasks()
+            .into_iter()
+            .flat_map(|tasks| tasks.tabs.iter().map(|tab| tab.id))
+            .collect()
+    }
+
+    pub(super) fn move_task_before(&mut self, item: Uuid, before: Option<Uuid>) {
+        let Some(workspace) = self.state.active_workspace_id else {
+            return;
+        };
+        let order = self.task_order();
+        let moved = daedalus_ui::state::tasks::move_before(&order, item, before);
+        if moved == order {
+            return;
+        }
+        let mut tasks = self.state.tasks().unwrap().clone();
+        let from = order.iter().position(|id| *id == item).unwrap();
+        let to = moved.iter().position(|id| *id == item).unwrap();
+        let tab = tasks.tabs.remove(from);
+        tasks.tabs.insert(to, tab);
+        let trees = self.state.task_views.trees.get(&workspace).cloned();
+        self.save_tasks(workspace, tasks, trees, None);
+    }
+
     pub(super) fn choose_task(&mut self, task: Option<Uuid>) {
         if task.is_some_and(|id| {
             self.state

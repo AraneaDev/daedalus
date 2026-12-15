@@ -760,3 +760,184 @@ fn phase_10_native_zoom_hides_directional_targets() {
     assert_eq!(w.app.state.focused_pane_id(), focus);
     assert!(w.idle());
 }
+
+#[test]
+fn phase_11_order_hidden_tab() {
+    let (mut w, ws, mut tasks) = fixture();
+    for _ in 0..10 {
+        tasks.tabs.push(TerminalTask {
+            id: Uuid::new_v4(),
+            ..tasks.tabs[1].clone()
+        });
+    }
+    let tab = tasks.tabs.remove(0);
+    tasks.tabs.push(tab.clone());
+    tasks
+        .names
+        .insert(tab.panes[0].to_string(), "Compiler".into());
+    w.app.state.update_tasks(ws.id, tasks.clone());
+    let metrics = ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(840, 700),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    assert!(
+        !w.app
+            .layout_for(metrics)
+            .task_tabs
+            .iter()
+            .any(|t| t.label == tab.name)
+    );
+    choose(&mut w, TaskChoice::Show(Some(tab.id)));
+    assert_eq!(w.app.state.focused_pane_id(), Some(tab.panes[0]));
+    w.app.move_task_before(tab.id, Some(tasks.tabs[0].id));
+    let reordered = saved(&mut w);
+    assert_eq!(reordered.tabs[0], tab);
+    assert_eq!(reordered.names, tasks.names);
+    assert_eq!(w.app.state.focused_pane_id(), Some(tab.panes[0]));
+    assert!(
+        w.app
+            .layout_for(metrics)
+            .task_tabs
+            .iter()
+            .any(|t| t.selected && t.label == tab.name)
+    );
+}
+
+#[test]
+fn phase_11_order_stale_drop() {
+    let (mut w, _, tasks) = fixture();
+    w.app
+        .move_task_before(tasks.tabs[0].id, Some(Uuid::new_v4()));
+    assert!(w.idle());
+    assert_eq!(w.app.state.tasks(), Some(&tasks));
+}
+
+#[test]
+fn phase_11_order_drag_and_key_preserve_tree_and_capture_escape() {
+    use winit::keyboard::{KeyCode, ModifiersState};
+    let (mut w, ws, original) = nested_task();
+    let focused = w.app.state.focused_pane_id();
+    let metrics = ViewportMetrics {
+        size: (1520, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let layout = w.app.layout_for(metrics);
+    let at = |i: usize| {
+        let r = layout.task_tabs[i].rect;
+        (r.x + r.width / 2., r.y + r.height / 2.)
+    };
+    w.app.pointer.position = at(3);
+    w.app.click_at(metrics);
+    w.app.pointer.position = at(2);
+    w.app.key_pressed(
+        KeyCode::Escape.into(),
+        &Key::Named(NamedKey::Escape),
+        None,
+        false,
+    );
+    w.app.handle_left_mouse_up();
+    assert!(w.idle());
+    w.app.pointer.position = at(3);
+    w.app.click_at(metrics);
+    w.app.pointer.position = at(2);
+    w.app.handle_left_mouse_up();
+    let mut expected = original.clone();
+    expected.tasks.tabs.reverse();
+    for _ in 0..2 {
+        let UiCommand::TerminalTasks {
+            request,
+            navigation,
+            select,
+        } = w.command()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            *request,
+            ActionRequest::TerminalSaveTaskTrees {
+                workspace_id: ws.id,
+                layout: expected.clone()
+            }
+        );
+        assert!(select.is_none());
+        expected.tasks.revision += 1;
+        w.app
+            .receive_layout(ws.id, navigation, select, Ok(expected.clone()));
+        assert_eq!(w.app.state.focused_pane_id(), focused);
+        expected.tasks.tabs.reverse();
+        w.app.modifiers = ModifiersState::ALT | ModifiersState::SHIFT;
+        w.app.key_pressed(
+            KeyCode::ArrowLeft.into(),
+            &Key::Named(NamedKey::ArrowLeft),
+            None,
+            false,
+        );
+    }
+    assert!(w.idle());
+}
+
+#[test]
+fn phase_11_order_workspace_is_local_and_grouped() {
+    use winit::keyboard::{KeyCode, ModifiersState};
+    let mut w = Workbench::new();
+    let mut a = workspace("A");
+    let mut b = workspace("B");
+    let mut c = workspace("C");
+    let d = workspace("D");
+    let e = workspace("E");
+    a.project.repository = Some("/one".into());
+    b.project.repository = Some("/one".into());
+    c.project.repository = Some("/two".into());
+    let rows = vec![a.clone(), c.clone(), b.clone(), d.clone(), e.clone()];
+    w.app.state.set_workspaces(rows.clone());
+    let focus = w.app.state.focused_pane_id();
+    w.app.modifiers = ModifiersState::ALT | ModifiersState::SHIFT;
+    w.app.key_pressed(
+        KeyCode::ArrowDown.into(),
+        &Key::Named(NamedKey::ArrowDown),
+        None,
+        false,
+    );
+    w.app.state.set_workspaces(rows.clone());
+    w.app.state.move_workspace_before(a.id, Some(c.id));
+    w.app.state.move_workspace_before(e.id, Some(d.id));
+    let ids = |w: &Workbench| {
+        w.app
+            .state
+            .workspaces_in_sidebar_order()
+            .into_iter()
+            .map(|ws| ws.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&w), [b.id, a.id, c.id, d.id, e.id]);
+    assert_eq!(focus, w.app.state.focused_pane_id());
+    assert!(w.idle());
+    let mut second = Workbench::new();
+    second.app.state.set_workspaces(rows);
+    assert_eq!(ids(&second), [a.id, b.id, c.id, d.id, e.id]);
+
+    let metrics = ViewportMetrics {
+        size: (1520, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let list = w.app.layout_for(metrics).sidebar_content.unwrap();
+    let at = |i| {
+        use daedalus_ui::sidebar_content::SidebarRow;
+        let r = list.rows[list.visible.clone()]
+            .iter()
+            .zip(&list.rects)
+            .find_map(|(row, rect)| (*row == SidebarRow::Workspace(i)).then_some(rect))
+            .unwrap();
+        (r.x + 30., r.y + r.height / 2.)
+    };
+    w.app.pointer.position = at(2);
+    w.app.click_at(metrics);
+    w.app.pointer.position = at(0);
+    w.app.handle_left_mouse_up();
+    assert_eq!(ids(&w), ids(&second));
+    assert_eq!(focus, w.app.state.focused_pane_id());
+    assert!(w.idle());
+}

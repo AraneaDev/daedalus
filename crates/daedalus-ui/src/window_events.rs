@@ -202,6 +202,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 if self.pointer.task_preview().is_some() {
                     self.cancel_divider_drag();
                 }
+                self.pointer.cancel_order_drag();
                 self.handle_left_mouse_up();
                 self.pointer.cancel_gestures();
             }

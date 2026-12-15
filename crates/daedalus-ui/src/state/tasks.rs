@@ -10,6 +10,26 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Move by stable ID. A stale source or anchor cancels the entire operation.
+pub fn move_before(order: &[Uuid], item: Uuid, before: Option<Uuid>) -> Vec<Uuid> {
+    let mut result = order.to_vec();
+    let Some(from) = order.iter().position(|id| *id == item) else {
+        return result;
+    };
+    let to = match before {
+        Some(id) => {
+            let Some(index) = order.iter().position(|candidate| *candidate == id) else {
+                return result;
+            };
+            index
+        }
+        None => order.len(),
+    };
+    result.remove(from);
+    result.insert(to - usize::from(from < to), item);
+    result
+}
+
 const POSITIONS: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
 
 #[derive(Default, Debug)]

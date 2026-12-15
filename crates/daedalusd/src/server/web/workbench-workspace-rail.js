@@ -1,4 +1,4 @@
-import { button, byId, element, on, storageGet, storageSet } from "./workbench-ui.js";
+import { button, byId, element, on, reorderControls, storageGet, storageSet } from "./workbench-ui.js";
 import {
   workspaceCheckLabel, workspaceChecks, workspaceGroups, workspacePublisherTag, workspaceRowModel, workspaceStatusLevels,
   workspaceToolRows,
@@ -81,6 +81,31 @@ export function createWorkspaceRail({
   dialogs, dialogOrigin, setDialogOrigin, markCurrent, onChoose, onInspectFailure, onClose, closingWorkspace, updateCloseReview,
 }) {
   let sidebarWorkspaces = new Map();
+  let activeId;
+  const orderKey = (repository) => "daedalus.browser.workspace-order." + repository;
+  function ordered(group) {
+    const repo = group[0].project?.repository;
+    if (!repo) return group;
+    let order;
+    try { order = JSON.parse(storageGet(sessionStorage, orderKey(repo))); } catch { return group; }
+    if (!Array.isArray(order)) return group;
+    const rank = new Map(order.map((id, i) => [id, i]));
+    const index = (item) => rank.get(item.id) ?? order.length;
+    return [...group].sort((a, b) => index(a) - index(b));
+  }
+  reorderControls(byId("workspaces"), {
+    vertical: true,
+    group: (id) => {
+      const repo = sidebarWorkspaces.get(id)?.project?.repository;
+      if (!repo) return null;
+      const group = [...sidebarWorkspaces.values()].filter((item) => item.project?.repository === repo);
+      return { base: repo, ids: ordered(group).map((item) => item.id) };
+    },
+    move: ({ base }, ids) => {
+      storageSet(sessionStorage, orderKey(base), JSON.stringify(ids));
+      renderWorkspaces([...sidebarWorkspaces.values()], activeId);
+    },
+  });
   function renderWorkspaceRow(model) {
     const { id, name, label, location, branch, state, tone, failed, passed } = model;
     const row = element("div");
@@ -89,6 +114,11 @@ export function createWorkspaceRail({
     const open = button("", () => onChoose(id));
     open.className = "workspace-row-open";
     open.dataset.id = id;
+    if (sidebarWorkspaces.get(id)?.project?.repository) {
+      open.draggable = true;
+      open.title = "Alt+Shift+↑/↓ to reorder in this repository";
+      open.setAttribute("aria-keyshortcuts", "Alt+Shift+ArrowUp Alt+Shift+ArrowDown");
+    }
     open.dataset.testid = "workspace-" + id;
     open.setAttribute("aria-label", label);
     const title = element("span");
@@ -189,10 +219,11 @@ export function createWorkspaceRail({
   }
 
   function renderWorkspaces(entries, active) {
+    activeId = active;
     sidebarWorkspaces = new Map(entries.map((workspace) => [workspace.id, workspace]));
     const parent = byId("workspaces");
     const groups = workspaceGroups(entries).map(([label, group]) =>
-      [label, group.map((workspace) => workspaceRowModel(workspace, entries))]);
+      [label, ordered(group).map((workspace) => workspaceRowModel(workspace, entries))]);
     const signature = JSON.stringify(groups);
     if (parent.dataset.signature !== signature) {
       const focused = document.activeElement;
