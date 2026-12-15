@@ -120,6 +120,7 @@ impl AgentBoard {
         panel.refresh_at = Some(Instant::now() + Duration::from_secs(2));
         let scope = panel.scope.clone();
         let check = AgentBoardCheck {
+            inbox_after: None,
             mode: expected_mode,
             reconnect: panel
                 .editor

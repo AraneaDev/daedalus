@@ -82,7 +82,7 @@ function attentionItems(view) {
     const event = events.findLast((entry) => entry.kind === "task_finished" && entry.name === name &&
       entry.outcome === "blocked");
     if (!event) continue;
-    blocked.push(item("blocked", [event.sequence], blockedTitle(name), blockedDetail(event.at_ms ?? 0, nowMs, event.result),
+    blocked.push(item("blocked", [event.sequence, pane], blockedTitle(name), blockedDetail(event.at_ms ?? 0, nowMs, event.result),
       OPEN_TERMINAL, {
         pane,
         more: [[FOLLOW_UP_TASK, () => {
@@ -97,10 +97,11 @@ function attentionItems(view) {
   const assignments = new Map();
   const reconnects = [];
   for (const { to } of state?.tasks ?? []) assignments.set(to, (assignments.get(to) ?? 0) + 1);
-  for (const { name, online: present } of boardParticipants(view)) {
+  for (const { name, pane, online: present } of boardParticipants(view)) {
     const count = assignments.get(name);
     if (!present && count) {
-      reconnects.push(item("reconnect", [name], name, reconnectDetail(count), RECONNECT_PARTICIPANT, { participant: name }));
+      reconnects.push(item("reconnect", [name, pane], name, reconnectDetail(count), RECONNECT_PARTICIPANT,
+        { participant: name, pane }));
     }
   }
 
@@ -458,4 +459,4 @@ function openAttention(view, key, origin) {
   }
 }
 
-export { cancelDecline, focusAttention, forgetRequest, openAttention, renderAttention, startAgentAttention, syncSetupStep };
+export { attentionItems, cancelDecline, focusAttention, forgetRequest, openAttention, renderAttention, startAgentAttention, syncSetupStep };

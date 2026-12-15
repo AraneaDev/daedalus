@@ -244,6 +244,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_workbench();
         self.poll_agent_board(Instant::now());
+        self.poll_inbox(Instant::now());
         self.sync_history_visit();
         if let Some(cmd) = self.history.request(Instant::now())
             && let UiCommand::ReadActivity { token, .. } = cmd
@@ -322,6 +323,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             .chain(self.action_feed.deadline())
             .chain(self.workbench_sync.widget_refresh_at)
             .chain(self.agent_board_deadline())
+            .chain(self.state.inbox.refresh_at)
             .chain(self.snapshot_retry_deadline())
             .min()
         {
@@ -391,6 +393,7 @@ impl DaedalusApp {
             self.record_painted_terminal_tabs(&layout);
             self.record_painted_settings_controls(metrics);
             self.record_painted_setup_controls(metrics);
+            self.record_painted_inbox(metrics);
             self.pointer.painted_agent_board = self
                 .state
                 .active_workspace_id

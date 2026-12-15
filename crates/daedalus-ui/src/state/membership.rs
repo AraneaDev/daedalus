@@ -43,6 +43,7 @@ impl AppState {
         self.test_workspaces
             .retain(|id| workspaces.iter().any(|ws| ws.id == *id));
         self.workspaces = workspaces;
+        self.inbox.retain(&self.workspaces);
         self.spawning_workspaces
             .retain(|ws_id| self.workspaces.iter().any(|ws| ws.id == *ws_id));
         self.refresh_close_workspace();

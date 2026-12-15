@@ -389,6 +389,15 @@ impl DaedalusApp {
             self.resume_setup_installer_review(id);
         }
         self.schedule_resize_flush();
+        if self
+            .state
+            .inbox
+            .return_from
+            .take()
+            .is_some_and(|id| Some(id) == workspace)
+        {
+            self.open_inbox();
+        }
     }
 
     fn open_drawer(&mut self, drawer: Drawer) {
@@ -1112,4 +1121,76 @@ fn close_transient_pickers(panel: &mut AgentBoard, action: &Action) {
         panel.terminal_visit = None;
     }
     close_goal_lead_picker_unless(&mut panel.editor, action);
+}
+
+impl DaedalusApp {
+    /// Called only after a new Board and plan read still contains this target.
+    pub(crate) fn open_inbox_decision(&mut self, target: daedalus_ui::state::inbox::Target) {
+        use daedalus_ui::state::inbox::Destination;
+        let id = target.workspace;
+        let Some(snapshot) = self.state.inbox.panel(id) else {
+            return;
+        };
+        let visible = &self.state.agent_board;
+        if visible.editor.is_some()
+            || visible.team_draft.is_some()
+            || visible.plans.busy()
+            || visible
+                .active_request
+                .as_ref()
+                .is_some_and(Request::is_write)
+        {
+            self.state.inbox.notice = Some("Finish your Board changes first");
+            return;
+        }
+        let board = snapshot.snapshot.clone();
+        let plans = snapshot.plans.board.clone();
+        self.state.action_palette.close();
+        self.activate_workspace(id);
+        self.open_agent_board();
+        let panel = &mut self.state.agent_board;
+        panel.snapshot = board;
+        panel.plans.board = plans;
+        // Retire any visible read started before the revalidation and
+        // continue polling after the expanded history, including old results.
+        panel.abandon_request();
+        panel.plans.pending = None;
+        panel.timeline = panel
+            .snapshot
+            .as_ref()
+            .map(|board| board.recent.clone())
+            .unwrap_or_default();
+        panel.timeline_loaded = true;
+        panel.timeline_loading = false;
+        panel.timeline_cursor = panel.timeline.last().map_or(0, |event| event.sequence);
+        panel.timeline_error = None;
+        panel.terminal_visit = None;
+        panel.close_agent_drawer();
+        panel.plans.view = None;
+        panel.details = None;
+        self.state.inbox.return_from = Some(id);
+        match target.destination {
+            Destination::Decision(target) => {
+                if let Some(action) = target.resolve(&self.state) {
+                    match action {
+                        // Dismiss and Focus are row buttons. Leave the choice to the person.
+                        Action::DismissAsk(_) => self.focus_agent_board(action),
+                        Action::Focus(_) => self.focus_agent_board(Action::Attention(target)),
+                        _ => self.activate_agent_board(Action::Attention(target)),
+                    }
+                }
+            }
+            Destination::Completion(receipt) => {
+                self.open_result_details(receipt.0);
+                if self.state.agent_board.drawer() == Some(Drawer::Result(receipt.0))
+                    && self.state.agent_board_visible()
+                {
+                    self.state.inbox.mark_read(id, receipt);
+                    self.state.rebuild_inbox();
+                }
+            }
+            _ => {}
+        }
+        self.request_redraw();
+    }
 }

@@ -61,7 +61,9 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
 
 fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
     match command {
-        GlobalCommand::AgentBoard => Some(WorkbenchIcon::Board),
+        GlobalCommand::AgentInbox | GlobalCommand::InboxRow(_) | GlobalCommand::AgentBoard => {
+            Some(WorkbenchIcon::Board)
+        }
         GlobalCommand::Terminals => Some(WorkbenchIcon::TerminalActions),
         GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
         GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
@@ -155,7 +157,11 @@ impl TextRenderer {
         let s = layout.unit;
         let font_scale = s / self.scale_factor;
         if global {
-            let (title, hint) = kind.labels(s < self.scale_factor);
+            let (title, hint) = if state.action_palette.inbox {
+                (state.inbox.heading(), state.inbox.hint())
+            } else {
+                kind.labels(s < self.scale_factor)
+            };
             self.push_dialog_title(
                 title,
                 kind.icon(),
@@ -189,7 +195,9 @@ impl TextRenderer {
         if layout.visible.is_empty() {
             let row = layout.row(0);
             self.push_modal_line(ChromeLineSpec {
-                text: if global {
+                text: if state.action_palette.inbox {
+                    "No agents need you"
+                } else if global {
                     "No matching commands. Change the search."
                 } else if sessions.is_some() {
                     "No sessions available. Check workspace setup."
@@ -229,7 +237,7 @@ impl TextRenderer {
             let (selected, label) = if global {
                 (
                     idx == state.action_palette.selected_index,
-                    commands[idx].label().into(),
+                    state.inbox.label(commands[idx]),
                 )
             } else if let Some(sessions) = sessions {
                 (

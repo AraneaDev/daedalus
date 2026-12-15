@@ -268,6 +268,146 @@ fn workbench(reply: Reply) -> WorkbenchState {
 }
 
 #[tokio::test]
+async fn typed_inbox_rejects_automated_pins_before_resolving_the_target() {
+    let mut daemon =
+        TypedFixture::bind(Some("shared-fixture"), None, Some("automation-fixture")).await;
+    daemon
+        .wire(ClientMessage::Authenticate {
+            token: "automation-fixture".into(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        daemon
+            .action(Action::TerminalSetPinned {
+                workspace_id: WorkspaceId::new(),
+                pane_id: daedalus_proto::PaneId::new(),
+                pinned: true,
+            })
+            .await,
+        Err(ProtoError::Unauthorized(_))
+    ));
+    daemon.finish().await;
+}
+
+#[tokio::test]
+async fn typed_inbox_shares_pins_until_pane_exit() {
+    let mut daemon = TypedFixture::start().await;
+    daemon.evidence_scenario = Some("typed_inbox_shares_pins_until_pane_exit");
+    let workspace_id = daemon.workspace().await;
+    let pane = daemon.spawn(workspace_id, PaneRole::Agent).await;
+    assert!(!pane.pinned);
+    let pane_id = pane.id;
+    let pin = |workspace_id, pane_id, pinned| Action::TerminalSetPinned {
+        workspace_id,
+        pane_id,
+        pinned,
+    };
+    let unknown = daedalus_proto::PaneId::new();
+    assert_eq!(
+        daemon.action(pin(workspace_id, unknown, true)).await,
+        Err(ProtoError::PaneNotFound(unknown))
+    );
+    let other_project = daemon.directory.path().join("other");
+    std::fs::create_dir(&other_project).unwrap();
+    let Reply::WorkspaceCreated(other) = daemon
+        .rpc(Action::CreateManualWorkspace {
+            root_dir: other_project,
+            name: "Other".into(),
+        })
+        .await
+    else {
+        panic!("expected second workspace");
+    };
+    assert_eq!(
+        daemon.action(pin(other.id, pane_id, true)).await,
+        Err(ProtoError::PaneNotFound(pane_id))
+    );
+    let before = daemon.events(None).await.cursor;
+    let mut second = IpcStream::connect(&daemon.directory.path().join("control.sock"))
+        .await
+        .unwrap();
+    super::send_rpc(&mut second, 1, ClientMessage::WatchWorkspaceMembership).await;
+    let first = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: Some(daemon.session),
+        request: pin(workspace_id, pane_id, true),
+    };
+    let reply = daemon.call(first.clone()).await.unwrap();
+    assert_eq!(daemon.call(first.clone()).await.unwrap(), reply);
+    assert!(matches!(
+        daemon.rpc(pin(workspace_id, pane_id, true)).await,
+        Reply::Ok
+    ));
+    let page = daemon.events(Some(before)).await;
+    assert_eq!(page.cursor, reply.cursor);
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].action, "terminal.set_pinned");
+    assert_eq!(page.events[0].workspace_id, Some(workspace_id));
+
+    let event = tokio::time::timeout(
+        Duration::from_secs(5),
+        super::read_frame::<_, super::ServerMessage>(&mut second),
+    )
+    .await
+    .expect("pin did not trigger a membership refresh")
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        event,
+        super::ServerMessage::Event(super::ServerEvent::WorkspaceMembershipChanged)
+    );
+    let Reply::Workspaces(workspaces) =
+        super::send_rpc(&mut second, 2, ClientMessage::ListWorkspaces).await
+    else {
+        panic!("expected workspace summaries");
+    };
+    let workspace = workspaces.iter().find(|ws| ws.id == workspace_id).unwrap();
+    assert!(workspace.panes[0].pinned);
+    let unpin = ActionCall {
+        request_id: Some(Uuid::new_v4()),
+        session_id: Some(Uuid::new_v4()),
+        request: pin(workspace_id, pane_id, false),
+    };
+    super::send_rpc(
+        &mut second,
+        3,
+        ClientMessage::ExecuteActionV2(Box::new(unpin)),
+    )
+    .await;
+    drop(second);
+    assert_eq!(daemon.call(first).await.unwrap(), reply);
+    assert!(!daemon.state(workspace_id).await.panes[0].pinned);
+
+    daemon.rpc(pin(workspace_id, pane_id, true)).await;
+    daemon
+        .rpc(Action::TerminalInput {
+            pane_id,
+            text: "exit".into(),
+            submit: true,
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state = daemon.state(workspace_id).await;
+            let pane = &state.panes[0];
+            if matches!(pane.status, daedalus_proto::PaneStatus::Exited { .. }) {
+                assert!(!pane.pinned);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("pane did not exit");
+    assert_eq!(
+        daemon.action(pin(workspace_id, pane_id, true)).await,
+        Err(ProtoError::PaneNotFound(pane_id))
+    );
+    daemon.finish().await;
+}
+
+#[tokio::test]
 async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
     let mut daemon = TypedFixture::start().await;
     let workspace_id = daemon.workspace().await;

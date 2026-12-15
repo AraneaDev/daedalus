@@ -302,6 +302,7 @@ fn description(kind: ActionKind) -> &'static str {
         SpawnPane => "Start a terminal with explicit launch options",
         ReplaceAgent => "Replace the reviewed Agent terminal",
         ClosePane => "Close a terminal and stop its process",
+        TerminalSetPinned => "Pin or unpin a live terminal for all viewers (person only)",
         TerminalInput => "Send text and optionally Enter to the terminal",
         TerminalBytes => "Send encoded key or mouse input to the terminal",
         TerminalPaste => "Paste text using the PTY's terminal mode",
@@ -584,8 +585,8 @@ fn output(kind: ActionKind) -> Value {
         | AgentSend
         | AgentSetNudges => agent_bus(ReplyShape::Updated),
         CloseWorkspace | StopWorkspace | SetProjectOrder | RunWorkspaceAction | ClosePane
-        | TerminalInput | TerminalBytes | TerminalPaste | TerminalResize | PublishStatus
-        | ClearStatus | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
+        | TerminalSetPinned | TerminalInput | TerminalBytes | TerminalPaste | TerminalResize
+        | PublishStatus | ClearStatus | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
     }
 }
 

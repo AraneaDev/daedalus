@@ -40,6 +40,11 @@ pub struct SettingsPresetLaunch {
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
+    SetPinned {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        pinned: bool,
+    },
     DecideLocalAction {
         approval_id: uuid::Uuid,
         approved: bool,
@@ -358,6 +363,7 @@ pub enum UiEvent {
         result: Box<Result<daedalus_proto::agent_bus::Board, String>>,
     },
     AgentPlanCapability(bool),
+    PinCapability(bool),
     /// An agent terminal's rows, top to bottom, or why they could not be read.
     AgentTerminalTail {
         workspace_id: WorkspaceId,

@@ -8,6 +8,8 @@ pub struct ActionPaletteState {
     pub selected_index: usize,
     pub session_actions: Option<Vec<SessionAction>>,
     pub global: bool,
+    pub inbox: bool,
+    pub inbox_selection_removed: bool,
     pub query: String,
     pub query_focused: bool,
     pub commands: Vec<GlobalCommand>,
@@ -33,6 +35,8 @@ impl ActionPaletteState {
         self.selected_index = 0;
         self.session_actions = None;
         self.global = false;
+        self.inbox_selection_removed = false;
+        self.inbox = false;
         self.query.clear();
         self.query_focused = true;
         self.commands.clear();
@@ -85,6 +89,8 @@ impl ActionPaletteState {
         self.open = false;
         self.session_actions = None;
         self.global = false;
+        self.inbox_selection_removed = false;
+        self.inbox = false;
         self.query.clear();
         self.commands.clear();
         self.manifest_actions.clear();
@@ -93,12 +99,14 @@ impl ActionPaletteState {
     }
 
     pub fn set_query(&mut self, query: String) {
+        self.inbox_selection_removed = false;
         self.query = query.chars().take(240).collect();
         self.query_focused = true;
         self.selected_index = 0;
     }
 
     pub fn edit_query(&mut self, append: Option<&str>) {
+        self.inbox_selection_removed = false;
         match append {
             Some(text) => self.query.extend(
                 text.chars()
@@ -126,6 +134,7 @@ impl ActionPaletteState {
     /// Selects `command` in the global command list and moves focus off the query.
     pub fn select_global(&mut self, command: &GlobalCommand) -> Option<usize> {
         let index = self.commands.iter().position(|choice| choice == command)?;
+        self.inbox_selection_removed = false;
         self.selected_index = index;
         self.query_focused = false;
         Some(index)
@@ -142,6 +151,7 @@ impl ActionPaletteState {
     }
 
     pub fn move_up(&mut self, len: usize) {
+        self.inbox_selection_removed = false;
         self.selected_index = if len == 0 {
             0
         } else if self.selected_index == 0 {
@@ -152,6 +162,7 @@ impl ActionPaletteState {
     }
 
     pub fn move_down(&mut self, len: usize) {
+        self.inbox_selection_removed = false;
         self.selected_index = if len == 0 {
             0
         } else {

@@ -81,6 +81,36 @@ impl AttentionTarget {
 }
 
 impl AgentBoard {
+    /// Project the same unresolved decisions as Needs you. Waiting panes have
+    /// their own live rows, so a participant cannot duplicate one here.
+    pub(crate) fn inbox_decisions(
+        &self,
+    ) -> Vec<(AttentionTarget, String, Option<daedalus_proto::PaneId>)> {
+        let Some(board) = &self.snapshot else {
+            return vec![];
+        };
+        items(self, board)
+            .into_iter()
+            .filter(|item| !matches!(item.target.kind, Target::Waiting(_)))
+            .map(|item| {
+                let pane = match (&item.action, &item.target.kind) {
+                    (Action::Focus(pane), _) | (_, Target::Writer(pane)) => Some(*pane),
+                    (_, Target::Reconnect(name)) => board
+                        .participants
+                        .iter()
+                        .find(|member| member.name == *name)
+                        .map(|member| member.pane),
+                    _ => None,
+                };
+                (
+                    item.target,
+                    format!("{} · {}", item.title, item.reason),
+                    pane,
+                )
+            })
+            .collect()
+    }
+
     /// The control that leads a request's Needs you row: its reason field while Decline
     /// asks for one, otherwise "Change…".
     pub fn request_row_control(&self, request: uuid::Uuid) -> Option<Action> {
@@ -463,4 +493,55 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
         );
     }
     items
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use super::*;
+    use crate::state::test_support::make_workspace_with_three_panes;
+
+    #[test]
+    fn inbox_keeps_board_results_separate() {
+        let mut state = AppState::new();
+        let (one, ..) = make_workspace_with_three_panes();
+        let (two, ..) = make_workspace_with_three_panes();
+        let ids = [one.id, two.id];
+        state.set_workspaces(vec![one, two]);
+        let a = state.inbox.begin(ids[0], false);
+        let b = state.inbox.begin(ids[1], false);
+        for (id, ticket, name) in [(ids[1], b, "B"), (ids[0], a, "A")] {
+            let board = Board {
+                orchestrator: Some(name.into()),
+                ..Default::default()
+            };
+            assert!(state.inbox.receive_board(id, ticket, Ok(board)));
+        }
+        assert!(state.agent_board.snapshot.is_none());
+        for (id, name) in ids.into_iter().zip(["A", "B"]) {
+            assert_eq!(
+                state
+                    .inbox
+                    .panel(id)
+                    .unwrap()
+                    .snapshot
+                    .as_ref()
+                    .unwrap()
+                    .orchestrator
+                    .as_deref(),
+                Some(name)
+            );
+        }
+    }
+
+    #[test]
+    fn inbox_discards_stale_reply() {
+        let mut state = AppState::new();
+        let (ws, ..) = make_workspace_with_three_panes();
+        let id = ws.id;
+        state.set_workspaces(vec![ws]);
+        let ticket = state.inbox.begin(id, false);
+        state.set_workspaces(vec![]);
+        state.inbox.retain(&state.workspaces);
+        assert!(!state.inbox.receive_board(id, ticket, Ok(Board::default())));
+    }
 }

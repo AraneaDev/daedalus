@@ -91,7 +91,20 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
             || "No actions configured for this workspace.".to_string(),
             |action| format!("Selected {}. Use Up and Down to choose, Enter to run, or Escape to cancel.", action.label),
         );
-        if state.action_palette.global {
+        if state.action_palette.inbox {
+            (
+                ACTIONS,
+                state.inbox.heading(),
+                if state.action_palette.commands.is_empty() {
+                    "No agents need you. Escape closes.".to_string()
+                } else {
+                    format!(
+                        "{}. Up and Down choose an item. Enter opens it. Escape closes.",
+                        state.inbox.hint()
+                    )
+                },
+            )
+        } else if state.action_palette.global {
             (
                 ACTIONS,
                 "Command palette",

@@ -8,6 +8,7 @@ mod clipboard;
 mod daemon_events;
 mod diagnostics;
 mod dialog_actions;
+mod inbox;
 mod keyboard;
 mod local_actions;
 mod pointer;
@@ -482,6 +483,10 @@ impl DaedalusApp {
             UiAction::RunTests => self.run_saved_tests(),
             UiAction::OpenWorkspaceActions => self.open_workspace_actions(),
             UiAction::OpenTerminalLaunch => self.open_terminal_form(),
+            UiAction::OpenInbox => self.open_inbox(),
+            UiAction::OpenInboxRow(key) => self.open_inbox_row(key),
+            UiAction::PinInbox => self.inbox_shortcut(true),
+            UiAction::ReadInbox => self.inbox_shortcut(false),
             UiAction::ToggleAgentBoard => {
                 self.activate_agent_board(daedalus_ui::agent_board::Action::Toggle)
             }

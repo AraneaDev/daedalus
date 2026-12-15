@@ -1,7 +1,7 @@
 use super::output::PaneOutput;
 use super::{
-    PaneActivity, PaneCmd, ScrollbackAt, ScrollbackPage, WriteRequest, agent_state_target_is_live,
-    native_terminal_grid_dimensions,
+    PaneActivity, PaneCmd, ScrollbackAt, ScrollbackPage, WriteRequest,
+    native_terminal_grid_dimensions, pane_is_live,
 };
 use crate::agent_detector::AgentStateDetector;
 use crate::process::monitor_root::MonitorRoot;
@@ -183,6 +183,14 @@ impl PaneCommands {
             PaneCmd::GetFailureTrace { reply } => {
                 let _ = reply.send(output.failure_trace().cloned());
             }
+            PaneCmd::SetPinned { pinned, reply } => {
+                let result = if pane_is_live(output.tracker.status(), observed_exit) {
+                    Ok(output.set_pinned(pinned))
+                } else {
+                    Err(ProtoError::PaneNotFound(output.pane_id))
+                };
+                let _ = reply.send(result);
+            }
             PaneCmd::GetSummary { reply } => {
                 let status = output.tracker.status();
                 let agent_state = output.detector.as_ref().map(AgentStateDetector::state);
@@ -206,6 +214,7 @@ impl PaneCommands {
                     launch_preset: self.launch_preset.clone(),
                     session_name: None,
                     default_shell_fallback: None,
+                    pinned: output.pinned && !observed_exit,
                     agent_state,
                     tab_activity,
                 });
@@ -224,21 +233,20 @@ impl PaneCommands {
                 require_live,
                 reply,
             } => {
-                let result = if require_live
-                    && !agent_state_target_is_live(output.tracker.status(), observed_exit)
-                {
-                    Ok(None)
-                } else if let Some(detector) = output.detector.as_mut() {
-                    let update =
-                        detector.set_override(state, Instant::now(), Duration::from_secs(30));
-                    output.emit_agent_state(update);
-                    Ok(Some(update.is_some()))
-                } else {
-                    Err(ProtoError::InvalidRequest(format!(
-                        "pane {} is not an agent pane",
-                        output.pane_id
-                    )))
-                };
+                let result =
+                    if require_live && !pane_is_live(output.tracker.status(), observed_exit) {
+                        Ok(None)
+                    } else if let Some(detector) = output.detector.as_mut() {
+                        let update =
+                            detector.set_override(state, Instant::now(), Duration::from_secs(30));
+                        output.emit_agent_state(update);
+                        Ok(Some(update.is_some()))
+                    } else {
+                        Err(ProtoError::InvalidRequest(format!(
+                            "pane {} is not an agent pane",
+                            output.pane_id
+                        )))
+                    };
                 let _ = reply.send(result);
             }
             PaneCmd::VerifyStopped { reply } => {

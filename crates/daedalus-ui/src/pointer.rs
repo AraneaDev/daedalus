@@ -59,6 +59,7 @@ pub(super) struct PointerState {
     painted_terminal_tabs: Option<PaintedTerminalTabs>,
     painted_settings_controls: Option<PaintedSettingsControls>,
     painted_setup_controls: Option<PaintedSetupControls>,
+    pub(super) painted_inbox: Vec<(daedalus_ui::layout::Rect, uuid::Uuid)>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
 }
 

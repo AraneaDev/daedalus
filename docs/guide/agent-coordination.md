@@ -6,6 +6,22 @@ The board shows one screen for the workspace: who is on the team and what each a
 what waits for your decision, the work by stage, and the conversation between the agents and
 you. Details open in a drawer over that screen, so nothing hides behind a tab.
 
+## Agent inbox
+
+To check several projects at once, open the command palette with **Ctrl+K** (**Cmd+K** on
+macOS) and choose **Agent inbox**. It covers open workspaces on the connected daemon.
+Search for a project, workspace, agent or terminal ID. Check the workspace name when two
+agents have the same name.
+
+Open a waiting agent to answer in its terminal. Open a decision to review it on the Board.
+Opening a decision leaves approval up to you. If another viewer has already handled the
+decision or closed the terminal, refresh the inbox before choosing another item.
+
+A completed task can be unread even when its agent has returned to idle. Marking a result
+read affects only this desktop window or browser tab. Read marks survive reconnecting to
+the daemon. Pinning a live agent makes it easier to find for everyone connected to that
+daemon. The pin lasts until the terminal exits.
+
 ## Mission control
 
 ![Desktop Agent Board with the team, Needs you, the work columns and the conversation](../screenshots/agent-coordination.png)

@@ -77,6 +77,7 @@ record!(PaneSummary {
     tab_activity: PaneTabActivity,
     session_name: String,
     default_shell_fallback: String,
+    pinned: bool,
 });
 
 record!(GitWorktreeInfo {

@@ -45,6 +45,10 @@ pub enum UiAction {
     ToggleAgentPicker,
     ToggleActionPalette,
     ToggleCommandPalette,
+    OpenInbox,
+    OpenInboxRow(uuid::Uuid),
+    PinInbox,
+    ReadInbox,
     ToggleAgentBoard,
     /// Opens the Agent Board, if it is closed, and does this there.
     AgentBoard(crate::agent_board::Action),
@@ -209,6 +213,8 @@ impl KeyRepeatGuard {
                 | UiAction::ToggleAgentPicker
                 | UiAction::ToggleActionPalette
                 | UiAction::ToggleCommandPalette
+                | UiAction::PinInbox
+                | UiAction::ReadInbox
                 | UiAction::CommandPaletteCycleFocus
                 | UiAction::OpenSessions
                 | UiAction::OpenTerminalLaunch

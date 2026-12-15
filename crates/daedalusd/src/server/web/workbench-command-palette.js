@@ -133,6 +133,7 @@ export function createCommandPalette({
         command("Terminals", () => byId("back-to-terminals").click(), !terminalView, null, { keywords: "back to terminal", icon: "terminal-actions" }),
         command("New workspace", features().setup.askWorkspace, true, "workspace.create_manual"),
         command("Workspace settings", () => byId("open-settings").click(), true, "settings.get"),
+        command("Agent inbox", features().openInbox, true, null, { icon: "board", keywords: "waiting pending review approvals" }),
         command("Agent Board", () => byId("open-board").click(), hasWorkspace, "agent.board"),
         // Start a team or Add agents to the team, Add an agent and Stop team, as the board's team allows.
         ...(features().board.teamCommands?.() ?? []).map(({ label, run, available, action, icon }) =>

@@ -2,13 +2,10 @@ use super::*;
 
 #[test]
 fn implicit_agent_target_is_offline_as_soon_as_exit_is_observed() {
-    assert!(agent_state_target_is_live(PaneStatus::Busy, false));
+    assert!(pane_is_live(PaneStatus::Busy, false));
     // ConPTY can still be draining with a live-looking tracker status.
-    assert!(!agent_state_target_is_live(PaneStatus::Busy, true));
-    assert!(!agent_state_target_is_live(
-        PaneStatus::Exited { code: Some(0) },
-        false,
-    ));
+    assert!(!pane_is_live(PaneStatus::Busy, true));
+    assert!(!pane_is_live(PaneStatus::Exited { code: Some(0) }, false));
 }
 
 #[test]

@@ -26,6 +26,7 @@ impl AppState {
     /// Second half of a daemon disconnect: interrupts every pending state
     /// request and marks the connection as reconnecting.
     pub fn daemon_disconnected(&mut self) {
+        self.inbox.disconnected();
         self.agent_board.disconnected();
         self.image_preview.pending = None;
         self.pending_widget_actions.clear();

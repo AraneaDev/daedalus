@@ -64,6 +64,18 @@ pub(super) fn translate(
         }
         ActiveOverlay::Search => translate_search_key(key, text, mods, is_macos),
         ActiveOverlay::ActionPalette => {
+            if mods.control_key()
+                && !mods.alt_key()
+                && !mods.super_key()
+                && let Key::Character(ch) = key
+            {
+                if ch.eq_ignore_ascii_case("p") {
+                    return UiAction::PinInbox;
+                }
+                if ch.eq_ignore_ascii_case("r") {
+                    return UiAction::ReadInbox;
+                }
+            }
             let command = translate_palette_key(key, mods, is_macos);
             if command != UiAction::Ignore
                 || mods.control_key()

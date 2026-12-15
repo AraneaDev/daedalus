@@ -8,6 +8,7 @@ const card = 'https://araneadev.github.io/daedalus/og-image.png'
 const cardAlt = "Daedalus — A workspace for each Git branch"
 
 export default defineConfig({
+  srcExclude: ['superpowers/**'],
   title: 'Daedalus',
   description: 'A workbench for coding agents, development services, and tests.',
   base,

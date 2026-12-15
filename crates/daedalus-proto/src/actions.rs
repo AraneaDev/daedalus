@@ -253,6 +253,7 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("setup.install", "Started installer"),
     ("terminal.spawn", "Started terminal"),
     ("terminal.close", "Closed terminal"),
+    ("terminal.set_pinned", "Changed terminal pin"),
     ("terminal.input", "Sent terminal input"),
     ("terminal.send_bytes", "Sent terminal input"),
     ("terminal.paste", "Pasted terminal input"),

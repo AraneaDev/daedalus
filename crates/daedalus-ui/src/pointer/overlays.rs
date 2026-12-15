@@ -302,7 +302,42 @@ fn close_modal_click(
 }
 
 impl DaedalusApp {
+    pub(crate) fn record_painted_inbox(&mut self, metrics: ViewportMetrics) {
+        let rows = &mut self.pointer.painted_inbox;
+        rows.clear();
+        if self.state.action_palette.inbox {
+            let layout = action_palette_choices_layout(
+                metrics.size.width as f32,
+                metrics.size.height as f32,
+                metrics.scale_factor,
+                &self.state,
+            );
+            for (rect, row) in layout.visible_rows() {
+                if let PickerRow::Choice(index) = row
+                    && let daedalus_ui::state::GlobalCommand::InboxRow(key) =
+                        self.state.action_palette.commands[index]
+                {
+                    rows.push((rect, key));
+                }
+            }
+        }
+    }
+
     pub(super) fn dispatch_overlay_click(&mut self, metrics: ViewportMetrics) -> bool {
+        if self.state.active_overlay() == Some(ActiveOverlay::ActionPalette)
+            && self.state.action_palette.inbox
+        {
+            let (x, y) = self.pointer.position;
+            if let Some((_, key)) = self
+                .pointer
+                .painted_inbox
+                .iter()
+                .find(|(rect, _)| rect.contains(x, y))
+            {
+                self.handle_ui_action(UiAction::OpenInboxRow(*key));
+                return true;
+            }
+        }
         let painted_target_is_current = match self.state.active_overlay() {
             Some(ActiveOverlay::Settings) => self.confirm_painted_settings_control(metrics),
             Some(ActiveOverlay::SetupReview) => self.confirm_painted_setup_control(metrics),
@@ -327,6 +362,9 @@ impl DaedalusApp {
             Some(OverlayClick::Setup(action)) => self.handle_setup_action(action),
             Some(OverlayClick::WorkspaceForm(action)) => self.handle_workspace_form(action),
             Some(OverlayClick::Settings(action)) => self.handle_settings_action(action),
+            Some(OverlayClick::ConfirmAction) if self.state.action_palette.inbox => {
+                self.request_redraw()
+            }
             Some(OverlayClick::ConfirmAction) => self.confirm_workspace_action(),
             Some(OverlayClick::Action(action)) => self.handle_ui_action(action),
             None => return false,

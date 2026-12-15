@@ -79,6 +79,7 @@ All successful replies include an event cursor.
 | `terminal.scrollback_at` | Read | `abs_row`, `count`, `history_generation`, `pane_id` | `ScrollbackAt` |
 | `terminal.search` | Read | `case_sensitive`, `pane_id`, `query` | `SearchMatches` |
 | `terminal.send_bytes` | Write | `data`, `pane_id` | `Ok` |
+| `terminal.set_pinned` | Write | `pane_id`, `pinned`, `workspace_id` | `Ok` |
 | `terminal.snapshot` | Read | `pane_id` | `Snapshot` |
 | `terminal.spawn` | Write | `cols`, `command` (optional), `env`, `role`, `rows`, `shell` (optional), `workspace_id` | `PaneSpawned` |
 | `terminal.take_resize_ownership` | Write | `pane_id` | `resize_owner` |

@@ -973,3 +973,282 @@ fn selecting_terminal_text_claims_the_size_only_after_a_plain_click() {
         UiCommand::ClaimTerminalSize(target) if target == pane_id
     ));
 }
+
+fn reviewer_workspaces() -> Vec<WorkspaceInfo> {
+    let mut workspaces = vec![workspace("North"), workspace("South")];
+    for ws in &mut workspaces {
+        ws.panes[0].session_name = Some("Reviewer".into());
+        ws.panes[0].agent_state = Some(daedalus_proto::AgentState::WaitingForApproval);
+    }
+    workspaces
+}
+
+fn inbox_reviewers() -> Workbench {
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(reviewer_workspaces());
+    w
+}
+
+#[test]
+fn inbox_opens_second_reviewer() {
+    let mut w = inbox_reviewers();
+    let target = w.app.state.urgent_agents()[1].clone();
+    w.app.state.workspaces.reverse();
+    assert!(w.app.state.open_inbox_pane(&target));
+    assert_eq!(w.app.state.focused_pane_id(), Some(target.pane));
+}
+
+#[test]
+fn inbox_rejects_replaced_pane() {
+    let mut w = inbox_reviewers();
+    let before = w.app.state.focused_pane_id();
+    let target = w.app.state.urgent_agents()[1].clone();
+    w.app.state.workspaces[1].panes[0] = PaneId::new();
+    assert!(!w.app.state.open_inbox_pane(&target));
+    assert_eq!(w.app.state.focused_pane_id(), before);
+    assert!(w.idle());
+}
+
+#[test]
+fn inbox_rejects_old_connection() {
+    let mut w = inbox_reviewers();
+    let before = w.app.state.focused_pane_id();
+    let target = w.app.state.urgent_agents()[1].clone();
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    w.app.state.connection = daedalus_ui::state::ConnectionState::Connected;
+    assert!(!w.app.state.open_inbox_pane(&target));
+    assert_eq!(w.app.state.focused_pane_id(), before);
+    assert!(w.idle());
+}
+
+#[test]
+fn native_inbox_shares_pins() {
+    let mut workspaces = reviewer_workspaces();
+    let mut w = Workbench::new();
+    let mut second = Workbench::new();
+    w.app.state.set_workspaces(workspaces.clone());
+    second.app.state.set_workspaces(workspaces.clone());
+    second.app.handle_ui_action(UiAction::OpenInbox);
+    second.app.handle_ui_action(UiAction::PinInbox);
+    assert!(second.idle(), "Older daemons do not expose pinning");
+    w.app.handle_daemon_event(UiEvent::PinCapability(true));
+    let target = w.app.state.urgent_agents()[1].clone();
+    w.app.handle_ui_action(UiAction::OpenInbox);
+    w.app.handle_ui_action(UiAction::ActionPaletteUp);
+    w.app.handle_ui_action(UiAction::PinInbox);
+    assert!(
+        matches!(w.command(),UiCommand::SetPinned{workspace_id,pane_id,pinned:true} if workspace_id==target.workspace && pane_id==target.pane)
+    );
+    let selected = w.app.state.action_palette.commands[1];
+    workspaces[1].panes[0].pinned = true;
+    for viewer in [&mut w, &mut second] {
+        viewer
+            .app
+            .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(workspaces.clone()));
+        let first = viewer.app.state.action_palette.commands[0];
+        assert!(viewer.app.state.inbox.label(first).starts_with("★"));
+        assert!(viewer.app.state.inbox.label(first).contains("South"));
+    }
+    assert_eq!(w.app.state.action_palette.commands[0], selected);
+    assert_eq!(w.app.state.action_palette.selected_index, 0);
+    w.app.handle_ui_action(UiAction::ActionPaletteUp);
+    assert_eq!(w.app.state.action_palette.selected_index, 1);
+    w.app.handle_ui_action(UiAction::ActionPaletteDown);
+    assert_eq!(w.app.state.action_palette.selected_index, 0);
+    for query in [
+        "reviewer".to_string(),
+        "South".into(),
+        target.pane.to_string(),
+        "project".into(),
+    ] {
+        w.app
+            .handle_ui_action(UiAction::CommandPaletteSetQuery(query));
+        assert!(w.app.state.action_palette.commands.contains(&selected));
+    }
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("absent".into()));
+    assert!(w.app.state.action_palette.commands.is_empty());
+}
+
+#[test]
+fn inbox_click_follows_the_painted_reviewer_after_reordering() {
+    let mut w = inbox_reviewers();
+    let target = w.app.state.urgent_agents()[1].clone();
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("agent inbox".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    let viewport = ViewportMetrics {
+        size: (900, 640).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    w.app.record_painted_inbox(viewport);
+    let (rect, _) = w.app.pointer.painted_inbox[1];
+    w.app.state.workspaces.reverse();
+    w.app.state.refresh_command_palette();
+    w.app.handle_cursor_moved(rect.x + 4., rect.y + 4.);
+    w.app.click_at(viewport);
+    assert_eq!(w.app.state.focused_pane_id(), Some(target.pane));
+    assert_eq!(w.app.state.active_workspace_id, Some(target.workspace));
+}
+
+#[test]
+fn inbox_other_viewer_approved_before_activation() {
+    use daedalus_proto::agent_bus::{Board, Request, Task};
+    let mut w = Workbench::new();
+    let ws = workspace("Review");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    w.app.handle_ui_action(UiAction::OpenInbox);
+    let reply = |w: &mut Workbench, board: Board| {
+        let UiCommand::AgentBoard {
+            ticket,
+            request: Request::Board,
+            ..
+        } = w.command()
+        else {
+            panic!("only a read is allowed")
+        };
+        w.app.handle_daemon_event(UiEvent::AgentBoard {
+            workspace_id: id,
+            ticket,
+            result: Box::new(Ok(board)),
+        });
+    };
+    let task = Task {
+        id: uuid::Uuid::new_v4(),
+        from: "lead".into(),
+        to: "reviewer".into(),
+        goal: "Review changes".into(),
+        done_when: "Tests pass".into(),
+        artifacts: vec![],
+        claimed: false,
+        claimed_at_ms: None,
+        created_at_ms: 0,
+    };
+    reply(
+        &mut w,
+        Board {
+            proposals: vec![task],
+            ..Default::default()
+        },
+    );
+    assert_eq!(w.app.state.action_palette.commands.len(), 1);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    reply(&mut w, Board::default());
+    assert!(w.app.state.action_palette.inbox);
+    assert!(w.app.state.action_palette.commands.is_empty());
+    assert!(!w.app.state.agent_board_visible());
+    assert!(w.idle());
+}
+
+#[test]
+fn inbox_completions_are_individual_local_and_survive_reconnect() {
+    use daedalus_proto::agent_bus::{Board, Event, EventKind, Outcome, Request};
+    let ws = workspace("Review");
+    let id = ws.id;
+    let event = |sequence| Event {
+        sequence,
+        at_ms: 0,
+        kind: EventKind::TaskFinished {
+            name: "reviewer".into(),
+            task: uuid::Uuid::new_v4(),
+            outcome: Outcome::Completed,
+            result: format!("Result {sequence}"),
+        },
+    };
+    let recent = event(7);
+    let older = event(2);
+    let reply = |w: &mut Workbench, events: Vec<Event>| {
+        let UiCommand::AgentBoard {
+            ticket,
+            request: Request::Board,
+            ..
+        } = w.command()
+        else {
+            panic!("expected a read")
+        };
+        let board = Board {
+            recent: events,
+            ..Default::default()
+        };
+        w.app.handle_daemon_event(UiEvent::AgentBoard {
+            workspace_id: id,
+            ticket,
+            result: Box::new(Ok(board)),
+        });
+    };
+    let profile = tempfile::tempdir().unwrap();
+    let viewer = || {
+        let mut w = Workbench::new();
+        w.app.preferences = daedalus_ui::view_preferences::ViewPreferences::new(
+            &profile.path().join("client"),
+            &profile.path().join("daemon"),
+        );
+        w.app.state.set_workspaces(vec![ws.clone()]);
+        w.app.state.agent_board.supported = true;
+        w.app.handle_ui_action(UiAction::OpenInbox);
+        w
+    };
+    let mut first = viewer();
+    let mut second = viewer();
+    reply(&mut first, vec![recent.clone(), recent.clone()]);
+    assert_eq!(first.app.state.action_palette.commands.len(), 1);
+    first
+        .app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("reviewer".into()));
+    first.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    let both = vec![older, recent];
+    reply(&mut first, both.clone());
+    assert_eq!(
+        first.app.state.agent_board.details,
+        Some(daedalus_ui::agent_board::Details::Result(7))
+    );
+    first.app.handle_ui_action(UiAction::ToggleAgentBoard);
+    assert!(first.app.state.action_palette.inbox);
+    assert_eq!(first.app.state.action_palette.query, "reviewer");
+    reply(&mut first, both.clone());
+    assert_eq!(first.app.state.action_palette.commands.len(), 1);
+    first.app.handle_daemon_event(UiEvent::Disconnected);
+    first.app.handle_daemon_event(UiEvent::Connected);
+    first.app.state.agent_board.supported = true;
+    first.app.handle_ui_action(UiAction::OpenInbox);
+    reply(&mut first, both.clone());
+    assert_eq!(first.app.state.action_palette.commands.len(), 1);
+    first.app.handle_ui_action(UiAction::ReadInbox);
+    assert!(first.app.state.action_palette.commands.is_empty());
+    let mut delayed = viewer();
+    reply(&mut delayed, both.clone());
+    assert_eq!(delayed.app.state.action_palette.commands.len(), 2);
+    reply(&mut second, both.clone());
+    second.app.handle_daemon_event(UiEvent::Disconnected);
+    second.app.handle_daemon_event(UiEvent::Connected);
+    second.app.state.agent_board.supported = true;
+    second.app.handle_ui_action(UiAction::OpenInbox);
+    reply(&mut second, both);
+    second.app.state.action_palette.inbox_selection_removed = true;
+    second.app.handle_ui_action(UiAction::ReadInbox);
+    assert_eq!(second.app.state.action_palette.commands.len(), 2);
+}
+
+#[test]
+fn inbox_removed_selection_cannot_activate_a_replacement() {
+    let mut ws = reviewer_workspaces();
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(ws.clone());
+    let before = w.app.state.focused_pane_id();
+    w.app.handle_daemon_event(UiEvent::PinCapability(true));
+    w.app.handle_ui_action(UiAction::OpenInbox);
+    w.app.handle_ui_action(UiAction::ActionPaletteDown);
+    ws[1].panes[0].id = PaneId::new();
+    w.app.state.set_workspaces(ws);
+    w.app.state.refresh_command_palette();
+    w.app.handle_ui_action(UiAction::PinInbox);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert_eq!(w.app.state.focused_pane_id(), before);
+    assert_eq!(w.app.state.inbox.heading(), "Agent is no longer available");
+    assert!(w.app.state.action_palette.inbox);
+    assert!(w.idle());
+}

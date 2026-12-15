@@ -154,6 +154,8 @@ impl CommandGroup {
 /// Actions available from the global command palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalCommand {
+    AgentInbox,
+    InboxRow(uuid::Uuid),
     AgentBoard,
     /// "Start a team", or "Add agents to the team" while a team runs (`true`).
     StartTeam(bool),
@@ -191,6 +193,7 @@ impl GlobalCommand {
     pub fn label(self) -> &'static str {
         match self {
             Self::AgentBoard => "Agent Board",
+            Self::AgentInbox | Self::InboxRow(_) => "Agent inbox",
             Self::StartTeam(false) => daedalus_proto::agent_team::START_A_TEAM,
             Self::StartTeam(true) => daedalus_proto::agent_team::ADD_AGENTS_TO_THE_TEAM,
             Self::AddAgent => daedalus_proto::agent_team::ADD_AN_AGENT,
@@ -299,6 +302,8 @@ impl GlobalCommand {
     pub fn ui_action(self) -> UiAction {
         match self {
             Self::AgentBoard | Self::Terminals => UiAction::ToggleAgentBoard,
+            Self::AgentInbox => UiAction::OpenInbox,
+            Self::InboxRow(id) => UiAction::OpenInboxRow(id),
             Self::StartTeam(grow) => team_action(TeamAction::Open(if grow {
                 DraftMode::AddToTeam
             } else {

@@ -40,6 +40,11 @@ the focused shell or terminal program needs that key.
 | `Ctrl+Shift+F` | Find text in the focused pane. With the query focused, Enter advances and Shift+Enter goes back. Use Tab to reach the Find controls, F4 to toggle match case, and Esc to close Find. |
 | `Shift+PageUp` / `PageDown` / `End` | Scrollback navigation |
 
+Choose **Agent inbox** from the command palette to [find agents across
+workspaces](../guide/agent-coordination.md#agent-inbox). Use ↑ and ↓ to move through results,
+Enter to open the selected item and Escape to close the inbox. Press **Ctrl+P** to pin or unpin
+an agent and **Ctrl+R** to mark a completion read.
+
 Click **Workspaces** to show or hide the sidebar. In narrow windows, the panes stack
 vertically. Scroll over a long sidebar list or use its page arrows.
 

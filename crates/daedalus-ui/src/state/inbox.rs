@@ -1,0 +1,563 @@
+//! Viewer-local, cross-workspace inbox. The visible Board has its own lifecycle.
+//! A palette row gets a stable opaque handle while its exact target remains present.
+use super::{AppState, ConnectionState, GlobalCommand, WorkspaceView};
+use crate::agent_board::{AgentBoard, AttentionTarget};
+use daedalus_proto::{
+    AgentState, PaneId, PaneRole, PaneStatus, WorkspaceId,
+    agent_bus::{Board, EventKind, Outcome},
+    agent_plan,
+};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::Instant,
+};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InboxPane {
+    pub generation: u64,
+    pub workspace: WorkspaceId,
+    pub pane: PaneId,
+    pub state: AgentState,
+}
+
+pub type Receipt = (u64, Uuid);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Destination {
+    Agent(InboxPane),
+    Decision(AttentionTarget),
+    Completion(Receipt),
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Target {
+    pub generation: u64,
+    pub workspace: WorkspaceId,
+    pub destination: Destination,
+    pub pane: Option<PaneId>,
+}
+
+#[derive(Debug)]
+struct Row {
+    key: Uuid,
+    target: Target,
+    label: String,
+    search: String,
+    rank: u8,
+    pinned: bool,
+}
+
+#[derive(Debug, Default)]
+struct Snapshot {
+    panel: AgentBoard,
+    board_ticket: Option<Uuid>,
+    plan_ticket: Option<Uuid>,
+    read: HashSet<Receipt>,
+}
+
+impl Snapshot {
+    fn busy(&self) -> bool {
+        self.board_ticket.is_some() || self.plan_ticket.is_some()
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Inbox {
+    generation: u64,
+    rows: Vec<Row>,
+    snapshots: HashMap<WorkspaceId, Snapshot>,
+    pub queue: VecDeque<WorkspaceId>,
+    pub refresh_at: Option<Instant>,
+    pub pins_supported: bool,
+    pub query: String,
+    pub notice: Option<&'static str>,
+    pub selection: Option<Target>,
+    pub opening: Option<Target>,
+    pub return_from: Option<WorkspaceId>,
+}
+
+impl Inbox {
+    pub fn disconnected(&mut self) {
+        // Keep this window's receipts. A reconnect must never import
+        // changes made by another window sharing the same profile.
+        for snapshot in self.snapshots.values_mut() {
+            snapshot.panel = AgentBoard::default();
+            snapshot.board_ticket = None;
+            snapshot.plan_ticket = None;
+        }
+        *self = Self {
+            snapshots: std::mem::take(&mut self.snapshots),
+            generation: self.generation.wrapping_add(1),
+            query: std::mem::take(&mut self.query),
+            ..Default::default()
+        };
+    }
+
+    pub fn retain(&mut self, workspaces: &[WorkspaceView]) {
+        let present = |id: &WorkspaceId| workspaces.iter().any(|ws| ws.id == *id);
+        self.snapshots.retain(|id, _| present(id));
+        self.queue.retain(present);
+        self.return_from = self.return_from.filter(present);
+    }
+
+    pub fn panel(&self, id: WorkspaceId) -> Option<&AgentBoard> {
+        Some(&self.snapshots.get(&id)?.panel)
+    }
+
+    pub fn pending(&self, id: WorkspaceId, ticket: Uuid) -> bool {
+        self.snapshots
+            .get(&id)
+            .is_some_and(|s| s.board_ticket == Some(ticket) || s.plan_ticket == Some(ticket))
+    }
+
+    pub fn busy(&self, id: WorkspaceId) -> bool {
+        self.snapshots.get(&id).is_some_and(Snapshot::busy)
+    }
+
+    pub fn loading(&self) -> usize {
+        self.snapshots.values().filter(|s| s.busy()).count()
+    }
+
+    pub fn begin(&mut self, id: WorkspaceId, plans: bool) -> Uuid {
+        let ticket = Uuid::new_v4();
+        let snapshot = self.snapshots.entry(id).or_default();
+        snapshot.panel.workspace = Some(id);
+        snapshot.panel.plans_supported = plans;
+        snapshot.board_ticket = Some(ticket);
+        snapshot.plan_ticket = plans.then_some(ticket);
+        ticket
+    }
+
+    pub fn restore_dismissed_asks(&mut self, id: WorkspaceId, dismissed: Vec<u64>) {
+        self.snapshots.entry(id).or_default().panel.dismissed_asks = dismissed;
+    }
+
+    /// The window owns these IDs. Other windows can share its profile and
+    /// daemon endpoint without sharing a read position.
+    pub fn mark_read(&mut self, id: WorkspaceId, receipt: Receipt) {
+        if let Some(snapshot) = self.snapshots.get_mut(&id)
+            && let Some(board) = &snapshot.panel.snapshot
+            && completions(board).any(|(event, _, _)| event == receipt)
+        {
+            snapshot.read.insert(receipt);
+        }
+    }
+
+    pub fn receive_board(
+        &mut self,
+        id: WorkspaceId,
+        ticket: Uuid,
+        result: Result<Board, String>,
+    ) -> bool {
+        let Some(snapshot) = self
+            .snapshots
+            .get_mut(&id)
+            .filter(|s| s.board_ticket == Some(ticket))
+        else {
+            return false;
+        };
+        snapshot.board_ticket = None;
+        match result {
+            Ok(mut board) => {
+                // A late event must not evict newer completions. Place the
+                // authoritative copy first when two reads overlap.
+                if let Some(previous) = snapshot.panel.snapshot.take()
+                    && !board.recent.is_empty()
+                {
+                    board.recent.extend(previous.recent);
+                }
+                board.recent.sort_by_key(|event| event.sequence);
+                board.recent.dedup_by_key(|event| event.sequence);
+                board.recent.drain(..board.recent.len().saturating_sub(512));
+                let retained: HashSet<_> = completions(&board).map(|(key, _, _)| key).collect();
+                snapshot.read.retain(|key| retained.contains(key));
+                snapshot.panel.snapshot = Some(board);
+                snapshot.panel.error = None;
+            }
+            Err(error) => {
+                snapshot.panel.snapshot = None;
+                snapshot.panel.error = Some(error);
+            }
+        }
+        true
+    }
+
+    pub fn receive_plan(
+        &mut self,
+        id: WorkspaceId,
+        ticket: Uuid,
+        result: Result<agent_plan::Board, String>,
+    ) -> bool {
+        let Some(snapshot) = self
+            .snapshots
+            .get_mut(&id)
+            .filter(|s| s.plan_ticket == Some(ticket))
+        else {
+            return false;
+        };
+        snapshot.plan_ticket = None;
+        let plans = &mut snapshot.panel.plans;
+        match result {
+            Ok(board) => {
+                plans.board = Some(board);
+                plans.error = None;
+            }
+            Err(error) => {
+                plans.board = None;
+                plans.error = Some(error);
+            }
+        }
+        true
+    }
+
+    pub fn target(&self, key: Uuid) -> Option<Target> {
+        self.rows
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| row.target.clone())
+    }
+    pub fn command(&self, target: &Target) -> Option<GlobalCommand> {
+        self.rows
+            .iter()
+            .find(|row| row.target == *target)
+            .map(|row| GlobalCommand::InboxRow(row.key))
+    }
+    pub fn commands(&self, query: &str) -> Vec<GlobalCommand> {
+        let query = query.trim().to_lowercase();
+        self.rows
+            .iter()
+            .filter(|row| row.search.contains(&query))
+            .map(|row| GlobalCommand::InboxRow(row.key))
+            .collect()
+    }
+    pub fn label(&self, command: GlobalCommand) -> String {
+        if let GlobalCommand::InboxRow(key) = command
+            && let Some(row) = self.rows.iter().find(|row| row.key == key)
+        {
+            return row.label.clone();
+        }
+        command.label().into()
+    }
+    pub fn heading(&self) -> &'static str {
+        self.notice.unwrap_or(if self.opening.is_some() {
+            "Checking the latest Board…"
+        } else {
+            "Agent inbox"
+        })
+    }
+    pub fn hint(&self) -> &'static str {
+        if self.pins_supported {
+            "Search agents · Ctrl+P pin · Ctrl+R mark read"
+        } else {
+            "Search agents · Ctrl+R mark read"
+        }
+    }
+}
+
+fn completions(board: &Board) -> impl Iterator<Item = (Receipt, &str, &str)> {
+    board
+        .recent
+        .iter()
+        .rev()
+        .filter_map(|event| match &event.kind {
+            EventKind::TaskFinished {
+                name,
+                task,
+                outcome: Outcome::Completed,
+                result,
+            } => Some(((event.sequence, *task), name.as_str(), result.as_str())),
+            _ => None,
+        })
+}
+
+fn rank(state: AgentState) -> u8 {
+    match state {
+        AgentState::WaitingForApproval => 0,
+        AgentState::Error => 1,
+        AgentState::Thinking => 3,
+        AgentState::Idle => 4,
+    }
+}
+
+impl AppState {
+    fn agents<'a>(&'a self, ws: &'a WorkspaceView) -> impl Iterator<Item = InboxPane> + 'a {
+        self.workspace_panes(ws).filter_map(|pane| {
+            if self.connection != ConnectionState::Connected
+                || pane.workspace_id != ws.id
+                || !ws.panes.contains(&pane.id)
+                || !self.panes.contains_key(&pane.id)
+                || pane.role != PaneRole::Agent
+                || matches!(pane.status, PaneStatus::Exited { .. })
+            {
+                return None;
+            }
+            Some(InboxPane {
+                generation: self.inbox.generation,
+                workspace: ws.id,
+                pane: pane.id,
+                state: pane.agent_state?,
+            })
+        })
+    }
+
+    pub fn urgent_agents(&self) -> Vec<InboxPane> {
+        let mut rows: Vec<_> = self
+            .workspaces_in_sidebar_order()
+            .into_iter()
+            .flat_map(|ws| self.agents(ws))
+            .filter(|agent| rank(agent.state) < 2)
+            .collect();
+        rows.sort_by_key(|agent| (rank(agent.state), !self.panes[&agent.pane].summary.pinned));
+        rows
+    }
+
+    pub fn current_inbox_pane(&self, target: &InboxPane) -> bool {
+        self.workspaces
+            .iter()
+            .find(|ws| ws.id == target.workspace)
+            .is_some_and(|ws| self.agents(ws).any(|agent| agent == *target))
+    }
+
+    pub fn open_inbox_pane(&mut self, target: &InboxPane) -> bool {
+        if !self.current_inbox_pane(target) {
+            return false;
+        }
+        self.clear_divider_focus();
+        self.select_workspace(target.workspace);
+        self.select_session(target.workspace, PaneRole::Agent, target.pane);
+        self.agent_board.visible = Some(false);
+        self.image_preview.current = None;
+        true
+    }
+
+    pub fn rebuild_inbox(&mut self) {
+        let keys: HashMap<_, _> = self
+            .inbox
+            .rows
+            .iter()
+            .map(|row| (&row.target, row.key))
+            .collect();
+        let mut rows = Vec::new();
+        for ws in self.workspaces_in_sidebar_order() {
+            let project = ws.project.repository.as_deref().unwrap_or(&ws.root_dir);
+            let name = project
+                .file_name()
+                .unwrap_or(project.as_os_str())
+                .to_string_lossy();
+            let workspace = crate::workspace_labels::workspace_display_label(ws, &self.workspaces);
+            let location = if name == workspace {
+                workspace
+            } else {
+                format!("{name} · {workspace}")
+            };
+            let mut add =
+                |destination: Destination, rank: u8, title: String, pane: Option<PaneId>| {
+                    let target = Target {
+                        workspace: ws.id,
+                        generation: self.inbox.generation,
+                        destination,
+                        pane,
+                    };
+                    let key = keys.get(&target).copied().unwrap_or_else(Uuid::new_v4);
+                    let pinned = pane.and_then(|id| self.panes.get(&id)).is_some_and(|view| {
+                        view.summary.workspace_id == ws.id && view.summary.pinned
+                    });
+                    let star = if pinned { "★ " } else { "" };
+                    let label = format!("{star}{location} · {title}");
+                    let search = format!(
+                        "{} {} {}",
+                        label,
+                        project.display(),
+                        pane.map(|p| p.to_string()).unwrap_or_default()
+                    )
+                    .to_lowercase();
+                    rows.push(Row {
+                        key,
+                        target,
+                        label,
+                        search,
+                        rank,
+                        pinned,
+                    });
+                };
+            let labels: HashMap<_, _> = self.terminal_tabs(ws).into_iter().collect();
+            for agent in self.agents(ws) {
+                let pane = agent.pane;
+                let reason = match agent.state {
+                    AgentState::Thinking => "Working",
+                    AgentState::WaitingForApproval => "Waiting for approval",
+                    other => other.header_label(),
+                };
+                let title = format!("{} · {reason}", labels[&pane]);
+                let order = rank(agent.state);
+                add(Destination::Agent(agent), order, title, Some(pane));
+            }
+            let Some(snapshot) = self.inbox.snapshots.get(&ws.id) else {
+                continue;
+            };
+            let panel = &snapshot.panel;
+            if panel.error.is_some() || panel.plans.error.is_some() {
+                add(
+                    Destination::Unavailable,
+                    5,
+                    "Board unavailable · Retry".into(),
+                    None,
+                );
+            }
+            if let Some(board) = &panel.snapshot {
+                for (target, title, pane) in panel.inbox_decisions() {
+                    add(Destination::Decision(target), 0, title, pane);
+                }
+                let mut seen = HashSet::new();
+                for (key, agent, result) in completions(board) {
+                    if seen.insert(key) && !snapshot.read.contains(&key) {
+                        add(
+                            Destination::Completion(key),
+                            2,
+                            format!(
+                                "{agent} · Completed · {}",
+                                result.lines().next().unwrap_or("")
+                            ),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        rows.sort_by_key(|row| (row.rank, !row.pinned));
+        self.inbox.rows = rows;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::test_support::{make_pane_summary, make_workspace_with_three_panes};
+    fn fixture() -> AppState {
+        let (mut first, ..) = make_workspace_with_three_panes();
+        let (mut second, ..) = make_workspace_with_three_panes();
+        first.panes[0].agent_state = Some(AgentState::Error);
+        first.panes[2].agent_state = Some(AgentState::WaitingForApproval);
+        second.panes[0].agent_state = Some(AgentState::WaitingForApproval);
+        for ws in [&mut first, &mut second] {
+            ws.panes[0].session_name = Some("Reviewer".into());
+            let mut exited = make_pane_summary(ws.id, PaneRole::Agent);
+            exited.status = PaneStatus::Exited { code: Some(1) };
+            exited.agent_state = Some(AgentState::Error);
+            ws.panes.push(exited);
+        }
+        let mut state = AppState::new();
+        state.connection = ConnectionState::Connected;
+        state.set_workspaces(vec![first, second]);
+        state
+    }
+    #[test]
+    fn inbox_does_not_infer_completion_from_idle_or_admit_a_foreign_summary() {
+        let mut state = fixture();
+        let ws = state.workspaces[0].id;
+        let pane = state.workspaces[0].panes[0];
+        for status in [AgentState::Thinking, AgentState::Idle] {
+            state.apply_agent_state(ws, pane, status);
+            state.rebuild_inbox();
+            assert_eq!(state.inbox.rows.len(), 2);
+            assert!(matches!(
+                state.inbox.rows.last().unwrap().target.destination,
+                Destination::Agent(_)
+            ));
+            assert_eq!(state.inbox.commands("Completed").len(), 0);
+        }
+        state.panes.get_mut(&pane).unwrap().summary.workspace_id = WorkspaceId::new();
+        state.rebuild_inbox();
+        assert_eq!(state.inbox.rows.len(), 1);
+    }
+
+    #[test]
+    fn inbox_retains_the_history_before_the_board_tail_and_bounds_read_ids() {
+        use daedalus_proto::agent_bus::Event;
+        let mut state = fixture();
+        let id = state.workspaces[0].id;
+        let task = Uuid::new_v4();
+        let event = |sequence| Event {
+            sequence,
+            at_ms: 0,
+            kind: EventKind::TaskFinished {
+                name: "reviewer".into(),
+                task,
+                outcome: Outcome::Completed,
+                result: String::new(),
+            },
+        };
+        let receive = |state: &mut AppState, range: std::ops::RangeInclusive<u64>| {
+            let ticket = state.inbox.begin(id, false);
+            let board = Board {
+                recent: range.map(event).collect(),
+                ..Default::default()
+            };
+            assert!(state.inbox.receive_board(id, ticket, Ok(board)));
+        };
+        receive(&mut state, 1..=512);
+        state.inbox.mark_read(id, (1, task));
+        state.inbox.mark_read(id, (2, task));
+        receive(&mut state, 450..=513);
+        assert_eq!(state.inbox.snapshots[&id].read, HashSet::from([(2, task)]));
+        state.rebuild_inbox();
+        assert_eq!(state.inbox.commands("Completed").len(), 511);
+    }
+
+    #[test]
+    fn inbox_keeps_healthy_results_after_a_partial_refresh_failure() {
+        let mut state = fixture();
+        let other = state.workspaces[0].id;
+        let failed = state.workspaces[1].id;
+        let ticket = state.inbox.begin(failed, false);
+        let fresh = state.inbox.begin(failed, false);
+        assert!(
+            state
+                .inbox
+                .receive_board(failed, fresh, Err("Offline".into()))
+        );
+        assert!(
+            !state
+                .inbox
+                .receive_board(failed, ticket, Ok(Board::default()))
+        );
+        state.rebuild_inbox();
+        assert_eq!(state.inbox.commands("Board unavailable").len(), 1);
+        assert!(
+            state
+                .inbox
+                .rows
+                .iter()
+                .any(|row| row.target.workspace == other
+                    && matches!(row.target.destination, Destination::Agent(_)))
+        );
+    }
+
+    #[test]
+    fn inbox_labels_deduplicate_the_project_and_workspace_only_when_equal() {
+        let mut state = fixture();
+        state.workspaces[0].name = "repo".into();
+        state.workspaces[1].name = "release".into();
+        state.rebuild_inbox();
+        assert!(state.inbox.commands("repo · repo").is_empty());
+        assert_eq!(state.inbox.commands("repo · release").len(), 1);
+    }
+
+    #[test]
+    fn inbox_lists_exact_live_targets() {
+        let state = fixture();
+        let rows = state.urgent_agents();
+        assert_eq!(rows.len(), 2);
+        for (row, ws) in rows.iter().zip(state.workspaces.iter().rev()) {
+            assert_eq!((row.workspace, row.pane), (ws.id, ws.panes[0]));
+        }
+    }
+    #[test]
+    fn inbox_drops_removed_members() {
+        let mut state = fixture();
+        let pane = state.workspaces[0].panes.remove(0);
+        assert!(state.panes.contains_key(&pane));
+        assert_eq!(state.urgent_agents().len(), 1);
+    }
+}

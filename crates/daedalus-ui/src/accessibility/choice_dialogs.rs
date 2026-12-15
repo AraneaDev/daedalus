@@ -164,7 +164,14 @@ impl ChoiceControls {
                 node: text_id,
                 character_index: run.character_lengths().len(),
             };
-            let mut input = named(Role::SearchInput, "Search commands");
+            let mut input = named(
+                Role::SearchInput,
+                if state.action_palette.inbox {
+                    "Search agents"
+                } else {
+                    "Search commands"
+                },
+            );
             input.set_bounds(rect);
             input.set_value(query);
             input.set_text_selection(TextSelection {
@@ -188,6 +195,8 @@ impl ChoiceControls {
             Role::Group,
             if is_picker {
                 "Agent presets"
+            } else if state.action_palette.inbox {
+                "Agent inbox"
             } else if global {
                 "Commands"
             } else if state.action_palette.is_replace_agent_picker() {
@@ -209,7 +218,7 @@ impl ChoiceControls {
                 Choice::Agent(choice) => choice.label(),
                 Choice::Action(action) => action.label.clone(),
                 Choice::Session(action) => action.label(),
-                Choice::Global(command) => command.label().into(),
+                Choice::Global(command) => state.inbox.label(*command),
             };
             // A row executes an action when activated. An item-selection role would also
             // invoke its Click handler when a platform selection API just selects it.

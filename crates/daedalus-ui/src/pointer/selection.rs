@@ -144,6 +144,7 @@ mod tests {
             launch_preset: None,
             default_shell_fallback: None,
             session_name: None,
+            pinned: false,
             agent_state: None,
         });
         pane.viewport_rows.push(GridRow {

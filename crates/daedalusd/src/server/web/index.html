@@ -357,6 +357,17 @@
     <p id="widget-action-progress" class="widget-action-progress dialog-icon" data-icon="activity" role="status"></p>
   </div>
 
+  <dialog id="agent-inbox" aria-labelledby="inbox-heading">
+    <header>
+      <h2 id="inbox-heading" class="dialog-icon" data-icon="board">Agent inbox</h2>
+      <button type="button" class="dialog-icon" data-icon="close" data-close aria-label="Close"></button>
+    </header>
+    <label for="inbox-query">Find a project, workspace, agent or terminal ID</label>
+    <input id="inbox-query" type="search" autocomplete="off" autofocus>
+    <div id="inbox-status" role="status"></div>
+    <div id="inbox-errors"></div>
+    <div id="inbox-results"></div>
+  </dialog>
   <dialog id="commands" aria-labelledby="commands-heading" data-testid="command-palette">
     <header><h2 id="commands-heading" class="dialog-icon" data-icon="command-search">Command palette</h2><button id="dismiss-commands" class="dialog-icon" data-icon="close" type="button" aria-label="Close" title="Close"></button></header>
     <div class="command-query-row">

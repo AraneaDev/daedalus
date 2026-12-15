@@ -151,7 +151,7 @@ pub fn action_palette_choices_layout(
     let mut selected_row = 0;
     for (index, command) in palette.commands.iter().enumerate() {
         let group = command.group();
-        if last_group != Some(group) {
+        if !palette.inbox && last_group != Some(group) {
             rows.push(PickerRow::Group(group));
             last_group = Some(group);
         }

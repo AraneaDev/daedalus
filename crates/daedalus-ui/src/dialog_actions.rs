@@ -142,6 +142,8 @@ impl DaedalusApp {
             | UiAction::CommandPaletteFocusQuery
             | UiAction::CommandPaletteCycleFocus => {}
             UiAction::ActionPaletteUp | UiAction::ActionPaletteDown => {
+                self.state.inbox.notice = None;
+                self.state.inbox.opening = None;
                 let count = self.state.palette_len();
                 if count > 0 {
                     self.state.action_palette.query_focused = false;

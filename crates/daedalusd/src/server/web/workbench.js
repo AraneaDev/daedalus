@@ -125,6 +125,19 @@ function chooseWorkspace(id, { fromRail = false } = {}) {
   const focusTerminalOnSwitch = collapseRail && workspaceRail.contains(document.activeElement) &&
     byId("agent-board").hidden;
   if (collapseRail) setWorkspaceRail(false);
+  switchWorkspace(id);
+  const selectedGeneration = session.workspaceGeneration;
+  return refreshWorkspace().then((result) => {
+    if (focusTerminalOnSwitch && session.workspaceId === id && session.workspaceGeneration === selectedGeneration &&
+        session.paneId && document.activeElement === railToggle && byId("agent-board").hidden &&
+        !dialogs.some((dialog) => dialog.open)) {
+      focusTerminalCapture();
+    }
+    return result;
+  });
+}
+
+function switchWorkspace(id) {
   if (session.workspaceId !== id) {
     session.switchWorkspace(id);
     activeWorkspaceEpoch = null;
@@ -135,15 +148,20 @@ function chooseWorkspace(id, { fromRail = false } = {}) {
     byId("workspace-services").hidden = true;
     features.coordination.syncWorkspaceRecap(null);
   }
-  const selectedGeneration = session.workspaceGeneration;
-  return refreshWorkspace().then((result) => {
-    if (focusTerminalOnSwitch && session.workspaceId === id && session.workspaceGeneration === selectedGeneration &&
-        session.paneId && document.activeElement === railToggle && byId("agent-board").hidden &&
-        !dialogs.some((dialog) => dialog.open)) {
-      focusTerminalCapture();
-    }
-    return result;
-  });
+}
+
+// Publish the snapshot checked by the inbox without a second switch that could
+// fall back to another workspace or the first pane while the request is in flight.
+function selectInboxWorkspace(workspace, pane) {
+  showTerminalSurface();
+  switchWorkspace(workspace.id);
+  workspacePublishedSequence = ++workspaceReadSequence;
+  markCurrent(byId("workspaces"), workspace.id);
+  session.publishWorkspace(workspace);
+  activeWorkspaceEpoch = session.daemonEpoch;
+  if (pane) setPane(pane);
+  renderWorkspace(workspace);
+  renderActivity();
 }
 
 function markCurrent(parent, active) {
@@ -772,7 +790,7 @@ function startWorkbench(services) {
 
 export {
   actionRpc, announce, captureConnection, captureTerminalHistoryRequest, captureTerminalNavigation,
-  chooseWorkspace, currentTerminalGrid, distinctWorkspacePath,
+  chooseWorkspace, selectInboxWorkspace, sidebarWorkspaces, currentTerminalGrid, distinctWorkspacePath,
   dialogOrigin, dialogs, errorLabels, execute, focusTerminalCapture, inDialog, inspectSession, invalidateTerminalNavigation, labeledPanes,
   forgetDialogOrigin, observePersistence, originLabels, paneRequest as currentPaneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,
   reconcileTerminalRows, refreshWorkspace, request, revealTerminalTab, roleLabels, rpc,

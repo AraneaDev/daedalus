@@ -672,3 +672,111 @@ fn managed_board_refreshes_after_a_stale_approval_without_approving_a_new_revisi
         } if workspace_id == id && approved == plan_id
     ));
 }
+
+#[test]
+fn inbox_rechecks_the_exact_plan_revision_before_review() {
+    use daedalus_proto::actions_v2::ActionRequest;
+    use daedalus_proto::agent_plan::{self, PlanStatus, TaskStatus};
+    use daedalus_ui::agent_board::PlanView;
+    let mut w = Workbench::new();
+    let ws = workspace("Review");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    w.app.state.agent_board.plans_supported = true;
+    let mut plan = managed_plan(
+        PlanStatus::AwaitingApproval,
+        TaskStatus::WaitingOnPrerequisites,
+    );
+    let deliver = |w: &mut Workbench, plan: agent_plan::Plan| {
+        let ticket = board_request(w, id, Request::Board);
+        let UiCommand::AgentPlan {
+            ticket: plan_ticket,
+            request: ActionRequest::AgentPlanGet { workspace_id },
+            ..
+        } = w.command()
+        else {
+            panic!("inbox reads never submit a plan")
+        };
+        assert_eq!(workspace_id, id);
+        w.app.handle_daemon_event(UiEvent::AgentPlan {
+            workspace_id,
+            ticket: plan_ticket,
+            result: Box::new(Ok(agent_plan::Board {
+                active: Some(plan),
+                ..Default::default()
+            })),
+        });
+        board_reply(w, id, ticket, Ok(Board::default()));
+    };
+    w.app.handle_ui_action(UiAction::OpenInbox);
+    deliver(&mut w, plan.clone());
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    plan.revision += 1;
+    deliver(&mut w, plan.clone());
+    assert!(w.app.state.action_palette.inbox);
+    assert!(w.app.state.agent_board.plans.view.is_none());
+    assert!(w.idle());
+    w.app.handle_ui_action(UiAction::ActionPaletteDown);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    deliver(&mut w, plan.clone());
+    assert_eq!(
+        w.app.state.agent_board.plans.view,
+        Some(PlanView::Plan(plan.id))
+    );
+    assert!(w.idle());
+}
+
+#[test]
+fn inbox_does_not_read_through_an_editor_and_keeps_older_results_after_poll() {
+    use daedalus_proto::agent_bus::{Event, EventKind, Outcome};
+    use daedalus_ui::agent_board::{Drawer, Editor, EditorKind, result_event};
+    let mut w = Workbench::new();
+    let ws = workspace("Review");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    w.app.open_agent_board();
+    let recent = (1..=65)
+        .map(|sequence| Event {
+            sequence,
+            at_ms: 0,
+            kind: EventKind::TaskFinished {
+                name: "reviewer".into(),
+                task: uuid::Uuid::new_v4(),
+                outcome: Outcome::Completed,
+                result: format!("Result {sequence}"),
+            },
+        })
+        .collect();
+    let mut history = Board {
+        recent,
+        ..Default::default()
+    };
+    w.app.state.agent_board.editor = Some(Editor::new(EditorKind::Dispatch, &history));
+    w.app.handle_ui_action(UiAction::OpenInbox);
+    let deliver = |w: &mut Workbench, history: &Board| {
+        let ticket = board_request(w, id, Request::Board);
+        board_reply(w, id, ticket, Ok(history.clone()));
+    };
+    deliver(&mut w, &history);
+    w.app.handle_ui_action(UiAction::ActionPaletteUp);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    deliver(&mut w, &history);
+    assert_eq!(
+        w.app.state.agent_board.drawer(),
+        Some(Drawer::Edit(EditorKind::Dispatch))
+    );
+    assert!(w.app.state.action_palette.inbox);
+    assert_eq!(w.app.state.inbox.commands("Completed").len(), 65);
+    w.app.state.agent_board.editor = None;
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    deliver(&mut w, &history);
+    assert_eq!(w.app.state.agent_board.drawer(), Some(Drawer::Result(1)));
+    assert_eq!(w.app.state.inbox.commands("Completed").len(), 64);
+    history.recent.remove(0);
+    w.app.poll_agent_board(Instant::now());
+    answer_poll(&mut w, id, history);
+    assert_eq!(w.app.state.agent_board.drawer(), Some(Drawer::Result(1)));
+    assert!(result_event(&w.app.state.agent_board, 1).is_some());
+}

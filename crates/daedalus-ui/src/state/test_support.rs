@@ -43,11 +43,12 @@ pub(crate) fn make_pane_summary(ws_id: WorkspaceId, role: PaneRole) -> PaneSumma
         launch_preset: None,
         default_shell_fallback: None,
         session_name: None,
+        pinned: false,
         agent_state: None,
     }
 }
 
-pub(super) fn make_workspace_with_three_panes() -> (WorkspaceInfo, PaneId, PaneId, PaneId) {
+pub(crate) fn make_workspace_with_three_panes() -> (WorkspaceInfo, PaneId, PaneId, PaneId) {
     let ws_id = WorkspaceId::new();
     let agent = make_pane_summary(ws_id, PaneRole::Agent);
     let service = make_pane_summary(ws_id, PaneRole::Service);
