@@ -13,6 +13,7 @@ pub mod inbox;
 pub(crate) mod line_cursor;
 mod membership;
 mod palette;
+mod positions;
 mod search;
 mod terminals;
 mod view;
@@ -155,6 +156,8 @@ pub struct AppState {
     pub workspaces: Vec<WorkspaceView>,
     pub active_workspace_id: Option<WorkspaceId>,
     pub panes: HashMap<PaneId, PaneViewState>,
+    main_override: Option<PaneId>,
+    /// Geometry position. Use focused_process_role for the actual process.
     pub focused_role: PaneRole,
     workspace_focus: HashMap<WorkspaceId, PaneRole>,
     selected_panes: HashMap<(WorkspaceId, PaneRole), PaneId>,
@@ -270,6 +273,7 @@ impl AppState {
             workspaces: Vec::new(),
             active_workspace_id: None,
             panes: HashMap::new(),
+            main_override: None,
             focused_role: PaneRole::Agent,
             hover: HoverState::default(),
             image_preview: ImagePreviewState::default(),

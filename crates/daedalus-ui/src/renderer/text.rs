@@ -528,7 +528,7 @@ impl TextRenderer {
 
         let mut visible_panes = Vec::with_capacity(layout.panes.len());
         for pane_rect in &layout.panes {
-            let Some(pane_id) = state.pane_id_for_role(pane_rect.role) else {
+            let Some(pane_id) = state.pane_id_at(pane_rect.role) else {
                 continue;
             };
             let Some(pane_state) = state.panes.get(&pane_id) else {

@@ -273,7 +273,7 @@ impl DaedalusApp {
         };
 
         if let Some(role) = target_role
-            && let Some(pane_id) = self.state.pane_id_for_role(role)
+            && let Some(pane_id) = self.state.pane_id_at(role)
         {
             let steps = self
                 .wheel_scroll

@@ -17,7 +17,7 @@ pub(super) fn collect_pane_quads(
     cell_size: (f32, f32),
 ) {
     let is_focused = pane_rect.role == state.focused_role;
-    let pane_state = state.pane_for_role(pane_rect.role);
+    let pane_state = state.pane_at(pane_rect.role);
     collect_pane_chrome(
         quads,
         pane_rect,
@@ -117,7 +117,7 @@ fn collect_pane_chrome(
 
     // Action pill background + border
     if let Some(pill) = pane_rect.action_pill {
-        let border = match pane_rect.role {
+        let border = match pane_rect.process_role {
             PaneRole::Agent => theme.border_unfocused,
             PaneRole::Runner => theme.status_err.with_alpha(0.75),
             PaneRole::Service => theme.border_unfocused,

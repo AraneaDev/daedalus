@@ -1582,6 +1582,7 @@ mod tests {
         let mut state = AppState::new();
         let ws = WorkspaceId::new();
         let pane = PaneSummary {
+            assignment_id: None,
             id: PaneId::new(),
             workspace_id: ws,
             role: PaneRole::Agent,

@@ -465,3 +465,140 @@ test("split divider geometry and writes stay with their workspace during a confl
   await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await width(65);
 });
+
+test("side panels persist by assignment, route input to three agents and restore Runner independently", async (t) => {
+  const [lead, runner] = userWorkspace.panes;
+  const assignments = ["review", "test"].map((id) => ({ id, name: "Saved " + id, role: "agent", argv: ["sh"] }));
+  const review = { ...lead, id: spawnedPane, assignment_id: "review", session_name: "Old name", agent_state: "thinking" };
+  const testAgent = { ...lead, id: replacementPane, assignment_id: "test", session_name: "Review", agent_state: "blocked" };
+  const panes = [lead, review, testAgent, { ...runner, status: "busy" }];
+  const { page, state, calls } = await start(t, { ...userWorkspace, panes }, (_, state) => {
+    state.settings.document.assignments = assignments;
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  const open = () => page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const upper = settings.getByLabel("Upper panel");
+  const lower = settings.getByLabel("Lower panel");
+  const save = settings.getByRole("button", { name: "Save shared settings" });
+  const closeSaved = async () => {
+    await settings.getByText("Shared settings saved.").waitFor();
+    await settings.getByRole("button", { name: "Close", exact: true }).click();
+  };
+  await open();
+  await settings.getByLabel("Split terminal view").check();
+  await upper.selectOption("review");
+  await lower.selectOption("review");
+  await save.click();
+  await settings.getByText(/Choose different presets/).waitFor();
+  assert(!calls.some(({ request }) => request.action === "settings.update"));
+  await lower.selectOption("test");
+  await save.click();
+  await closeSaved();
+  assert.equal(state.settings.document.layout.upper_preset, "review");
+  assert.equal(state.settings.document.layout.lower_preset, "test");
+  assert(!calls.some(({ request }) => ["terminal.close", "terminal.spawn", "setup.save_and_launch"].includes(request.action)));
+  await page.reload();
+  const layout = page.locator("#terminal-layout");
+  const card = (id) => page.locator('#split-terminals [data-pane="' + id + '"]');
+  await card(review.id).getByText("Thinking").waitFor();
+  await card(testAgent.id).getByText("Blocked").waitFor();
+  assert.equal(await card(review.id).getAttribute("data-slot"), "service");
+  assert.equal(await card(testAgent.id).getAttribute("data-slot"), "runner");
+  assert.equal(await card(runner.id).getAttribute("data-slot"), null);
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input")
+    .map(({ request }) => [request.pane_id, request.text]);
+  for (const [pane, key, slot] of [[review, "a", "service"], [testAgent, "b", "runner"], [lead, "c", "agent"]]) {
+    const position = await card(pane.id).boundingBox();
+    await card(pane.id).locator(".split-pane-focus").press("Enter");
+    assert.equal(await layout.getAttribute("data-active-role"), "agent");
+    assert.equal(await layout.getAttribute("data-active-slot"), slot);
+    const active = await page.locator("#terminal-area").boundingBox();
+    assert.equal(active.x, position.x);
+    assert.equal(active.y, position.y);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "terminal-capture");
+    await page.keyboard.press(key);
+    await poll(() => writes().some(([id, text]) => id === pane.id && text === key));
+  }
+  assert.deepEqual(writes(), [[review.id, "a"], [testAgent.id, "b"], [lead.id, "c"]]);
+  await page.getByTestId("terminal-" + runner.id).press("Enter");
+  assert.equal(await layout.getAttribute("data-active-role"), "runner");
+  assert.equal(await layout.getAttribute("data-active-slot"), "agent");
+  assert.equal(await card(review.id).getAttribute("data-slot"), "service");
+  assert.equal(await card(testAgent.id).getAttribute("data-slot"), "runner");
+  await open();
+  await lower.selectOption("");
+  assert.equal(await upper.inputValue(), "review");
+  await save.click();
+  await closeSaved();
+  assert.equal(Object.hasOwn(state.settings.document.layout, "lower_preset"), false);
+  assert.equal(await layout.getAttribute("data-active-slot"), "runner");
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  await page.getByRole("button", { name: "Inspect runner failure" }).click();
+  const dialog = page.getByRole("dialog", { name: "Runner failure" });
+  await dialog.getByLabel("Send to agent").selectOption(review.id);
+  await dialog.getByRole("button", { name: "Forward failure" }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(calls.filter(({ request }) => request.action === "terminal.forward_failure")
+    .map(({ request }) => [request.runner_pane_id, request.agent_pane_id]), [[runner.id, review.id]]);
+  assert.equal(await layout.getAttribute("data-active-slot"), "service");
+});
+
+test("missing and unlaunched side presets never select similarly named terminals", async (t) => {
+  const [agent, runner] = userWorkspace.panes;
+  const panes = [agent, { ...runner, session_name: "Checks", assignment_id: "removed" }];
+  const { page } = await start(t, { ...userWorkspace, panes }, (_, state) => {
+    state.settings.document.layout = { split_view: true, splits: {}, upper_preset: "checks", lower_preset: "removed" };
+    state.settings.document.assignments = [{ id: "checks", role: "runner", name: "Checks", argv: ["sh"] }];
+  });
+  await page.getByRole("region", { name: "Upper panel" }).getByText(/Start Checks with Save & launch/).waitFor();
+  await page.getByRole("region", { name: "Lower panel" }).getByText(/Missing preset/).waitFor();
+  await page.locator("#split-extras .split-pane-focus").click();
+  assert.equal(await page.locator("#pane-id").textContent(), runner.id);
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const lower = page.getByLabel("Lower panel", { exact: true }).and(page.locator("select"));
+  assert.equal(await lower.inputValue(), "removed");
+  assert.match(await lower.locator("option:checked").textContent(), /Missing preset/);
+});
+
+test("two Service presets share widget settings and keep separate pane identities", async (t) => {
+  const [lead, runner] = userWorkspace.panes;
+  const services = ["API", "Proxy"].map((name, index) => ({
+    ...runner, role: "service", assignment_id: name, id: [spawnedPane, replacementPane][index], session_name: name,
+  }));
+  let closed;
+  const { page, calls } = await start(t, { ...userWorkspace, panes: [lead, ...services, runner] }, async (page, state) => {
+    await page.route("**/api/v2/actions/terminal.close", async (route) => {
+      closed = route.request().postDataJSON().request.pane_id;
+      state.workspace.panes = state.workspace.panes.filter(({ id }) => id !== closed);
+      await route.fulfill({ json: { cursor: fixture.cursor, result: { type: "rpc", value: "Ok" } } });
+    });
+    state.settings.document.layout = { split_view: true, splits: {}, upper_preset: "Proxy", lower_preset: "API" };
+    state.settings.document.assignments = services.map(({ assignment_id: id }) => ({ id, name: id, role: "service", argv: ["sh"] }));
+    state.settings.document.pane_widgets = { service: { label: "Server" }, runner: { label: "Checks" } };
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const api = page.getByRole("button", { name: "Focus Server · API terminal" });
+  await page.getByRole("button", { name: "Focus Server · Proxy terminal" }).waitFor();
+  await api.press("Enter");
+  await page.locator("#pane-widget-summary").getByText("Server · Idle").waitFor();
+  const layout = page.locator("#terminal-layout");
+  assert.equal(await layout.getAttribute("data-active-role"), "service");
+  assert.equal(await layout.getAttribute("data-active-slot"), "runner");
+  assert.equal(await page.locator("#pane-id").textContent(), spawnedPane);
+  await page.getByRole("button", { name: "Take control of size" }).click();
+  await poll(() => calls.some(({ request }) => request.action === "terminal.resize"));
+  assert.equal(calls.find(({ request }) => request.action === "terminal.resize").request.pane_id, spawnedPane);
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  const query = page.getByLabel("Find terminal text");
+  await query.fill("earlier");
+  await query.press("Enter");
+  await poll(() => calls.some(({ request }) => request.action === "terminal.search"));
+  assert.equal(calls.find(({ request }) => request.action === "terminal.search").request.pane_id, spawnedPane);
+  await query.press("Escape");
+  await page.keyboard.press("Control+Shift+X");
+  await page.getByRole("dialog", { name: "Close terminal?" }).getByRole("button", { name: "Close terminal" }).click();
+  await page.getByRole("region", { name: "Lower panel" }).getByText(/Start API/).waitFor();
+  assert.equal(closed, spawnedPane);
+  assert.equal(await page.locator('#split-terminals [data-slot="service"]').getAttribute("data-pane"), replacementPane);
+});

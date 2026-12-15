@@ -62,7 +62,9 @@ impl DaedalusApp {
             } else {
                 self.state.widget_results.clear();
             }
+            let previous = self.state.focused_pane_id();
             self.state.workbench = Some((id, state));
+            self.state.restore_panel_focus(previous);
             self.request_widget_readings(id);
             self.schedule_resize_flush();
         }

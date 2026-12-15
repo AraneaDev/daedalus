@@ -1462,12 +1462,13 @@ async fn typed_setup_launches_named_saved_assignments_on_each_request() {
             assignment.name
         );
         daemon.wait_for_text(pane.id, "Named session started").await;
-        launched.push((pane.id, assignment.name.clone()));
+        assert_eq!(pane.assignment_id.as_deref(), Some(assignment.id.as_str()));
+        launched.push((pane.id, assignment));
     }
 
     let repeated = spawned(daemon.rpc(launch(&assignments[1])).await);
     assert_ne!(repeated.id, launched[1].0);
-    launched.push((repeated.id, assignments[1].name.clone()));
+    launched.push((repeated.id, &assignments[1]));
     let ad_hoc = daemon.spawn(workspace_id, PaneRole::Service).await;
     assert!(
         serde_json::to_value(&ad_hoc)
@@ -1502,16 +1503,17 @@ async fn typed_setup_launches_named_saved_assignments_on_each_request() {
         launched.len() + 1
     );
     let renamed = spawned(daemon.rpc(launch(&edited[1])).await);
-    launched.push((renamed.id, edited[1].name.clone()));
+    launched.push((renamed.id, &edited[1]));
 
     daemon.client = IpcStream::connect(&daemon.directory.path().join("control.sock"))
         .await
         .unwrap();
     daemon.session = Uuid::new_v4();
     let refreshed = daemon.state(workspace_id).await;
-    for (id, name) in launched {
+    for (id, assignment) in launched {
         let pane = refreshed.panes.iter().find(|pane| pane.id == id).unwrap();
-        assert_eq!(serde_json::to_value(pane).unwrap()["session_name"], name);
+        assert_eq!(pane.assignment_id.as_deref(), Some(assignment.id.as_str()));
+        assert_eq!(pane.session_name.as_deref(), Some(assignment.name.as_str()));
     }
     daemon.finish().await;
 }

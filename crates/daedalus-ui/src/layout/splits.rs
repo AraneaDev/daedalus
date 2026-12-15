@@ -122,6 +122,8 @@ impl Default for PaneSplits {
 impl PaneSplits {
     pub fn portable(&self, split_view: bool) -> daedalus_proto::workbench::WorkbenchLayout {
         daedalus_proto::workbench::WorkbenchLayout {
+            upper_preset: None,
+            lower_preset: None,
             split_view,
             splits: [
                 ("column", self.column),

@@ -47,8 +47,29 @@ Under **Workspace settings → This workspace**, open **Workspace** to rename th
 set its preferred terminal layout, or adjust the Agent column width. Choose **Save** to share
 those settings through the daemon. Open **Workspace status** in the same group to publish status.
 The **Focus terminal** and **Split terminals** toolbar controls switch layouts while
-you work. Split view keeps Agent, Service, and Runner in separate slots. Each pane footer
-shows how many columns and rows fit in the visible pane at the current font size.
+you work. Each pane footer shows how many columns and rows fit at the current font size.
+
+### Choose what runs in each side panel
+
+Split view starts with an Agent on the left, a Service at the upper right and a Runner
+at the lower right. You can put any saved launch preset in either side panel.
+
+For example, to work with three agents side by side, keep your lead agent open and save
+two more Agent presets named “Reviewer” and “Tester”. In **Workspace settings → Workspace**,
+choose **Reviewer** for the upper panel and **Tester** for the lower panel. Select **Save**,
+then open **Launch or stop sessions** to start either preset if needed. Choose
+**Split terminals** to see all three.
+
+Saving a panel choice neither starts nor stops a process. Select a terminal tab to reach
+a session outside the current layout. A preset keeps its role wherever it appears. For
+example, Tester is still an Agent and can join the Board. To see test failures in the lower
+panel again, restore its Runner default and save. You can keep Tester running and choose it
+as the recipient when you forward a failure.
+
+Each panel follows a preset by its saved ID. Renaming a preset keeps the link. If you delete
+it, select another preset or restore that panel's default.
+
+### Client preferences and diagnostics
 
 Under **This client**, open **Preferences** to change the theme, terminal font size, or
 default agent for new workspaces on this client. Use **Open workspace details by default** and

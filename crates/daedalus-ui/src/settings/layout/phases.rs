@@ -281,7 +281,7 @@ impl SettingsDialog {
             if rows[0].contains(&Control::SharingPage) {
                 workspace_actions.push(Control::SharingPage);
             }
-            rows.insert(rows.len() - 1, workspace_actions);
+            rows.insert(1, workspace_actions);
         }
         rows
     }
@@ -335,8 +335,7 @@ impl SettingsDialog {
             0.
         };
         let body_gap = if widget_editor { 6. } else { 10. };
-        let guidance_height = if self.is_workspace_page()
-            || self.is_terminal_launch()
+        let guidance_height = if self.is_terminal_launch()
             || self.is_templates_page()
             || matches!(
                 self.widget_editor_page(),
@@ -402,7 +401,8 @@ impl SettingsDialog {
             || matches!(
                 picker.map(Control::element_base),
                 Some(
-                    Control::CustomTemplate
+                    Control::PanelPreset(_)
+                        | Control::CustomTemplate
                         | Control::CustomOutput
                         | Control::CustomPrimaryAction
                         | Control::CustomElementTarget

@@ -22,6 +22,8 @@ pub enum Control {
     WorkspaceName,
     WorkspaceSplit,
     WorkspaceSplitWidth,
+    PanelPreset(super::SidePanel),
+    ChoosePanelPreset(super::SidePanel, Option<usize>),
     WorkspaceLoadCurrent,
     PreferencesPage,
     ClientScopeHeading,

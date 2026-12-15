@@ -156,7 +156,9 @@ impl DaedalusApp {
         self.prepare_active_workbench_layout();
         if self.workbench_sync.watched_workbench != Some(id) {
             self.workbench_sync.watched_workbench = Some(id);
+            let focused = self.state.focused_pane_id();
             self.state.workbench = None;
+            self.state.restore_panel_focus(focused);
             self.state.widget_results.clear();
             self.state.workbench_repo_update = false;
             self.request_workbench(id, ClientMessage::WatchWorkbench { workspace_id: id });

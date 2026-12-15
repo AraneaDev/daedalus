@@ -334,7 +334,7 @@ impl TerminalControls {
             return None;
         }
         if state.zoomed()
-            && state.focused_role == daedalus_proto::PaneRole::Agent
+            && state.focused_process_role() == daedalus_proto::PaneRole::Agent
             && state.widget_diagnostic().is_some()
             && let Some(runner) = state.pane_id_for_role(daedalus_proto::PaneRole::Runner)
         {
@@ -372,8 +372,7 @@ impl TerminalControls {
             let selected = Some(id) == focused;
             let mut tab = named(Role::Tab, &label);
             if let Some(pane) = state.panes.get(&id)
-                && state.pane_id_for_role(pane.summary.role) == Some(id)
-                && let Some(insight) = state.widget_label(pane.summary.role)
+                && let Some(insight) = state.widget_label_for(pane.summary.role, Some(pane))
             {
                 tab.set_description(insight);
             }
@@ -726,7 +725,7 @@ impl TerminalControls {
             .is_some_and(|base| request.target_node == NodeId(base + 4))
             && request.action == Action::Click
             && state.zoomed()
-            && state.focused_role == daedalus_proto::PaneRole::Agent
+            && state.focused_process_role() == daedalus_proto::PaneRole::Agent
             && state.widget_diagnostic().is_some()
         {
             return Some(HitTarget::Widget(daedalus_proto::PaneRole::Runner));
@@ -753,5 +752,8 @@ impl TerminalControls {
 }
 
 fn agent_header_bounds(layout: &WorkspaceLayout) -> Option<Rect> {
-    layout.pane(PaneRole::Agent)?.action_pill
+    layout
+        .pane(PaneRole::Agent)
+        .filter(|p| p.process_role == PaneRole::Agent)?
+        .action_pill
 }
