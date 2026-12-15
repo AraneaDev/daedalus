@@ -11,11 +11,12 @@ const service = { pane_id: secondPane, role: "service", name: "Service", cwd: "/
 const target = (action, fields = {}) => ({ action, workspace_id: fixture.workspace, ...fields });
 const control = (parent, name) => parent.getByRole("button", { name, exact: true });
 
-async function recovery(t, enabled = true) {
+async function recovery(t, enabled = true, tasks) {
   const requests = [];
   const saved = { history_enabled: enabled, entries: [{ ...agent, history: enabled ? hostile : "" }, service] };
   const result = await start(t, { ...userWorkspace, panes: [], default_panes_pending: true }, async (page, state) => {
-    state.actions = commands;
+    state.actions = tasks ? [...commands, "terminal.tasks", "recovery.group"] : commands;
+    if (tasks) state.tasks = saved.tasks = tasks;
     await page.route("**/api/v2/actions", (route) =>
       route.fulfill({ json: { version: 2, actions: state.actions.map((id) => ({ id })) } }));
     await page.route("**/api/v2/actions/recovery.*", async (route) => {
@@ -31,6 +32,12 @@ async function recovery(t, enabled = true) {
         const pane = { ...userWorkspace.panes[0], id: spawnedPane, cwd: agent.cwd };
         state.workspace = { ...state.workspace, panes: [pane] };
         saved.entries = saved.entries.filter((entry) => entry.pane_id !== agent.pane_id);
+        if (saved.tasks) {
+          const remap = (id) => id === agent.pane_id ? spawnedPane : id;
+          state.tasks = saved.tasks = { ...saved.tasks, revision: saved.tasks.revision + 1,
+            tabs: saved.tasks.tabs.map((tab) => ({ ...tab, panes: tab.panes.map(remap) })),
+            parked: saved.tasks.parked.map(remap) };
+        }
         return send({ type: "recovered", value: [
           { pane_id: agent.pane_id, pane, error: null },
           { pane_id: service.pane_id, pane: null, error: "Directory unavailable." },
@@ -174,10 +181,10 @@ test("a failed agent resume still offers an explicit fresh shell", async (t) => 
 });
 
 test("recovery.group previews a task and keeps failed offers", async (t) => {
-  const { page, state, saved, requests, dialog, errors } = await recovery(t);
-  state.actions = [...commands, "recovery.group"];
   const selected = [agent.pane_id, service.pane_id];
-  saved.tasks = { tabs: [{ name: "Build", panes: selected }], names: {}, parked: [secondPane] };
+  const tasks = { revision: 1, names: {}, parked: [secondPane],
+    tabs: [{ id: secondPane, name: "Build", panes: selected }] };
+  const { page, requests, dialog, errors } = await recovery(t, true, tasks);
   await page.locator("#empty-recovery").click();
   await control(dialog, "Review task · Build").click();
   assert.match(await dialog.innerText(), /Review[\s\S]*\/project\/sub[\s\S]*\/missing[\s\S]*Stays parked[\s\S]*Directory unavailable/);
@@ -186,9 +193,45 @@ test("recovery.group previews a task and keeps failed offers", async (t) => {
   assert.equal(requests.length, 1);
   await control(dialog, "Open task shells").click();
   await dialog.getByText(/Shell opened/).waitFor();
+  assert.equal(await page.locator("#pane-id").textContent(), spawnedPane);
   assert.deepEqual(requests[1].request, target("recovery.group", { selected, cols: 120, rows: 40 }));
   assert.match(await dialog.locator("#recovery-status").innerText(), /Directory unavailable/);
   await control(dialog, "Review task · Build").click();
   assert.doesNotMatch(await dialog.innerText(), /\/project\/sub/);
   assert.deepEqual(errors, []);
+});
+
+test("recovery.group waits for task membership before selecting a newly parked shell", async (t) => {
+  const tasks = { revision: 1, names: {}, parked: [agent.pane_id],
+    tabs: [{ id: secondPane, name: "Build", panes: [agent.pane_id, service.pane_id] }] };
+  const { page, state, calls, dialog } = await recovery(t, true, tasks);
+  let release;
+  const pause = new Promise((resolve) => { release = resolve; });
+  await page.route("**/api/v2/actions/terminal.tasks", async (route) => {
+    if (state.workspace.panes.length) await pause;
+    await route.continue();
+  });
+  const pending = page.waitForRequest((request) => state.workspace.panes.length > 0 &&
+    request.url().endsWith("/api/v2/actions/terminal.tasks"));
+  await page.locator("#empty-recovery").click();
+  await control(dialog, "Review task · Build").click();
+  state.tasksError = true;
+  await control(dialog, "Open task shells").click();
+  await pending;
+  const assertParked = async () => {
+    assert.equal(await page.locator("#pane-id").textContent(), "");
+    assert(!calls.some(({ request }) => request.pane_id === spawnedPane &&
+      ["terminal.snapshot", "terminal.updates", "terminal.resize", "terminal.input"].includes(request.action)));
+  };
+  try {
+    await assertParked();
+  } finally {
+    release();
+  }
+  await dialog.getByText(/Shell opened/).waitFor();
+  await assertParked();
+  state.tasksError = false;
+  await page.evaluate(() => refreshWorkspace(true));
+  await page.locator("#empty-state").getByText("No visible terminals").waitFor();
+  await assertParked();
 });
