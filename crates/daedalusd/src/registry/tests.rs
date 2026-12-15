@@ -1378,6 +1378,48 @@ async fn implicit_agent_state_skips_exited_agents_and_explicit_target_stays_exac
     registry.close_all().await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn attaching_live_runner_ignores_invalid_project_environment() {
+    let dir = TempDir::new().unwrap();
+    let owner = test_registry(dir.path());
+    let root = dir.path().to_path_buf();
+    let ws = owner
+        .create_workspace("owner".into(), root.clone(), HashMap::new())
+        .await
+        .unwrap();
+    let runner = owner
+        .spawn_pane(
+            ws.id,
+            PaneRole::Runner,
+            Some(vec!["/bin/cat".to_owned()]),
+            None,
+            80,
+            24,
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+    let pane = owner.get_pane(runner.id).await.unwrap();
+    std::fs::write(root.join(".env"), [0xff]).unwrap();
+    let runtime = TempDir::new().unwrap();
+    let worker = test_registry(runtime.path());
+    worker
+        .attach_runner(root.clone(), pane.clone())
+        .await
+        .unwrap();
+    let registered = worker.list_workspaces().await;
+    pane.close().await;
+    assert_eq!(registered.len(), 1);
+    let workspace = &registered[0];
+    assert_eq!(workspace.id, ws.id);
+    assert_eq!(workspace.root_dir, root);
+    assert_eq!(workspace.panes.len(), 1);
+    assert_eq!(workspace.panes[0].id, runner.id);
+    assert!(workspace.injected_env.is_empty());
+    assert!(!workspace.needs_default_panes());
+}
+
 #[tokio::test]
 async fn pane_spawn_send_input_snapshot_resize_and_workspace_close() {
     let dir = TempDir::new().unwrap();

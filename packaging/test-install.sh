@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Offline. Only --ci-native invokes the real system installer on a CI runner.
+set -euo pipefail
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+export HOME="$root/test home" TMPDIR="$root" PATH="$root:$PATH"
+mkdir "$HOME"
+export release=1.2.3 fixture="$root/files" mode=ok
+mkdir "$fixture"
+cat > "$root/curl" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+while [[ $1 != -o ]]; do shift; done
+dest=$2
+url=${!#}
+base=https://github.com/AraneaDev/daedalus/releases
+if [[ $url == "$base/latest" ]]; then
+    echo "$base/tag/v$release"
+    exit
+fi
+[[ $url == "$base/download/v$release/"* ]]
+name=${url##*/}
+case "$mode:$name" in
+    wrong:*.sha256) sed 's/  /  other/' "$fixture/$name" > "$dest" ;;
+    *:*.sha256) cp "$fixture/$name" "$dest" ;;
+    corrupt:*) printf 'bad' > "$dest" ;;
+    partial:*) cp "$fixture/$name" "$dest"; exit 18 ;;
+    *) cp "$fixture/$name" "$dest" ;;
+esac
+STUB
+cat > "$root/sudo" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$TMPDIR/called"
+STUB
+chmod +x "$root/curl" "$root/sudo"
+installer="$(dirname "$0")/install.sh"
+dir="$HOME/.local/share/daedalus/portable"
+case "$(uname -s)" in
+    Darwin) target="macos-$(uname -m)"; package="$(uname -m).pkg" ;;
+    Linux) target=linux-x86_64; package=amd64.deb
+        if [[ -f /etc/arch-release ]]; then package=1-x86_64.pkg.tar.zst; fi ;;
+    *) exit 1 ;;
+esac
+native=daedalus-$release-$package
+portable=daedalus-ui-$release-$target
+for asset in "$native" "$portable"; do
+    printf '%s' "$asset" > "$fixture/$asset"
+    (cd "$fixture" && shasum -a 256 "$asset" > "$asset.sha256")
+done
+reject() {
+    if bash "$installer" "$@"; then echo 'Expected failure' >&2; exit 1; fi
+}
+for mode in corrupt partial wrong; do
+    reject
+    reject --portable
+    [[ ! -e "$root/called" && ! -e "$dir" ]]
+done
+mode=ok
+bash "$installer"
+grep -Fq "/$native" "$root/called"
+bash "$installer" --portable
+[[ -x "$dir/daedalus-ui" ]]
+cmp "$fixture/$portable" "$dir/daedalus-ui"
+printf 'daedalus-ui-v1\n' | cmp - "$dir/managed-v1"
+printf old > "$dir/daedalus-ui"
+mode=corrupt reject --portable
+[[ $(cat "$dir/daedalus-ui") == old ]]
+bash "$installer" --portable
+cmp "$fixture/$portable" "$dir/daedalus-ui"
+printf other > "$dir/managed-v1"
+reject --portable
+printf '#!/bin/sh\necho unsupported\n' > "$root/uname"
+chmod +x "$root/uname"
+reject
+if [[ ${1:-} == --ci-native && ${GITHUB_ACTIONS:-} == true ]]; then
+    rm "$root/sudo" "$root/uname"
+    release=${VERSION:?}
+    fixture="$PWD/dist"
+    rm "$dir/managed-v1" "$dir/daedalus-ui"
+    bash "$installer" --portable
+    cmp "$fixture/daedalus-ui-$release-$target" "$dir/daedalus-ui"
+    bash "$installer"
+fi

@@ -108,6 +108,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
+            AppEvent::UpdateFinished(result) => self.update_finished(result),
             AppEvent::Capture(reply) => {
                 if let Some(renderer) = self.renderer.as_mut()
                     && !self.occluded

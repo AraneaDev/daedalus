@@ -19,6 +19,9 @@ glyphon.workspace = true
 png = "0.18"
 serde.workspace = true
 serde_json.workspace = true
+semver = "1"
+sha2 = "0.11"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 shell-words = "1"
 tempfile.workspace = true
 tokio.workspace = true
@@ -35,6 +38,9 @@ nix.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-lite = "2"
 zbus = "6.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_System_Threading"] }
 
 [dev-dependencies]
 wgpu = { workspace = true, features = ["noop"] }

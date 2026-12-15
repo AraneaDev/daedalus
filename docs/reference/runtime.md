@@ -92,3 +92,45 @@ process has stopped before releasing the hold. The [Agent Board contract](agent-
 describes the interaction, and the
 [agent coordination guide](../guide/agent-coordination.md#recover-an-interrupted-writer)
 describes the operator steps.
+
+## Linux live Runner upgrades
+
+A dedicated Linux Runner can keep one long job and its terminal screen through a
+planned replacement of the daemon serving clients. Start the job in this mode from
+its working directory. Use a private socket directory and an unused socket path.
+The example keeps the supervisor in the foreground.
+
+```sh
+session=$(mktemp -d)
+printf 'Session socket %s\n' "$session/runner.sock"
+daedalusd --socket "$session/runner.sock" --live-runner sh -c 'while true; do date; sleep 2; done'
+```
+
+From another shell, run `daedalus-ui --no-auto-spawn --socket PATH` using the printed
+socket. The process prints its supervisor PID and the replaceable daemon PID. The
+supervisor owns the PTY, process, scrollback and terminal parser. The daemon owns
+client connections and serves the existing terminal controls. Only local Unix
+sockets are supported. Set `DAEDALUS_AUTH_TOKEN` in both shells to require a shared
+credential. The live session does not provide project management, extra terminals,
+role credentials, the external status hook or browser access.
+
+1. Install a trusted compatible release at the same daemon executable path. Verify
+   the download and use an atomic replacement. Keep the supervisor running.
+2. Send `kill -USR2 SUPERVISOR_PID` to the **live Runner supervisor** only. Sending
+   this signal to an ordinary daemon can terminate it.
+3. Watch for `Live daemon ready`. The replacement must authenticate when configured
+   and return a current screen on a private staging socket. Only then does the
+   supervisor switch the public socket and retire the old daemon. The desktop
+   reconnects. A command in flight can have an unknown outcome. Check its output
+   before repeating it.
+4. If the candidate fails startup or verification, the old daemon stays connected.
+   Correct the installation before retrying. If the active daemon crashes, the
+   supervisor retains the job offline. Send SIGUSR2 again to restore access.
+   To finish the session and its job,
+   stop the supervisor with Ctrl+C.
+
+This mode requires a compatible build on both sides. A supervisor or machine crash
+can still terminate the job. The supervisor and terminal parser themselves update
+when the session ends. For ordinary workspaces and other operating systems, finish
+jobs and restart the daemon manually. [Desktop updates](../guide/updates) leave
+running daemons alone.

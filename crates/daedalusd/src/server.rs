@@ -3,6 +3,8 @@ mod actions;
 mod connection;
 mod dispatch;
 mod legacy_actions;
+#[cfg(target_os = "linux")]
+mod live;
 mod outbound;
 #[cfg(unix)]
 mod runtime_directory;

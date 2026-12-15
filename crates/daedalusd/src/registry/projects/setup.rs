@@ -387,6 +387,12 @@ impl Registry {
     }
 
     pub(crate) async fn attach_project_setup(&self, info: &mut WorkspaceInfo) {
+        if self
+            .managed_runner
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
         if let Some(state) = self.configured_workbench(info.id).await {
             info.name = state.document.name;
             info.setup = Some(state.document.assignments);

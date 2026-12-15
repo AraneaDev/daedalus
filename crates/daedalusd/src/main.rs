@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod managed;
 use clap::Parser;
 use daedalus_proto::{
     default_events_socket_path, default_runtime_dir, default_socket_path, default_state_file_path,
@@ -13,6 +15,13 @@ use tracing_subscriber::EnvFilter;
     about = "Daedalus persistent headless runtime daemon"
 )]
 struct Args {
+    /// Linux only. Keep a single Runner alive across daemon upgrades in a private socket directory.
+    #[cfg(target_os = "linux")]
+    #[arg(long, num_args=1.., trailing_var_arg=false, allow_hyphen_values=true)]
+    live_runner: Option<Vec<String>>,
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true)]
+    live_worker: bool,
     #[arg(long, env = "DAEDALUS_SOCKET")]
     socket: Option<PathBuf>,
     #[arg(long, env = "DAEDALUS_RUNTIME_DIR")]
@@ -67,6 +76,28 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
+    #[cfg(target_os = "linux")]
+    if args.live_worker {
+        managed::worker().await?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(argv) = args.live_runner {
+        if args.web_port.is_some()
+            || args.human_token.is_some()
+            || args.automation_token.is_some()
+            || args.events_socket.is_some()
+            || args.state_file.is_some()
+            || args.runtime_dir.is_some()
+        {
+            return Err("Live Runner supports only --socket and a shared token".into());
+        }
+        let socket = args
+            .socket
+            .ok_or("Specify a private --socket for this Runner")?;
+        managed::start(socket, args.auth_token.filter(|s| !s.is_empty()), argv).await?;
+        return Ok(());
+    }
     let socket = args.socket.unwrap_or_else(default_socket_path);
     let runtime_dir = args.runtime_dir.unwrap_or_else(default_runtime_dir);
     let events_socket = args
