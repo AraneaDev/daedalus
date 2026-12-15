@@ -4,6 +4,7 @@ const actionLabels = {
   "workspace.create_and_provision": "Created workspace",
   "workspace.close": "Closed workspace", "workspace.set_project_order": "Reordered projects",
   "workspace.stop": "Stopped workspace", "workspace.start": "Started workspace",
+  "recovery.group": "Recovered terminals",
   "recovery.open": "Recovered terminal", "recovery.discard": "Discarded saved terminal",
   "recovery.history": "Changed terminal history recording", "recovery.clear": "Cleared saved terminal history",
   "workspace.provision": "Started default terminals",

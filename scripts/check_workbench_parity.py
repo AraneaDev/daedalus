@@ -23,6 +23,7 @@ FRAMED_ACTIONS = {
     "file.pick_save",
     "recovery.clear",
     "recovery.discard",
+    "recovery.group",
     "recovery.history",
     "recovery.list",
     "recovery.open",

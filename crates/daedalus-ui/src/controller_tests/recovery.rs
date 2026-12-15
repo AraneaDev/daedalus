@@ -46,6 +46,7 @@ fn request(w: &Workbench) -> (ActionRequest, u64) {
 
 fn saved() -> RecoveryState {
     RecoveryState {
+        tasks: None,
         history_enabled: false,
         entries: vec![RecoveryEntry {
             pane_id: PaneId::new(),
@@ -169,6 +170,7 @@ fn recovery_open_confirms_consuming_history_for_both_launch_choices() {
 fn recovery_history_requires_explicit_opt_in_and_confirms_opt_out() {
     for enabled in [true, false] {
         let (mut w, workspace_id) = load(RecoveryState {
+            tasks: None,
             history_enabled: !enabled,
             entries: vec![],
         });
@@ -246,4 +248,46 @@ fn recovery_clear_confirms_after_read_only_history() {
     assert!(w.idle());
     choose(&mut w, ConfirmClear);
     assert_eq!(request(&w).0, ActionRequest::RecoveryClear { workspace_id });
+}
+
+#[test]
+fn recovery_group_previews_only_saved_task_members_before_confirmation() {
+    use daedalus_proto::actions_v2::{TerminalTask, TerminalTasks};
+    let mut state = saved();
+    state.entries.extend(saved().entries);
+    state.entries.extend(saved().entries);
+    state.entries[0].available = false;
+    let panes = vec![state.entries[1].pane_id, state.entries[0].pane_id];
+    state.tasks = Some(Box::new(TerminalTasks {
+        tabs: vec![TerminalTask {
+            id: uuid::Uuid::new_v4(),
+            name: "Build".into(),
+            panes: panes.clone(),
+            vertical: false,
+            ratio: 50,
+        }],
+        ..Default::default()
+    }));
+    let (mut w, id) = load(state);
+    choose(&mut w, PreviewGroup(0));
+    assert!(
+        choices(&w)
+            .iter()
+            .any(|r| r.label().contains("Directory unavailable"))
+    );
+    assert_eq!(
+        choices(&w)
+            .iter()
+            .filter(|r| r.label().contains("/project"))
+            .count(),
+        2
+    );
+    choose(&mut w, Back);
+    assert!(w.idle());
+    choose(&mut w, PreviewGroup(0));
+    choose(&mut w, ConfirmGroup(0));
+    assert!(
+        matches!(request(&w).0, ActionRequest::RecoveryGroup { workspace_id, selected, .. }
+        if workspace_id == id && selected == panes)
+    );
 }

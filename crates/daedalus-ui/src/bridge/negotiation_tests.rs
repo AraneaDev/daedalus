@@ -1172,6 +1172,7 @@ async fn recovery_rejected_resume_refreshes_without_automatic_retry() {
                         sequence: 2,
                     },
                     result: ActionValue::Recovery(RecoveryState {
+                        tasks: None,
                         entries: vec![],
                         history_enabled: false,
                     }),

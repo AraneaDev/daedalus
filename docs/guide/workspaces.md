@@ -92,6 +92,12 @@ terminal consumes its saved entry, so copy any history you want to keep first.
 - **Open fresh shell** starts a new shell in the saved directory with the original role.
   Previously running commands, services and agents stay stopped. A missing directory
   must be restored before opening the shell. Refresh the list after restoring it.
+- **Review task** lists the saved terminals in a task, including parked terminals
+  and unavailable directories. Choose **Open task shells** to start a fresh shell
+  for each listed terminal. This keeps the task layout and parking, clears saved
+  output for successful opens and leaves services and agents stopped. Check the
+  result beside each terminal ID. If a folder is missing, restore it, refresh and
+  review the task again. Only the remaining entries appear for retry.
 - **Resume** appears for a recognized agent session. Check the provider and session ID
   before choosing it. Only the selected conversation is requested. Daedalus recognizes
   direct launches with a specific UUID, such as `codex resume <uuid>`,

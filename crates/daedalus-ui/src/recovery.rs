@@ -31,10 +31,31 @@ fn terminal_label(entry: &RecoveryEntry) -> String {
     label
 }
 
+// Indices refer to the recovery palette's immutable preview, never the live task list.
+fn group_entries(state: &RecoveryState, index: usize) -> Vec<&RecoveryEntry> {
+    let Some(tab) = state.tasks.as_ref().and_then(|tasks| tasks.tabs.get(index)) else {
+        return Vec::new();
+    };
+    tab.panes
+        .iter()
+        .filter_map(|id| state.entries.iter().find(|e| e.pane_id == *id))
+        .collect()
+}
+
 fn overview(state: &RecoveryState) -> Vec<SessionAction> {
     let mut rows = vec![row(Refresh, "Refresh recovery")];
     if state.entries.is_empty() {
         rows.push(row(Notice, "No saved terminals"));
+    }
+    if let Some(tasks) = &state.tasks {
+        for (index, tab) in tasks.tabs.iter().enumerate() {
+            if !group_entries(state, index).is_empty() {
+                rows.push(row(
+                    PreviewGroup(index),
+                    format!("Review task · {}", tab.name),
+                ));
+            }
+        }
     }
     for entry in &state.entries {
         rows.push(row(Inspect(entry.pane_id), terminal_label(entry)));
@@ -148,6 +169,43 @@ impl DaedalusApp {
         let entry = |id| state.entries.iter().find(|e| e.pane_id == id);
         let rows = match choice {
             Back => overview(state),
+            PreviewGroup(index) | ConfirmGroup(index) => {
+                let entries = group_entries(state, index);
+                let Some(first) = entries.first() else { return };
+                if choice == ConfirmGroup(index) {
+                    let role = first.role;
+                    let selected = entries.iter().map(|e| e.pane_id).collect();
+                    let (cols, rows) = self.terminal_pane_size(role);
+                    return self.request_recovery(ActionRequest::RecoveryGroup {
+                        workspace_id,
+                        selected,
+                        cols,
+                        rows,
+                    });
+                }
+                let tasks = state.tasks.as_ref().unwrap();
+                let mut rows = vec![row(Back, "Cancel")];
+                lines(&mut rows, &tasks.tabs[index].name);
+                for e in entries {
+                    lines(&mut rows, &terminal_label(e));
+                    if let Some(name) = tasks.names.get(&e.pane_id.to_string()) {
+                        lines(&mut rows, name);
+                    }
+                    lines(&mut rows, &e.cwd);
+                    if !e.available {
+                        rows.push(row(Notice, "Directory unavailable"));
+                    }
+                    if tasks.parked.contains(&e.pane_id) {
+                        rows.push(row(Notice, "Stays parked"));
+                    }
+                }
+                lines(
+                    &mut rows,
+                    "Fresh shells only. Opening a shell erases its saved history. Failed entries stay available.",
+                );
+                rows.push(row(ConfirmGroup(index), "Open task shells"));
+                rows
+            }
             Inspect(id) | HistoryBack(id) => {
                 let Some(e) = entry(id) else { return };
                 inspect(e)

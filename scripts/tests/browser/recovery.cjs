@@ -27,6 +27,15 @@ async function recovery(t, enabled = true) {
         await state.pause;
         return send({ type: "recovery", value: saved });
       }
+      if (data.action === "recovery.group") {
+        const pane = { ...userWorkspace.panes[0], id: spawnedPane, cwd: agent.cwd };
+        state.workspace = { ...state.workspace, panes: [pane] };
+        saved.entries = saved.entries.filter((entry) => entry.pane_id !== agent.pane_id);
+        return send({ type: "recovered", value: [
+          { pane_id: agent.pane_id, pane, error: null },
+          { pane_id: service.pane_id, pane: null, error: "Directory unavailable." },
+        ] });
+      }
       if (data.action === "recovery.history") saved.history_enabled = data.enabled;
       if (data.action === "recovery.clear" || !saved.history_enabled) {
         saved.entries = saved.entries.map((entry) => ({ ...entry, history: "" }));
@@ -162,4 +171,24 @@ test("a failed agent resume still offers an explicit fresh shell", async (t) => 
   await control(review, "Open fresh shell").click();
   await dialog.getByText("Terminal opened.").waitFor();
   assert.deepEqual(requests[3].request, target("recovery.open", { pane_id: agent.pane_id, resume: false, cols: 120, rows: 40 }));
+});
+
+test("recovery.group previews a task and keeps failed offers", async (t) => {
+  const { page, state, saved, requests, dialog, errors } = await recovery(t);
+  state.actions = [...commands, "recovery.group"];
+  const selected = [agent.pane_id, service.pane_id];
+  saved.tasks = { tabs: [{ name: "Build", panes: selected }], names: {}, parked: [secondPane] };
+  await page.locator("#empty-recovery").click();
+  await control(dialog, "Review task · Build").click();
+  assert.match(await dialog.innerText(), /Review[\s\S]*\/project\/sub[\s\S]*\/missing[\s\S]*Stays parked[\s\S]*Directory unavailable/);
+  await control(dialog, "Cancel").click();
+  await control(dialog, "Review task · Build").click();
+  assert.equal(requests.length, 1);
+  await control(dialog, "Open task shells").click();
+  await dialog.getByText(/Shell opened/).waitFor();
+  assert.deepEqual(requests[1].request, target("recovery.group", { selected, cols: 120, rows: 40 }));
+  assert.match(await dialog.locator("#recovery-status").innerText(), /Directory unavailable/);
+  await control(dialog, "Review task · Build").click();
+  assert.doesNotMatch(await dialog.innerText(), /\/project\/sub/);
+  assert.deepEqual(errors, []);
 });

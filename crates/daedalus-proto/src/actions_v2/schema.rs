@@ -322,6 +322,7 @@ fn description(kind: ActionKind) -> &'static str {
         ReplaceAgent => "Replace the reviewed Agent terminal",
         ClosePane => "Close a terminal and stop its process",
         RecoveryList => "Inspect dormant terminals and saved history (person only)",
+        RecoveryGroup => "Open fresh shells for selected saved terminals (person only)",
         RecoveryOpen => "Open a fresh shell or resume a specific saved agent session (person only)",
         RecoveryDiscard => "Forget a dormant terminal and its history (person only)",
         RecoveryHistory => "Enable or disable workspace history recording (person only)",
@@ -548,6 +549,7 @@ fn output(kind: ActionKind) -> Value {
             result("automation", super::AutomationState::reply_shape())
         }
         TerminalTasks | TerminalSaveTasks => result("tasks", super::TerminalTasks::reply_shape()),
+        RecoveryGroup => result("recovered", Vec::<super::RecoveryOutcome>::reply_shape()),
         RecoveryList => result("recovery", super::RecoveryState::reply_shape()),
         TerminalNewShell | RecoveryOpen | Install | LaunchAssignment | LaunchRunner | SpawnPane
         | ReplaceAgent => rpc("PaneSpawned", PaneSummary::shape()),

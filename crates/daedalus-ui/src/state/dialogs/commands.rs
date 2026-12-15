@@ -30,6 +30,8 @@ pub enum RecoveryChoice {
     Notice,
     Refresh,
     Back,
+    PreviewGroup(usize),
+    ConfirmGroup(usize),
     Inspect(PaneId),
     HistoryBack(PaneId),
     History(PaneId),

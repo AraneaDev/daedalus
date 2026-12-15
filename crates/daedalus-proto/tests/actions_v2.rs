@@ -41,6 +41,7 @@ fn catalog_and_json_decoder_enforce_typed_terminal_dimensions() {
         "setup.install",
         "terminal.spawn",
         "terminal.new_shell",
+        "recovery.group",
         "recovery.open",
         "terminal.replace_agent",
         "terminal.resize",

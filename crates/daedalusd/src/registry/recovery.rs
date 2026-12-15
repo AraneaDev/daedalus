@@ -1,7 +1,7 @@
 use super::Registry;
 use super::panes::{PaneInstallKind, PaneLaunch};
 use crate::recovery::{HISTORY_TOTAL, SavedPane, limit_history};
-use daedalus_proto::actions_v2::{RecoveryEntry, RecoveryState};
+use daedalus_proto::actions_v2::{RecoveryEntry, RecoveryOutcome, RecoveryState};
 use daedalus_proto::{PaneId, PaneStatus, PaneSummary, ProtoError, WorkspaceId};
 
 impl Registry {
@@ -54,6 +54,7 @@ impl Registry {
     }
 
     pub(crate) async fn recovery_list(&self, id: WorkspaceId) -> Result<RecoveryState, ProtoError> {
+        let tasks = self.terminal_tasks(id).await?;
         let (history_enabled, saved) = self.recovery_offers(id, None).await?;
         tokio::task::spawn_blocking(move || {
             let entries = saved
@@ -69,12 +70,43 @@ impl Registry {
                 })
                 .collect();
             RecoveryState {
+                tasks: Some(Box::new(tasks)),
                 history_enabled,
                 entries,
             }
         })
         .await
         .map_err(|err| ProtoError::Internal(err.to_string()))
+    }
+
+    pub(crate) async fn recovery_group(
+        &self,
+        id: WorkspaceId,
+        selected: Vec<PaneId>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Vec<RecoveryOutcome>, ProtoError> {
+        let unique: std::collections::HashSet<_> = selected.iter().collect();
+        if selected.is_empty() || unique.len() != selected.len() {
+            return Err(ProtoError::InvalidRequest(
+                "Select distinct saved terminals.".into(),
+            ));
+        }
+        let mut results = Vec::new();
+        // Recheck each ID under the same lifecycle lock used by individual opens.
+        // Another viewer can consume one offer without invalidating the rest.
+        for pane_id in selected {
+            let (pane, error) = match self.recovery_open(id, pane_id, false, cols, rows).await {
+                Ok(pane) => (Some(pane), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            results.push(RecoveryOutcome {
+                pane_id,
+                pane,
+                error,
+            });
+        }
+        Ok(results)
     }
 
     pub(crate) async fn recovery_open(

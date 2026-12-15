@@ -525,3 +525,102 @@ async fn recovery_reserves_before_spawn_and_rolls_back_a_failed_launch() {
     assert!(!committed.contains(&original.id.to_string()) && !committed.contains("prior output"));
     second.close_all().await;
 }
+
+async fn group_fixture(root: &Path) -> (Registry, WorkspaceId, Vec<PaneId>) {
+    let first = registry(root);
+    let id = first
+        .create_workspace("fixture".into(), root.into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let mut ids = Vec::new();
+    for path in [nested.as_path(), root] {
+        ids.push(
+            first
+                .new_shell(id, None, Some(path.display().to_string()), 80, 24)
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    let mut tasks = first.terminal_tasks(id).await.unwrap();
+    tasks.tabs.push(daedalus_proto::actions_v2::TerminalTask {
+        id: Uuid::new_v4(),
+        name: "Build".into(),
+        panes: ids.clone(),
+        vertical: true,
+        ratio: 40,
+    });
+    first.save_terminal_tasks(id, tasks).await.unwrap();
+    first.close_all().await;
+    let second = registry(root);
+    second.restore_persisted_workspaces().await.unwrap();
+    (second, id, ids)
+}
+
+async fn group(
+    registry: &Registry,
+    workspace_id: WorkspaceId,
+    selected: Vec<PaneId>,
+) -> Vec<daedalus_proto::actions_v2::RecoveryOutcome> {
+    let ActionValue::Recovered(outcomes) = person(
+        registry,
+        ActionRequest::RecoveryGroup {
+            workspace_id,
+            selected,
+            cols: 80,
+            rows: 24,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected per-pane results")
+    };
+    outcomes
+}
+
+#[tokio::test]
+async fn phase_07_group_missing_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, id, ids) = group_fixture(dir.path()).await;
+    let nested = dir.path().join("nested");
+    fs::remove_dir(&nested).unwrap();
+    let results = group(&registry, id, ids.clone()).await;
+    assert!(results[0].error.as_ref().unwrap().contains("directory"));
+    let opened = results[1].pane.as_ref().unwrap().id;
+    let remaining = list(&registry, id).await;
+    assert_eq!(remaining.entries.len(), 1);
+    assert_eq!(remaining.entries[0].pane_id, ids[0]);
+    fs::create_dir(&nested).unwrap();
+    let retry = group(&registry, id, vec![ids[0]]).await;
+    let tasks = registry.terminal_tasks(id).await.unwrap();
+    assert_eq!(
+        tasks.tabs[0].panes,
+        [retry[0].pane.as_ref().unwrap().id, opened]
+    );
+    assert!(list(&registry, id).await.entries.is_empty());
+    registry.close_all().await;
+}
+
+#[tokio::test]
+async fn phase_07_group_concurrent_viewers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, id, ids) = group_fixture(dir.path()).await;
+    let (a, b) = tokio::join!(
+        group(&registry, id, ids.clone()),
+        group(&registry, id, ids.clone())
+    );
+    for pane_id in ids {
+        assert_eq!(
+            a.iter()
+                .chain(&b)
+                .filter(|r| r.pane_id == pane_id && r.pane.is_some())
+                .count(),
+            1
+        );
+    }
+    assert_eq!(registry.list_workspaces().await[0].panes.len(), 2);
+    registry.close_all().await;
+}

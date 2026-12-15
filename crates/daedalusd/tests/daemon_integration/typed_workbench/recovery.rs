@@ -137,6 +137,12 @@ async fn automated_callers_cannot_discover_or_act_on_private_recovery_entries() 
             workspace_id,
             pane_id,
         },
+        Action::RecoveryGroup {
+            workspace_id,
+            selected: vec![pane_id],
+            cols: 80,
+            rows: 24,
+        },
         Action::RecoveryOpen {
             workspace_id,
             pane_id,
@@ -154,5 +160,41 @@ async fn automated_callers_cannot_discover_or_act_on_private_recovery_entries() 
             "{id}"
         );
     }
+    daemon.finish().await;
+}
+
+#[tokio::test]
+async fn typed_recovery_group_opens_only_selected_shells() {
+    let mut daemon = TypedFixture::start().await;
+    daemon.evidence_scenario = Some("typed_recovery_group_opens_only_selected_shells");
+    let workspace_id = daemon.workspace().await;
+    let agent = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
+    let service = daemon.spawn(workspace_id, PaneRole::Service).await.id;
+    let runner = daemon.spawn(workspace_id, PaneRole::Runner).await.id;
+    let mut daemon = restart(daemon).await;
+    let group = |selected| Action::RecoveryGroup {
+        workspace_id,
+        selected,
+        cols: 80,
+        rows: 24,
+    };
+    assert!(daemon.action(group(vec![agent, agent])).await.is_err());
+    assert!(daemon.state(workspace_id).await.panes.is_empty());
+    let ActionValue::Recovered(results) = daemon.action(group(vec![service, agent])).await.unwrap()
+    else {
+        panic!("expected per-pane results")
+    };
+    assert_eq!(
+        results.iter().map(|r| r.pane_id).collect::<Vec<_>>(),
+        [service, agent]
+    );
+    assert!(
+        results
+            .iter()
+            .all(|r| r.pane.is_some() && r.error.is_none())
+    );
+    let remaining = recovery(&mut daemon, workspace_id).await;
+    assert_eq!(remaining.entries.len(), 1);
+    assert_eq!(remaining.entries[0].pane_id, runner);
     daemon.finish().await;
 }

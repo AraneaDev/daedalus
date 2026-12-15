@@ -562,6 +562,7 @@ body:has(#agent-board:not([hidden])) .icon-control:has(> #toggle-split) { displa
 }
 #recovery { overflow-wrap: anywhere; }
 #recovery section { border-top: 1px solid var(--line); margin-top: var(--space-3); padding-top: var(--space-3); }
+#recovery-status { white-space: pre-line; }
 #recovery h3 { margin: 0; }
 #recovery p, #recovery .dialog-actions, #recovery details { margin-top: var(--space-2); }
 #recovery pre {
