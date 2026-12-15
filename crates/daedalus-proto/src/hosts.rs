@@ -189,6 +189,15 @@ impl HostBook {
         edit: HostEdit,
         expected: Option<&Self>,
     ) -> Result<Self, String> {
+        Self::edit_checked(profile, edit, expected, |_| Ok(()))
+    }
+
+    pub fn edit_checked(
+        profile: &Path,
+        edit: HostEdit,
+        expected: Option<&Self>,
+        validate: impl FnOnce(&Self) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let path = profile.with_extension("hosts.json");
         let dir = path
             .parent()
@@ -253,6 +262,7 @@ impl HostBook {
             HostEdit::Import { .. } => book.import(&config)?,
         }
         book.validate()?;
+        validate(&book)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
         serde_json::to_writer_pretty(&mut temp, &book).map_err(|e| e.to_string())?;
         temp.flush()

@@ -45,9 +45,9 @@ impl ActionFeed {
         }
     }
 
-    pub fn connection(&mut self, supported: bool) {
+    pub fn connection(&mut self, supported: bool, epoch: Option<uuid::Uuid>) {
         // The persisted cursor can belong to a prior daemon at this endpoint.
-        self.live_epoch = None;
+        self.live_epoch = epoch;
         self.supported = supported;
         self.pending = None;
         self.deadline = Instant::now();
@@ -87,7 +87,13 @@ impl ActionFeed {
         let Ok(page) = page else {
             return false;
         };
-        self.live_epoch = Some(page.cursor.epoch);
+        // A background transport can resolve to a different daemon.
+        if self
+            .live_epoch
+            .is_some_and(|epoch| epoch != page.cursor.epoch)
+        {
+            return false;
+        }
         let changed = self.saved.cursor != Some(page.cursor) || page.gap;
         if !changed {
             return false;
@@ -169,7 +175,7 @@ mod tests {
             epoch: Uuid::new_v4(),
             sequence: 8,
         };
-        feed.connection(true);
+        feed.connection(true, Some(cursor.epoch));
         let UiCommand::ReadActionEvents { token, after: None } =
             feed.request(Instant::now()).unwrap()
         else {
@@ -193,9 +199,9 @@ mod tests {
         assert!(feed.sidebar_rows(WorkspaceId::new()).is_empty());
         let mut fresh = ActionFeed::new(&profile, endpoint);
         assert_eq!(feed.live_epoch(), Some(cursor.epoch));
-        feed.connection(false);
+        feed.connection(false, None);
         assert_eq!(feed.live_epoch(), None);
-        fresh.connection(true);
+        fresh.connection(true, None);
         assert_eq!(fresh.live_epoch(), None);
         let UiCommand::ReadActionEvents {
             token: pending,

@@ -1226,7 +1226,7 @@ fn peek_addresses_require_a_live_daemon_workspace_and_pane() {
     let original = w.app.state.focused_pane_id();
     let epoch = Uuid::new_v4();
     let address = format!("daedalus://peek/{epoch}/{}/{target}", ws.id);
-    w.app.action_feed.connection(true);
+    w.app.action_feed.connection(true, Some(epoch));
     let UiCommand::ReadActionEvents { token, .. } = w
         .app
         .action_feed

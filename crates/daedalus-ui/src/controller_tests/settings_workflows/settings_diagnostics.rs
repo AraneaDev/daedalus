@@ -42,7 +42,7 @@ fn settings_scope_and_diagnostics_reject_stale_reports_and_scroll_to_attributed_
     let mut w = modern_client(workspace.clone());
     w.commands.try_iter().for_each(drop);
     w.app
-        .handle_daemon_event(UiEvent::ActionFeedCapability(true));
+        .handle_daemon_event(UiEvent::ActionFeedCapability(true, None));
 
     use daedalus_ui::theme::{ThemeName, ThemePreference};
     let controls: Vec<_> = w.app.state.settings.control_order().collect();

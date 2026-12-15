@@ -134,6 +134,17 @@ impl Machines {
         Ok(())
     }
 
+    fn check_temporary_names(&self, book: &HostBook) -> Result<(), String> {
+        if self.temporary.iter().any(|t| {
+            book.hosts
+                .iter()
+                .any(|h| h.name.to_lowercase() == t.name.to_lowercase() || h.id == t.id())
+        }) {
+            return Err("A saved machine conflicts with a temporary profile.".into());
+        }
+        Ok(())
+    }
+
     fn temporary(&self, id: Uuid) -> Option<&TemporaryProfile> {
         self.temporary.iter().find(|h| h.id() == id)
     }
@@ -378,6 +389,10 @@ impl DaedalusApp {
                 return false;
             }
         };
+        if let Err(error) = m.check_temporary_names(&book) {
+            m.read_error = Some(error);
+            return false;
+        }
         m.read_error = None;
         if book == m.book {
             return false;
@@ -419,8 +434,12 @@ impl DaedalusApp {
                     .into(),
             );
         }
-        let book =
-            HostBook::edit_if_current(&self.machines.profile, edit, Some(&self.machines.book))?;
+        let book = HostBook::edit_checked(
+            &self.machines.profile,
+            edit,
+            Some(&self.machines.book),
+            |book| self.machines.check_temporary_names(book),
+        )?;
         self.apply_machines(book);
         Ok(())
     }
