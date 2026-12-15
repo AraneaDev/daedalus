@@ -109,6 +109,8 @@ pub type Receipt = (u64, Uuid);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Destination {
     Agent(InboxPane),
+    Machine(crate::machines::HostTarget),
+    Stale(Uuid),
     Decision(AttentionTarget),
     Completion(Receipt),
     Unavailable,
@@ -151,6 +153,14 @@ impl Snapshot {
 pub struct Inbox {
     generation: u64,
     rows: Vec<Row>,
+    pub machine_name: String,
+    // Background names never verify membership or authorize terminal input.
+    pub task_index: HashMap<WorkspaceId, daedalus_proto::actions_v2::TerminalTasks>,
+    pub task_reads: HashSet<WorkspaceId>,
+    pub task_cursor: usize,
+    pub task_refresh: Option<Instant>,
+    pub machines: Vec<crate::machines::HostRow>,
+    pub stale: Vec<(Uuid, String)>,
     alerts: alerts::Alerts,
     snapshots: HashMap<WorkspaceId, Snapshot>,
     collapsed: HashSet<(WorkspaceId, PaneId)>,
@@ -175,6 +185,9 @@ impl Inbox {
             snapshot.plan_ticket = None;
         }
         *self = Self {
+            machines: std::mem::take(&mut self.machines),
+            stale: std::mem::take(&mut self.stale),
+            machine_name: std::mem::take(&mut self.machine_name),
             alerts: self.alerts.disconnected(),
             snapshots: std::mem::take(&mut self.snapshots),
             collapsed: std::mem::take(&mut self.collapsed),
@@ -187,6 +200,8 @@ impl Inbox {
     pub fn retain(&mut self, workspaces: &[WorkspaceView]) {
         let present = |id: &WorkspaceId| workspaces.iter().any(|ws| ws.id == *id);
         self.snapshots.retain(|id, _| present(id));
+        self.task_index.retain(|id, _| present(id));
+        self.task_reads.retain(present);
         self.collapsed.retain(|(ws, pane)| {
             workspaces
                 .iter()
@@ -318,6 +333,12 @@ impl Inbox {
             .find(|row| row.target == *target)
             .map(|row| GlobalCommand::InboxRow(row.key))
     }
+    pub fn machine_command(&self, target: crate::machines::HostTarget) -> Option<GlobalCommand> {
+        self.rows
+            .iter()
+            .find(|r| r.target.destination == Destination::Machine(target))
+            .map(|r| GlobalCommand::InboxRow(r.key))
+    }
     pub fn commands(&self, query: &str) -> Vec<GlobalCommand> {
         let query = query.trim().to_lowercase();
         self.rows
@@ -360,6 +381,22 @@ fn completions(board: &Board) -> impl Iterator<Item = (Receipt, &str, &str)> {
 }
 
 impl AppState {
+    pub fn searchable_tasks(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Option<&daedalus_proto::actions_v2::TerminalTasks> {
+        let shared = self
+            .task_views
+            .shared
+            .get(&workspace)
+            .filter(|_| self.task_membership_verified(workspace));
+        self.inbox
+            .task_index
+            .get(&workspace)
+            .filter(|tasks| shared.is_none_or(|current| current.revision < tasks.revision))
+            .or(shared)
+    }
+
     pub fn can_pin_inbox_pane(&self, pane: &InboxPane) -> bool {
         self.inbox.pins_supported
             && self.current_inbox_pane(pane)
@@ -371,6 +408,17 @@ impl AppState {
 
     pub fn inbox_hint(&self) -> &'static str {
         let palette = &self.action_palette;
+        if let Some(GlobalCommand::InboxRow(key)) = palette.commands.get(palette.selected_index)
+            && let Some(target) = self.inbox.target(*key)
+        {
+            match target.destination {
+                Destination::Machine(_) => {
+                    return "Enter to switch machines · Pin or mark read after switching";
+                }
+                Destination::Stale(_) => return "Stale machine · Waiting to reconnect",
+                _ => {}
+            }
+        }
         if !palette.inbox_selection_removed
             && let Some(GlobalCommand::InboxRow(key)) = palette.commands.get(palette.selected_index)
             && let Some(Target {
@@ -424,6 +472,22 @@ impl AppState {
             .is_some_and(|ws| self.agents(ws).any(|agent| agent == *target))
     }
 
+    pub fn read_machine_result(
+        &mut self,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        status: InboxStatus,
+    ) {
+        let target = InboxPane {
+            generation: self.inbox.generation,
+            workspace,
+            pane,
+            status,
+            role: self.panes[&pane].summary.role,
+        };
+        self.read_inbox_pane(&target);
+    }
+
     pub fn open_inbox_pane(&mut self, target: &InboxPane) -> bool {
         if !self.current_inbox_pane(target) {
             return false;
@@ -460,6 +524,11 @@ impl AppState {
             } else {
                 format!("{name} · {workspace}")
             };
+            let location = if self.inbox.machine_name.is_empty() {
+                location
+            } else {
+                format!("{} / {location}", self.inbox.machine_name)
+            };
             let mut add =
                 |destination: Destination, rank: u8, title: String, pane: Option<PaneId>| {
                     let target = Target {
@@ -473,7 +542,10 @@ impl AppState {
                         view.summary.workspace_id == ws.id && view.summary.pinned
                     });
                     let star = if pinned { "★ " } else { "" };
-                    let label = format!("{star}{location} · {title}");
+                    let task = pane
+                        .map(|id| crate::machines::task_label(self.searchable_tasks(ws.id), id))
+                        .unwrap_or_default();
+                    let label = format!("{star}{location} · {title}{task}");
                     let search = format!(
                         "{} {} {}",
                         label,
@@ -540,6 +612,40 @@ impl AppState {
                     }
                 }
             }
+        }
+        for remote in &self.inbox.machines {
+            let item = remote.target;
+            let target = Target {
+                workspace: item.workspace,
+                generation: self.inbox.generation,
+                destination: Destination::Machine(item),
+                pane: Some(item.pane),
+            };
+            rows.push(Row {
+                key: keys.get(&target).copied().unwrap_or_else(Uuid::new_v4),
+                target,
+                label: remote.label.clone(),
+                search: remote.search.clone(),
+                rank: item.status.map_or(5, InboxStatus::rank),
+                pinned: remote.pinned,
+            });
+        }
+        for (machine, name) in &self.inbox.stale {
+            let target = Target {
+                workspace: WorkspaceId(Uuid::nil()),
+                generation: self.inbox.generation,
+                destination: Destination::Stale(*machine),
+                pane: None,
+            };
+            let label = format!("{name} · Stale · Disconnected");
+            rows.push(Row {
+                key: keys.get(&target).copied().unwrap_or_else(Uuid::new_v4),
+                target,
+                search: label.to_lowercase(),
+                label,
+                rank: 6,
+                pinned: false,
+            });
         }
         rows.sort_by_key(|row| (row.rank, !row.pinned));
         self.inbox.rows = rows;

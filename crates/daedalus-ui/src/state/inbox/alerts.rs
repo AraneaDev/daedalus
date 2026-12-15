@@ -12,9 +12,63 @@ struct Receipt {
     waiting: Option<InboxStatus>,
 }
 
+impl Receipt {
+    fn observe(&mut self, status: InboxStatus, config: &UiConfig) -> bool {
+        let was_waiting = self.waiting;
+        self.waiting = status.waiting().then_some(status);
+        // Observe muted reports too. Unmuting should only affect future transitions.
+        match status {
+            InboxStatus::Report(report) => {
+                if self.revision.is_some_and(|seen| seen >= report.revision) {
+                    return false;
+                }
+                self.revision = Some(report.revision);
+                // A report may confirm a wait already observed via detection.
+                // Two reported revisions can contain an intervening working
+                // transition even if the UI received a single snapshot.
+                let inferred = matches!(was_waiting, Some(InboxStatus::Agent(_)));
+                match report.state {
+                    ProgramState::Blocked => config.notify_blocked && !inferred,
+                    ProgramState::Done => config.notify_done,
+                    _ => false,
+                }
+            }
+            InboxStatus::Agent(state) => {
+                state == AgentState::WaitingForApproval
+                    && was_waiting.is_none()
+                    && config.notify_blocked
+            }
+        }
+    }
+}
+
 /// Only receipts travel between connections. The pending banners and desktop
 /// activation handles belong to the old connection and must be discarded.
+#[derive(Default)]
 pub struct AlertReceipts(HashMap<(WorkspaceId, PaneId), Receipt>);
+
+impl AlertReceipts {
+    pub fn observe(&mut self, target: &crate::machines::HostTarget, config: &UiConfig) -> bool {
+        let Some(status) = target.status else {
+            return false;
+        };
+        self.0
+            .entry((target.workspace, target.pane))
+            .or_default()
+            .observe(status, config)
+    }
+
+    pub fn read(&self, target: &crate::machines::HostTarget) -> bool {
+        let Some(InboxStatus::Report(report)) = target.status else {
+            return false;
+        };
+        report.state == ProgramState::Done
+            && self
+                .0
+                .get(&(target.workspace, target.pane))
+                .is_some_and(|receipt| receipt.read_done == Some(report.revision))
+    }
+}
 
 impl super::Inbox {
     pub fn take_alert_receipts(&mut self) -> AlertReceipts {
@@ -53,31 +107,7 @@ impl Alerts {
             .receipts
             .entry((target.workspace, target.pane))
             .or_default();
-        let was_waiting = receipt.waiting;
-        receipt.waiting = target.status.waiting().then_some(target.status);
-        // Observe muted reports too. Unmuting should only affect future transitions.
-        let notify = match target.status {
-            InboxStatus::Report(report) => {
-                if receipt.revision.is_some_and(|seen| seen >= report.revision) {
-                    return None;
-                }
-                receipt.revision = Some(report.revision);
-                // A report may confirm a wait already observed via detection.
-                // Two reported revisions can contain an intervening working
-                // transition even if the UI received a single snapshot.
-                let inferred = matches!(was_waiting, Some(InboxStatus::Agent(_)));
-                match report.state {
-                    ProgramState::Blocked => config.notify_blocked && !inferred,
-                    ProgramState::Done => config.notify_done,
-                    _ => false,
-                }
-            }
-            InboxStatus::Agent(state) => {
-                state == AgentState::WaitingForApproval
-                    && was_waiting.is_none()
-                    && config.notify_blocked
-            }
-        };
+        let notify = receipt.observe(target.status, config);
         if !notify {
             return None;
         }

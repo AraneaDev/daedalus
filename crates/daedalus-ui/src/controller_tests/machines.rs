@@ -126,3 +126,237 @@ fn machines_delayed_task_confirmation_cannot_override_new_navigation() {
     assert_eq!(app.state.active_workspace_id, Some(other.id));
     assert!(!app.machines.input_blocked());
 }
+
+#[test]
+fn phase_12_host_invalid_reload() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let path = app.machines.profile.with_extension("hosts.json");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    app.open_machines();
+    assert_eq!(app.machine_rows()[1].id, id);
+    assert!(app.machine_rows()[0].error.is_some());
+    std::fs::write(&path, valid.replace("Build", "Builder")).unwrap();
+    app.open_machines();
+    assert_eq!(app.machine_rows()[1].name, "Builder");
+    assert!(app.machine_rows()[0].error.is_none());
+}
+
+#[test]
+fn phase_12_host_reload_never_retargets_active_input() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    app.choose_machine(id, None, None, None);
+    let generation = app.machines.generation;
+    let path = app.machines.profile.with_extension("hosts.json");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, valid.replace("ssh://build", "ssh://other")).unwrap();
+    assert!(!app.reload_machines());
+    assert_eq!(app.machines.generation, generation);
+    assert_eq!(app.machine_rows()[1].endpoint, "ssh://build");
+    assert_eq!(app.config.socket_path, std::path::Path::new("ssh://build"));
+    assert!(
+        app.edit_machine(HostEdit::Rename {
+            id,
+            name: "New".into()
+        })
+        .is_err()
+    );
+    app.choose_machine(Uuid::nil(), None, None, None);
+    assert_eq!(app.machine_rows()[1].endpoint, "ssh://other");
+    assert!(app.machine_rows()[0].active);
+}
+
+#[test]
+fn phase_12_host_review_cannot_enable_a_replaced_alias() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let config = w.root.path().join("ssh");
+    std::fs::write(&config, "Host trial").unwrap();
+    app.edit_machine(HostEdit::Import { path: config }).unwrap();
+    app.open_machines();
+    app.state.set_palette_query("trial".into());
+    app.confirm_machine(0);
+    let path = app.machines.profile.with_extension("hosts.json");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, valid.replace("ssh://trial", "ssh://changed")).unwrap();
+    app.confirm_machine(1);
+    let host = &app.machine_rows()[1];
+    assert_eq!(host.endpoint, "ssh://changed");
+    assert!(!host.enabled);
+    assert!(w.idle());
+}
+
+#[test]
+fn phase_12_host_refreshes_token_reference_without_restarting() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let key = "DAEDALUS_HOST_TOKEN_NEW";
+    app.machines.tokens.insert(key.into(), "only-new".into());
+    app.edit_machine(HostEdit::Add {
+        name: "Build".into(),
+        endpoint: "ssh://build".into(),
+        token_env: Some("DAEDALUS_HOST_TOKEN_MISSING".into()),
+    })
+    .unwrap();
+    let id = app.machine_rows()[1].id;
+    app.choose_machine(id, None, None, None);
+    assert!(app.machine_rows()[0].active);
+    app.open_machines();
+    app.state.set_palette_query("change token variable".into());
+    app.confirm_machine(0);
+    app.state.set_palette_query(key.into());
+    app.confirm_machine(0);
+    let saved = std::fs::read_to_string(app.machines.profile.with_extension("hosts.json")).unwrap();
+    assert!(saved.contains(key) && !saved.contains("only-new"));
+    app.choose_machine(id, None, None, None);
+    assert_eq!(app.config.auth_token.as_deref(), Some("only-new"));
+}
+
+#[test]
+fn phase_13_hosts_same_ids() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let mut ws = workspace("Project");
+    ws.panes[0].agent_state = Some(daedalus_proto::AgentState::Thinking);
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    app.open_inbox();
+    let ticket = app.fixture_monitor(id);
+    let mut snapshot = daedalus_ui::machines::HostSnapshot {
+        id,
+        connection: Uuid::new_v4(),
+        sequence: 1,
+        version: None,
+        name: String::new(),
+        tasks: Default::default(),
+        result: Ok(vec![ws.clone()]),
+    };
+    app.machine_update(ticket, snapshot.clone());
+    let local = app.state.inbox.commands("Local");
+    let remote = app.state.inbox.commands("Build");
+    assert_eq!(local.len(), 1);
+    assert_eq!(remote.len(), 1);
+    assert_ne!(local, remote);
+    assert_eq!(app.state.inbox.commands("Project").len(), 2);
+    let daedalus_ui::state::GlobalCommand::InboxRow(old) = remote[0] else {
+        panic!()
+    };
+    let generation = app.machines.generation;
+    let connection = snapshot.connection;
+    app.state.action_palette.close();
+    let (tx, rx) = channel();
+    app.notify = Box::new(move |key, _| tx.send(key).is_ok());
+    app.ui_config.desktop_notifications = true;
+    snapshot.sequence = 2;
+    ws.panes[0].agent_state = Some(daedalus_proto::AgentState::WaitingForApproval);
+    ws.panes[0].pinned = true;
+    snapshot.result = Ok(vec![ws.clone()]);
+    app.machine_update(ticket, snapshot.clone());
+    let alert = rx.try_recv().unwrap().unwrap();
+    assert!(app.activate_alert(alert.clone()));
+    assert_eq!(app.machines.generation, generation);
+    assert!(app.state.inbox.target(old).is_none());
+    let daedalus_ui::state::GlobalCommand::InboxRow(selected) =
+        app.state.action_palette.commands[app.state.action_palette.selected_index]
+    else {
+        panic!()
+    };
+    assert_eq!(
+        app.state.inbox.commands("Pinned"),
+        vec![daedalus_ui::state::GlobalCommand::InboxRow(selected)]
+    );
+    app.inbox_shortcut(true);
+    app.inbox_shortcut(false);
+    assert!(
+        !w.commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, UiCommand::SetPinned { .. }))
+    );
+    let late = snapshot.clone();
+    snapshot.sequence = 3;
+    snapshot.result = Err("offline".into());
+    app.machine_update(ticket, snapshot.clone());
+    assert!(app.state.action_palette.inbox_selection_removed);
+    assert_eq!(app.state.inbox.commands("Stale").len(), 1);
+    app.open_inbox_row(selected);
+    assert_eq!(app.machines.generation, generation);
+    snapshot.sequence = 4;
+    snapshot.connection = Uuid::new_v4();
+    snapshot.result = Ok(vec![ws.clone()]);
+    app.machine_update(ticket, snapshot.clone());
+    app.machine_update(ticket, late);
+    assert_eq!(app.machine_rows()[1].connection, Some(snapshot.connection));
+    app.choose_machine(id, Some(connection), Some(ws.id), Some(ws.panes[0].id));
+    assert_eq!(app.machines.generation, generation);
+    app.state.action_palette.close();
+    assert!(!app.activate_alert(alert));
+    app.open_inbox();
+    let daedalus_ui::state::GlobalCommand::InboxRow(key) = app.state.inbox.commands("Build")[0]
+    else {
+        panic!()
+    };
+    app.open_inbox_row(key);
+    assert_ne!(generation, app.machines.generation);
+    assert!(app.machines.input_blocked());
+    app.handle_daemon_event(UiEvent::Disconnected);
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    app.handle_daemon_event(UiEvent::Connected);
+    assert!(app.machines.input_blocked());
+    assert!(!app.send_command(UiCommand::SendInput {
+        pane_id: ws.panes[0].id,
+        data: b"reply".to_vec()
+    }));
+}
+
+#[test]
+fn phase_13_unvisited_task_search_does_not_authorize_input() {
+    use daedalus_proto::actions_v2::{ActionRequest, TerminalTask, TerminalTasks};
+    let mut w = Workbench::new();
+    let first = workspace("First");
+    let mut second = workspace("Other");
+    second.panes[0].agent_state = Some(daedalus_proto::AgentState::Thinking);
+    let id = second.id;
+    let pane = second.panes[0].id;
+    w.app.state.set_workspaces(vec![first.clone(), second]);
+    w.app.handle_daemon_event(UiEvent::TasksCapability(true));
+    w.app.refresh_tasks();
+    w.app.open_inbox();
+    let read = w
+        .commands
+        .try_iter()
+        .find_map(|cmd| match cmd {
+            UiCommand::TerminalTasks {
+                request,
+                navigation,
+                ..
+            } if *request == (ActionRequest::TerminalTasks { workspace_id: id }) => {
+                Some(navigation)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let tasks = TerminalTasks {
+        tabs: vec![TerminalTask {
+            id: Uuid::new_v4(),
+            name: "Delivery".into(),
+            panes: vec![pane],
+            vertical: false,
+            ratio: 50,
+        }],
+        ..Default::default()
+    };
+    w.app.handle_daemon_event(UiEvent::TerminalTasks {
+        workspace_id: id,
+        navigation: read,
+        select: None,
+        result: Ok(tasks),
+    });
+    assert_eq!(w.app.state.inbox.commands("Delivery").len(), 1);
+    assert_eq!(w.app.state.active_workspace_id, Some(first.id));
+    assert!(!w.app.state.task_membership_verified(id));
+    assert_eq!(w.app.state.task_views.pending, Some(first.id));
+}

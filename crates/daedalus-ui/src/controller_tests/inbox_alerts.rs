@@ -419,3 +419,76 @@ fn phase_05_alert_machine_switch_keeps_delivery_budget() {
     drop(rx.try_recv().unwrap());
     assert!((w.app.notify)(None, "Test notification"));
 }
+
+#[test]
+fn phase_13_hosts_late_snapshot() {
+    let (mut w, mut list) = setup();
+    let remote = second_machine(&mut w);
+    let alerts = capture_alerts(&mut w);
+    w.app.choose_machine(remote, None, None, None);
+    report(&mut list, ProgramState::Done, 1);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(list.clone()));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    let stale = alerts.try_recv().unwrap().unwrap();
+    let generation = w.app.machines.generation;
+    let path = w.app.machines.profile.with_extension("hosts.json");
+    let book = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, book.replace("ssh://build", "ssh://other")).unwrap();
+    w.app.choose_machine(uuid::Uuid::nil(), None, None, None);
+    w.app.choose_machine(remote, None, None, None);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(list.clone()));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    w.app
+        .route_machine_event(generation, UiEvent::WorkspacesLoaded(vec![]));
+    assert!(!w.app.activate_alert(stale));
+    assert!(
+        w.app.activate_alert(
+            alerts
+                .try_recv()
+                .expect("replacement host needs independent receipts")
+                .unwrap()
+        )
+    );
+}
+
+#[test]
+fn phase_13_monitored_transition_notifies_once_after_switch() {
+    for status in [ProgramState::Blocked, ProgramState::Done] {
+        let (mut w, mut list) = setup();
+        let remote = second_machine(&mut w);
+        let alerts = capture_alerts(&mut w);
+        let ticket = w.app.fixture_monitor(remote);
+        report(&mut list, ProgramState::Working, 1);
+        let mut snapshot = daedalus_ui::machines::HostSnapshot {
+            id: remote,
+            connection: uuid::Uuid::new_v4(),
+            sequence: 1,
+            version: None,
+            name: String::new(),
+            tasks: Default::default(),
+            result: Ok(list.clone()),
+        };
+        w.app.machine_update(ticket, snapshot.clone());
+        report(&mut list, status, 2);
+        snapshot.sequence = 2;
+        snapshot.result = Ok(list.clone());
+        w.app.machine_update(ticket, snapshot);
+        assert!(w.app.activate_alert(alerts.try_recv().unwrap().unwrap()));
+        let palette = &w.app.state.action_palette;
+        let daedalus_ui::state::GlobalCommand::InboxRow(key) =
+            palette.commands[palette.selected_index]
+        else {
+            panic!()
+        };
+        w.app.open_inbox_row(key);
+        w.app
+            .handle_daemon_event(UiEvent::WorkspacesLoaded(list.clone()));
+        w.app.handle_daemon_event(UiEvent::Connected);
+        assert_eq!(w.app.state.focused_pane_id(), Some(list[1].panes[2].id));
+        assert!(alerts.try_recv().is_err());
+        w.app.open_inbox();
+        assert!(w.app.state.inbox.commands("Done").is_empty());
+    }
+}

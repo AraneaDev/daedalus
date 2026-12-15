@@ -19,6 +19,7 @@ pub(crate) const RAIL_SESSION: u64 = 0;
 
 impl DaedalusApp {
     pub(crate) fn open_inbox(&mut self) {
+        self.sync_machine_inbox();
         self.pointer.painted_inbox.clear();
         self.state.open_action_palette();
         let palette = &mut self.state.action_palette;
@@ -231,6 +232,11 @@ impl DaedalusApp {
             self.state.inbox.query = self.state.action_palette.query.clone();
             self.state.inbox.selection = Some(target.clone());
             match &target.destination {
+                Destination::Machine(item) => {
+                    self.choose_machine_result(*item);
+                    return;
+                }
+                Destination::Stale(_) => return,
                 Destination::Agent(agent) => {
                     if self.open_inbox_terminal(agent) {
                         return;

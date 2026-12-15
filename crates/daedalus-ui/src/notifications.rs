@@ -16,6 +16,15 @@ pub(super) struct AlertKey {
 }
 
 impl AlertKey {
+    pub(super) fn remote(target: daedalus_ui::machines::HostTarget, event: Uuid) -> Self {
+        Self {
+            machine: target.machine,
+            connection: target.connection,
+            event,
+            workspace: target.workspace,
+            pane: target.pane,
+        }
+    }
     fn new((machine, connection): (Uuid, Uuid), event: Uuid, target: &InboxPane) -> Self {
         Self {
             machine,
@@ -52,6 +61,34 @@ impl DaedalusApp {
         };
         if self.machines.input_blocked() || !self.state.workspace_banner_allowed() {
             return false;
+        }
+        if key.machine != source.0 {
+            let Some(target) = self
+                .machines
+                .remote_alerts
+                .iter()
+                .find_map(|(&target, &event)| {
+                    (AlertKey::remote(target, event) == key).then_some(target)
+                })
+            else {
+                return false;
+            };
+            // A helper click only reveals the exact row. Enter authorizes switching.
+            self.open_inbox();
+            self.state.action_palette.query.clear();
+            self.state.refresh_command_palette();
+            let command = self.state.inbox.machine_command(target);
+            if command
+                .and_then(|cmd| self.state.action_palette.select_global(&cmd))
+                .is_none()
+            {
+                return false;
+            }
+            if let Some(window) = &self.window {
+                window.set_minimized(false);
+                window.focus_window();
+            }
+            return true;
         }
         let live: Vec<_> = self
             .state

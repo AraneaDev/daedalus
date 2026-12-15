@@ -15,6 +15,9 @@ use daedalus_ui::{
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+// Background metadata replies must never complete an interactive task read.
+const INDEX_READ: u64 = u64::MAX;
+
 type Selection = Option<TaskSelection>;
 
 impl DaedalusApp {
@@ -27,16 +30,40 @@ impl DaedalusApp {
             return;
         }
         self.state.task_views.refresh_at = Some(Instant::now() + Duration::from_secs(5));
-        if self.state.task_views.pending == Some(workspace_id) {
-            return;
-        }
         let request = if self.state.task_views.trees_supported {
             ActionRequest::TerminalTaskTrees { workspace_id }
         } else {
             ActionRequest::TerminalTasks { workspace_id }
         };
-        if self.task_request(request, None) {
+        if self.state.task_views.pending != Some(workspace_id) && self.task_request(request, None) {
             self.state.task_views.pending = Some(workspace_id);
+        }
+        self.refresh_task_index(workspace_id);
+    }
+
+    fn refresh_task_index(&mut self, active: WorkspaceId) {
+        let now = Instant::now();
+        if self.state.inbox.task_refresh.is_some_and(|due| due > now) {
+            return;
+        }
+        self.state.inbox.task_refresh = Some(now + Duration::from_secs(5));
+        for _ in 0..self.state.workspaces.len() {
+            if self.state.inbox.task_reads.len() >= 2 {
+                break;
+            }
+            let cursor = self.state.inbox.task_cursor % self.state.workspaces.len();
+            self.state.inbox.task_cursor = cursor + 1;
+            let workspace_id = self.state.workspaces[cursor].id;
+            if workspace_id != active
+                && !self.state.inbox.task_reads.contains(&workspace_id)
+                && self.send_command(UiCommand::TerminalTasks {
+                    request: Box::new(ActionRequest::TerminalTasks { workspace_id }),
+                    navigation: INDEX_READ,
+                    select: None,
+                })
+            {
+                self.state.inbox.task_reads.insert(workspace_id);
+            }
         }
     }
 
@@ -86,6 +113,16 @@ impl DaedalusApp {
         select: Selection,
         result: Result<TerminalTasks, String>,
     ) {
+        if navigation == INDEX_READ {
+            if self.state.inbox.task_reads.remove(&workspace) {
+                if let Ok(tasks) = result {
+                    self.state.inbox.task_index.insert(workspace, tasks);
+                } else {
+                    self.state.inbox.task_index.remove(&workspace);
+                }
+            }
+            return;
+        }
         self.receive_layout(
             workspace,
             navigation,

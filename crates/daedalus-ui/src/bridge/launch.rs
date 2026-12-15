@@ -33,7 +33,7 @@ pub(super) async fn connect_endpoint(
     if let Some(uri) = ssh_uri(endpoint) {
         let target = SshTarget::parse(uri)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
-        let tunnel = SshTunnel::start(target).await?;
+        let tunnel = SshTunnel::start_background(target).await?;
         let stream = IpcStream::connect(tunnel.local_endpoint()).await?;
         Ok((stream, Some(tunnel)))
     } else {

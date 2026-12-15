@@ -51,7 +51,9 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
         };
         let current = if active { " · Current" } else { "" };
         machines.push(row(
-            if enabled {
+            if enabled && !active && !primary && connection.is_none() {
+                Choice::Test(id)
+            } else if enabled {
                 open(None, None)
             } else {
                 Choice::Review { id, enabled: true }
@@ -60,7 +62,22 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
         ));
         if !primary {
             if enabled {
-                edits.push(row(Choice::Test(id), format!("Test connection · {name}")));
+                edits.push(row(
+                    Choice::Test(id),
+                    format!("Test connection · Refresh SSH credentials · {name}"),
+                ));
+                if !active {
+                    edits.push(row(
+                        Choice::TokenVariable(id),
+                        format!("Change token variable · {name}"),
+                    ));
+                }
+                if let Some(command) = daedalus_proto::hosts::login_command(&endpoint) {
+                    edits.push(row(
+                        Choice::Test(id),
+                        format!("Sign in manually with {command} · Enter to retest {name}"),
+                    ));
+                }
             }
             edits.push(row(Choice::Rename(id), format!("Rename · {name}")));
             if !active {
@@ -130,6 +147,7 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
 
 impl DaedalusApp {
     pub(super) fn open_machines(&mut self) {
+        self.reload_machines();
         let choices = machine_choices(self.machine_rows());
         self.show_machine_picker(MachinePicker {
             title: "Machines",
@@ -171,7 +189,9 @@ impl DaedalusApp {
         let choice = choice.clone();
         let value = palette.query.trim().to_owned();
         palette.close();
-        if let Err(message) = self.run_machine_choice(choice, value) {
+        if self.reload_machines() && !matches!(choice, Choice::Refresh) {
+            self.show_toast("Machines changed. Reopen Machines and choose again.", true);
+        } else if let Err(message) = self.run_machine_choice(choice, value) {
             self.show_toast(message, true);
         }
         self.request_redraw();
@@ -187,6 +207,19 @@ impl DaedalusApp {
                 pane,
             } => self.choose_machine(id, connection, workspace, pane),
             Choice::Test(id) => self.test_machine(id)?,
+            Choice::TokenVariable(id) => self.machine_field(
+                "Change token variable",
+                "DAEDALUS_HOST_TOKEN_… · Leave empty to clear",
+                Choice::SaveTokenVariable(id),
+                "Save variable name and reconnect monitor",
+            ),
+            Choice::SaveTokenVariable(id) => {
+                self.edit_machine(HostEdit::TokenVariable {
+                    id,
+                    token_env: (!value.is_empty()).then_some(value),
+                })?;
+                self.open_machines();
+            }
             Choice::Import => {
                 let path = self
                     .ssh_config_path()
@@ -274,7 +307,7 @@ impl DaedalusApp {
                 };
                 self.show_machine_picker(MachinePicker {
                     title: "Review machine",
-                    hint: "Select an action to confirm",
+                    hint: "Check SSH alias and proxy settings before enabling",
                     search: false,
                     choices: vec![
                         row(Choice::Refresh, "Cancel"),
