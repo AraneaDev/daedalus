@@ -127,6 +127,7 @@ struct ConnState {
     grant: Grant,
     local_socket: bool,
     local_registration: Option<DesktopRegistration>,
+    pending_command: Option<super::machine_command::Review>,
 }
 
 pub(super) async fn handle_client(
@@ -184,6 +185,7 @@ pub(super) async fn handle_client(
             local_registration: None,
             #[cfg(unix)]
             upload: None,
+            pending_command: None,
         },
     );
 
@@ -269,6 +271,7 @@ async fn reader_task(
         match frame {
             Ok(Some(req)) => {
                 let finish_during_shutdown = must_finish_during_shutdown(&req.payload);
+                let confirming = matches!(req.payload, ClientMessage::ConfirmMachineCommand { .. });
                 let dispatch = dispatch_connection_message(&mut state, req.payload);
                 let result = if finish_during_shutdown {
                     // Blocking Git and Compose commands can outlive their await.
@@ -278,6 +281,10 @@ async fn reader_task(
                     tokio::select! {
                         biased;
                         _ = wait_until_set(&mut reader_shutdown) => break,
+                        // Confirmation occupies this connection exclusively. EOF or
+                        // further input cancels execution and closes the connection.
+                        _ = tokio::io::AsyncReadExt::read_u8(&mut reader), if confirming => break,
+                        _ = wait_until_set(&mut reader_lag), if confirming => break,
                         result = dispatch => result,
                     }
                 };
@@ -309,6 +316,7 @@ async fn dispatch_connection_message(
     state: &mut ConnState,
     payload: ClientMessage,
 ) -> Result<ResponsePayload, ProtoError> {
+    let review = state.pending_command.take();
     if let Some(workspace) = state.grant.workspace
         && !matches!(payload, ClientMessage::Authenticate { .. })
         && !agent_scope_allows(&payload, workspace)
@@ -399,6 +407,16 @@ async fn dispatch_connection_message(
                 )
                 .await;
             Ok(ResponsePayload::WorktreeProvisioned(provisioned))
+        }
+        ClientMessage::ReviewMachineCommand(command) => {
+            let review =
+                super::machine_command::Review::prepare(&state.registry, state.grant, command)?;
+            let response = review.response();
+            state.pending_command = Some(review);
+            Ok(response)
+        }
+        ClientMessage::ConfirmMachineCommand { challenge } => {
+            super::machine_command::confirm(&state.registry, state.grant, review, challenge).await
         }
         ClientMessage::RegisterDesktopClient { session_id } => {
             if state.local_registration.is_some() {
@@ -532,6 +550,104 @@ mod tests {
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::agent_bus::Request as Bus;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_review_requires_owner_and_is_consumed_on_its_connection() {
+        use crate::persistence::StateStore;
+        use daedalus_proto::{actions::ActionOrigin, rpc::MachineCommand};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let runtime = tempfile::TempDir::new().unwrap();
+        let policy = runtime.path().join("state.commands.json");
+        let enable = || fs::write(&policy, r#"{"enabled":true,"machine":"lab"}"#).unwrap();
+        enable();
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(runtime.path()).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::new(runtime.path().join("state"))),
+        ));
+        let connection = |origin| ConnState {
+            registry: registry.clone(),
+            credentials: Arc::default(),
+            filter: Arc::default(),
+            grant: Grant::full(origin),
+            local_socket: true,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+        };
+        let request = ClientMessage::ReviewMachineCommand(MachineCommand {
+            machine: "lab".into(),
+            argv: vec!["/bin/echo".into(), "a b".into(), "$HOME".into()],
+            timeout_seconds: 5,
+        });
+        for origin in [
+            ActionOrigin::DaemonRpc,
+            ActionOrigin::AutomationAuthenticated,
+        ] {
+            assert!(
+                dispatch_connection_message(&mut connection(origin), request.clone())
+                    .await
+                    .is_err()
+            );
+        }
+        let mut owner = connection(ActionOrigin::HumanAuthenticated);
+        let mut other = connection(ActionOrigin::HumanAuthenticated);
+        let confirmation = |reply| match reply {
+            ResponsePayload::MachineCommandReview { challenge, .. } => {
+                ClientMessage::ConfirmMachineCommand { challenge }
+            }
+            _ => panic!("missing review"),
+        };
+        let confirm = confirmation(
+            dispatch_connection_message(&mut owner, request.clone())
+                .await
+                .unwrap(),
+        );
+        assert!(
+            dispatch_connection_message(&mut other, confirm.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            matches!(dispatch_connection_message(&mut owner, confirm.clone()).await,
+            Ok(ResponsePayload::MachineCommandOutput(output)) if output.stdout == b"a b $HOME\n")
+        );
+        assert!(
+            dispatch_connection_message(&mut owner, confirm)
+                .await
+                .is_err()
+        );
+
+        let confirm = confirmation(
+            dispatch_connection_message(&mut owner, request.clone())
+                .await
+                .unwrap(),
+        );
+        fs::write(&policy, "{}").unwrap();
+        assert!(
+            dispatch_connection_message(&mut owner, confirm.clone())
+                .await
+                .is_err()
+        );
+        enable();
+        assert!(
+            dispatch_connection_message(&mut owner, confirm)
+                .await
+                .is_err()
+        );
+        registry
+            .managed_runner
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(
+            dispatch_connection_message(&mut owner, request)
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn an_agent_token_cannot_send_as_the_person() {
         use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
@@ -598,6 +714,7 @@ mod tests {
             local_registration: None,
             #[cfg(unix)]
             upload: None,
+            pending_command: None,
         };
         let refused = |result: Result<ResponsePayload, ProtoError>| matches!(result, Err(ProtoError::Unauthorized(message)) if message.contains("agent token"));
         assert!(refused(

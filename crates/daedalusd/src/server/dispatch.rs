@@ -140,6 +140,11 @@ async fn dispatch(
                 home_dir: std::env::home_dir(),
             }))
         }
+        ClientMessage::ReviewMachineCommand(_) | ClientMessage::ConfirmMachineCommand { .. } => {
+            Err(ProtoError::Unauthorized(
+                "Machine commands require direct IPC.".into(),
+            ))
+        }
         ClientMessage::Authenticate { .. } => Ok(ResponsePayload::Ok),
         ClientMessage::CreateManualWorkspace { name, root_dir } => {
             Ok(ResponsePayload::WorkspaceCreated(

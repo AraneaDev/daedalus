@@ -1,0 +1,38 @@
+# Run one command on a machine
+
+Commands are off by default. On a Unix daemon, configure a distinct
+`DAEDALUS_HUMAN_TOKEN` for the owner and keep it out of shared and agent
+environments. Anyone with that token can confirm commands as the daemon's
+OS account. Use a protected local socket or trusted SSH connection.
+
+To enable a server, append `.commands.json` to its full state file path.
+For example, beside `state.json`, create `state.json.commands.json` in a
+private directory as the daemon owner with mode 0600. Use a unique machine ID
+of 1–128 ASCII letters, digits, dots, underscores or hyphens.
+
+```json
+{"enabled":true,"machine":"lab-1"}
+```
+
+Set the CLI's `DAEDALUS_AUTH_TOKEN` to the human credential, or select a
+saved SSH host whose token environment variable holds that credential.
+
+```sh
+daedalus-ctl machine-command --machine lab-1 --timeout-seconds 10 -- /usr/bin/uname -a
+```
+
+Review the machine, timeout and exact arguments, then type the machine ID
+at the terminal. The daemon accepts a matching confirmation once, within
+60 seconds, as the next request on that connection. It checks the policy
+again at confirmation. Remove the file or set `enabled` to false to prevent
+new executions. File permissions granted through machine file access do
+not enable commands.
+
+The program runs directly from `/` with only `PATH=/usr/bin:/bin`, closed
+input, no PTY and no saved session. Use an absolute executable and at most
+256 argument strings including the executable, totaling at most 32 KiB.
+The daemon captures the first 64 KiB of each stream separately. The CLI
+reports truncation and returns the program's exit status, or 124 on timeout
+(default 15 seconds, range 1–60). Disconnect to cancel. The daemon stops the
+process group on exit, timeout or disconnect. A program that deliberately
+detaches from its group can outlive it. Only run trusted programs.

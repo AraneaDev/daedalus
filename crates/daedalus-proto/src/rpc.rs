@@ -350,6 +350,27 @@ pub enum ClientMessage {
         turn: uuid::Uuid,
         acknowledge: bool,
     },
+    ReviewMachineCommand(MachineCommand),
+    ConfirmMachineCommand {
+        challenge: uuid::Uuid,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineCommand {
+    pub machine: String,
+    pub argv: Vec<String>,
+    pub timeout_seconds: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub timed_out: bool,
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -519,6 +540,11 @@ pub enum ResponsePayload {
         turn: uuid::Uuid,
         complete: bool,
     },
+    MachineCommandReview {
+        challenge: uuid::Uuid,
+        command: MachineCommand,
+    },
+    MachineCommandOutput(CommandOutput),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
