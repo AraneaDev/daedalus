@@ -663,3 +663,19 @@ test("agent rail preserves a pending click across an unrelated status change", {
   assert.equal(await page.evaluate(() => workspaceId), second.id);
   assert.deepEqual(errors, []);
 });
+
+test("agent rail rejects a parked helper before switching workspaces or focusing a fallback", async (t) => {
+  const first = workspace(fixture.workspace, "Main", "Mercury", fixture.pane);
+  const second = workspace(spawnedPane, "Preview", "Venus", secondPane);
+  second.panes.push({ ...second.panes[0], id: replacementPane, agent_state: "idle", session_name: "Fallback" });
+  const { page, errors } = await start(t, first, async (page, state) => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    state.workspaces = [first, second];
+    state.tasks = { revision: 1, tabs: [], names: {}, parked: [secondPane] };
+  });
+  await page.locator("#agent-rail").getByRole("button", { name: /Reviewer.*Preview/ }).click();
+  await page.getByText("This terminal is parked. Restore it in Organize.", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => workspaceId), first.id);
+  assert.equal(await page.locator("#pane-id").textContent(), fixture.pane);
+  assert.deepEqual(errors, []);
+});

@@ -7,7 +7,7 @@ import { button, byId, element, on, stableList, storageGet, storageSet } from ".
 import { workspaceGroups, workspaceLabel } from "./workbench-workspace-rail-model.js";
 import {
   announce, captureConnection, captureTerminalNavigation, execute, focusTerminalCapture, labeledPanes, refreshWorkspace, request, rpc,
-  selectInboxWorkspace, session, showDialog, sidebarWorkspaces,
+  selectInboxWorkspace, session, showDialog, sidebarWorkspaces, terminalTasks,
 } from "./workbench.js";
 
 const dialog = byId("agent-inbox");
@@ -373,13 +373,20 @@ async function activate(item, alertCurrent) {
     const view = item.kind === "pane" ? null : await snapshot(workspace, item.connection);
     const matches = view ? view.state && boardItems(view).some(({ key, pane }) => key === item.key && pane === item.pane)
       : workspace.panes.some((pane) => pane.workspace_id === workspace.id && paneItem(pane)?.key === item.key);
+    const prepared = !view && matches ? await terminalTasks.forSelection(item.workspace) : null;
     if (!matches || ticket !== visit || !valid() || !sidebarWorkspaces().has(item.workspace)) {
       throw new Error(unavailable);
+    }
+    if (prepared?.tasks?.parked.includes(item.pane)) {
+      const message = "This terminal is parked. Restore it in Organize.";
+      if (dialog.open) status.textContent = message;
+      else announce(message, true);
+      return;
     }
     selected = item.key;
     if (dialog.open) dialog.close();
     byId("workspace-views").append(back);
-    if (!await selectInboxWorkspace(workspace, view ? null : item.pane)) return;
+    if (!await selectInboxWorkspace(workspace, view ? null : item.pane, prepared)) return;
     if (view) review(item, view);
     else if (session.paneId === item.pane) {
       if (item.alert === "done") markRead(item);
