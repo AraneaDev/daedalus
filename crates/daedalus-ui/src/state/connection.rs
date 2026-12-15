@@ -62,6 +62,7 @@ impl AppState {
         }
         self.task_views.verified.clear();
         self.task_views.supported = false;
+        self.task_views.trees_supported = false;
         self.task_views.pending = None;
         self.task_views.refresh_at = None;
         if self.action_palette.task_picker.is_some() {

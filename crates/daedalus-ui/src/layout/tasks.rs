@@ -3,7 +3,10 @@ use super::{
     resolve_workbench_canvas,
 };
 use crate::state::AppState;
-use daedalus_proto::PaneRole;
+use daedalus_proto::{
+    PaneRole,
+    task_tree::{Axis, SplitNode},
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskTab {
@@ -57,7 +60,28 @@ impl WorkspaceLayout {
         self.stacked = task.vertical;
         let metrics = LayoutMetrics::for_scale(input.scale_factor);
         let bounds = resolve_workbench_canvas(input, &metrics).bounds;
-        let count = state.task_positions().len().max(1);
+        let visible = state.task_positions();
+        if let Some(tree) = state
+            .task_tree()
+            .and_then(|tree| tree.map_leaves(&|id| visible.contains(&id).then_some(id)))
+        {
+            let mut regions = Vec::new();
+            tree_regions(&tree, bounds, &mut regions);
+            self.panes.clear();
+            for (position, outer) in [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
+                .into_iter()
+                .zip(regions)
+            {
+                let (role, failed) = state.pane_at(position).map_or((position, false), |p| {
+                    (p.summary.role, p.summary.has_failure_trace)
+                });
+                self.panes.push(build_pane_rect(
+                    position, outer, &metrics, input, role, failed,
+                ));
+            }
+            return;
+        }
+        let count = visible.len().max(1);
         let total = if task.vertical {
             bounds.height
         } else {
@@ -94,4 +118,34 @@ impl WorkspaceLayout {
             start += size;
         }
     }
+}
+
+// Projection and screen positions both follow depth-first leaf order.
+fn tree_regions(node: &SplitNode, bounds: Rect, regions: &mut Vec<Rect>) {
+    let SplitNode::Split {
+        axis,
+        ratio,
+        first,
+        second,
+    } = node
+    else {
+        regions.push(bounds);
+        return;
+    };
+    let fraction = f32::from(*ratio) / 100.;
+    let (mut a, mut b) = (bounds, bounds);
+    match axis {
+        Axis::Horizontal => {
+            a.width *= fraction;
+            b.x += a.width;
+            b.width -= a.width;
+        }
+        Axis::Vertical => {
+            a.height *= fraction;
+            b.y += a.height;
+            b.height -= a.height;
+        }
+    }
+    tree_regions(first, a, regions);
+    tree_regions(second, b, regions);
 }

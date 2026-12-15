@@ -259,7 +259,13 @@ fn terminal_new_shell_targets_selected_sibling_and_explicit_daemon_directory() {
             assert!(
                 matches!(*request,ActionRequest::TerminalNewShell{workspace_id,sibling:Some(id),cwd:ref path,..} if workspace_id==ws.id && id==pane && path.as_deref()==cwd)
             );
-            assert_eq!(select, Some((Some(tasks.tabs[0].id), None)));
+            assert_eq!(
+                select,
+                Some(daedalus_ui::bridge::TaskSelection::Focus(
+                    Some(tasks.tabs[0].id),
+                    None
+                ))
+            );
             break;
         }
     }
@@ -450,4 +456,128 @@ fn remote_task_closure_pauses_input_before_and_after_the_task_reply() {
     w.app.activate_session(HitTarget::SelectSession(second));
     w.app.commit_text("confirmed".into());
     assert!(matches!(w.command(),UiCommand::SendTerminalText{pane_id,..} if pane_id==second));
+}
+
+#[test]
+fn phase_09_native_task_trees() {
+    use daedalus_proto::task_tree::{Axis, TaskLayout};
+    let (mut w, ws, mut tasks) = fixture();
+    tasks.tabs[0].panes.truncate(3);
+    tasks.revision += 1;
+    let task = tasks.tabs[0].id;
+    let focus = tasks.tabs[0].panes[1];
+    let other = tasks.tabs[0].panes[2];
+    w.app
+        .handle_daemon_event(UiEvent::TaskTreesCapability(true));
+    w.app.refresh_tasks();
+    let UiCommand::TerminalTasks {
+        request,
+        navigation,
+        select,
+    } = w.command()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        *request,
+        ActionRequest::TerminalTaskTrees {
+            workspace_id: ws.id
+        }
+    );
+    w.app.handle_daemon_event(UiEvent::TerminalTaskTrees {
+        workspace_id: ws.id,
+        navigation,
+        select,
+        layout: TaskLayout {
+            tasks,
+            trees: Default::default(),
+        },
+    });
+    w.app.state.switch_task(Some(task));
+    w.app.activate_session(HitTarget::SelectSession(focus));
+    choose(&mut w, TaskChoice::Nest(focus, other, Axis::Vertical));
+    loop {
+        let command = w.command();
+        if let UiCommand::TerminalTasks {
+            request,
+            navigation,
+            select,
+        } = command
+            && let ActionRequest::TerminalSaveTaskTrees {
+                workspace_id,
+                mut layout,
+            } = *request
+        {
+            assert!(layout.trees[&task.to_string()].matches(&layout.tasks.tabs[0]));
+            layout.tasks.revision += 1;
+            w.app.handle_daemon_event(UiEvent::TerminalTaskTrees {
+                workspace_id,
+                navigation,
+                select,
+                layout,
+            });
+            break;
+        }
+    }
+    let layout = w.app.layout_for(ViewportMetrics {
+        size: winit::dpi::PhysicalSize::new(900, 700),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    });
+    let rects = layout.panes.iter().map(|p| p.outer).collect::<Vec<_>>();
+    assert_eq!(rects.len(), 3);
+    assert_eq!(rects[1].x, rects[2].x);
+    assert!(rects[0].x < rects[1].x);
+    assert_eq!(rects[1].bottom(), rects[2].y);
+    assert_eq!(rects[0].height, rects[1].height + rects[2].height);
+    assert_eq!(w.app.state.focused_pane_id(), Some(focus));
+}
+
+#[test]
+fn phase_09_native_reveals_split_pair_only_after_current_success() {
+    use daedalus_proto::task_tree::Axis;
+    for (success, navigate) in [(true, false), (false, false), (true, true)] {
+        let (mut w, ws, tasks) = fixture();
+        let tab = &tasks.tabs[0];
+        let focus = tab.panes[2];
+        let other = tab.panes[3];
+        w.app
+            .handle_daemon_event(UiEvent::TaskTreesCapability(true));
+        w.app.state.switch_task(Some(tab.id));
+        w.app.activate_session(HitTarget::SelectSession(focus));
+        w.app.handle_ui_action(UiAction::ToggleZoom);
+        choose(&mut w, TaskChoice::Nest(focus, other, Axis::Vertical));
+        assert!(w.app.state.zoomed());
+        assert_eq!(w.app.state.task_positions(), tab.panes[..3]);
+        loop {
+            let command = w.command();
+            if let UiCommand::TerminalTasks {
+                request,
+                navigation,
+                select,
+            } = command
+                && let ActionRequest::TerminalSaveTaskTrees { mut layout, .. } = *request
+            {
+                if navigate {
+                    w.app
+                        .activate_session(HitTarget::SelectSession(tab.panes[0]));
+                }
+                layout.tasks.revision += 1;
+                let result = if success {
+                    Ok(layout)
+                } else {
+                    Err("revision conflict".into())
+                };
+                w.app.receive_layout(ws.id, navigation, select, result);
+                break;
+            }
+        }
+        assert_eq!(w.app.state.zoomed(), !success || navigate);
+        assert_eq!(
+            w.app.state.focused_pane_id(),
+            Some(if navigate { tab.panes[0] } else { focus })
+        );
+        let start = usize::from(success && !navigate);
+        assert_eq!(w.app.state.task_positions(), tab.panes[start..start + 3]);
+    }
 }

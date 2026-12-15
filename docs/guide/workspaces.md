@@ -172,6 +172,22 @@ launch settings.
 - After a daemon restart, use recovery to reopen terminals in their saved positions.
   Parking does not keep processes alive across a restart.
 
+### Stack two terminals on the right
+
+1. Move three terminals into one task and arrange them side by side. Focus the middle terminal.
+2. On desktop, open **Tasks ▾** and choose **Split below** with the third terminal’s name.
+   In the browser, open **Organize**, select the third terminal and choose **Split below**.
+   The first terminal stays on the left. The other two share the right side.
+3. To divide a pane side by side, focus it and use **Split right** with another terminal
+   from the same task. Parking a terminal temporarily gives its space to its sibling.
+4. Reconnect and select the task to see the same layout. After a daemon restart, reopen
+   the task’s terminals together from recovery. Use **Flatten task splits** on desktop
+   or **Flatten** in the browser to return to a single row or column.
+
+Existing tasks keep their original layout until you make a nested split. Older clients
+show a flat view and cannot change the arrangement of a nested task. Desktop shows
+up to three terminals at once. Select another terminal tab to bring it into view.
+
 ### Paste a screenshot
 
 Choose **Paste PNG path…** on desktop or **Paste image** in the browser,

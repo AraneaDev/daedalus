@@ -5,6 +5,7 @@ use super::Registry;
 use super::panes::{PaneInstallKind, PaneLaunch};
 use crate::recovery::{Recovery, plain};
 use daedalus_proto::actions_v2::TerminalTasks;
+use daedalus_proto::task_tree::{TaskLayout, Trees};
 use daedalus_proto::{PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -48,7 +49,14 @@ impl Recovery {
         let before = self.tasks.clone();
         let owned = self.panes.iter().map(|p| p.id).collect();
         retain_valid(&mut self.tasks, &owned);
-        if before != self.tasks {
+        let count = self.trees.len();
+        self.trees.retain(|key, tree| {
+            self.tasks
+                .tabs
+                .iter()
+                .any(|tab| tab.id.to_string() == *key && tree.matches(tab))
+        });
+        if before != self.tasks || count != self.trees.len() {
             self.tasks.revision = self.tasks.revision.saturating_add(1);
         }
     }
@@ -78,6 +86,18 @@ impl Recovery {
             changed = true;
         }
         if changed {
+            self.trees.retain(|key, tree| {
+                let Some(tab) = tasks.tabs.iter_mut().find(|tab| tab.id.to_string() == *key) else {
+                    return false;
+                };
+                let Some(updated) = tree.map_leaves(&|id| if id == old { new } else { Some(id) })
+                else {
+                    return false;
+                };
+                updated.project(tab);
+                *tree = updated;
+                tab.panes.len() > 1
+            });
             tasks.revision = tasks.revision.saturating_add(1);
         }
     }
@@ -97,11 +117,36 @@ impl Registry {
             .clone())
     }
 
+    pub(crate) async fn terminal_task_trees(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<TaskLayout, ProtoError> {
+        let map = self.workspaces.read().await;
+        let recovery = &map
+            .get(&id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?
+            .recovery;
+        Ok(TaskLayout {
+            tasks: recovery.tasks.clone(),
+            trees: recovery.trees.clone(),
+        })
+    }
+
     pub(crate) async fn save_terminal_tasks(
         &self,
         id: WorkspaceId,
-        mut tasks: TerminalTasks,
+        tasks: TerminalTasks,
     ) -> Result<TerminalTasks, ProtoError> {
+        Ok(self.save_task_layout(id, tasks, None).await?.tasks)
+    }
+
+    pub(crate) async fn save_task_layout(
+        &self,
+        id: WorkspaceId,
+        mut tasks: TerminalTasks,
+        trees: Option<Trees>,
+    ) -> Result<TaskLayout, ProtoError> {
+        let mut saved = TaskLayout::default();
         let _lifecycle = self.lock_workspace_lifecycle(id).await?;
         self.edit_recovery(id, |recovery, _| {
             if tasks.revision != recovery.tasks.revision {
@@ -117,14 +162,26 @@ impl Registry {
                     "Invalid task name, ID, split ratio or pane membership.".into(),
                 ));
             }
+            // A legacy edit can still rename or park panes, but each nested
+            // tab must retain exactly the same projection, including its root.
+            let trees = trees.unwrap_or_else(|| recovery.trees.clone());
+            if trees.iter().any(|(key, tree)| {
+                !tasks.tabs.iter().any(|tab| tab.id.to_string() == *key && tree.matches(tab))
+            }) {
+                return Err(ProtoError::InvalidRequest(
+                    "Invalid nested split or changed projection. Refresh and use a client with nested task support.".into(),
+                ));
+            }
             tasks.revision = tasks.revision.checked_add(1).ok_or_else(|| {
                 ProtoError::InvalidRequest("Terminal task revision exhausted.".into())
             })?;
             recovery.tasks = tasks.clone();
+            recovery.trees = trees.clone();
+            saved = TaskLayout { tasks, trees };
             Ok(())
         })
         .await?;
-        Ok(tasks)
+        Ok(saved)
     }
 
     async fn live_terminal(

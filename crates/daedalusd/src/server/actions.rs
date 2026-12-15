@@ -199,6 +199,24 @@ async fn execute_domain(
                 true,
             ))
         }
+        ActionRequest::TerminalTaskTrees { workspace_id } => {
+            require_terminal_person(origin)?;
+            Ok((
+                ActionValue::TaskTrees(registry.terminal_task_trees(workspace_id).await?),
+                Some(workspace_id),
+                false,
+            ))
+        }
+        ActionRequest::TerminalSaveTaskTrees {
+            workspace_id,
+            layout,
+        } => {
+            require_terminal_person(origin)?;
+            let saved = registry
+                .save_task_layout(workspace_id, layout.tasks, Some(layout.trees))
+                .await?;
+            Ok((ActionValue::TaskTrees(saved), Some(workspace_id), true))
+        }
         ActionRequest::TerminalTasks { workspace_id } => {
             require_terminal_person(origin)?;
             Ok((

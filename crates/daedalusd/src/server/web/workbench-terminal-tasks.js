@@ -1,10 +1,42 @@
 import { button, byId, cycleNavigation, on } from "./workbench-ui.js";
 
+// A removed or hidden leaf promotes its sibling, keeping the sibling's own ratio.
+function mapTree(node, visit) {
+  if (!node) return null;
+  if (node.leaf) return visit(node.leaf);
+  const first = mapTree(node.split.first, visit);
+  const second = mapTree(node.split.second, visit);
+  return first && second ? { split: { ...node.split, first, second } } : first ?? second;
+}
+
+function flatTree(tab) {
+  const axis = tab.vertical ? "vertical" : "horizontal";
+  function balanced(ids) {
+    if (ids.length === 1) return { leaf: ids[0] };
+    const middle = Math.ceil(ids.length / 2);
+    return { split: { axis, ratio: Math.round(100 * middle / ids.length),
+      first: balanced(ids.slice(0, middle)), second: balanced(ids.slice(middle)) } };
+  }
+  return { split: { axis, ratio: tab.ratio, first: { leaf: tab.panes[0] }, second: balanced(tab.panes.slice(1)) } };
+}
+
+function project(tab, trees, node) {
+  if (!node?.split) {
+    delete trees[tab.id];
+    return;
+  }
+  trees[tab.id] = node;
+  tab.vertical = node.split.axis === "vertical";
+  tab.ratio = node.split.ratio;
+  tab.panes = [];
+  mapTree(node, (leaf) => { tab.panes.push(leaf); return { leaf }; });
+}
+
 // Only the daemon's revisioned document crosses viewers. The selected pane per
 // tab and zoom stay with this viewer, even when a remote edit reorders panes.
 export function createTerminalTasks({
   session, request, execute, actionRpc, announce, labeledPanes, render, setPane,
-  showDialog, inDialog, focusTerminalCapture,
+  showDialog, inDialog, focusTerminalCapture, captureTerminalNavigation,
 }) {
   const organizer = byId("terminal-organizer");
   const list = byId("task-panes");
@@ -25,6 +57,12 @@ export function createTerminalTasks({
   const parked = (id) => layout()?.parked.includes(id);
   const live = (id) => workspace()?.panes.some((pane) => pane.id === id);
 
+  function read(v) {
+    return execute(v.nested ? "terminal.task_trees" : "terminal.tasks", { workspace_id: v.id });
+  }
+  function tree() {
+    return layout() && view.trees?.[view.tab];
+  }
   function reset() {
     if (organizer.open) organizer.close();
     bar.hidden = true;
@@ -44,7 +82,7 @@ export function createTerminalTasks({
       // Recovery replaces parked IDs. Check new panes before publishing the
       // workspace, since even a temporary fallback selection polls a terminal.
       if (workspace.panes.some(({ id }) => !live(id))) {
-        const tasks = await execute("terminal.tasks", { workspace_id: v.id });
+        const tasks = await read(v);
         if (!current(v)) return;
         publish(v, tasks);
         v.membership = membership;
@@ -82,14 +120,16 @@ export function createTerminalTasks({
       }
       const { actions } = await catalog.promise;
       if (!current(v)) return;
+      v.nested = ["terminal.task_trees", "terminal.save_task_trees"].every((key) => actions.some(({ id }) => id === key));
       v.image = actions.some(({ id }) => id === "terminal.paste_image");
       if (!actions.some(({ id }) => id === "terminal.tasks")) {
         v.legacy = true;
         return;
       }
-      const tasks = await execute("terminal.tasks", { workspace_id: v.id });
+      const tasks = await read(v);
       if (initial && current(v)) {
-        v.tasks = tasks;
+        v.tasks = v.nested ? tasks.tasks : tasks;
+        v.trees = tasks.trees;
         v.initial = true;
         if (session.paneId && !parked(session.paneId)) follow(session.paneId);
       } else publish(v, tasks);
@@ -105,13 +145,15 @@ export function createTerminalTasks({
   }
   document.addEventListener("workbench:events", ({ detail }) => {
     if (detail.gap || detail.events.some((event) =>
-      event.workspace_id === session.workspaceId && event.action === "terminal.save_tasks")) void refresh();
+      event.workspace_id === session.workspaceId && ["terminal.save_tasks", "terminal.save_task_trees"].includes(event.action))) void refresh();
   });
   document.addEventListener("workbench:view", () => void refresh());
 
-  function publish(v, tasks) {
+  function publish(v, result) {
+    const tasks = v.nested ? result.tasks : result;
     if (!current(v) || (v.tasks && tasks.revision <= v.tasks.revision)) return;
     v.tasks = tasks;
+    v.trees = result.trees;
     if (!active()) v.tab = "";
     if (session.paneId && !parked(session.paneId)) follow(session.paneId);
     const lostFocus = parked(session.paneId) && document.activeElement === byId("terminal-capture");
@@ -172,15 +214,28 @@ export function createTerminalTasks({
   }
   on("task-tabs", "keydown", (event) => cycleNavigation(event, "task-tabs", view.tab, choose));
 
-  async function save(base, edit) {
+  async function save(base, edit, reveal) {
     if (!base || base !== layout()) throw new Error("Terminal tasks changed. Reopen Organize to review them.");
     const v = view;
     const tasks = structuredClone(base);
-    edit(tasks);
+    const trees = structuredClone(v.trees ?? {});
+    edit(tasks, trees);
+    for (const tab of tasks.tabs) {
+      const root = trees[tab.id]?.split;
+      if (!root) continue;
+      root.ratio = tab.ratio;
+      root.axis = tab.vertical ? "vertical" : "horizontal";
+      let index = 0;
+      trees[tab.id] = mapTree(trees[tab.id], () => ({ leaf: tab.panes[index++] }));
+    }
     try {
-      const result = await execute("terminal.save_tasks", { workspace_id: v.id, tasks });
+      const result = v.nested
+        ? await execute("terminal.save_task_trees", { workspace_id: v.id, layout: { tasks, trees } })
+        : await execute("terminal.save_tasks", { workspace_id: v.id, tasks });
       if (!current(v)) throw new Error("Workspace changed.");
+      const revision = (v.nested ? result.tasks : result).revision;
       publish(v, result);
+      if (reveal?.() && revision === v.tasks.revision && v.zoom.delete(v.tab)) render();
     } catch (error) {
       if (current(v)) void refresh();
       throw error;
@@ -212,6 +267,9 @@ export function createTerminalTasks({
     byId("task-open").disabled = !id || parked(id);
     byId("task-swap").disabled = !id || !active() || owner(id) !== view.tab || parked(id) ||
       id === session.paneId || !session.paneId;
+    byId("task-nesting").hidden = !view.nested;
+    byId("task-flatten").disabled = !tree();
+    for (const control of ["task-right", "task-below"]) byId(control).disabled = byId("task-swap").disabled;
   }
   function filter() {
     const query = byId("task-search").value.trim().toLowerCase();
@@ -277,10 +335,17 @@ export function createTerminalTasks({
     });
   }
   perform("open", (id) => { organizer.close(); setPane(id); focusTerminalCapture(); });
-  function change(control, edit) {
-    perform(control, (id) => save(reviewed.tasks, (tasks) => {
-      edit(tasks, tasks.tabs.find((tab) => tab.id === reviewed.tab), id);
-    }));
+  function change(control, edit, revealSplit = false) {
+    perform(control, (id) => {
+      const { tasks: base, tab, pane } = reviewed;
+      const currentNavigation = captureTerminalNavigation(view.id);
+      const reveal = revealSplit && view.zoom.has(tab)
+        ? () => currentNavigation() && view.tab === tab && session.paneId === pane
+        : undefined;
+      return save(base, (tasks, trees) => {
+        edit(tasks, tasks.tabs.find((entry) => entry.id === tab), id, trees);
+      }, reveal);
+    });
   }
   change("park", (tasks, _, id) => {
     if (tasks.parked.includes(id)) tasks.parked = tasks.parked.filter((pane) => pane !== id);
@@ -291,20 +356,34 @@ export function createTerminalTasks({
     if (name) tasks.names[id] = name;
     else delete tasks.names[id];
   });
-  function move(tasks, id, destination) {
+  for (const [command, axis] of [["right", "horizontal"], ["below", "vertical"]]) {
+    change(command, (_, tab, id, trees) => {
+      const root = trees[tab.id] ?? flatTree(tab);
+      const rest = mapTree(root, (leaf) => leaf === id ? null : { leaf });
+      project(tab, trees, mapTree(rest, (leaf) => leaf === reviewed.pane
+        ? { split: { axis, ratio: 50, first: { leaf }, second: { leaf: id } } } : { leaf }));
+    }, true);
+  }
+  change("flatten", (_, tab, id, trees) => { delete trees[tab.id]; });
+  function move(tasks, trees, id, destination) {
     if (!id) return;
     for (const tab of tasks.tabs) {
+      if (trees[tab.id] && tab.panes.includes(id) && tab.id === destination) continue;
       tab.panes = tab.panes.filter((pane) => pane !== id);
       if (tab.id === destination) tab.panes.push(id);
+      if (!trees[tab.id]) continue;
+      const root = mapTree(trees[tab.id], (leaf) => leaf === id ? null : { leaf });
+      project(tab, trees, tab.id === destination
+        ? { split: { axis: "horizontal", ratio: 50, first: root, second: { leaf: id } } } : root);
     }
   }
-  change("move", (tasks, _, id) => move(tasks, id, byId("task-destination").value));
-  change("create", (tasks, _, id) => {
+  change("move", (tasks, _, id, trees) => move(tasks, trees, id, byId("task-destination").value));
+  change("create", (tasks, _, id, trees) => {
     const name = byId("task-name").value.trim();
     if (!name) throw new Error("Enter a task name.");
     const tab = { id: crypto.randomUUID(), name, panes: [], vertical: false, ratio: 50 };
     tasks.tabs.push(tab);
-    move(tasks, id, tab.id);
+    move(tasks, trees, id, tab.id);
   });
   change("swap", (_, tab, id) => {
     const a = tab.panes.indexOf(id);
@@ -313,12 +392,13 @@ export function createTerminalTasks({
   });
   change("rename", (_, tab) => { tab.name = byId("task-current-name").value.trim(); });
   change("remove", (tasks, current) => { tasks.tabs = tasks.tabs.filter((tab) => tab.id !== current.id); });
-  change("vertical", (_, tab) => { tab.vertical = true; });
-  change("horizontal", (_, tab) => { tab.vertical = false; });
+  change("vertical", (_, tab) => { tab.vertical = true; }, true);
+  change("horizontal", (_, tab) => { tab.vertical = false; }, true);
 
   return { prepare, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
+    visibleTree: () => mapTree(tree(), (leaf) => live(leaf) && !parked(leaf) ? { leaf } : null),
     supportsImage: () => current(view) && view.image,
     zoomed: () => view?.zoom.has(view.tab),
-    join: (base, tab, id) => save(base, (tasks) => move(tasks, id, tab)),
+    join: (base, tab, id) => save(base, (tasks, trees) => move(tasks, trees, id, tab)),
   };
 }

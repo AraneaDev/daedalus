@@ -216,6 +216,8 @@ define_actions! {
     AutomationStatus { workspace_id: WorkspaceId } => "automation.status", false;
     AutomationRule { workspace_id: WorkspaceId, rule: AutomationRule } => "automation.rule", true;
     AutomationLifetime { workspace_id: WorkspaceId, helper: PaneId, stop_with_parent: bool } => "automation.lifetime", true;
+    TerminalTaskTrees { workspace_id: WorkspaceId } => "terminal.task_trees", false;
+    TerminalSaveTaskTrees { workspace_id: WorkspaceId, layout: crate::task_tree::TaskLayout } => "terminal.save_task_trees", true;
     TerminalTasks { workspace_id: WorkspaceId } => "terminal.tasks", false;
     TerminalSaveTasks { workspace_id: WorkspaceId, tasks: TerminalTasks } => "terminal.save_tasks", true;
     TerminalNewShell { workspace_id: WorkspaceId, sibling: Option<PaneId>, cwd: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.new_shell", true;
@@ -368,6 +370,7 @@ pub enum ActionValue {
     Recovery(RecoveryState),
     Recovered(Vec<RecoveryOutcome>),
     Tasks(TerminalTasks),
+    TaskTrees(crate::task_tree::TaskLayout),
     Automation(AutomationState),
     Terminal(TerminalUpdate),
     ResizeOwner { owner: Option<Uuid> },

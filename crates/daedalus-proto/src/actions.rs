@@ -259,6 +259,7 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("automation.rule", "Updated automation rule"),
     ("automation.lifetime", "Updated helper lifetime"),
     ("terminal.save_tasks", "Changed terminal tasks"),
+    ("terminal.save_task_trees", "Changed task layout"),
     ("terminal.new_shell", "Opened shell"),
     ("terminal.paste_image", "Pasted image path"),
     ("terminal.spawn", "Started terminal"),

@@ -32,7 +32,7 @@ mod workspace;
 
 pub use messages::{
     AnchoredScrollback, AssignmentLaunch, DiagnosticReport, PaneSelection, SettingsPresetLaunch,
-    TerminalResizeOutcome, UiCommand, UiEvent,
+    TaskSelection, TerminalResizeOutcome, UiCommand, UiEvent,
 };
 
 use std::path::PathBuf;

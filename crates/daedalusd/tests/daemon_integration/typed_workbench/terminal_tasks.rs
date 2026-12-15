@@ -170,3 +170,100 @@ async fn typed_image_paste_saves_only_valid_png_for_a_live_terminal() {
     daemon.wait_for_text(pane_id, ".png").await;
     daemon.finish().await;
 }
+
+#[tokio::test]
+async fn phase_09_typed_task_trees_recover() {
+    use daedalus_proto::task_tree::{Axis, SplitNode, from_flat};
+    let mut daemon = TypedFixture::start().await;
+    daemon.evidence_scenario = Some("phase_09_typed_task_trees_recover");
+    let workspace_id = daemon.workspace().await;
+    let mut panes = vec![];
+    for _ in 0..3 {
+        panes.push(daemon.spawn(workspace_id, PaneRole::Service).await.id);
+    }
+    let read = Action::TerminalTaskTrees { workspace_id };
+    let save = |layout| Action::TerminalSaveTaskTrees {
+        workspace_id,
+        layout,
+    };
+    let ActionValue::TaskTrees(mut layout) = daemon.action(read.clone()).await.unwrap() else {
+        panic!()
+    };
+    let tab = TerminalTask {
+        id: Uuid::new_v4(),
+        name: "Deploy".into(),
+        panes: panes.clone(),
+        vertical: false,
+        ratio: 40,
+    };
+    let key = tab.id.to_string();
+    let mut tree = from_flat(&tab).unwrap();
+    let SplitNode::Split { second, .. } = &mut tree else {
+        panic!()
+    };
+    let SplitNode::Split { axis, .. } = second.as_mut() else {
+        panic!()
+    };
+    *axis = Axis::Vertical;
+    layout.tasks.tabs.push(tab);
+    layout.trees.insert(key.clone(), tree.clone());
+    let mut invalid = layout.clone();
+    invalid.trees.insert(
+        key.clone(),
+        tree.map_leaves(&|id| Some(if id == panes[2] { panes[1] } else { id }))
+            .unwrap(),
+    );
+    assert!(daemon.action(save(invalid)).await.is_err());
+    let ActionValue::TaskTrees(saved) = daemon.action(save(layout.clone())).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(saved.tasks.revision, layout.tasks.revision + 1);
+    assert!(daemon.action(save(layout)).await.is_err());
+    let mut legacy = tasks(&mut daemon, workspace_id).await;
+    legacy.tabs[0].vertical = true;
+    assert!(
+        daemon
+            .action(Action::TerminalSaveTasks {
+                workspace_id,
+                tasks: legacy
+            })
+            .await
+            .is_err()
+    );
+    let mut daemon = recovery::restart(daemon).await;
+    assert_eq!(
+        daemon.action(read.clone()).await.unwrap(),
+        ActionValue::TaskTrees(saved)
+    );
+    let ActionValue::Recovered(outcomes) = daemon
+        .action(Action::RecoveryGroup {
+            workspace_id,
+            selected: panes.clone(),
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let ActionValue::TaskTrees(after) = daemon.action(read).await.unwrap() else {
+        panic!()
+    };
+    let mapped = tree
+        .map_leaves(&|id| {
+            Some(
+                outcomes
+                    .iter()
+                    .find(|o| o.pane_id == id)
+                    .unwrap()
+                    .pane
+                    .as_ref()
+                    .unwrap()
+                    .id,
+            )
+        })
+        .unwrap();
+    assert_eq!(after.trees[&key], mapped);
+    assert!(mapped.matches(&after.tasks.tabs[0]));
+}

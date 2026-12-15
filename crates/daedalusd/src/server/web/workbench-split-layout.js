@@ -179,6 +179,55 @@ function resolveSplitSlots(panes, live, selected, { layout, assignments }) {
   return { slots, missing };
 }
 
+// Keep the live terminal in place for IME and focus. Every distinct split
+// coordinate becomes a grid line, so unrelated branches can span it.
+function drawTree(holder, tree) {
+  const area = byId("terminal-area");
+  const cards = [...holder.querySelectorAll(".split-pane[data-pane]")];
+  if (!tree) {
+    if (!holder.hasAttribute("data-tree")) return;
+    holder.removeAttribute("data-tree");
+    holder.style.removeProperty("grid-template");
+    for (const card of [area, ...cards]) card.style.removeProperty("grid-area");
+    return;
+  }
+  holder.dataset.tree = "true";
+  const rects = new Map();
+  const columns = new Set([0, 1]);
+  const rows = new Set([0, 1]);
+  function visit(node, x, y, right, bottom) {
+    if (node.leaf) {
+      rects.set(node.leaf, { x, y, right, bottom });
+      return;
+    }
+    const { axis, ratio, first, second } = node.split;
+    if (axis === "horizontal") {
+      const cut = x + (right - x) * ratio / 100;
+      columns.add(cut);
+      visit(first, x, y, cut, bottom);
+      visit(second, cut, y, right, bottom);
+    } else {
+      const cut = y + (bottom - y) * ratio / 100;
+      rows.add(cut);
+      visit(first, x, y, right, cut);
+      visit(second, x, cut, right, bottom);
+    }
+  }
+  visit(tree, 0, 0, 1, 1);
+  function tracks(lines) {
+    const ordered = [...lines].sort((a, b) => a - b);
+    const sizes = ordered.slice(1).map((end, i) => "minmax(0," + (end - ordered[i]) * 1000 + "fr)");
+    return { css: sizes.join(" "), line: (value) => ordered.indexOf(value) + 1 };
+  }
+  const row = tracks(rows);
+  const col = tracks(columns);
+  holder.style.gridTemplate = row.css + " / " + col.css;
+  for (const card of [area, ...cards]) {
+    const { x, y, right, bottom } = rects.get(card === area ? session.paneId : card.dataset.pane);
+    card.style.gridArea = [row.line(y), col.line(x), row.line(bottom), col.line(right)].join(" / ");
+  }
+}
+
 function renderSplitLayout() {
   const holder = splitHolder;
   const paneArea = byId("split-terminals");
@@ -187,7 +236,8 @@ function renderSplitLayout() {
   const state = sharedLayout.cachedSettingsState(session.workspaceId);
   const task = terminalTasks.active();
   let panes = terminalTasks.visible(labeledPanes(session.activeWorkspace?.panes ?? []));
-  if (task && panes.length > 3) {
+  const tree = terminalTasks.visibleTree();
+  if (task && !tree && panes.length > 3) {
     const selected = panes.find((entry) => entry[0].id === session.paneId);
     panes = panes.slice(0, 3);
     if (selected && !panes.includes(selected)) panes[2] = selected;
@@ -219,9 +269,10 @@ function renderSplitLayout() {
   holder.dataset.split = String(active);
   if (active && focus.closeFocused) terminalTabCloseFocus(focus.closeFocused)?.focus({ preventScroll: true });
   if (layoutChanged) revealTerminalTab();
-  syncSplitHandles(active);
+  syncSplitHandles(active && !tree);
   paneArea.hidden = !active;
   if (!active) {
+    drawTree(holder, null);
     delete holder.dataset.activeRole;
     delete holder.dataset.activeSlot;
     placeAddAgentButton(liveRole === "agent" ? liveTerminalHeader : null);
@@ -230,7 +281,7 @@ function renderSplitLayout() {
   }
   holder.dataset.activeRole = liveRole;
   const { slots, missing } = task
-    ? { slots: new Map(panes.map(([pane], index) => [pane.id, splitRoles[index]])), missing: {} }
+    ? { slots: new Map(panes.map(([pane], index) => [pane.id, splitRoles[index] ?? "task-" + index])), missing: {} }
     : resolveSplitSlots(panes, livePane, selected, state.document);
   const liveSlot = slots.get(livePane.id);
   holder.dataset.activeSlot = liveSlot;
@@ -253,6 +304,7 @@ function renderSplitLayout() {
     paneArea.dataset.signature = signature;
     reconcileSplitCards(paneArea, extrasArea, { passive, activeIds, headers, slots, missing, liveSlot });
   }
+  drawTree(holder, tree);
   const agentHeader = liveRole === "agent" ? liveTerminalHeader :
     paneArea.querySelector('.split-empty[data-slot="agent"] > header, header:has([data-role="agent"])');
   placeAddAgentButton(agentHeader);
@@ -334,7 +386,7 @@ function reconcileSplitCards(paneArea, extrasArea, { passive, activeIds, headers
       extras.push(card);
     }
   });
-  const roles = terminalTasks.active() ? splitRoles.slice(0, slots.size) : splitRoles;
+  const roles = terminalTasks.active() ? [...slots.values()] : splitRoles;
   const cardsBySlot = roles.filter((slot) => slot !== liveSlot).map((slot) =>
     primaryCards.get(slot) ?? createEmptySplitCard(slot, missing[slot]));
   reconcileSplitChildren(paneArea, [...cardsBySlot, extrasArea]);
@@ -627,7 +679,8 @@ for (const handle of splitHandles) {
 }
 
 const splitSizeObserver = new ResizeObserver(() => {
-  if (splitHolder.dataset.split === "true") syncSplitHandles(true);
+  if (splitHolder.dataset.tree) updateSplitDimensions();
+  else if (splitHolder.dataset.split === "true") syncSplitHandles(true);
 });
 splitSizeObserver.observe(splitHolder);
 splitSizeObserver.observe(byId("terminal-measure"));

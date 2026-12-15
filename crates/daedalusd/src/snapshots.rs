@@ -31,6 +31,8 @@ struct LayoutWorkspace {
     root_dir: PathBuf,
     registered_checkout_root: Option<PathBuf>,
     slot_index: u16,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    trees: daedalus_proto::task_tree::Trees,
     tasks: TerminalTasks,
     panes: Vec<LayoutPane>,
 }
@@ -59,6 +61,7 @@ impl SavedLayout {
                     root_dir: ws.root_dir.clone(),
                     registered_checkout_root: ws.registered_checkout_root.clone(),
                     slot_index: ws.slot_index,
+                    trees: ws.recovery.trees.clone(),
                     tasks,
                     panes: ws
                         .recovery
@@ -119,6 +122,7 @@ impl SavedLayout {
                 let mut tasks = ws.tasks;
                 tasks.revision = entry.recovery.tasks.revision.saturating_add(1);
                 entry.recovery = Recovery {
+                    trees: ws.trees,
                     tasks,
                     history_enabled: false,
                     panes: ws
@@ -321,6 +325,71 @@ mod tests {
             project_order: vec![std::env::temp_dir().join(index.to_string())],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn phase_09_tree_layout_generation() {
+        use super::{LayoutPane, LayoutWorkspace, SavedLayout, VERSION};
+        use daedalus_proto::{
+            PaneId, PaneRole, WorkspaceId,
+            actions_v2::TerminalTask,
+            task_tree::{Axis, SplitNode, from_flat},
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        let tab = TerminalTask {
+            id: uuid::Uuid::new_v4(),
+            name: "Deploy".into(),
+            panes: vec![PaneId::new(), PaneId::new(), PaneId::new()],
+            vertical: false,
+            ratio: 40,
+        };
+        let key = tab.id.to_string();
+        let mut tree = from_flat(&tab).unwrap();
+        if let SplitNode::Split { second, .. } = &mut tree
+            && let SplitNode::Split { axis, .. } = second.as_mut()
+        {
+            *axis = Axis::Vertical;
+        }
+        let workspace = LayoutWorkspace {
+            id: WorkspaceId::new(),
+            name: "Demo".into(),
+            root_dir: temp.path().into(),
+            registered_checkout_root: None,
+            slot_index: 0,
+            panes: tab
+                .panes
+                .iter()
+                .map(|&id| LayoutPane {
+                    id,
+                    role: PaneRole::Service,
+                    cwd: temp.path().into(),
+                    name: "Shell".into(),
+                    assignment_id: None,
+                })
+                .collect(),
+            tasks: super::TerminalTasks {
+                tabs: vec![tab],
+                ..Default::default()
+            },
+            trees: [(key.clone(), tree.clone())].into(),
+        };
+        let mut state = SavedLayout {
+            version: VERSION,
+            project_order: vec![],
+            workspaces: vec![workspace],
+        }
+        .restore(Default::default());
+        store.save(&state).unwrap();
+        state.workspaces[0].recovery.trees.clear();
+        store.save(&state).unwrap();
+        fs::write(temp.path().join("state.json.layouts/restore-next"), "1\n").unwrap();
+        let restored = store.load_for_restore().unwrap().unwrap();
+        assert_eq!(restored.workspaces[0].recovery.trees[&key], tree);
+        assert!(
+            restored.workspaces[0].recovery.tasks.revision
+                > state.workspaces[0].recovery.tasks.revision
+        );
     }
 
     #[test]

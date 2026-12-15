@@ -10,6 +10,8 @@ pub(crate) const HISTORY_TOTAL: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recovery {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) trees: daedalus_proto::task_tree::Trees,
     #[serde(default, skip_serializing_if = "empty_tasks")]
     pub(crate) tasks: daedalus_proto::actions_v2::TerminalTasks,
     #[serde(default)]
@@ -24,7 +26,10 @@ fn empty_tasks(tasks: &daedalus_proto::actions_v2::TerminalTasks) -> bool {
 
 impl Recovery {
     pub(crate) fn empty(&self) -> bool {
-        !self.history_enabled && self.panes.is_empty() && empty_tasks(&self.tasks)
+        !self.history_enabled
+            && self.trees.is_empty()
+            && self.panes.is_empty()
+            && empty_tasks(&self.tasks)
     }
 
     pub(crate) fn remove(&mut self, id: PaneId) {

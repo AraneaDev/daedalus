@@ -2,9 +2,10 @@ use super::DaedalusApp;
 use daedalus_proto::{
     PaneId, PaneStatus, WorkspaceId,
     actions_v2::{ActionRequest, TerminalTask, TerminalTasks},
+    task_tree::{Axis, SplitNode, TaskLayout, Trees, from_flat},
 };
 use daedalus_ui::{
-    bridge::UiCommand,
+    bridge::{TaskSelection, UiCommand},
     layout::HitTarget,
     state::{
         ConnectionState, SessionAction,
@@ -14,7 +15,7 @@ use daedalus_ui::{
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-type Selection = Option<(Option<Uuid>, Option<PaneId>)>;
+type Selection = Option<TaskSelection>;
 
 impl DaedalusApp {
     pub(super) fn refresh_tasks(&mut self) {
@@ -29,7 +30,12 @@ impl DaedalusApp {
         if self.state.task_views.pending == Some(workspace_id) {
             return;
         }
-        if self.task_request(ActionRequest::TerminalTasks { workspace_id }, None) {
+        let request = if self.state.task_views.trees_supported {
+            ActionRequest::TerminalTaskTrees { workspace_id }
+        } else {
+            ActionRequest::TerminalTasks { workspace_id }
+        };
+        if self.task_request(request, None) {
             self.state.task_views.pending = Some(workspace_id);
         }
     }
@@ -42,14 +48,33 @@ impl DaedalusApp {
         })
     }
 
-    fn save_tasks(&mut self, workspace_id: WorkspaceId, tasks: TerminalTasks, select: Selection) {
-        if !self.task_request(
+    fn save_tasks(
+        &mut self,
+        workspace_id: WorkspaceId,
+        tasks: TerminalTasks,
+        trees: Option<Trees>,
+        select: Selection,
+    ) {
+        if !self.state.task_membership_verified(workspace_id) {
+            self.show_toast("Refresh terminal tasks before editing.", true);
+            return;
+        }
+        let request = if self.state.task_views.trees_supported {
+            let Some(trees) = trees else {
+                self.show_toast("Refresh terminal tasks before editing.", true);
+                return;
+            };
+            ActionRequest::TerminalSaveTaskTrees {
+                workspace_id,
+                layout: TaskLayout { tasks, trees },
+            }
+        } else {
             ActionRequest::TerminalSaveTasks {
                 workspace_id,
                 tasks,
-            },
-            select,
-        ) {
+            }
+        };
+        if !self.task_request(request, select) {
             self.show_toast("Reconnect to save terminal tasks.", true);
         }
     }
@@ -61,13 +86,31 @@ impl DaedalusApp {
         select: Selection,
         result: Result<TerminalTasks, String>,
     ) {
+        self.receive_layout(
+            workspace,
+            navigation,
+            select,
+            result.map(|tasks| TaskLayout {
+                tasks,
+                trees: Trees::new(),
+            }),
+        );
+    }
+
+    pub(super) fn receive_layout(
+        &mut self,
+        workspace: WorkspaceId,
+        navigation: u64,
+        select: Selection,
+        result: Result<TaskLayout, String>,
+    ) {
         if self.state.task_views.pending == Some(workspace) {
             self.state.task_views.pending = None;
         }
         if !self.state.workspaces.iter().any(|ws| ws.id == workspace) {
             return;
         }
-        let tasks = match result {
+        let TaskLayout { tasks, trees } = match result {
             Ok(tasks) => tasks,
             Err(error) => {
                 if self.state.active_workspace_id == Some(workspace) {
@@ -93,14 +136,21 @@ impl DaedalusApp {
         {
             return;
         }
+        self.state.task_views.trees.insert(workspace, trees);
         self.state.update_tasks(workspace, tasks);
-        if let Some((task, pane)) = select.filter(|_| current) {
-            self.state.switch_task(task);
-            if let Some(id) =
-                pane.filter(|id| self.state.can_close_terminal(*id) && !self.state.parked(*id))
-            {
-                self.activate_session(HitTarget::SelectSession(id));
+        match select.filter(|_| current) {
+            Some(TaskSelection::Focus(task, pane)) => {
+                self.state.switch_task(task);
+                if let Some(id) =
+                    pane.filter(|id| self.state.can_close_terminal(*id) && !self.state.parked(*id))
+                {
+                    self.activate_session(HitTarget::SelectSession(id));
+                }
             }
+            Some(TaskSelection::RevealSplit { task, focus, other }) => {
+                self.state.reveal_saved_split(task, focus, other)
+            }
+            None => {}
         }
         self.sync_divider_layout();
         self.schedule_resize_flush();
@@ -127,8 +177,14 @@ impl DaedalusApp {
             && let Some(mut tasks) = self.state.task_views.shared.get(&workspace).cloned()
             && let Some(tab) = tasks.tabs.iter_mut().find(|t| t.id == task)
         {
-            tab.panes.push(id);
-            self.save_tasks(workspace, tasks, current.then_some((Some(task), Some(id))));
+            let mut trees = self.state.task_views.trees.get(&workspace).cloned();
+            append_pane(tab, id, &mut trees);
+            self.save_tasks(
+                workspace,
+                tasks,
+                trees,
+                current.then_some(TaskSelection::Focus(Some(task), Some(id))),
+            );
         } else if current && self.state.can_close_terminal(id) {
             self.activate_session(HitTarget::SelectSession(id));
         }
@@ -198,6 +254,9 @@ impl DaedalusApp {
             rows.push((Show(Some(tab.id)), format!("Task · {}", tab.name)));
         }
         if self.state.task().is_some() {
+            if self.state.task_tree().is_some() {
+                rows.push((Flatten, "Flatten task splits".into()));
+            }
             rows.extend([
                 (Prompt(Rename), "Rename task".into()),
                 (Split(false), "Split horizontally · side by side".into()),
@@ -221,6 +280,16 @@ impl DaedalusApp {
                 rows.push((Move(id, None), format!("Move {name} to Workspace")));
                 for (other, title) in self.state.visible_terminal_tabs(ws) {
                     if other != id {
+                        if self.state.task_views.trees_supported {
+                            rows.push((
+                                Nest(id, other, Axis::Horizontal),
+                                format!("Split right · {title} · {}", other.short()),
+                            ));
+                            rows.push((
+                                Nest(id, other, Axis::Vertical),
+                                format!("Split below · {title} · {}", other.short()),
+                            ));
+                        }
                         rows.push((
                             Swap(id, other),
                             format!("Swap {name} with {title} · {}", other.short()),
@@ -355,6 +424,7 @@ impl DaedalusApp {
             return;
         };
         let active = self.state.task().map(|tab| tab.id);
+        let mut trees = self.state.task_views.trees.get(&workspace_id).cloned();
         let mut select = None;
         match choice {
             Show(id) => return self.choose_task(id),
@@ -395,7 +465,7 @@ impl DaedalusApp {
                         cols,
                         rows,
                     },
-                    Some((active, None)),
+                    Some(TaskSelection::Focus(active, None)),
                 ) {
                     self.show_toast("Reconnect to open a shell.", true);
                 }
@@ -410,24 +480,62 @@ impl DaedalusApp {
                     vertical: false,
                     ratio: 50,
                 });
-                select = Some((Some(id), None));
+                select = Some(TaskSelection::Focus(Some(id), None));
             }
             Apply(Name(id)) => {
                 tasks.names.insert(id.to_string(), query);
+            }
+            Nest(focus, other, axis) => {
+                let Some(tab) = tasks.tabs.iter_mut().find(|t| Some(t.id) == active) else {
+                    return;
+                };
+                let Some(map) = trees.as_mut() else { return };
+                let key = tab.id.to_string();
+                if !tab.panes.contains(&other) || focus == other {
+                    return;
+                }
+                let Some(mut tree) = map
+                    .get(&key)
+                    .cloned()
+                    .or_else(|| from_flat(tab))
+                    .and_then(|tree| tree.map_leaves(&|id| (id != other).then_some(id)))
+                else {
+                    return;
+                };
+                if !tree.split_after(focus, other, axis) {
+                    return;
+                }
+                tree.project(tab);
+                map.insert(key, tree);
+                select = Some(TaskSelection::RevealSplit {
+                    task: tab.id,
+                    focus: Some(focus),
+                    other: Some(other),
+                });
+            }
+            Flatten => {
+                let Some(task) = active else { return };
+                if let Some(map) = trees.as_mut() {
+                    map.remove(&task.to_string());
+                }
             }
             Apply(Rename) | Apply(Ratio) | Split(_) | Swap(..) => {
                 let Some(tab) = tasks.tabs.iter_mut().find(|tab| Some(tab.id) == active) else {
                     return;
                 };
+                let mut tree = trees
+                    .as_mut()
+                    .and_then(|map| map.get_mut(&tab.id.to_string()));
                 match choice {
                     Apply(Rename) => tab.name = query,
                     Apply(Ratio) => tab.ratio = query.parse().expect("validated split"),
                     Split(vertical) => {
                         tab.vertical = vertical;
-                        if self.state.zoomed() {
-                            self.state.toggle_zoom();
-                            self.schedule_resize_flush();
-                        }
+                        select = Some(TaskSelection::RevealSplit {
+                            task: tab.id,
+                            focus: self.state.focused_pane_id(),
+                            other: None,
+                        });
                     }
                     Swap(a, b) => {
                         let index = |id| tab.panes.iter().position(|p| *p == id);
@@ -435,29 +543,79 @@ impl DaedalusApp {
                             return;
                         };
                         tab.panes.swap(i, j);
+                        if let Some(t) = tree.as_deref_mut() {
+                            *t = t
+                                .map_leaves(&|id| {
+                                    Some(if id == a {
+                                        b
+                                    } else if id == b {
+                                        a
+                                    } else {
+                                        id
+                                    })
+                                })
+                                .expect("swap preserves leaves");
+                        }
                     }
                     _ => unreachable!(),
+                }
+                if let Some(SplitNode::Split { axis, ratio, .. }) = tree {
+                    *axis = if tab.vertical {
+                        Axis::Vertical
+                    } else {
+                        Axis::Horizontal
+                    };
+                    *ratio = tab.ratio;
                 }
             }
             Move(id, target) => {
                 for tab in &mut tasks.tabs {
-                    tab.panes.retain(|p| *p != id);
                     if Some(tab.id) == target {
-                        tab.panes.push(id);
+                        append_pane(tab, id, &mut trees);
+                    } else if tab.panes.contains(&id) {
+                        tab.panes.retain(|p| *p != id);
+                        let key = tab.id.to_string();
+                        if let Some(map) = trees.as_mut()
+                            && let Some(tree) = map.remove(&key)
+                            && let Some(tree) = tree.map_leaves(&|p| (p != id).then_some(p))
+                        {
+                            tree.project(tab);
+                            if matches!(tree, SplitNode::Split { .. }) {
+                                map.insert(key, tree);
+                            }
+                        }
                     }
                 }
-                select = Some((target, Some(id)));
+                select = Some(TaskSelection::Focus(target, Some(id)));
             }
             Keep(id) if !tasks.parked.contains(&id) => {
                 return self.activate_session(HitTarget::SelectSession(id));
             }
             Keep(id) => {
                 tasks.parked.retain(|p| *p != id);
-                select = Some((self.state.task_of(id), Some(id)));
+                select = Some(TaskSelection::Focus(self.state.task_of(id), Some(id)));
             }
             Park(id) => tasks.parked.push(id),
             Output => return,
         }
-        self.save_tasks(workspace_id, tasks, select);
+        self.save_tasks(workspace_id, tasks, trees, select);
+    }
+}
+
+fn append_pane(tab: &mut TerminalTask, id: PaneId, trees: &mut Option<Trees>) {
+    let key = tab.id.to_string();
+    if let Some(map) = trees.as_mut()
+        && let Some(root) = map.remove(&key)
+    {
+        let tree = SplitNode::Split {
+            axis: Axis::Horizontal,
+            ratio: 50,
+            first: Box::new(root),
+            second: Box::new(SplitNode::Leaf(id)),
+        };
+        tree.project(tab);
+        map.insert(key, tree);
+    } else {
+        tab.panes.push(id);
     }
 }

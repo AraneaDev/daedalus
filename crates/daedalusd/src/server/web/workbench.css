@@ -2842,3 +2842,5 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #automation select { max-width: 100%; min-width: 0; width: 100%; }
 #automation ul { padding-inline-start: var(--space-4); }
 #automation-status:empty { display: none; }
+
+#terminal-layout[data-tree] { gap: var(--split-gutter); }

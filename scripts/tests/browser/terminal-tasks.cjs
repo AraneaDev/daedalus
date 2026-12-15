@@ -203,3 +203,69 @@ test("remote parking retires trusted IME text before focus changes", async (t) =
   assert.notEqual(await page.evaluate(() => document.activeElement.id), "terminal-capture");
   assert(!calls.some(({ request }) => request.action === "terminal.input"));
 });
+
+test("nested task splits persist mixed axes and restore parked panes", async (t) => {
+  const ids = [fixture.pane, secondPane, replacementPane, installerPane];
+  const tab = task(ids);
+  const { page, state, errors } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [tab] };
+      state.trees = {};
+    });
+  const edit = async (id, command) => {
+    await organize(page);
+    await select(page, id);
+    await page.click("#task-" + command);
+    await page.locator("#terminal-organizer").waitFor({ state: "hidden" });
+  };
+  await edit(secondPane, "open");
+  await page.locator("#toggle-split").press("Enter");
+  await page.locator("#organize-terminals").focus();
+  assert.equal(await page.locator("#split-terminals").isVisible(), false);
+  await edit(replacementPane, "below");
+  assert.equal(await page.locator("#split-terminals").isVisible(), true);
+  await active(page, secondPane);
+  const mixed = async () => {
+    await page.locator('[data-task-count="4"]').waitFor();
+    const [left, top, bottom] = await Promise.all(ids.slice(0, 3).map((id) =>
+      page.locator('#terminals [aria-current="true"]').getAttribute("data-id").then((focused) =>
+        page.locator(id === focused ? "#terminal-area" : '[data-pane="' + id + '"]').boundingBox())));
+    assert(left.x < top.x && top.x === bottom.x && top.y < bottom.y && left.height > top.height);
+  };
+  await mixed();
+  const saved = structuredClone(state.trees);
+  await page.reload();
+  await mixed();
+  await edit(replacementPane, "park");
+  await page.locator('[data-task-count="3"]').waitFor();
+  await edit(replacementPane, "park");
+  await mixed();
+  assert.deepEqual(state.trees, saved);
+  await edit(secondPane, "flatten");
+  assert.deepEqual(state.trees, {});
+  assert.deepEqual(errors, []);
+});
+
+test("a rejected nested split keeps the initiating terminal zoomed", async (t) => {
+  const ids = [fixture.pane, secondPane];
+  const { page, state } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [task(ids)] };
+      state.trees = {};
+    });
+  await active(page, fixture.pane);
+  await page.locator("#toggle-split").press("Enter");
+  await page.locator("#organize-terminals").press("Enter");
+  await select(page, secondPane);
+  await page.route("**/api/v2/actions/terminal.save_task_trees", async (route) => {
+    state.tasks = { ...state.tasks, revision: state.tasks.revision + 1 };
+    await route.continue();
+  });
+  await page.click("#task-right");
+  await page.locator("#task-status").getByText(/changed/).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#split-terminals").isVisible(), false);
+  await active(page, fixture.pane);
+});

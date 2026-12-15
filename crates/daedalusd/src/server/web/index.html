@@ -665,6 +665,14 @@
           <button type="button" id="task-rename">Rename task</button>
           <button type="button" id="task-remove">Remove empty task</button>
         </div>
+        <div id="task-nesting" hidden>
+          <small>Move the selected terminal next to the focused terminal in this task.</small>
+          <div class="controls">
+            <button type="button" id="task-right" data-agent-action="terminal.save_task_trees">Split right</button>
+            <button type="button" id="task-below">Split below</button>
+            <button type="button" id="task-flatten">Flatten</button>
+          </div>
+        </div>
         <div class="controls">
           <button type="button" id="task-horizontal">Split horizontally</button>
           <button type="button" id="task-vertical">Split vertically</button>
