@@ -539,6 +539,33 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
         panic!("expected live Runner pane")
     };
     let pane_id = pane.id;
+    let ActionValue::Files(page) = call(Action::ListFiles {
+        workspace_id,
+        pane_id,
+        relative: None,
+        offset: 0,
+    })
+    .await
+    else {
+        panic!("expected a workspace directory")
+    };
+    assert_eq!(page.relative, "");
+    assert!(page.entries.iter().any(|entry| entry.name == "preview.png"));
+    let preview = |path: &str| Action::PreviewFile {
+        workspace_id,
+        pane_id,
+        relative: path.into(),
+    };
+    assert!(matches!(
+        call(preview("preview.png")).await,
+        ActionValue::FilePreview(value) if value.text.is_none()
+    ));
+    std::fs::write(project.join("notes.txt"), "review me").unwrap();
+    assert!(matches!(
+        call(preview("notes.txt")).await,
+        ActionValue::FilePreview(value) if value.text.as_deref() == Some("review me")
+    ));
+
     assert!(
         matches!(call(Action::TakeResizeOwnership { pane_id }).await,
         ActionValue::ResizeOwner { owner: Some(owner) } if owner == session_id)

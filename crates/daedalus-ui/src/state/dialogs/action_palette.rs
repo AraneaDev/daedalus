@@ -120,6 +120,13 @@ impl ActionPaletteState {
         )
     }
 
+    pub fn is_files(&self) -> bool {
+        matches!(
+            self.session_actions.as_deref(),
+            Some([SessionAction::Files { .. }, ..])
+        )
+    }
+
     pub fn is_workspace_activity(&self) -> bool {
         matches!(
             self.session_actions

@@ -18,6 +18,7 @@ mod pointer;
 mod preferences;
 mod recap_navigation;
 mod recovery;
+mod review;
 mod runner_failure;
 mod session_actions;
 mod setup;
@@ -145,6 +146,7 @@ struct DaedalusApp {
     daemon_home: Option<PathBuf>,
     setup: setup::SetupFlow,
     history: daedalus_ui::activity_history::ActivityHistory,
+    files: Option<review::Read>,
     workspace_activity: workspace_activity::WorkspaceActivity,
     action_feed: daedalus_ui::action_feed::ActionFeed,
     preferences: daedalus_ui::view_preferences::ViewPreferences,
@@ -264,6 +266,7 @@ impl DaedalusApp {
                 profile,
                 &config.socket_path,
             ),
+            files: None,
             workspace_activity: Default::default(),
             action_feed: daedalus_ui::action_feed::ActionFeed::new(profile, &config.socket_path),
             preferences,
@@ -558,6 +561,7 @@ impl DaedalusApp {
                 }
                 self.activate_agent_board(action);
             }
+            UiAction::OpenFiles => self.open_files(),
             UiAction::OpenWorkspaceActivity => {
                 if let Some(workspace) = self.state.active_workspace_id {
                     self.open_workspace_activity(workspace);

@@ -1,0 +1,111 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { fixture, poll, secondPane, start, userWorkspace } = require("./fixture.cjs");
+
+const file = (name) => ({ name, kind: "file", size: 23 });
+const folder = (relative, entries, next_offset = null) => ({ relative, entries, next_offset, fallback: false });
+
+test("Files pages folders and previews bounded text and binary data as read-only content", async (t) => {
+  const { page, calls, errors } = await start(t, userWorkspace, async (_, state) => {
+    state.files = ({ action, relative, offset }) => {
+      if (action === "files.preview") return relative.endsWith(".bin")
+        ? { text: null, truncated: false, size: 23 }
+        : { text: "<input>\nexample", truncated: true, size: 300000 };
+      if (!relative) return folder("src", [
+        { name: "test cases", kind: "directory", size: 0 },
+        { name: "external", kind: "symlink", size: 0 },
+        { name: "pipe", kind: "other", size: 0 },
+      ]);
+      return offset ? folder(relative, [file("data.bin")]) : folder(relative, [file("a.txt")], 200);
+    };
+  });
+  await page.click("#toggle-files");
+  await page.getByText("test cases", { exact: true }).waitFor();
+  assert.equal(await page.locator("#files-list button:disabled").count(), 2);
+  await page.getByText("test cases", { exact: true }).click();
+  await page.getByText("a.txt", { exact: true }).click();
+  await page.locator("#file-content").waitFor();
+  assert.equal(await page.textContent("#file-content"), "<input>\nexample");
+  assert.match(await page.textContent("#file-status"), /truncated/i);
+  await page.click("#files-next");
+  await page.getByText("data.bin", { exact: true }).click();
+  await page.getByText(/Binary file/).waitFor();
+  assert.equal(await page.textContent("#file-content"), "");
+  await page.click("#files-previous");
+  await page.getByText("a.txt", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.isVisible("#review"), false);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "toggle-files");
+  const reads = calls.filter(({ request }) => request.action.startsWith("files."));
+  assert(reads.every(({ request_id, request }) => request_id === null &&
+    request.workspace_id === fixture.workspace && request.pane_id === fixture.pane));
+  assert.deepEqual(reads.map(({ request }) => [request.relative, request.offset]), [
+    [null, 0], ["src/test cases", 0], ["src/test cases/a.txt", undefined],
+    ["src/test cases", 200], ["src/test cases/data.bin", undefined], ["src/test cases", 0],
+  ]);
+  assert.deepEqual(errors, []);
+});
+
+test("Files follows pane and cwd changes and rejects delayed previews", async (t) => {
+  let release;
+  const { page, calls, errors, state } = await start(t, structuredClone(userWorkspace), async (_, state) => {
+    state.files = ({ action, pane_id }) => {
+      if (action === "files.list") return pane_id === fixture.pane
+        ? folder("src", [file("old")]) : { ...folder("", [file("new")]), fallback: true };
+      if (pane_id === fixture.pane) return new Promise((resolve) => {
+        release = () => resolve({ text: "obsolete", size: 8, truncated: false });
+      });
+      return { text: "current", size: 7, truncated: false };
+    };
+  });
+  await page.click("#toggle-files");
+  await page.getByText("old", { exact: true }).click();
+  await poll(() => release);
+  await page.click('#terminals [data-id="' + secondPane + '"]');
+  await page.locator("#files-fallback").waitFor();
+  await page.getByText("new", { exact: true }).click();
+  await page.locator("#file-content").waitFor();
+  const reply = page.waitForResponse((response) => response.url().endsWith("/files.preview"));
+  release();
+  await (await reply).finished();
+  await page.evaluate(() => window.refreshWorkspace());
+  assert.equal(await page.textContent("#file-content"), "current");
+  state.workspace.panes[1].cwd = "/outside";
+  await page.evaluate(() => window.refreshWorkspace());
+  await poll(() => calls.filter(({ request }) => request.action === "files.list").length === 3);
+  assert.equal(await page.textContent("#file-content"), "");
+  state.workspace.panes = [];
+  await page.evaluate(() => window.refreshWorkspace());
+  assert.equal(await page.getAttribute("#toggle-files", "aria-expanded"), "false");
+  assert(await page.locator("#review").evaluate((drawer) => drawer.hidden));
+  assert.deepEqual(errors, []);
+});
+
+test("Files clears an exited terminal and discards its pending preview even when its tab remains", async (t) => {
+  let release;
+  const { page, state, errors } = await start(t, structuredClone({ ...userWorkspace, panes: userWorkspace.panes.slice(0, 1) }), async (_, state) => {
+    state.files = ({ action, relative }) => {
+      if (action === "files.list") return folder("", [file("first.txt"), file("pending.txt")]);
+      if (relative === "first.txt") return { text: "visible", size: 7, truncated: false };
+      return new Promise((resolve) => {
+        release = () => resolve({ text: "obsolete", size: 8, truncated: false });
+      });
+    };
+  });
+  await page.click("#toggle-files");
+  await page.getByText("first.txt", { exact: true }).click();
+  await page.locator("#file-content").waitFor();
+  await page.getByText("pending.txt", { exact: true }).click();
+  await poll(() => release);
+  state.workspace.panes[0].status = { exited: { code: 0 } };
+  await page.evaluate(() => window.refreshWorkspace(true));
+  assert.equal(await page.isVisible("#review"), false);
+  assert.equal(await page.isVisible("#toggle-files"), false);
+  const reply = page.waitForResponse((response) => response.url().endsWith("/files.preview"));
+  release();
+  await (await reply).finished();
+  await page.evaluate(() => window.refreshWorkspace());
+  assert.equal(await page.textContent("#file-content"), "");
+  assert.equal(await page.textContent("#file-status"), "");
+  assert.deepEqual(errors, []);
+});

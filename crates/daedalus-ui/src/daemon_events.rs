@@ -239,6 +239,8 @@ impl DaedalusApp {
                 result,
                 notice,
             } => self.receive_recovery(workspace_id, session, result, notice),
+            UiEvent::FilesCapability(supported) => self.state.daemon_features.files = supported,
+            UiEvent::FilesRead { ticket, result } => self.receive_files(ticket, result),
             UiEvent::JournalCapability(supported) => {
                 self.history.connection(supported);
                 self.state.daemon_features.workspace_activity = supported;
@@ -588,6 +590,7 @@ impl DaedalusApp {
             self.run_pane_search();
         }
         self.state.recap.select(self.state.active_workspace_id);
+        self.close_stale_files();
         self.state.refresh_stop_workspace_modal();
         if ctx.previous_workspace != self.state.active_workspace_id {
             self.cancel_divider_drag();

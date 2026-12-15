@@ -2841,3 +2841,33 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #automation select { max-width: 100%; min-width: 0; width: 100%; }
 #automation ul { padding-inline-start: var(--space-4); }
 #automation-status:empty { display: none; }
+
+.terminal-icon-button[data-icon="folder"] { --terminal-icon: url("/workbench-icons/folder.svg"); }
+#toggle-files[aria-expanded="true"] { color: var(--accent); background: var(--tint); }
+#terminal-area:has(#image-peek:not([hidden])) > #review { display: none; }
+#review {
+  position: absolute; z-index: 3; inset-block-end: 0; inset-inline-end: 0;
+  display: flex; flex-direction: column; gap: var(--space-2);
+  inline-size: min(100%, 36rem); block-size: min(75%, 44rem); overflow: auto;
+  padding: var(--space-3); background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: 0 6px 24px #0004; font-size: 13px;
+}
+#review :is(header, footer) { display: flex; gap: var(--space-1); align-items: center; flex-wrap: wrap; }
+#review :is(h3, p) { margin: 0; }
+#review h3, #files-status { margin-inline-end: auto; }
+#files-path, #file-status, #files-list bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
+#files-path { color: var(--accent); }
+#files-fallback { color: var(--warning); }
+#files-status, #file-status, #files-list small { color: var(--muted); }
+#file-status:empty { display: none; }
+#files-list, #file-content {
+  flex: 1 1 0; min-block-size: 5rem; overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--line); background: var(--well); border-radius: var(--button-radius);
+}
+#files-list button {
+  display: flex; align-items: center; gap: var(--space-2); inline-size: 100%; text-align: start;
+  border: 0; background: transparent; padding: 5px var(--space-2); outline-offset: -2px;
+}
+#files-list button:is(:hover, [aria-current]) { background: var(--tint); color: var(--accent); }
+#files-list small { margin-inline-start: auto; flex: none; font-variant-numeric: tabular-nums; }
+#file-content { flex-grow: 2; margin: 0; padding: var(--space-2); white-space: pre; tab-size: 4; color: var(--terminal-text); }

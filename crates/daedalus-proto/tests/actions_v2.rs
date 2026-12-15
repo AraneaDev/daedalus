@@ -385,3 +385,43 @@ fn image_paste_rejects_oversized_input_and_redacts_contents_from_debug() {
     call["request"]["png"] = json!("a".repeat(1_048_576_usize.div_ceil(3) * 4 + 1));
     assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
 }
+
+#[test]
+fn phase_01_files_schema_requires_explicit_pane_and_typed_replies() {
+    use daedalus_proto::actions_v2::{catalog, reply_matches_schema};
+    let catalog = catalog();
+    for (action, relative, result) in [
+        (
+            "files.list",
+            json!(null),
+            json!({"type":"files", "value":{
+            "relative":"src","fallback":false, "next_offset":null,
+            "entries":[{"name":"lib.rs","kind":"file","size":33}]}}),
+        ),
+        (
+            "files.preview",
+            json!("src/lib.rs"),
+            json!({"type":"file_preview", "value":{
+            "text":null, "truncated":false, "size":33}}),
+        ),
+    ] {
+        let mut call = json!({"request":{"action":action,"workspace_id":Uuid::new_v4(),
+            "pane_id":Uuid::new_v4(),"relative":relative}});
+        if action == "files.list" {
+            call["request"]["offset"] = json!(0);
+        }
+        let decoded = ActionCall::from_json(call.to_string().as_bytes()).unwrap();
+        assert!(!decoded.request.mutates());
+        call["request"]["pane_id"] = json!(null);
+        assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+        let schema = &catalog
+            .iter()
+            .find(|entry| entry.id == action)
+            .unwrap()
+            .output_schema;
+        let mut reply = json!({"result":result,"cursor":{"epoch":Uuid::new_v4(),"sequence":0}});
+        assert!(reply_matches_schema(schema, &reply));
+        reply["result"]["value"] = json!({"text":"missing fields"});
+        assert!(!reply_matches_schema(schema, &reply));
+    }
+}

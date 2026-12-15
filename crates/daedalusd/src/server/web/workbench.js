@@ -16,6 +16,7 @@ import {
 } from "./workbench-workspace-rail-model.js";
 import { createPickers } from "./workbench-pickers.js";
 import { createSession } from "./workbench-session.js";
+import { createReview } from "./workbench-review.js";
 import { startImageUpload } from "./workbench-image-upload.js";
 import { createImagePreview, imageTabId } from "./workbench-image-preview.js";
 import { createTerminalFind } from "./workbench-terminal-find.js";
@@ -337,6 +338,7 @@ function renderWorkspace(workspace) {
     const fallback = workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null;
     setPane(terminalTasks.fallback(fallback), { automatic: true });
   }
+  review.sync();
   terminalTasks.drawTabs();
   renderTerminalTabs(workspace);
   updateInputAvailability();
@@ -495,6 +497,7 @@ function setPane(id, { automatic = false } = {}) {
   const imageTab = imagePreview.tab();
   if (!id || (imageTab && imageTab.workspace !== session.workspaceId)) imagePreview.discardTab();
   session.selectPane(id);
+  review.sync();
   byId("case-sensitive").checked = savedCaseSensitive(session.workspaceId);
   updateInputAvailability();
   if (session.paneId && session.workspaceId) storageSet(localStorage, "daedalus.browser.pane." + session.workspaceId, session.paneId);
@@ -689,6 +692,7 @@ const { inspectWorkspaceFailure, showFailure } = createFailureView({
   terminal,
   workspaceRunner,
 });
+const review = createReview({ session, execute, supportsFiles: terminalTasks.supportsFiles });
 const imagePreview = createImagePreview({
   currentPane: () => session.paneId,
   currentWorkspace: () => session.activeWorkspace,

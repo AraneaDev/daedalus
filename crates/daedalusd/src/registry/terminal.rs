@@ -143,6 +143,26 @@ impl Registry {
         Ok((handle, summary, local))
     }
 
+    #[cfg(unix)]
+    pub(crate) async fn review_target(
+        &self,
+        id: WorkspaceId,
+        pane: PaneId,
+        follow: bool,
+    ) -> Result<(PathBuf, Option<PathBuf>), ProtoError> {
+        let (handle, summary, local) = self.live_terminal(id, pane).await?;
+        let cwd = if follow && local {
+            terminal_cwd(handle, summary.cwd).await?
+        } else {
+            None
+        };
+        let workspaces = self.workspaces.read().await;
+        let ws = workspaces
+            .get(&id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?;
+        Ok((ws.canonical_root_dir.clone(), cwd))
+    }
+
     pub(crate) async fn new_shell(
         &self,
         id: WorkspaceId,
@@ -159,23 +179,7 @@ impl Registry {
                 if !local {
                     return Err(ProtoError::InvalidRequest("The sibling reported a directory on another host. Choose an absolute path on the daemon host.".into()));
                 }
-                cwd = summary.cwd;
-                // Direct processes and shells without integration may not report OSC 7.
-                #[cfg(target_os = "linux")]
-                if cwd.is_none()
-                    && let Some(root) = handle.monitor_root()
-                {
-                    cwd = tokio::task::spawn_blocking(move || {
-                        let pid = root.live_pid()?;
-                        let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-                        // Reject a sample from a PID reused since this PTY started.
-                        root.is_current().then_some(path)
-                    })
-                    .await
-                    .map_err(|error| ProtoError::Internal(error.to_string()))?;
-                }
-                #[cfg(not(target_os = "linux"))]
-                drop(handle);
+                cwd = terminal_cwd(handle, summary.cwd).await?;
             }
         }
         let cwd = {
@@ -209,6 +213,30 @@ impl Registry {
         launch.cwd = Some(cwd);
         self.install_pane(launch).await
     }
+}
+
+async fn terminal_cwd(
+    handle: crate::pane_actor::PaneHandle,
+    cwd: Option<PathBuf>,
+) -> Result<Option<PathBuf>, ProtoError> {
+    // Direct processes and shells without integration may not report OSC 7.
+    #[cfg(target_os = "linux")]
+    if cwd.is_none()
+        && let Some(root) = handle.monitor_root()
+    {
+        return tokio::task::spawn_blocking(move || {
+            let pid = root.live_pid()?;
+            let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+            // Reject a sample from a PID reused since this PTY started.
+            root.is_current().then_some(path)
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()));
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(handle);
+
+    Ok(cwd)
 }
 
 #[cfg(all(test, unix))]

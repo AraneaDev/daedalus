@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawn } = require("node:child_process");
-const { mkdtempSync, mkdirSync, readFileSync, rmSync } = require("node:fs");
+const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { randomUUID } = require("node:crypto");
@@ -137,6 +137,23 @@ async function main() {
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `viewport ${width}px overflows`);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
+    if (process.platform !== "win32") {
+      const sample = join(project, "review notes");
+      mkdirSync(sample);
+      writeFileSync(join(sample, "example.txt"), "<b>plain text</b>\n");
+      writeFileSync(join(sample, "example.bin"), Buffer.from([0, 1, 2]));
+      await page.click("#toggle-files");
+      await page.getByText("review notes", { exact: true }).click();
+      await page.getByText("example.txt", { exact: true }).click();
+      await page.waitForFunction(() => document.querySelector("#file-content")?.textContent === "<b>plain text</b>\n");
+      assert.equal(await page.locator("#file-content b").count(), 0);
+      await page.getByText("example.bin", { exact: true }).click();
+      await page.getByText(/Binary file/).waitFor();
+      assert.equal(await page.textContent("#file-content"), "");
+      await page.keyboard.press("Escape");
+      await page.locator("#review").waitFor({ state: "hidden" });
+      assert.equal(await page.textContent("#pane-id"), pane);
+    }
     const capture = process.env.DAEDALUS_BROWSER_CAPTURE_DIR;
     if (capture) {
       await page.screenshot({ path: join(capture, "daedalus-workbench-wide.png"), fullPage: true });

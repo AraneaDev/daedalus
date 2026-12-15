@@ -43,6 +43,8 @@ All successful replies include an event cursor.
 | `clipboard.write_text` | Write | `text` | `client_receipt` |
 | `file.pick_open` | Write | `kind` | `client_receipt` |
 | `file.pick_save` | Write | `basename`, `kind`, `text` | `client_receipt` |
+| `files.list` | Read | `offset`, `pane_id`, `relative` (optional), `workspace_id` | `files` |
+| `files.preview` | Read | `pane_id`, `relative`, `workspace_id` | `file_preview` |
 | `recovery.clear` | Write | `workspace_id` | `Ok` |
 | `recovery.discard` | Write | `pane_id`, `workspace_id` | `Ok` |
 | `recovery.history` | Write | `enabled`, `workspace_id` | `Ok` |

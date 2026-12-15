@@ -72,6 +72,10 @@ impl AppState {
         if self.action_palette.is_recovery() || self.action_palette.is_automation() {
             self.action_palette.close();
         }
+        self.daemon_features.files = false;
+        if self.action_palette.is_files() {
+            self.action_palette.close();
+        }
         self.daemon_features.workspace_activity = false;
         self.connection = ConnectionState::Reconnecting;
         self.workspace_list_loaded = false;

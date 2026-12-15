@@ -232,6 +232,8 @@ define_actions! {
     SearchPane { pane_id: PaneId, query: String, case_sensitive: bool } => "terminal.search", false;
     FailureTrace { pane_id: PaneId } => "terminal.failure_trace", false;
     ForwardFailure { runner_pane_id: PaneId, agent_pane_id: PaneId } => "terminal.forward_failure", true;
+    ListFiles { workspace_id: WorkspaceId, pane_id: PaneId, relative: Option<String>, offset: usize } => "files.list", false;
+    PreviewFile { workspace_id: WorkspaceId, pane_id: PaneId, relative: String } => "files.preview", false;
     PreviewImage { workspace_id: WorkspaceId, path: String } => "terminal.preview_image", false;
     RunWorkspaceAction { workspace_id: WorkspaceId, action_id: String } => "workspace.run_manifest_action", true;
     GetSettings { workspace_id: WorkspaceId } => "settings.get", false;
@@ -366,10 +368,45 @@ pub enum ActionValue {
     Setup(SetupLaunch),
     Recovery(RecoveryState),
     Tasks(TerminalTasks),
+    Files(FilePage),
+    FilePreview(FilePreview),
     Automation(AutomationState),
     Terminal(TerminalUpdate),
     ResizeOwner { owner: Option<Uuid> },
     Forwarded { exit_code: i32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub kind: FileKind,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePage {
+    /// Workspace-relative path. The empty string is the workspace root.
+    pub relative: String,
+    pub fallback: bool,
+    pub entries: Vec<FileEntry>,
+    pub next_offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePreview {
+    /// Binary content is never sent.
+    pub text: Option<String>,
+    pub truncated: bool,
+    pub size: u64,
 }
 
 /// Recovery data is returned only on explicit request, outside shared settings.

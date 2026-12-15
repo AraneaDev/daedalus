@@ -1,3 +1,4 @@
+mod review;
 use crate::registry::{Registry, WorktreeRemoval};
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::{
@@ -169,6 +170,37 @@ async fn execute_domain(
         ));
     }
     match request {
+        ActionRequest::ListFiles {
+            workspace_id,
+            pane_id,
+            relative,
+            offset,
+        } => {
+            let value = review::read(
+                registry,
+                origin,
+                workspace_id,
+                pane_id,
+                review::Read::List { relative, offset },
+            )
+            .await?;
+            Ok((value, Some(workspace_id), false))
+        }
+        ActionRequest::PreviewFile {
+            workspace_id,
+            pane_id,
+            relative,
+        } => {
+            let value = review::read(
+                registry,
+                origin,
+                workspace_id,
+                pane_id,
+                review::Read::Preview(relative),
+            )
+            .await?;
+            Ok((value, Some(workspace_id), false))
+        }
         ActionRequest::AutomationStatus { workspace_id } => Ok((
             ActionValue::Automation(registry.automation_status(workspace_id).await?),
             Some(workspace_id),
@@ -597,6 +629,52 @@ mod tests {
     use daedalus_proto::agent_bus::Request;
     use daedalus_proto::agent_plan::Command;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn phase_01_files_require_owner_and_live_pane() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = Registry::new(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            tokio::sync::broadcast::channel(8).0,
+        );
+        let workspace_id = WorkspaceId::new();
+        let pane_id = daedalus_proto::PaneId::new();
+        for request in [
+            ActionRequest::ListFiles {
+                workspace_id,
+                pane_id,
+                relative: None,
+                offset: 0,
+            },
+            ActionRequest::PreviewFile {
+                workspace_id,
+                pane_id,
+                relative: "secret".into(),
+            },
+        ] {
+            let call = ActionCall {
+                request,
+                session_id: None,
+                request_id: None,
+            };
+            assert!(matches!(
+                execute(
+                    &registry,
+                    call.clone(),
+                    ActionOrigin::AutomationAuthenticated
+                )
+                .await,
+                Err(ProtoError::Unauthorized(_))
+            ));
+            assert_eq!(
+                execute(&registry, call, ActionOrigin::Http)
+                    .await
+                    .unwrap_err(),
+                ProtoError::PaneNotFound(pane_id)
+            );
+        }
+    }
 
     #[tokio::test]
     async fn force_without_remove_leaves_legacy_workspace_registered() {

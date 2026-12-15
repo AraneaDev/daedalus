@@ -19,6 +19,7 @@ pub(super) struct Lane {
     setup: Option<Inspection>,
     diagnostics: Option<Inspection>,
     activity: Option<Inspection>,
+    files: Option<Inspection>,
     workspace_activity: Option<Inspection>,
     failure: Option<Inspection>,
 }
@@ -49,6 +50,7 @@ impl Lane {
         self.setup.is_some()
             || self.diagnostics.is_some()
             || self.activity.is_some()
+            || self.files.is_some()
             || self.workspace_activity.is_some()
             || self.failure.is_some()
     }
@@ -66,6 +68,7 @@ impl Lane {
             event = receive("setup inspection", &mut self.setup), if self.setup.is_some() => event,
             event = receive("diagnostics", &mut self.diagnostics), if self.diagnostics.is_some() => event,
             event = receive("activity", &mut self.activity), if self.activity.is_some() => event,
+            event = receive("files", &mut self.files), if self.files.is_some() => event,
             event = receive("workspace activity", &mut self.workspace_activity), if self.workspace_activity.is_some() => event,
             event = receive("runner failure details", &mut self.failure), if self.failure.is_some() => event,
             else => None,
@@ -148,6 +151,38 @@ impl Lane {
                     }
                 });
                 self.activity = Some(Inspection::new(task, LaneFailure::Activity { token }));
+            }
+            UiCommand::ReadFiles { ticket, request } => {
+                let ticket = *ticket;
+                let message = (matches!(
+                    request.as_ref(),
+                    ActionRequest::ListFiles { .. } | ActionRequest::PreviewFile { .. }
+                ) && conn.supports(request.id()))
+                .then(|| conn.action_message(*request.clone()));
+                let endpoint = endpoint.to_owned();
+                let auth_token = auth_token.map(str::to_owned);
+                let task = tokio::spawn(async move {
+                    let result = tokio::time::timeout(INSPECTION_TIMEOUT, async {
+                        let request = message.ok_or("Update the daemon to use Files.")?;
+                        let mut stream =
+                            background_rpc::connect(&endpoint, auth_token.as_deref(), "files")
+                                .await?;
+                        match background_rpc::call(&mut stream, "files", 2, request).await? {
+                            ResponsePayload::ActionV2(reply) => match reply.result {
+                                ActionValue::Files(page) => Ok(super::FileReply::Page(page)),
+                                ActionValue::FilePreview(preview) => {
+                                    Ok(super::FileReply::Preview(preview))
+                                }
+                                _ => Err("Unexpected Files result.".into()),
+                            },
+                            _ => Err("Unexpected Files reply.".into()),
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("File inspection timed out.".into()));
+                    UiEvent::FilesRead { ticket, result }
+                });
+                self.files = Some(Inspection::new(task, LaneFailure::Files { ticket }));
             }
             UiCommand::ReadWorkspaceActivity {
                 workspace_id,

@@ -110,6 +110,7 @@ async fn dispatch(
                 action_v2_ids: daedalus_proto::actions_v2::action_ids()
                     .iter()
                     .filter(|id| standard || runner_action(id))
+                    .filter(|id| cfg!(unix) || !matches!(**id, "files.list" | "files.preview"))
                     .map(|id| (*id).to_owned())
                     .collect(),
                 persistence_health: registry.persistence_health(),

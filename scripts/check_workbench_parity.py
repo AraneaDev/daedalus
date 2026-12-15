@@ -21,6 +21,8 @@ FRAMED_ACTIONS = {
     "automation.rule",
     "automation.status",
     "file.pick_save",
+    "files.list",
+    "files.preview",
     "recovery.clear",
     "recovery.discard",
     "recovery.history",

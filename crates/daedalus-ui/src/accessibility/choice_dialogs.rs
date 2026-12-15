@@ -214,6 +214,8 @@ impl ChoiceControls {
                 "Automation and helpers"
             } else if state.action_palette.is_recovery() {
                 "Recovery"
+            } else if state.action_palette.is_files() {
+                "Files and text previews"
             } else if state.action_palette.is_workspace_activity() {
                 "Recent workspace activity"
             } else if state.action_palette.is_saved_runner_picker() {
@@ -242,7 +244,10 @@ impl ChoiceControls {
             let read_only = matches!(
                 choice,
                 Choice::Session(
-                    SessionAction::ImageReview { confirm: None, .. }
+                    SessionAction::Files {
+                        choice: daedalus_ui::state::FileChoice::Notice,
+                        ..
+                    } | SessionAction::ImageReview { confirm: None, .. }
                         | SessionAction::Task {
                             choice: daedalus_ui::state::tasks::TaskChoice::Output,
                             ..

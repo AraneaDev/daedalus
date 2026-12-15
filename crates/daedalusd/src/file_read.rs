@@ -41,3 +41,62 @@ pub(crate) fn read_repo_config(path: &Path) -> io::Result<String> {
     }
     String::from_utf8(bytes).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
 }
+
+/// Resolve every component relative to an open directory. A concurrent rename
+/// cannot redirect a subsequent open through a replacement symlink.
+#[cfg(unix)]
+pub(crate) fn open_workspace_path(
+    root: &Path,
+    relative: &Path,
+    directory: bool,
+) -> Result<File, daedalus_proto::ProtoError> {
+    use daedalus_proto::ProtoError;
+    use nix::fcntl::{AtFlags, OFlag, openat};
+    use nix::sys::stat::{Mode, SFlag, fstatat};
+    use std::path::Component;
+
+    let denied = || ProtoError::Unauthorized("Workspace path denied".into());
+    let io = |error: io::Error| ProtoError::IoError(error.to_string());
+    let flags = OFlag::O_RDONLY
+        | OFlag::O_CLOEXEC
+        | OFlag::O_NOFOLLOW
+        | OFlag::O_NONBLOCK
+        | OFlag::O_NOCTTY;
+    if (!directory && relative.file_name().is_none())
+        || relative.as_os_str().len() > 4096
+        || !root.is_absolute()
+    {
+        return Err(denied());
+    }
+    // The registry supplies the canonical root. Refuse links even if an
+    // ancestor of the checkout was replaced after registration.
+    let mut file = File::open("/").map_err(io)?;
+    let mut parts = root
+        .strip_prefix("/")
+        .map_err(|_| denied())?
+        .components()
+        .chain(relative.components())
+        .peekable();
+    while let Some(part) = parts.next() {
+        if part == Component::CurDir {
+            continue;
+        }
+        let Component::Normal(name) = part else {
+            return Err(denied());
+        };
+        let open_flags = if directory || parts.peek().is_some() {
+            flags | OFlag::O_DIRECTORY
+        } else {
+            let stat = fstatat(&file, name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(|_| denied())?;
+            if SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT != SFlag::S_IFREG {
+                return Err(denied());
+            }
+            flags
+        };
+        file = File::from(openat(&file, name, open_flags, Mode::empty()).map_err(|_| denied())?);
+    }
+    if !directory && !file.metadata().map_err(io)?.is_file() {
+        return Err(denied());
+    }
+    Ok(file)
+}

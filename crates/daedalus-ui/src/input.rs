@@ -87,6 +87,7 @@ pub enum UiAction {
     CommandPaletteCycleFocus,
     OpenWorkspaceActions,
     OpenTerminalLaunch,
+    OpenFiles,
     OpenWorkspaceActivity,
     OpenSessions,
     ActionPaletteUp,

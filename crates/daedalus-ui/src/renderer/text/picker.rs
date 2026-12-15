@@ -59,6 +59,7 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
         },
         SessionAction::Automation { .. } => WorkbenchIcon::Branch,
         SessionAction::Recovery { .. } => WorkbenchIcon::History,
+        SessionAction::Files { .. } => WorkbenchIcon::Folder,
         SessionAction::WorkspaceActivity { row, .. } => match row {
             crate::state::WorkspaceActivityRow::Refresh { .. } => WorkbenchIcon::Refresh,
             _ => WorkbenchIcon::History,
@@ -77,6 +78,7 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         GlobalCommand::AddTerminal => Some(WorkbenchIcon::Add),
         GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
         GlobalCommand::Recovery => Some(WorkbenchIcon::History),
+        GlobalCommand::Files => Some(WorkbenchIcon::Folder),
         GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
         GlobalCommand::ClientUpdate(_) => Some(WorkbenchIcon::Refresh),
         GlobalCommand::ReloadPersonalization | GlobalCommand::WorkspaceSettings => {
@@ -126,6 +128,8 @@ fn picker_kind(state: &AppState, global: bool, palette: bool) -> PickerKind {
         PickerKind::Automation
     } else if state.action_palette.is_recovery() {
         PickerKind::Recovery
+    } else if state.action_palette.is_files() {
+        PickerKind::Files
     } else if state.action_palette.is_workspace_activity() {
         PickerKind::WorkspaceActivity
     } else if state.action_palette.is_saved_runner_picker() {
@@ -301,7 +305,11 @@ impl TextRenderer {
             } else if matches!(
                 session_action,
                 Some(
-                    SessionAction::ImageReview { confirm: None, .. }
+                    SessionAction::Files {
+                        choice: crate::state::FileChoice::Notice
+                            | crate::state::FileChoice::Preview(..),
+                        ..
+                    } | SessionAction::ImageReview { confirm: None, .. }
                         | SessionAction::Task {
                             choice: crate::state::tasks::TaskChoice::Output,
                             ..

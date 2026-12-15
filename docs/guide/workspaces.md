@@ -41,6 +41,24 @@ Choose **Run saved tests** in Launch or in the command palette to start a saved 
 If the workspace has more than one, **Saved runners** lists the presets by name. Use Up or Down
 to choose one and press Enter to start it.
 
+## Browse workspace files
+
+Focus a terminal. On desktop, open the command palette with **Ctrl+K** (**Cmd+K** on macOS)
+and choose **Files**. In the browser, choose **Files** in the terminal toolbar.
+The drawer opens at the terminal’s directory on the connected daemon. If that directory
+is unavailable or outside the workspace, browsing starts at the workspace root.
+
+Open a folder to list its contents or select a text file to preview it. On desktop, use
+the arrow keys and **Enter** to navigate. Folders show up to 200 entries per page.
+Use the page controls for more entries or the follow control to return to the focused
+terminal’s directory. Press **Esc** to close the drawer. Services and Runner keep their
+current terminals.
+
+Files requires a Unix daemon, including when connecting over SSH from Windows.
+Previews are read-only and show up to 256 KiB of text. Binary files have no text preview.
+Symbolic links and special files cannot be opened. Names that aren't valid UTF-8 are
+omitted. Check for sensitive content before sharing your screen.
+
 ## Workspace settings and preferences
 
 Under **Workspace settings → This workspace**, open **Workspace** to rename the workspace,

@@ -37,6 +37,12 @@ pub struct SettingsPresetLaunch {
     pub navigation: u64,
 }
 
+#[derive(Debug, Clone)]
+pub enum FileReply {
+    Page(daedalus_proto::actions_v2::FilePage),
+    Preview(daedalus_proto::actions_v2::FilePreview),
+}
+
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
@@ -169,6 +175,10 @@ pub enum UiCommand {
         workspace_id: WorkspaceId,
         cursor: Option<daedalus_proto::ActivityCursor>,
         token: u64,
+    },
+    ReadFiles {
+        ticket: uuid::Uuid,
+        request: Box<daedalus_proto::actions_v2::ActionRequest>,
     },
     ReadWorkspaceActivity {
         workspace_id: WorkspaceId,
@@ -464,6 +474,11 @@ pub enum UiEvent {
     SetupInstallerFailed {
         workspace_id: WorkspaceId,
         message: String,
+    },
+    FilesCapability(bool),
+    FilesRead {
+        ticket: uuid::Uuid,
+        result: Result<FileReply, String>,
     },
     JournalCapability(bool),
     TerminalResizeOwnershipCapability(bool),

@@ -56,6 +56,9 @@ pub(super) async fn initialize_session(
         conn.supports("worktree.list"),
     ));
     let deferred = hydrate_initial_workspaces(conn, config, sink, bootstrapped).await?;
+    sink.emit(UiEvent::FilesCapability(
+        conn.supports("files.list") && conn.supports("files.preview"),
+    ));
     sink.emit(UiEvent::PinCapability(conn.supports("terminal.set_pinned")));
     sink.emit(UiEvent::AgentPlanCapability(
         conn.supports("agent.plan.get") && conn.supports("agent.plan.apply"),
