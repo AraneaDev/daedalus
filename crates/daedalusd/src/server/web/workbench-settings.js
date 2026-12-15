@@ -9,7 +9,7 @@ import { createWidgetSettings } from "./workbench-settings-widgets.js";
 import { forgetWidgetResults } from "./workbench-widget-results.js";
 import { createWidgetSurfaces } from "./workbench-widget-surfaces.js";
 import {
-  actionRpc, execute, inDialog, refreshWorkspace, rpc, session, showDialog, swapDialog,
+  actionRpc, execute, inDialog, refreshWorkspace, roleLabels, rpc, session, showDialog, swapDialog,
   terminalSize,
 } from "./workbench.js";
 
@@ -293,6 +293,20 @@ function adoptSettingsBaseline(state) {
     ? state.document.assignments : session.activeWorkspace?.setup ?? null);
 }
 
+function populatePanel(select, fallback, assignments, id) {
+  select.replaceChildren(new Option(fallback + " (default)", ""));
+  for (const preset of assignments ?? []) {
+    const duplicate = assignments.some((other) =>
+      other.id !== preset.id && other.name === preset.name && other.role === preset.role);
+    const label = preset.name + " · " + roleLabels[preset.role];
+    select.add(new Option(duplicate ? label + " · " + preset.id : label, preset.id));
+  }
+  if (id && !assignments?.some((preset) => preset.id === id)) {
+    select.add(new Option("Missing preset · " + id + " — choose another", id));
+  }
+  select.value = id ?? "";
+}
+
 function replaceSettingsDraft(state) {
   adoptSettingsBaseline(state);
   browserSettings.conflict = null;
@@ -304,6 +318,8 @@ function replaceSettingsDraft(state) {
   setValue("settings-workspace-name", doc.name);
   byId("settings-split-view").checked = doc.layout.split_view;
   setValue("settings-split-width", currentSplitPercent(doc.layout));
+  populatePanel(byId("settings-upper-preset"), "Service", doc.assignments, doc.layout.upper_preset);
+  populatePanel(byId("settings-lower-preset"), "Runner", doc.assignments, doc.layout.lower_preset);
   const assignments = byId("assignment-settings");
   assignments.replaceChildren();
   byId("settings-assignment-picker").replaceChildren();
@@ -342,6 +358,14 @@ function buildSettingsDraft() {
   const width = Number(valueOf("settings-split-width"));
   if (width !== currentSplitPercent(document.layout)) document.layout.splits.column = Math.round(width * 10);
   document.layout.split_view = byId("settings-split-view").checked;
+  for (const side of ["upper", "lower"]) {
+    const id = valueOf("settings-" + side + "-preset");
+    if (id) document.layout[side + "_preset"] = id;
+    else delete document.layout[side + "_preset"];
+  }
+  if (document.layout.upper_preset && document.layout.upper_preset === document.layout.lower_preset) {
+    throw new Error("Choose different presets for the upper and lower panels in Workspace.");
+  }
   const paneWidgets = readPaneWidgets();
   if (document.pane_widgets || paneWidgets.service_enabled != null || paneWidgets.runner_enabled != null ||
       paneWidgets.hide_cargo_test || paneWidgets.hide_cargo_check ||
@@ -428,8 +452,8 @@ on("shared-settings-form", "submit", (event) => {
         const saved = await loadSettingsState(target);
         if (!isCurrentSettingsView(view)) return;
         newerEdits = fieldValues() !== submitted;
+        recordSettings(target, saved);
         if (newerEdits) {
-          recordSettings(target, saved);
           adoptSettingsBaseline(saved);
           recoverLaunchFocus = false;
         } else {

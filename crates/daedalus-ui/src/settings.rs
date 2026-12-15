@@ -39,6 +39,7 @@ pub(crate) use reading_text::{
 mod action;
 mod workspace;
 pub use action::SettingsAction;
+pub use workspace::SidePanel;
 mod control;
 pub use control::Control;
 pub use preferences::ProfilePreferences;
@@ -292,13 +293,18 @@ impl SettingsDialog {
                 if self.workspace_draft.conflict {
                     actions.insert(0, WorkspaceLoadCurrent);
                 }
-                vec![
+                let mut rows = vec![
                     pages,
                     vec![WorkspaceName],
                     vec![WorkspaceSplit],
                     vec![WorkspaceSplitWidth],
-                    actions,
-                ]
+                ];
+                for panel in SidePanel::BOTH {
+                    rows.push(vec![PanelPreset(panel)]);
+                    self.append_picker_options(&mut rows, PanelPreset(panel));
+                }
+                rows.push(actions);
+                rows
             }
             Page::Assignments => self.assignment_rows(pages),
             Page::PaneWidgets => self.pane_widget_rows(pages),
@@ -541,6 +547,8 @@ impl SettingsDialog {
                 self.value(c).unwrap_or_default()
             ),
             WorkspaceSplit => "Split terminal view".into(),
+            PanelPreset(panel) => self.panel_label(panel),
+            ChoosePanelPreset(panel, index) => self.panel_choice_label(panel, index),
             WorkspaceLoadCurrent => "Load current settings".into(),
             AssignmentsPage => "Launch presets".into(),
             WidgetsPage => "Pane widgets".into(),
@@ -763,7 +771,10 @@ impl SettingsDialog {
                 "The saved default applies on a future launch.",
             ],
             Page::Preferences => ["", ""],
-            Page::Workspace => ["", ""],
+            Page::Workspace => [
+                "Create presets in Launch presets.",
+                "Use Save & launch there to start them.",
+            ],
             Page::Assignments if self.assignments.is_empty() => {
                 ["Add a command or agent preset.", ""]
             }
@@ -864,7 +875,11 @@ impl SettingsDialog {
         if self.is_workspace_page() {
             return match c {
                 WorkspaceLoadCurrent => self.workspace_draft.conflict,
-                WorkspaceName | WorkspaceSplit | WorkspaceSplitWidth => {
+                ChoosePanelPreset(_, index) => {
+                    self.picker_trigger() == c.picker()
+                        && index.is_none_or(|i| i < self.panel_presets().len())
+                }
+                WorkspaceName | WorkspaceSplit | WorkspaceSplitWidth | PanelPreset(_) => {
                     self.workspace_draft.ready()
                 }
                 Save => self.workspace_draft.ready() && !self.workspace_draft.conflict,

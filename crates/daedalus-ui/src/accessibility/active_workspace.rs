@@ -122,9 +122,9 @@ pub(super) fn append_active_workspace(
     }
     let mut focus = OPEN_SETTINGS;
     if let Some((id, tab_label)) = controls.append(state, ws, &mut workspace, nodes, layout)
-        && let Some(pane) = state.pane_for_role(state.focused_role)
+        && let Some(pane) = state.pane_at(state.focused_role)
     {
-        let label = format!("{} pane", state.focused_role.label());
+        let label = format!("{} pane", pane.summary.role.label());
         let status = match pane.summary.status {
             PaneStatus::Exited { code: Some(code) } => format!("Exited with code {code}"),
             PaneStatus::Exited { code: None } => "Exited".to_owned(),

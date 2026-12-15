@@ -448,6 +448,7 @@ pub(crate) mod tests {
             slot_index: 0,
             injected_env: HashMap::new(),
             panes: vec![PaneSummary {
+                assignment_id: None,
                 id: agent_id,
                 workspace_id: ws_id,
                 role: PaneRole::Agent,

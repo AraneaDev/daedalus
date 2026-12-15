@@ -279,6 +279,7 @@ mod tests {
                 &mut peer,
                 request.id,
                 ResponsePayload::PaneSpawned(PaneSummary {
+                    assignment_id: None,
                     id: pane_id,
                     workspace_id,
                     role: PaneRole::Service,

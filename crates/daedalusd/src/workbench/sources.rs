@@ -298,6 +298,7 @@ mod tests {
             program_status: None,
             tab_activity: None,
             launch_preset: None,
+            assignment_id: None,
             session_name: None,
             default_shell_fallback: None,
             pinned: false,

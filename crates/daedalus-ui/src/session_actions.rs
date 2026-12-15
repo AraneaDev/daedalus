@@ -14,7 +14,7 @@ impl DaedalusApp {
             self.show_toast("Reconnect to add a terminal.", true);
             return;
         }
-        let mode = TerminalLaunchMode::AddTerminal(self.state.focused_role);
+        let mode = TerminalLaunchMode::AddTerminal(self.state.focused_process_role());
         let assignments = self.project_setups.load(workspace).unwrap_or_else(|error| {
             self.show_toast(error, true);
             Vec::new()

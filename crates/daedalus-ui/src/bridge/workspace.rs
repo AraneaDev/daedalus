@@ -1069,6 +1069,7 @@ mod tests {
         let pane_id = PaneId::new();
         let ticket = uuid::Uuid::new_v4();
         let summary = daedalus_proto::PaneSummary {
+            assignment_id: None,
             id: pane_id,
             workspace_id,
             role: PaneRole::Runner,

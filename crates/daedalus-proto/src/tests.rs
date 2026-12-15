@@ -654,6 +654,7 @@ async fn round_trips_v0_0_3_types_rpcs_and_events() {
         program_status: None,
         tab_activity: None,
         launch_preset: None,
+        assignment_id: None,
         session_name: None,
         default_shell_fallback: None,
         pinned: false,
@@ -806,6 +807,7 @@ fn serde_defaults_preserve_backward_compatibility_for_v0_0_3_fields() {
     );
     assert_eq!(decoded_pane.tab_activity, None);
     assert_eq!(decoded_pane.default_shell_fallback, None);
+    assert_eq!(decoded_pane.assignment_id, None);
     assert_eq!(decoded_pane.session_name, None);
     assert!(
         serde_json::to_value(&decoded_pane)
@@ -813,6 +815,7 @@ fn serde_defaults_preserve_backward_compatibility_for_v0_0_3_fields() {
             .get("session_name")
             .is_none()
     );
+    decoded_pane.assignment_id = Some("coding-agent".into());
     decoded_pane.session_name = Some("Coding Agent".into());
     decoded_pane.tab_activity = Some(types::PaneTabActivity {
         attention_seq: 6,

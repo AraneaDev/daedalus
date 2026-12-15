@@ -2,8 +2,10 @@
 
 ## Pane summaries
 
-The focused Agent view shows service and runner summaries below the terminal. In Split view the
-Service and Runner each have a pane. Terminal tabs show session names and available status
+The focused Agent view shows service and runner summaries below the terminal. By default,
+Split view gives the Service and Runner separate panes. You can
+[customize both side panels](./workspaces.md#choose-what-runs-in-each-side-panel).
+Terminal tabs show session names and available status
 indicators. On desktop, select a summary to open its terminal. When Cargo reports a diagnostic,
 **View failure** in the desktop summary reveals it while keeping the Agent selected.
 

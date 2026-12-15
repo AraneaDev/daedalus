@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { fixture, replacementPane, secondPane, spawnedPane, start, userWorkspace } = require("./browser/fixture.cjs");
+const { fixture, poll, replacementPane, secondPane, spawnedPane, start, userWorkspace } = require("./browser/fixture.cjs");
 
 function workspace(id, name, project, pane) {
   return { ...userWorkspace, id, name, project: { repository: "/src/" + project },
@@ -560,4 +560,23 @@ test("browser Done reads survive an inbox scan under an override and expire on r
   await refresh();
   assert.deepEqual(await receipts(), []);
   assert.deepEqual(errors, []);
+});
+
+test("inbox opens the exact assigned side terminal with a matching agent name", async (t) => {
+  const panes = [fixture.pane, secondPane, spawnedPane].map((id, index) => ({
+    ...userWorkspace.panes[0], id, assignment_id: String(index), agent_state: "blocked", session_name: "Reviewer",
+  }));
+  const { page, calls } = await start(t, { ...userWorkspace, panes }, (_, state) => {
+    state.settings.document.layout = { split_view: true, splits: {}, upper_preset: "1", lower_preset: "2" };
+    state.settings.document.assignments = panes.map(({ assignment_id: id }) => ({ id, name: "Agent " + id, role: "agent", argv: ["sh"] }));
+  });
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await open(page);
+  await page.locator('#inbox-results button[title="' + spawnedPane + '"]').click();
+  await page.locator("#terminal-capture:focus").waitFor();
+  assert.equal(await page.locator("#pane-id").textContent(), spawnedPane);
+  assert.equal(await page.locator("#terminal-layout").getAttribute("data-active-slot"), "runner");
+  await page.keyboard.press("x");
+  await poll(() => calls.some(({ request }) => request.action === "terminal.input"));
+  assert.equal(calls.find(({ request }) => request.action === "terminal.input")?.request.pane_id, spawnedPane);
 });

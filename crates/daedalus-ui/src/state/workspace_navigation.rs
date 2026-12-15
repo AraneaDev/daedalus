@@ -25,6 +25,7 @@ impl AppState {
     }
 
     pub(super) fn retire_workspace_navigation(&mut self) {
+        self.main_override = None;
         self.terminal_tab_scroll = None;
         self.image_preview.current = None;
         self.picker.close();
@@ -89,7 +90,17 @@ impl AppState {
             return;
         }
         if let Some(previous) = self.active_workspace_id {
-            self.workspace_focus.insert(previous, self.focused_role);
+            // The next visit may render before the saved layout has arrived.
+            // Remember the actual terminal so a side agent cannot become a Runner.
+            if let Some(id) = self.focused_pane_id()
+                && let Some(pane) = self.panes.get(&id)
+            {
+                let role = pane.summary.role;
+                self.workspace_focus.insert(previous, role);
+                self.select_role_pane(previous, role, id);
+            } else {
+                self.workspace_focus.insert(previous, self.focused_role);
+            }
         }
         self.retire_workspace_navigation();
         self.focused_role = self

@@ -154,6 +154,7 @@ fn workspace(name: &str) -> WorkspaceInfo {
     let panes = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
         .into_iter()
         .map(|role| PaneSummary {
+            assignment_id: None,
             id: PaneId::new(),
             workspace_id: id,
             role,

@@ -13,10 +13,23 @@ impl AppState {
         &self,
         role: PaneRole,
     ) -> Option<(&'static str, Option<&'static str>)> {
-        if self.connection != ConnectionState::Connected
-            || role != self.focused_role
-            || self.pane_id_for_role(role).is_some()
-        {
+        if self.connection != ConnectionState::Connected || self.pane_id_at(role).is_some() {
+            return None;
+        }
+        if self.panel_preset(role).is_some() {
+            return Some(if self.panel_assignment(role).is_some() {
+                (
+                    "Preset terminal is not open",
+                    Some("Open Launch presets and choose Save & launch."),
+                )
+            } else {
+                (
+                    "Preset removed",
+                    Some("Choose another preset in Workspace settings."),
+                )
+            });
+        }
+        if role != self.focused_role {
             return None;
         }
         let Some(workspace) = self.active_workspace() else {
@@ -67,7 +80,7 @@ impl AppState {
         if self
             .search
             .as_ref()
-            .is_some_and(|s| Some(s.pane_id) != self.pane_id_for_role(role))
+            .is_some_and(|s| Some(s.pane_id) != self.pane_id_at(role))
         {
             self.close_search();
         }
@@ -105,21 +118,23 @@ impl AppState {
     pub fn focus_role_shortcut(&mut self, role: PaneRole) {
         self.advance_terminal_navigation();
         self.terminal_tab_scroll = None;
-        if self.focused_role == role
+        let current = self.pane_id_for_role(role);
+        let target = if self.focused_process_role() == role
             && let Some(ws) = self.active_workspace()
-            && let Some(current) = self.pane_id_for_role(role)
+            && let Some(current) = current
         {
-            let next = {
-                let mut candidates = self.workspace_panes(ws).filter(|pane| pane.role == role);
-                let first = candidates.clone().next().map(|pane| pane.id);
-                candidates.find(|pane| pane.id == current);
-                candidates.next().map(|pane| pane.id).or(first)
-            };
-            if let Some(next) = next {
-                self.selected_panes.insert((ws.id, role), next);
-            }
+            let mut candidates = self.workspace_panes(ws).filter(|pane| pane.role == role);
+            let first = candidates.clone().next().map(|pane| pane.id);
+            candidates.find(|pane| pane.id == current);
+            candidates.next().map(|pane| pane.id).or(first)
+        } else {
+            current
+        };
+        if let Some(id) = target {
+            self.select_position(role, id);
+        } else if !self.custom_panels() {
+            self.focused_role = role;
         }
-        self.focused_role = role;
         self.close_search();
     }
 
@@ -148,7 +163,18 @@ impl AppState {
     }
 
     pub fn pane_id_for_role(&self, role: PaneRole) -> Option<PaneId> {
-        self.pane_id_in_workspace(self.active_workspace()?, role)
+        [
+            self.focused_role,
+            role,
+            PaneRole::Agent,
+            PaneRole::Service,
+            PaneRole::Runner,
+        ]
+        .into_iter()
+        .filter_map(|position| self.pane_at(position))
+        .find(|pane| pane.summary.role == role)
+        .map(|pane| pane.summary.id)
+        .or_else(|| self.pane_id_in_workspace(self.active_workspace()?, role))
     }
 
     pub(super) fn pane_id_in_workspace(
@@ -311,7 +337,7 @@ impl AppState {
                 .active_workspace()
                 .and_then(|ws| self.workspace_panes(ws).next())
         {
-            self.focused_role = pane.role;
+            self.select_position(pane.role, pane.id);
         }
     }
 
@@ -330,12 +356,12 @@ impl AppState {
         role: PaneRole,
         pane: PaneId,
     ) {
-        self.select_role_pane(workspace, role, pane);
         if self.active_workspace_id == Some(workspace) {
             self.terminal_tab_scroll = None;
-            self.focused_role = role;
+            self.select_position(role, pane);
             self.close_search();
         } else {
+            self.select_role_pane(workspace, role, pane);
             self.workspace_focus.insert(workspace, role);
         }
     }
@@ -349,7 +375,7 @@ impl AppState {
     }
 
     pub fn focused_pane_id(&self) -> Option<PaneId> {
-        self.pane_id_for_role(self.focused_role)
+        self.pane_id_at(self.focused_role)
     }
 
     pub fn image_preview_tab(&self) -> Option<&WorkspaceImageTab> {

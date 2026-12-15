@@ -184,7 +184,7 @@ impl DaedalusApp {
         col: u16,
         row: u16,
     ) -> Option<daedalus_ui::links::DetectedLink> {
-        let pane = self.state.pane_for_role(role)?;
+        let pane = self.state.pane_at(role)?;
         let rows = pane.visible_rows();
         browser_link_at(rows, row as usize, col as usize).or_else(|| {
             if self.state.remote_host.is_some() {
@@ -220,7 +220,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn open_clicked_link(&mut self, role: PaneRole, col: u16, row: u16) {
-        if let Some(pane) = self.state.pane_for_role(role)
+        if let Some(pane) = self.state.pane_at(role)
             && let Some(path) =
                 workspace_png_at(pane.visible_rows(), usize::from(row), usize::from(col))
         {

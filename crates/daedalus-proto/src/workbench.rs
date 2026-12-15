@@ -115,6 +115,12 @@ pub struct PaneWidgets {
 #[serde(default)]
 pub struct WorkbenchLayout {
     pub split_view: bool,
+    /// Saved assignment IDs for the upper and lower side panels. Missing
+    /// references remain visible until the user chooses another preset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upper_preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lower_preset: Option<String>,
     /// Split proportions in thousandths, keyed by the desktop split name.
     pub splits: BTreeMap<String, u16>,
 }

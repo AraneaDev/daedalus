@@ -110,6 +110,11 @@ impl SettingsDialog {
     }
 
     pub fn accept_widget_snapshot(&mut self, snapshot: daedalus_proto::workbench::WorkbenchState) {
+        if let Some(trigger @ PanelPreset(_)) = self.open_picker
+            && self.panel_presets() != snapshot.document.assignments
+        {
+            self.finish_picker_choice(trigger);
+        }
         if self.open_picker == Some(CustomTemplate)
             && self
                 .custom

@@ -438,13 +438,84 @@ async fn legacy_actions_report_their_effects_in_the_same_workspace_and_journal()
 }
 
 #[cfg(unix)]
+async fn launch_side_agents(
+    daemon: &mut TypedFixture,
+    workspace_id: daedalus_proto::WorkspaceId,
+) -> [daedalus_proto::PaneId; 2] {
+    use daedalus_proto::actions_v2::SettingsScope;
+    use daedalus_proto::{Assignment, ProjectSetupBaseline};
+
+    let assignments = ["review", "test"].map(|id| Assignment {
+        id: id.into(),
+        name: "Assistant".into(),
+        role: PaneRole::Agent,
+        argv: shell("echo ready; cat"),
+    });
+    let ActionValue::Setup(saved) = daemon
+        .action(Action::SaveAndLaunch {
+            workspace_id,
+            expected: ProjectSetupBaseline::default(),
+            assignments: assignments.to_vec(),
+            launch: assignments.iter().map(|a| a.id.clone()).collect(),
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected saved agents")
+    };
+    let mut ids = Vec::new();
+    for assignment in assignments {
+        let pane = saved
+            .outcomes
+            .iter()
+            .find(|o| o.assignment_id == assignment.id)
+            .unwrap()
+            .pane
+            .as_ref()
+            .unwrap();
+        assert_eq!(pane.assignment_id, Some(assignment.id));
+        daemon.wait_for_text(pane.id, "ready").await;
+        ids.push(pane.id);
+    }
+
+    // Selecting both agents and restoring the lower Runner must leave
+    // all three original terminals running with the same IDs and roles.
+    for lower in [Some("test".into()), None] {
+        let mut current = super::workbench(daemon.rpc(Action::GetSettings { workspace_id }).await);
+        current.document.layout.split_view = true;
+        current.document.layout.upper_preset = Some("review".into());
+        current.document.layout.lower_preset = lower;
+        let saved = super::workbench(
+            daemon
+                .rpc(Action::UpdateSettings {
+                    workspace_id,
+                    revision: current.revision,
+                    document: current.document.clone(),
+                    scope: Some(SettingsScope::Layout),
+                })
+                .await,
+        );
+        assert_eq!(saved.document.layout, current.document.layout);
+        let panes = daemon.state(workspace_id).await.panes;
+        assert_eq!(panes.len(), 3);
+        assert!(panes.iter().all(|pane| pane.role == PaneRole::Agent
+            && !matches!(pane.status, daedalus_proto::PaneStatus::Exited { .. })));
+        assert!(ids.iter().all(|id| panes.iter().any(|pane| pane.id == *id)));
+    }
+    ids.try_into().unwrap()
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn typed_terminal_rejects_unreviewed_input_and_keeps_failure_forwarding_targeted() {
     use daedalus_proto::PaneStatus;
 
     let mut daemon = TypedFixture::start().await;
     let workspace_id = daemon.workspace().await;
-    let agent = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
+    let lead = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
+    let [agent, other] = launch_side_agents(&mut daemon, workspace_id).await;
     let runner = daemon.spawn(workspace_id, PaneRole::Runner).await.id;
     let dead_agent = spawned(
         daemon
@@ -574,6 +645,13 @@ async fn typed_terminal_rejects_unreviewed_input_and_keeps_failure_forwarding_ta
     daemon
         .wait_for_text(agent, "IPC_FIXTURE_RUNNER_FAILED")
         .await;
+    for pane_id in [lead, other] {
+        assert!(matches!(daemon.rpc(Action::SearchPane {
+            pane_id,
+            query: "IPC_FIXTURE_RUNNER_FAILED".into(),
+            case_sensitive: true,
+        }).await, Reply::SearchMatches { matches, .. } if matches.is_empty()));
+    }
     let page = daemon.events(Some(before_forward)).await;
     let [event] = page.events.as_slice() else {
         panic!("expected one forwarding event: {page:?}");

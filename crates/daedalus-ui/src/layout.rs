@@ -55,7 +55,9 @@ pub use crate::layout_metrics::{
 /// Geometry and terminal cell dimensions for a single semantic pane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaneRect {
+    /// Position in the original three-pane geometry.
     pub role: PaneRole,
+    pub process_role: PaneRole,
     pub outer: Rect,
     pub header: Rect,
     pub viewport: Rect,
@@ -299,7 +301,7 @@ impl WorkspaceLayout {
         let [pane] = self.panes.as_mut_slice() else {
             return;
         };
-        if roles.is_empty() || pane.role != PaneRole::Agent {
+        if roles.is_empty() || pane.process_role != PaneRole::Agent {
             return;
         }
         let height = (28. * scale).min(pane.viewport.height * 0.1);
@@ -469,7 +471,7 @@ impl WorkspaceLayout {
         let pane_id = state.search.as_ref()?.pane_id;
         self.panes
             .iter()
-            .find(|pane| state.pane_id_for_role(pane.role) == Some(pane_id))
+            .find(|pane| state.pane_id_at(pane.role) == Some(pane_id))
     }
 
     pub fn terminal_search_bar(&self, state: &crate::state::AppState, scale: f32) -> Option<Rect> {
@@ -603,15 +605,15 @@ fn build_pane_rect(
     role: PaneRole,
     outer: Rect,
     metrics: &LayoutMetrics,
-    cell_w: f32,
-    cell_h: f32,
+    input: &LayoutInput,
+    process_role: PaneRole,
     runner_has_failure: bool,
-    zoomed: bool,
 ) -> PaneRect {
-    let pill_logical_w = match role {
-        PaneRole::Agent => Some(AGENT_PILL_LOGICAL_WIDTH),
+    let (cell_w, cell_h, zoomed) = (input.cell_w, input.cell_h, input.zoomed);
+    let pill_logical_w = match process_role {
+        PaneRole::Agent if role == PaneRole::Agent => Some(AGENT_PILL_LOGICAL_WIDTH),
         PaneRole::Runner if runner_has_failure => Some(RUNNER_PILL_LOGICAL_WIDTH),
-        PaneRole::Service | PaneRole::Runner => None,
+        _ => None,
     };
 
     let header_row_height = if zoomed {
@@ -661,6 +663,7 @@ fn build_pane_rect(
 
     PaneRect {
         role,
+        process_role,
         outer,
         header,
         viewport,
@@ -817,18 +820,21 @@ fn split_pane_bounds(
 }
 
 pub fn compute_split_layout(input: &LayoutInput, splits: &PaneSplits) -> WorkspaceLayout {
+    compute_terminal_layout(input, splits, |position| {
+        (position, input.runner_has_failure)
+    })
+}
+
+pub fn compute_terminal_layout(
+    input: &LayoutInput,
+    splits: &PaneSplits,
+    terminal: impl Fn(PaneRole) -> (PaneRole, bool),
+) -> WorkspaceLayout {
     let metrics = LayoutMetrics::for_scale(input.scale_factor);
     let canvas = resolve_workbench_canvas(input, &metrics);
-    let build = |role, outer| {
-        build_pane_rect(
-            role,
-            outer,
-            &metrics,
-            input.cell_w,
-            input.cell_h,
-            input.runner_has_failure,
-            input.zoomed,
-        )
+    let build = |position, outer| {
+        let (role, failed) = terminal(position);
+        build_pane_rect(position, outer, &metrics, input, role, failed)
     };
     let panes = if input.zoomed {
         vec![build(input.focused_role, canvas.bounds)]

@@ -24,7 +24,7 @@ impl TextRenderer {
         let s = self.scale_factor;
         let header = pane_rect.header;
         let is_focused = pane_rect.role == state.focused_role;
-        let pane_state = state.pane_for_role(pane_rect.role);
+        let pane_state = state.pane_at(pane_rect.role);
         let title = pane_state
             .filter(|_| pane_rect.terminal_footer.is_none())
             .and_then(|pane| split_pane_details(state, layout, pane_rect, pane))
@@ -269,7 +269,7 @@ impl TextRenderer {
         let Some(pill) = pane_rect.action_pill else {
             return;
         };
-        let (label, icon, color) = match pane_rect.role {
+        let (label, icon, color) = match pane_rect.process_role {
             PaneRole::Agent if pill.width < 78. * s => {
                 ("Add", WorkbenchIcon::Add, theme.border_focused)
             }
@@ -326,7 +326,7 @@ pub(super) fn split_pane_details(
     pane_rect: &PaneRect,
     pane: &PaneViewState,
 ) -> Option<String> {
-    let role = pane_rect.role;
+    let role = pane_rect.process_role;
     if !pane_rect.has_split_tabs
         || (role == PaneRole::Runner
             && layout.named_tabs.iter().any(|tab| {
@@ -337,7 +337,7 @@ pub(super) fn split_pane_details(
     {
         return None;
     }
-    state.widget_label(role)
+    state.widget_label_for(role, Some(pane))
 }
 
 fn pane_title(
@@ -346,7 +346,7 @@ fn pane_title(
     pane_state: Option<&PaneViewState>,
     split_names: &[(PaneId, String)],
 ) -> String {
-    let role = pane_rect.role;
+    let role = pane_rect.process_role;
     let role_label = role.label();
 
     let cwd_suffix = pane_state
@@ -367,7 +367,12 @@ fn pane_title(
             .trim_start()
             .to_owned()
     } else {
-        state.widget_label(role).unwrap_or_else(|| {
+        if pane_state.is_none() && state.panel_preset(pane_rect.role).is_some() {
+            return state
+                .panel_assignment(pane_rect.role)
+                .map_or_else(|| "Missing preset".into(), |a| a.name.clone());
+        }
+        state.widget_label_for(role, pane_state).unwrap_or_else(|| {
             let label = pane_state
                 .and_then(|pane| {
                     split_names

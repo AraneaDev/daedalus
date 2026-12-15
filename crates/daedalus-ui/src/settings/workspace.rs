@@ -4,11 +4,29 @@ use daedalus_proto::WorkspaceId;
 use daedalus_proto::workbench::WorkspaceDocument;
 use std::sync::atomic::Ordering;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidePanel {
+    Upper,
+    Lower,
+}
+
+impl SidePanel {
+    pub(super) const BOTH: [Self; 2] = [Self::Upper, Self::Lower];
+
+    fn default_label(self) -> &'static str {
+        match self {
+            Self::Upper => "Service (default)",
+            Self::Lower => "Runner (default)",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct WorkspaceDraft {
     baseline: Option<WorkspaceValues>,
     pub(super) name: String,
     pub(super) split: bool,
+    pub(super) panels: [Option<String>; 2],
     pub(super) width: String,
     pub(super) pending: Option<(WorkspaceId, u64)>,
     pub(super) conflict: bool,
@@ -19,6 +37,7 @@ pub(super) struct WorkspaceDraft {
 struct WorkspaceValues {
     name: String,
     split: bool,
+    panels: [Option<String>; 2],
     column: u16,
 }
 
@@ -27,6 +46,10 @@ impl From<&WorkspaceDocument> for WorkspaceValues {
         Self {
             name: document.name.clone(),
             split: document.layout.split_view,
+            panels: [
+                document.layout.upper_preset.clone(),
+                document.layout.lower_preset.clone(),
+            ],
             column: (PaneSplits::from_portable(&document.layout).fraction(Divider::Column) * 1000.)
                 .round() as u16,
         }
@@ -62,6 +85,7 @@ impl WorkspaceDraft {
         Ok(WorkspaceValues {
             name: name.into(),
             split: self.split,
+            panels: self.panels.clone(),
             column: column.round() as u16,
         })
     }
@@ -72,6 +96,42 @@ fn conflicts<T: PartialEq>(baseline: &T, draft: &T, current: &T) -> bool {
 }
 
 impl SettingsDialog {
+    pub(super) fn panel_presets(&self) -> &[daedalus_proto::Assignment] {
+        self.custom
+            .state
+            .as_ref()
+            .map_or(&[], |state| &state.document.assignments)
+    }
+
+    pub(super) fn panel_choice_label(&self, panel: SidePanel, index: Option<usize>) -> String {
+        let Some(index) = index else {
+            return panel.default_label().into();
+        };
+        let Some(preset) = self.panel_presets().get(index) else {
+            return "Missing preset".into();
+        };
+        format!("{}. {} · {}", index + 1, preset.name, preset.role.label())
+    }
+
+    pub(super) fn panel_label(&self, panel: SidePanel) -> String {
+        let label = match &self.workspace_draft.panels[panel as usize] {
+            None => panel.default_label().into(),
+            Some(id) => self
+                .panel_presets()
+                .iter()
+                .position(|p| &p.id == id)
+                .map_or_else(
+                    || "Missing preset · choose another".into(),
+                    |index| self.panel_choice_label(panel, Some(index)),
+                ),
+        };
+        let title = match panel {
+            SidePanel::Upper => "Upper panel",
+            SidePanel::Lower => "Lower panel",
+        };
+        format!("{title} · {label}")
+    }
+
     pub fn receive_workspace_settings(&mut self, document: &WorkspaceDocument) {
         let draft = &self.workspace_draft;
         if draft.pending.is_none()
@@ -80,6 +140,7 @@ impl SettingsDialog {
                 draft.name == baseline.name
                     && draft.width == baseline.width_text()
                     && draft.split == baseline.split
+                    && draft.panels == baseline.panels
             })
         {
             let current = WorkspaceValues::from(document);
@@ -104,6 +165,7 @@ impl SettingsDialog {
             name: baseline.name.clone(),
             width: baseline.width_text(),
             split: baseline.split,
+            panels: baseline.panels.clone(),
             baseline: Some(baseline),
             ..WorkspaceDraft::default()
         };
@@ -159,6 +221,32 @@ impl SettingsDialog {
         }
         if mine.column != baseline.column && mine.column != latest.column {
             document.layout.splits.insert("column".into(), mine.column);
+        }
+        for (index, target) in [
+            &mut document.layout.upper_preset,
+            &mut document.layout.lower_preset,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if conflicts(
+                &baseline.panels[index],
+                &mine.panels[index],
+                &latest.panels[index],
+            ) {
+                self.workspace_settings_conflict();
+                return None;
+            }
+            if mine.panels[index] != baseline.panels[index] {
+                target.clone_from(&mine.panels[index]);
+            }
+        }
+        if document.layout.upper_preset.is_some()
+            && document.layout.upper_preset == document.layout.lower_preset
+        {
+            self.error = Some("Choose a different preset for each panel.".into());
+            self.set_focus(Control::PanelPreset(SidePanel::Lower));
+            return None;
         }
         Some(document)
     }

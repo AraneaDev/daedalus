@@ -14,6 +14,7 @@ mod settings_diagnostics;
 
 mod settings_pages;
 mod sharing_import;
+mod side_panels;
 
 mod templates;
 mod widget_actions;

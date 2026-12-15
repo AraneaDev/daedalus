@@ -25,11 +25,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn configure_history_page(&mut self, pane_id: PaneId) {
-        let Some(pane) = self.state.panes.get(&pane_id) else {
-            return;
-        };
-        let role = pane.summary.role;
-        if self.state.pane_id_for_role(role) == Some(pane_id)
+        if let Some(role) = self.state.position_of(pane_id)
             && let Some(rows) = self
                 .compute_current_layout()
                 .and_then(|layout| layout.pane(role).map(|pane| pane.rows))

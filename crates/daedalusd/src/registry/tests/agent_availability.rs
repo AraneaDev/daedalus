@@ -71,6 +71,7 @@ impl AvailabilityFixture {
                 program_status: None,
                 tab_activity: None,
                 launch_preset: launch_preset.map(str::to_owned),
+                assignment_id: None,
                 session_name: None,
                 default_shell_fallback: None,
                 pinned: false,

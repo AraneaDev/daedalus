@@ -306,11 +306,16 @@ impl DaedalusApp {
             HitTarget::SidebarNewWorktree => self.open_worktree_modal(),
             HitTarget::SidebarSharing(workspace) => self.open_workspace_sharing(workspace),
             HitTarget::SidebarActivity(workspace) => self.open_workspace_activity(workspace),
-            HitTarget::PaneHeaderAction(PaneRole::Agent) => self.activate_session(target),
             HitTarget::TerminalTool(_) => self.activate_session(target),
-            HitTarget::PaneHeaderAction(PaneRole::Runner) => {
+            HitTarget::PaneHeaderAction(position)
+                if layout
+                    .pane(position)
+                    .is_some_and(|rect| rect.process_role == PaneRole::Runner) =>
+            {
+                self.state.focus_clicked_pane(position);
                 self.forward_runner_failure_to_agent();
             }
+            HitTarget::PaneHeaderAction(PaneRole::Agent) => self.activate_session(target),
             HitTarget::PaneHeaderAction(role) | HitTarget::PaneHeader(role) => {
                 self.state.focus_clicked_pane(role);
                 self.claim_focused_terminal_size();
@@ -512,7 +517,7 @@ impl DaedalusApp {
     fn apply_pointer_feedback(&mut self, hit: PointerHit) {
         let url = if hit.viewport_available
             && let HitTarget::PaneViewport { role, col, row } = hit.target
-            && let Some(pane) = self.state.pane_for_role(role)
+            && let Some(pane) = self.state.pane_at(role)
         {
             let rows = pane.visible_rows();
             match daedalus_ui::links::browser_link_at(rows, row as usize, col as usize) {

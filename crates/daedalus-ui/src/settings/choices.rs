@@ -60,6 +60,9 @@ impl Control {
                 .map(|picker| picker.in_element_card(index));
         }
         Some(match self {
+            Self::PanelPreset(panel) | Self::ChoosePanelPreset(panel, _) => {
+                Self::PanelPreset(panel)
+            }
             Self::PreferenceTheme | Self::ChoosePreferenceTheme(_) => Self::PreferenceTheme,
             Self::PreferenceAgent | Self::ChoosePreferenceAgent(_) => Self::PreferenceAgent,
             Self::Role | Self::ChooseRole(_) => Self::Role,
@@ -92,6 +95,7 @@ impl SettingsDialog {
     pub(super) fn picker_trigger(&self) -> Option<Control> {
         self.open_picker
             .filter(|control| match control.element_base() {
+                Control::PanelPreset(_) => self.is_workspace_page(),
                 Control::PreferenceTheme | Control::PreferenceAgent => self.is_preferences_page(),
                 Control::Role => {
                     self.page == Page::Assignments
@@ -154,6 +158,10 @@ impl SettingsDialog {
                 .collect();
         }
         match trigger {
+            Control::PanelPreset(panel) => std::iter::once(None)
+                .chain((0..self.panel_presets().len()).map(Some))
+                .map(|index| Control::ChoosePanelPreset(panel, index))
+                .collect(),
             Control::PreferenceTheme => super::preferences::preference_theme_choices().collect(),
             Control::PreferenceAgent => [
                 AgentPreset::Shell,
@@ -292,6 +300,12 @@ impl SettingsDialog {
             control.element_card_index().or(draft.editing_element)
         };
         Some(match control.element_base() {
+            Control::ChoosePanelPreset(panel, index) => {
+                self.workspace_draft.panels[panel as usize].as_deref()
+                    == index
+                        .and_then(|i| self.panel_presets().get(i))
+                        .map(|a| a.id.as_str())
+            }
             Control::ChoosePreferenceTheme(theme) => self.profile_preferences.theme == theme,
             Control::ChoosePreferenceAgent(preset) => self.profile_preferences.agent == preset,
             Control::ChooseLaunchPreset(preset) => self.terminal_launch.as_ref()?.preset == preset,

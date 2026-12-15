@@ -270,6 +270,9 @@ pub struct PaneSummary {
     pub tab_activity: Option<PaneTabActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_preset: Option<String>,
+    /// Stable assignment ID captured at launch, independent of the display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_id: Option<String>,
     /// Name of the saved assignment used to launch this terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,

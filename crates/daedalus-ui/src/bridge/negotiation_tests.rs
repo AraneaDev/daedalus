@@ -51,6 +51,7 @@ async fn launch_hint_only_fills_missing_agent_metadata_for_older_daemons() {
     let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
     let mut conn = RpcConnection::new(client, sink.clone());
     let pane = daedalus_proto::PaneSummary {
+        assignment_id: None,
         id: daedalus_proto::PaneId::new(),
         workspace_id: WorkspaceId::new(),
         role: PaneRole::Agent,

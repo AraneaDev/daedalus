@@ -425,6 +425,7 @@ impl PaneHandle {
             .await
             .map_err(|_| ProtoError::PaneNotFound(self.id))?;
         let mut summary = rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        summary.assignment_id = self.assignment_id().map(str::to_owned);
         summary.session_name = self.assignment().map(|assignment| assignment.name.clone());
         Ok(summary)
     }

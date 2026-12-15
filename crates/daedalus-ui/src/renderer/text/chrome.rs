@@ -113,7 +113,7 @@ impl TextRenderer {
             }
             self.build_empty_pane_text(state, pane_rect, theme);
             if let Some(footer) = pane_rect.terminal_footer
-                && let Some(pane) = state.pane_for_role(pane_rect.role)
+                && let Some(pane) = state.pane_at(pane_rect.role)
             {
                 let mut label = if pane.grid_dimensions().is_some() {
                     format!("{} × {}", pane_rect.cols, pane_rect.rows)

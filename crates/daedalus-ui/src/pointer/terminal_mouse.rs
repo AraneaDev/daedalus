@@ -107,7 +107,7 @@ impl DaedalusApp {
             self.request_redraw();
             return;
         }
-        if let Some(pane_id) = self.state.pane_id_for_role(role)
+        if let Some(pane_id) = self.state.pane_id_at(role)
             && let Some(pane) = self.state.panes.get_mut(&pane_id)
         {
             let cell = (col, row);
@@ -152,7 +152,7 @@ impl DaedalusApp {
         if y == 0. || x.abs() > y.abs() {
             return false;
         }
-        let Some(pane) = self.state.pane_for_role(role) else {
+        let Some(pane) = self.state.pane_at(role) else {
             return false;
         };
         let Some(modes) = live_terminal_modes(pane) else {
@@ -206,7 +206,7 @@ impl DaedalusApp {
             self.pointer.terminal_hover = None;
             return;
         };
-        let Some(pane) = self.state.pane_for_role(role) else {
+        let Some(pane) = self.state.pane_at(role) else {
             return;
         };
         let pane_id = pane.summary.id;

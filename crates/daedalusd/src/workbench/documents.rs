@@ -93,6 +93,20 @@ pub fn validate_workspace(document: &WorkspaceDocument) -> Result<(), DocumentEr
     validate_version(document.version)?;
     validate_name(&document.name, "workspace")?;
     validate_assignments(&document.assignments).map_err(DocumentError::Invalid)?;
+    // A deleted assignment must stay addressable so the client can show
+    // the missing preset and let the user repair it without losing a choice.
+    let layout = &document.layout;
+    for id in [&layout.upper_preset, &layout.lower_preset]
+        .into_iter()
+        .flatten()
+    {
+        if id.trim().is_empty() {
+            return invalid("Side panel preset IDs cannot be blank".into());
+        }
+    }
+    if layout.upper_preset.is_some() && layout.upper_preset == layout.lower_preset {
+        return invalid("Choose different presets for the upper and lower side panels".into());
+    }
     for (split, proportion) in &document.layout.splits {
         if !(1..1000).contains(proportion) {
             return invalid(format!("layout split '{split}' must be between 1 and 999"));

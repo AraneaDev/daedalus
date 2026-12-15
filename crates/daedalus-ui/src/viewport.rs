@@ -4,7 +4,7 @@ use daedalus_ui::{
     bridge::{TerminalResizeOutcome, UiCommand},
     layout::{
         LayoutInput, Rect, TerminalTool, WorkspaceLayout, compute_board_canvas,
-        compute_split_layout, persistence_notice_rect,
+        compute_terminal_layout, persistence_notice_rect,
     },
     state::ConnectionState,
 };
@@ -65,7 +65,7 @@ impl DaedalusApp {
             return;
         }
         for role in [PaneRole::Agent, PaneRole::Service, PaneRole::Runner] {
-            if let Some(pane_id) = self.state.pane_id_for_role(role)
+            if let Some(pane_id) = self.state.pane_id_at(role)
                 && self.send_command(UiCommand::ClaimTerminalSize(pane_id))
             {
                 self.resize_requests.remove(&pane_id);
@@ -163,7 +163,13 @@ impl DaedalusApp {
             ));
             layout
         } else {
-            compute_split_layout(&input, &self.pointer.splits)
+            compute_terminal_layout(&input, &self.pointer.splits, |position| {
+                self.state
+                    .pane_at(position)
+                    .map_or((position, false), |pane| {
+                        (pane.summary.role, pane.summary.has_failure_trace)
+                    })
+            })
         };
         if self.state.toast.current.is_none()
             && self.state.connection == ConnectionState::Connected
@@ -228,7 +234,7 @@ impl DaedalusApp {
     fn decorate_terminal_layout(&self, layout: &mut WorkspaceLayout, metrics: ViewportMetrics) {
         let scale_factor = metrics.scale_factor;
         let role = self.state.focused_role;
-        let focused_pane = self.state.pane_for_role(role);
+        let focused_pane = self.state.pane_at(role);
         let agent_badge = |layout: &WorkspaceLayout| {
             if self.state.zoomed() {
                 return None;
@@ -307,7 +313,7 @@ impl DaedalusApp {
             layout.terminal_tools.clear();
         }
         for pane in &mut layout.panes {
-            if self.state.pane_for_role(pane.role).is_some() {
+            if self.state.pane_at(pane.role).is_some() {
                 pane.reserve_terminal_footer(scale_factor, metrics.cell);
             }
         }
@@ -412,7 +418,7 @@ impl DaedalusApp {
     pub(super) fn resize_panes(&mut self, layout: &WorkspaceLayout) {
         let mut desired = Vec::new();
         for pane_rect in &layout.panes {
-            let Some(pane_id) = self.state.pane_id_for_role(pane_rect.role) else {
+            let Some(pane_id) = self.state.pane_id_at(pane_rect.role) else {
                 continue;
             };
             if let Some(pane) = self.state.panes.get_mut(&pane_id) {

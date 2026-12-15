@@ -582,6 +582,35 @@ async fn saved_project_setup_survives_reopen_without_inheriting_a_workspace_impo
     daemon.finish().await;
 }
 
+#[test]
+fn side_panel_presets_allow_missing_references_but_reject_duplicates_and_blank_ids() {
+    use daedalusd::workbench::documents::{parse_workspace, serialize_workspace};
+
+    let mut document =
+        parse_workspace("version = 1\nname = 'Older workspace'\n[layout]\nsplit_view = true")
+            .unwrap();
+    assert_eq!(document.layout.upper_preset, None);
+    assert_eq!(document.layout.lower_preset, None);
+    assert!(!serialize_workspace(&document).unwrap().contains("_preset"));
+    document.layout.upper_preset = Some("deleted".into());
+    let saved = serialize_workspace(&document).unwrap();
+    assert_eq!(parse_workspace(&saved).unwrap(), document);
+    document.layout.lower_preset = Some("deleted".into());
+    assert!(
+        serialize_workspace(&document)
+            .unwrap_err()
+            .to_string()
+            .contains("different presets")
+    );
+    document.layout.lower_preset = Some("  ".into());
+    assert!(
+        serialize_workspace(&document)
+            .unwrap_err()
+            .to_string()
+            .contains("blank")
+    );
+}
+
 #[tokio::test]
 async fn first_layout_preserves_newer_project_setup_and_is_exported_after_restart() {
     let scratch = tempfile::tempdir().unwrap();
@@ -606,6 +635,9 @@ async fn first_layout_preserves_newer_project_setup_and_is_exported_after_restar
         .await
         .unwrap();
     initial.document.layout.split_view = true;
+    initial.document.layout.upper_preset = Some("agent".into());
+    initial.document.layout.lower_preset = Some("missing".into());
+    let layout = initial.document.layout.clone();
     let reply = daemon
         .call(ClientMessage::UpdateWorkbench {
             workspace_id,
@@ -621,7 +653,7 @@ async fn first_layout_preserves_newer_project_setup_and_is_exported_after_restar
     };
     assert_eq!(saved.revision, 1);
     assert_eq!(saved.document.assignments, assignments);
-    assert!(saved.document.layout.split_view);
+    assert_eq!(saved.document.layout, layout);
     daemon.finish().await;
 
     let mut daemon = DaemonFixture::start(root).await;
@@ -633,7 +665,10 @@ async fn first_layout_preserves_newer_project_setup_and_is_exported_after_restar
     else {
         panic!("expected export")
     };
-    assert!(export.contains("split_view = true"));
+    assert_eq!(
+        daedalusd::workbench::documents::parse_workspace(&export).unwrap(),
+        saved.document
+    );
     daemon.finish().await;
 }
 

@@ -46,7 +46,8 @@ daedalus-ui --dir . --agent shell
 ```
 
 The UI starts the local daemon and opens the agent terminal. Select a named tab to switch
-terminals. Choose **Split terminals** to see Agent, Service, and Runner in separate panes, or
+terminals. Choose **Split terminals** to show the
+[side panels](./workspaces.md#choose-what-runs-in-each-side-panel), or
 **Focus terminal** to work in one pane. On desktop, `Ctrl+Shift+Z` (`Cmd+Shift+Z` on macOS)
 switches layouts. Drag a divider to resize the split.
 Use the shell preset to try the workbench immediately. To use Claude, Codex or agy, install the

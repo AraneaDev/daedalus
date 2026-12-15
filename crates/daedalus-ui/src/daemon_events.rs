@@ -30,7 +30,9 @@ impl DaedalusApp {
     fn on_daemon_connected(&mut self) {
         let previous = self.state.connection;
         if previous == ConnectionState::Reconnecting {
+            let focused = self.state.focused_pane_id();
             self.state.workbench = None;
+            self.state.restore_panel_focus(focused);
         }
         self.state.connection = ConnectionState::Connected;
         if self.state.workspace_list_loaded {
@@ -395,9 +397,7 @@ impl DaedalusApp {
                 generation,
                 message,
             } => {
-                let visible = self.state.panes.get(&pane_id).is_some_and(|pane| {
-                    self.state.pane_id_for_role(pane.summary.role) == Some(pane_id)
-                });
+                let visible = self.state.position_of(pane_id).is_some();
                 if let Some(pane) = self.state.panes.get_mut(&pane_id)
                     && pane.fail_scrollback(generation)
                     && visible
