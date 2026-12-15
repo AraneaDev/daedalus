@@ -65,7 +65,6 @@ to return to manual mode.
 Client updates never request administrator access, replace the CLI or change
 a local or remote daemon. Running jobs continue on their existing daemon.
 
-
 ## Update a local live daemon
 
 For a [managed live session](../reference/runtime.md) on Linux, first install

@@ -102,10 +102,15 @@ class ReleasePublicationTests(unittest.TestCase):
         f"daedalus-{version}-x86_64.pkg",
         f"daedalus-{version}-x64.msi",
         f"daedalus-ui-{version}-linux-x86_64",
+        f"daedalus-ui-{version}-linux-x86_64.api",
         f"daedalus-ui-{version}-linux-arm64",
+        f"daedalus-ui-{version}-linux-arm64.api",
         f"daedalus-ui-{version}-macos-arm64",
+        f"daedalus-ui-{version}-macos-arm64.api",
         f"daedalus-ui-{version}-macos-x86_64",
+        f"daedalus-ui-{version}-macos-x86_64.api",
         f"daedalus-ui-{version}-windows-x86_64.exe",
+        f"daedalus-ui-{version}-windows-x86_64.exe.api",
     )
 
     def run_release(

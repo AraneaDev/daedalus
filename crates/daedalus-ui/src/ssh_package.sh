@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Sent to bash over SSH. One argument probes, four apply a reviewed release.
 set -euo pipefail
 export LC_ALL=C
