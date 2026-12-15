@@ -23,7 +23,7 @@ async function encodePng(file) {
 }
 
 export function startImageUpload({
-  session, terminal, paneSummary, labeledPanes, execute, inDialog, swapDialog,
+  session, terminal, paneSummary, labeledPanes, execute, inDialog, swapDialog, showDialog, supportsImage,
   rejectStaleTerminalMenu, captureTerminalNavigation, captureConnection, announce,
 }) {
   const dialog = byId("image-upload");
@@ -31,22 +31,30 @@ export function startImageUpload({
   let reviewed;
   function targetLabel(workspace, pane) {
     const label = labeledPanes(workspace.panes).find(([entry]) => entry.id === pane)?.[1];
-    return workspace.name + " · " + workspace.id + "\n" + label + " · " + pane;
+    return "Host · " + location.host + "\n" + workspace.name + " · " + workspace.id + "\n" + label + " · " + pane;
   }
-  on("paste-image", "click", () => {
-    if (rejectStaleTerminalMenu()) return;
+  function review(file) {
     const { workspaceId, activeWorkspace, paneId, daemonEpoch } = session;
     reviewed = { workspace_id: workspaceId, pane_id: paneId, epoch: daemonEpoch,
       navigation: captureTerminalNavigation(workspaceId), selection: terminal.paneSelection,
       connection: captureConnection(), label: targetLabel(activeWorkspace, paneId) };
     input.value = "";
+    if (file) {
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      input.files = transfer.files;
+    }
     input.dispatchEvent(new Event("change"));
     byId("image-target").textContent = reviewed.label;
     byId("image-upload-status").textContent = "";
+  }
+  on("paste-image", "click", () => {
+    if (rejectStaleTerminalMenu() || !supportsImage()) return;
+    review();
     swapDialog("terminal-menu", "image-upload");
   });
   function checkTarget(target) {
-    if (!dialog.open || target !== reviewed || !target.navigation() ||
+    if (!dialog.open || !supportsImage() || !target || target !== reviewed || !target.navigation() ||
         session.paneId !== target.pane_id || terminal.paneSelection !== target.selection ||
         typeof paneSummary()?.status !== "string" || paneSummary().status === "exited" ||
         target.connection !== captureConnection() || target.epoch !== session.daemonEpoch ||
@@ -80,5 +88,13 @@ export function startImageUpload({
       }, "Checking image and destination…");
     } finally { picker.disabled = false; }
   });
-  on("image-upload", "close", () => { input.value = ""; reviewed = null; });
+  on("image-upload", "close", () => {
+    if (!dialog.open) { input.value = ""; reviewed = null; }
+  });
+  return (file) => {
+    if (document.querySelector("dialog[open]")) return;
+    if (!supportsImage()) return announce("Image paste is unavailable for this terminal.", true);
+    review(file);
+    showDialog(dialog.id);
+  };
 }

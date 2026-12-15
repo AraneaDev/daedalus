@@ -3,16 +3,17 @@ import { personal } from "./workbench-personalization.js";
 export function createTerminalInput({
   screen, viewport, capture, currentPane, currentGrid, historyOffset,
   execute, announce, pollTerminal, followLiveForInput, scrollHistory, metrics, returnToLive,
-  openSearch, focusTerminalCapture, selectedTerminalText, hasTerminalSelection, writeClipboard,
+  openSearch, focusTerminalCapture, selectedTerminalText, hasTerminalSelection, writeClipboard, reviewClipboardImage,
 }) {
   const encoder = new TextEncoder();
+  let copyMode = null;
   let pressedMouse = null;
   let mouseCell = "";
 
   const queues = new Map();
 
   function sendTerminal(action, field, value, target = currentPane()) {
-    if (!target || (target === currentPane() && capture.readOnly)) return;
+    if (!target || (target === currentPane() && (copyMode || capture.readOnly))) return;
     enqueueTerminalWrite({ action, field, value, target });
   }
 
@@ -33,6 +34,7 @@ export function createTerminalInput({
   }
 
   function submitTerminal(text, target, isCurrent) {
+    if (copyMode && target === currentPane()) return Promise.reject(new Error("Leave copy mode with Escape before sending text."));
     return new Promise((resolve, reject) => enqueueTerminalWrite({
       action: "terminal.input", field: "text", value: text, target, submit: true, isCurrent, resolve, reject,
     }));
@@ -70,7 +72,7 @@ export function createTerminalInput({
   const raw = (data) => sendTerminal("terminal.send_bytes", "data", typeof data === "string" ? [...encoder.encode(data)] : data);
   const sendText = (text, target) => sendTerminal("terminal.input", "text", text, target);
   function sendPaste(text) {
-    if (!text || !currentPane() || capture.readOnly) return;
+    if (copyMode || !text || !currentPane() || capture.readOnly) return;
     if (encoder.encode(text).length > 256 * 1024) {
       announce("Clipboard text is too large. Paste up to 256 KiB at a time.", true);
       return;
@@ -113,7 +115,7 @@ export function createTerminalInput({
     const target = composition?.retired ? null : composition?.target;
     composition = null;
     capture.value = "";
-    if (event.data && target && target === currentPane() && !capture.readOnly) {
+    if (!copyMode && event.data && target && target === currentPane() && !capture.readOnly) {
       followLiveForInput();
       sendText(event.data, target);
     }
@@ -127,7 +129,7 @@ export function createTerminalInput({
     if (!retired) capture.value = "";
     // Composition commits are handled by compositionend, including late events.
     if (event.inputType === "insertCompositionText" || event.inputType === "insertFromComposition") return;
-    if (text && !capture.readOnly) {
+    if (!copyMode && text && !capture.readOnly) {
       if (event.inputType === "insertFromPaste") sendPaste(text);
       else {
         followLiveForInput();
@@ -135,10 +137,137 @@ export function createTerminalInput({
       }
     }
   });
+  // A native selection pins the rendered page while new output arrives. Walk
+  // leading cells only, mapping each grapheme to its full UTF-16 DOM range.
+  function copyRows() {
+    return Array.from(screen.children, (node) => {
+      const row = node.row;
+      const cells = [];
+      let offset = 0;
+      for (const [column, cell] of row.cells.slice(0, row.wrap_column ?? row.cells.length).entries()) {
+        if (!cell.width) continue;
+        const start = offset;
+        offset += (cell.text || " ").length;
+        cells.push({ column, start, end: offset });
+      }
+      return { node, cells };
+    });
+  }
+
+  function copyColumn(row, column) {
+    return Math.max(0, row.cells.findLastIndex((cell) => cell.column <= column));
+  }
+
+  function boundary({ node, cells }, col, end) {
+    let offset = cells[col]?.[end ? "end" : "start"] ?? 0;
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (offset <= text.length) return [text, offset];
+      offset -= text.length;
+    }
+    return [node, node.childNodes.length];
+  }
+
+  function showCopyRange() {
+    const { anchor, head, rows } = copyMode;
+    const backwards = anchor.row > head.row || (anchor.row === head.row && anchor.col > head.col);
+    const edge = boundary(rows[head.row], head.col, !backwards);
+    getSelection().setBaseAndExtent(...boundary(rows[anchor.row], anchor.col, backwards), ...edge);
+    rows[head.row].node.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (viewport.scrollWidth > viewport.clientWidth) {
+      const cursor = document.createRange();
+      cursor.setStart(...edge);
+      cursor.collapse(true);
+      const x = cursor.getBoundingClientRect().left - viewport.getBoundingClientRect().left;
+      if (x < 0) viewport.scrollLeft += x;
+      else if (x > viewport.clientWidth) viewport.scrollLeft += x - viewport.clientWidth;
+    }
+  }
+
+  function startCopyPage(atCursor) {
+    const rows = copyRows();
+    if (!rows.length) {
+      if (copyMode) copyMode.loading = false;
+      return;
+    }
+    const cursor = atCursor && !historyOffset() && currentGrid()?.cursor;
+    const row = Math.min(rows.length - 1, cursor?.row ?? 0);
+    const col = copyColumn(rows[row], cursor?.col ?? 0);
+    copyMode = { rows, anchor: { row, col }, head: { row, col } };
+    showCopyRange();
+  }
+
+  function leaveCopyMode() {
+    copyMode = null;
+    getSelection().removeAllRanges();
+  }
+
+  async function copyPage(direction, lines) {
+    const mode = copyMode;
+    mode.loading = true;
+    getSelection().removeAllRanges();
+    await scrollHistory(direction, lines);
+    if (copyMode === mode) startCopyPage(false);
+  }
+
+  function copyKey(event, shortcut, key) {
+    const mode = copyMode;
+    if (event.key === "Escape") {
+      leaveCopyMode();
+      announce("Left copy mode.");
+      return;
+    }
+    if (mode.loading) return;
+    if (!mode.rows[mode.head.row].node.isConnected) {
+      startCopyPage(false);
+      return;
+    }
+    const { rows, head } = mode;
+    const last = (row) => Math.max(0, rows[row].cells.length - 1);
+    if (shortcut && key === "a") {
+      mode.anchor = { row: 0, col: 0 };
+      mode.head = { row: rows.length - 1, col: last(rows.length - 1) };
+    } else if (event.key === "Enter" || (shortcut && key === "c")) {
+      const text = selectedTerminalText();
+      if (text !== null && !event.repeat) void copyText(text);
+      return;
+    } else if (event.key === "PageUp" || event.key === "PageDown") {
+      void copyPage(event.key === "PageUp" ? 1 : -1);
+      return;
+    } else if (event.key === "Tab" && !event.repeat) {
+      [mode.anchor, mode.head] = [head, mode.anchor];
+    } else if (event.key === " ") mode.anchor = { ...head };
+    else if (event.key === "Home") head.col = 0;
+    else if (event.key === "End") head.col = last(head.row);
+    else if (event.key === "ArrowLeft") {
+      if (head.col) head.col--;
+      else if (head.row) head.col = last(--head.row);
+    } else if (event.key === "ArrowRight") {
+      if (head.col < last(head.row)) head.col++;
+      else if (head.row + 1 < rows.length) { head.row++; head.col = 0; }
+    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      const column = rows[head.row].cells[head.col]?.column ?? 0;
+      head.row = Math.max(0, Math.min(rows.length - 1, head.row + (event.key === "ArrowUp" ? -1 : 1)));
+      head.col = copyColumn(rows[head.row], column);
+    } else return;
+    showCopyRange();
+  }
+
   capture.addEventListener("keydown", (event) => {
     if (event.isComposing || event.keyCode === 229) return;
     const shortcut = (event.ctrlKey || event.metaKey) && !event.altKey;
     const control = event.key.toLowerCase();
+    if (copyMode || (shortcut && event.shiftKey && event.key === " ")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (copyMode) copyKey(event, shortcut, control);
+      else if (currentPane() && currentGrid() && !event.repeat) {
+        if (composition) composition.retired = true;
+        startCopyPage(true);
+        announce("Copy mode. Move with arrows, Space sets the anchor, Tab swaps ends, Enter copies, Escape exits.");
+      }
+      return;
+    }
     if (shortcut && event.shiftKey && ["k", "f", "x"].includes(control)) {
       // Retired application shortcuts must never turn into terminal control bytes.
       event.preventDefault();
@@ -183,8 +312,11 @@ export function createTerminalInput({
 
   function onPaste(event) {
     const data = event.clipboardData;
-    if (!data) return;
     event.preventDefault();
+    if (copyMode || capture.readOnly || !currentPane()) return;
+    if (!data) return announce("Clipboard unavailable. Try Paste image from Terminal actions.", true);
+    const image = Array.from(data.files ?? []).find((file) => file.type.startsWith("image/"));
+    if (image) return reviewClipboardImage(image);
     sendPaste(data.getData("text/plain"));
   }
   capture.addEventListener("paste", onPaste);
@@ -192,7 +324,7 @@ export function createTerminalInput({
 
   function mouseModes() {
     const modes = currentGrid()?.terminal_modes;
-    return modes && modes.mouse !== "Off" && historyOffset() === 0 && !capture.readOnly ? modes : null;
+    return !copyMode && modes && modes.mouse !== "Off" && historyOffset() === 0 && !capture.readOnly ? modes : null;
   }
 
   function cellAtPointer(event, clamp = false) {
@@ -281,7 +413,9 @@ export function createTerminalInput({
     event.preventDefault();
     const unitsPerLine = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? metrics().line : 1;
     const lines = Math.max(1, Math.ceil(Math.abs(event.deltaY) * personal.scroll / unitsPerLine));
-    void scrollHistory(-Math.sign(event.deltaY), lines);
+    if (copyMode) {
+      if (!copyMode.loading) void copyPage(-Math.sign(event.deltaY), lines);
+    } else void scrollHistory(-Math.sign(event.deltaY), lines);
   }, { passive: false });
 
   async function copyText(text) {
@@ -294,8 +428,9 @@ export function createTerminalInput({
   }
 
   return {
+    isCopyMode: () => Boolean(copyMode),
     interrupt(target) {
-      if (!target) return;
+      if (!target || (target === currentPane() && copyMode)) return;
       if (target === currentPane() && !capture.readOnly) followLiveForInput();
       sendTerminal("terminal.send_bytes", "data", [3], target);
     },
@@ -303,6 +438,7 @@ export function createTerminalInput({
     copy: copyText,
     submit: submitTerminal,
     resetPane() {
+      if (copyMode) leaveCopyMode();
       pressedMouse = null;
       mouseCell = "";
       // Keep the native composition range intact until Blink delivers its final events.

@@ -1355,3 +1355,158 @@ fn phase_04_rail_click_targets_the_painted_helper() {
     click(&mut w, false);
     assert_eq!(w.app.state.focused_pane_id(), Some(helper));
 }
+
+#[test]
+fn keyboard_copy_mode_keeps_wrapped_wide_selections_local() {
+    use daedalus_proto::{Cell, GridRow};
+    use daedalus_ui::selection::extract_selected_text;
+    use winit::keyboard::KeyCode;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Copy");
+    let id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let row = |index, cells: &[(&str, u8)]| GridRow {
+        row_index: index,
+        abs_row: u64::from(index) + 10,
+        wraps: index == 0,
+        wrap_column: (index == 0).then_some(3),
+        links: vec![],
+        cells: cells
+            .iter()
+            .map(|(text, width)| Cell {
+                text: text.to_string(),
+                width: *width,
+                ..Default::default()
+            })
+            .collect(),
+    };
+    w.app.state.panes.get_mut(&id).unwrap().viewport_rows = vec![
+        row(0, &[("界", 2), ("", 0), ("a", 1)]),
+        row(1, &[("é", 1), ("!", 1)]),
+    ];
+    let selected = |app: &DaedalusApp| {
+        let pane = &app.state.panes[&id];
+        extract_selected_text(pane.displayed_rows(), &pane.selection.unwrap())
+    };
+    w.app.modifiers = ModifiersState::CONTROL | ModifiersState::SHIFT;
+    w.app.key_pressed(
+        KeyCode::Space.into(),
+        &Key::Named(NamedKey::Space),
+        None,
+        false,
+    );
+    assert_eq!(selected(&w.app), "界");
+    w.app.modifiers = ModifiersState::empty();
+    let press = |app: &mut DaedalusApp, code: KeyCode, key| {
+        app.key_pressed(code.into(), &Key::Named(key), None, false)
+    };
+    press(&mut w.app, KeyCode::ArrowRight, NamedKey::ArrowRight);
+    assert_eq!(selected(&w.app), "界a");
+    press(&mut w.app, KeyCode::Space, NamedKey::Space);
+    press(&mut w.app, KeyCode::ArrowRight, NamedKey::ArrowRight);
+    assert_eq!(selected(&w.app), "aé");
+    press(&mut w.app, KeyCode::Tab, NamedKey::Tab);
+    press(&mut w.app, KeyCode::ArrowLeft, NamedKey::ArrowLeft);
+    assert_eq!(selected(&w.app), "界aé");
+    w.app.commit_text("hidden".into());
+    assert!(!w.app.send_command(UiCommand::SendInput {
+        pane_id: id,
+        data: vec![3],
+    }));
+    w.app.modifiers = ModifiersState::CONTROL;
+    w.app.key_pressed(
+        KeyCode::KeyA.into(),
+        &Key::Character("a".into()),
+        None,
+        false,
+    );
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    pane.viewport_rows[0].cells[0].text = "新".into();
+    assert_eq!(selected(&w.app), "界aé!");
+    w.app.modifiers = ModifiersState::empty();
+    w.app.state.panes.get_mut(&id).unwrap().scrollback_len = 100;
+    press(&mut w.app, KeyCode::PageUp, NamedKey::PageUp);
+    assert!(matches!(w.command(), UiCommand::RequestScrollback {pane_id, ..} if pane_id == id));
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    pane.show_anchored_history(100, 4, vec![row(0, &[("Ω", 1)])], None);
+    assert_eq!(selected(&w.app), "Ω");
+    press(&mut w.app, KeyCode::PageDown, NamedKey::PageDown);
+    assert_eq!(selected(&w.app), "新");
+    for (seq, generation, alternate_screen) in [(1, 1, false), (2, 1, true)] {
+        let pane = w.app.state.panes.get_mut(&id).unwrap();
+        pane.apply_delta(daedalus_proto::GridDelta {
+            terminal_modes: daedalus_proto::TerminalModes {
+                alternate_screen,
+                ..Default::default()
+            },
+            activity: None,
+            insight: None,
+            pane_id: id,
+            seq,
+            cols: 24,
+            rows: 2,
+            cursor: Default::default(),
+            history_generation: generation,
+            scrollback_len: None,
+            dirty_rows: vec![row(0, &[("Q", 1)])],
+        });
+        assert!(pane.in_copy_mode());
+        assert_eq!(selected(&w.app), "Q");
+        w.app.commit_text("hidden".into());
+    }
+    w.app.modifiers = ModifiersState::empty();
+    press(&mut w.app, KeyCode::Escape, NamedKey::Escape);
+    assert!(w.app.state.panes[&id].selection.is_none());
+    assert!(w.idle());
+    w.app.commit_text("live".into());
+    assert!(matches!(w.command(), UiCommand::SendTerminalText {text, ..} if text == "live"));
+}
+
+#[test]
+fn keyboard_copy_mode_clips_to_the_local_pane_after_resize() {
+    use daedalus_proto::{Cell, GridRow};
+    use daedalus_ui::selection::extract_selected_text;
+    use winit::keyboard::KeyCode;
+    let mut w = Workbench::new();
+    let ws = workspace("Clipped");
+    let id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    pane.viewport_rows = (0..2)
+        .map(|row_index| GridRow {
+            row_index,
+            abs_row: u64::from(row_index),
+            wraps: true,
+            wrap_column: Some(5),
+            links: vec![],
+            cells: "abcde"
+                .chars()
+                .map(|ch| Cell {
+                    text: ch.to_string(),
+                    width: 1,
+                    ..Default::default()
+                })
+                .collect(),
+        })
+        .collect();
+    pane.cursor.col = 4;
+    pane.set_rendered_size(3, 2);
+    pane.begin_copy_mode();
+    assert_eq!(pane.selection.unwrap().head.col, 2);
+    w.app.modifiers = ModifiersState::CONTROL;
+    w.app.key_pressed(
+        KeyCode::KeyA.into(),
+        &Key::Character("a".into()),
+        None,
+        false,
+    );
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    assert_eq!(
+        extract_selected_text(pane.displayed_rows(), &pane.selection.unwrap()),
+        "abc\nabc"
+    );
+    pane.set_rendered_size(2, 1);
+    assert_eq!(pane.selection.unwrap().head.abs_row, 0);
+    assert_eq!(pane.selection.unwrap().head.col, 1);
+}

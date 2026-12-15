@@ -385,15 +385,22 @@ impl DaedalusApp {
 
     fn send_command(&self, cmd: UiCommand) -> bool {
         // Mouse reports, IME, clipboard and direct input share the same gate.
-        if matches!(
-            cmd,
-            UiCommand::SendInput { .. }
-                | UiCommand::SendTerminalText { .. }
-                | UiCommand::Paste { .. }
-                | UiCommand::PasteImage(_)
-        ) && (self.state.connection != ConnectionState::Connected
-            || self.machines.input_blocked()
-            || self.state.terminal_input_notice().is_some())
+        let target = match &cmd {
+            UiCommand::SendInput { pane_id, .. }
+            | UiCommand::SendTerminalText { pane_id, .. }
+            | UiCommand::Paste { pane_id, .. } => Some(pane_id),
+            UiCommand::PasteImage(upload) => Some(&upload.pane),
+            _ => None,
+        };
+        if let Some(id) = target
+            && (self.state.connection != ConnectionState::Connected
+                || self.machines.input_blocked()
+                || self.state.terminal_input_notice().is_some()
+                || self
+                    .state
+                    .panes
+                    .get(id)
+                    .is_some_and(|pane| pane.in_copy_mode()))
         {
             return false;
         }

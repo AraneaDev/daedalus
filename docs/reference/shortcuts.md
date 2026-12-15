@@ -53,3 +53,22 @@ that is already open.
 
 While editing a Find query, use Ctrl+C to copy and Ctrl+X to cut the selected text.
 Use Cmd+C and Cmd+X on macOS.
+
+## Keyboard copy mode
+
+Focus a terminal in the desktop app or browser and press **Ctrl+Shift+Space**
+(**Cmd+Shift+Space** on macOS). The selection starts at the cursor on live
+output or at the start of a history page. The terminal keeps running while you
+select text. Typing and pasting stay out of the terminal until you press **Esc**.
+
+| Key | Action |
+|-----|--------|
+| Arrows, Home, End | Move the active end by character, row, or to either end of the row. |
+| Space | Start a new selection at the active end. |
+| Tab | Switch which end moves. |
+| Page Up, Page Down | Browse older or newer output and start a selection on that page. |
+| Ctrl+A | Select all text on the displayed page. Other history pages are excluded. |
+| Enter, Ctrl+C | Copy the selection and stay in copy mode. Soft wraps stay on one line. |
+| Esc | Clear the selection and resume terminal input. |
+
+On macOS, you can also use Cmd+A and Cmd+C in copy mode.

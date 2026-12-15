@@ -549,6 +549,7 @@ const terminalInput = createTerminalInput({
   openSearch: () => toggleSearch({ open: true }),
   focusTerminalCapture, selectedTerminalText, hasTerminalSelection: () => Boolean(terminalSelectionRange()),
   writeClipboard: (text) => features.clipboard.localClipboardWrite(text),
+  reviewClipboardImage: (file) => reviewClipboardImage(file),
 });
 
 function focusTerminalCapture(event) {
@@ -642,8 +643,9 @@ const { paneRequest, openPaneForm, parseEnvironment } = createPaneForm({
   terminalMenuIsCurrent: (...args) => terminalMenuIsCurrent(...args),
   terminalSize,
 });
+const supportsImage = () => !terminalInput.isCopyMode() && terminalTasks.supportsImage();
 const { menuPane, terminalMenuIsCurrent, rejectStaleTerminalMenu, showTerminalMenu, terminalExitLabel, askCloseTerminal } = createTerminalMenu({
-  supportsImage: terminalTasks.supportsImage,
+  supportsImage,
   paneId: () => session.paneId,
   workspaceId: () => session.workspaceId,
   workspaceGeneration: () => session.workspaceGeneration,
@@ -666,7 +668,8 @@ const { menuPane, terminalMenuIsCurrent, rejectStaleTerminalMenu, showTerminalMe
   terminal,
   terminalInput,
 });
-startImageUpload({
+const reviewClipboardImage = startImageUpload({
+  showDialog, supportsImage,
   session, terminal, paneSummary, labeledPanes, execute, inDialog, swapDialog,
   rejectStaleTerminalMenu, captureTerminalNavigation, captureConnection, announce,
 });

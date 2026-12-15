@@ -747,7 +747,7 @@ test("delayed terminal Paste is scoped to the workspace and pane visit", async (
   await page.locator("#pane-id").getByText(fixture.pane, { exact: true }).waitFor();
   const paste = async () => {
     await page.getByRole("button", { name: "Terminal actions" }).click();
-    await page.getByRole("button", { name: "Paste from clipboard" }).click();
+    await page.getByRole("button", { name: "Paste clipboard text" }).click();
     await page.waitForFunction(() => typeof window.finishPaste === "function");
   };
   await paste();
@@ -1096,4 +1096,52 @@ test("a long mobile workspace rail keeps the active terminal on screen", async (
     return rail.offsetHeight <= header.offsetHeight + parseFloat(style.paddingBlockEnd)
       + parseFloat(style.borderBlockEndWidth) + 1;
   }));
+});
+
+test("keyboard copy mode moves either edge and consumes terminal input", async (t) => {
+  const first = { ...row("x   ", 0, 12), wraps: true, wrap_column: 3 };
+  first.cells[1] = { ...first.cells[1], text: "👩‍💻", width: 2 };
+  first.cells[2] = { ...first.cells[2], text: "", width: 0 };
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.copyRows = [first, row("ab", 1, 13), row("cd", 2, 14), row("tail", 3, 15)];
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("terminal-output").getByText("tail").waitFor();
+  await page.locator("#terminal-capture").focus();
+  for (const key of ["Control+Shift+Space", "Space", "ArrowRight", "Tab", "ArrowLeft", "x", "Enter"]) {
+    await page.keyboard.press(key);
+  }
+  await page.waitForFunction(async () => await navigator.clipboard.readText() === "x👩‍💻a", null, { timeout: 2500 });
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "x👩‍💻a");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+c");
+  await page.waitForFunction(async () => await navigator.clipboard.readText() === "x👩‍💻ab\ncd\ntail", null, { timeout: 2500 });
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "x👩‍💻ab\ncd\ntail");
+  await page.keyboard.press("PageUp");
+  await page.getByTestId("terminal-output").getByText("Earlier row").waitFor();
+  await page.keyboard.press("End");
+  assert.equal(await page.evaluate(() => getSelection().toString()), "Earlier row");
+  await page.keyboard.press("PageDown");
+  await page.getByTestId("terminal-output").getByText("tail").waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("z");
+  const writes = () => calls.map(({ request }) => request).filter(({ action }) =>
+    ["terminal.input", "terminal.paste", "terminal.send_bytes"].includes(action));
+  await poll(() => writes().length > 0);
+  assert.deepEqual(writes().map(({ text }) => text), ["z"]);
+});
+
+test("keyboard copy mode keeps the display column when moving past wide cells", async (t) => {
+  const first = row("界 x", 0);
+  first.cells[0].width = 2;
+  first.cells[1] = { ...first.cells[1], text: "", width: 0 };
+  const { page } = await start(t, userWorkspace, (_, state) => {
+    state.copyRows = [first, row("abc", 1), row("de", 2), row("tail", 3)];
+  });
+  await page.getByTestId("terminal-output").getByText("tail").waitFor();
+  await page.locator("#terminal-capture").focus();
+  for (const key of ["Control+Shift+Space", "End", "Space", "ArrowDown", "Space"]) {
+    await page.keyboard.press(key);
+  }
+  assert.equal(await page.evaluate(() => getSelection().toString()), "c");
 });
