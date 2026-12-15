@@ -48,7 +48,7 @@ impl WorkspaceLayout {
     /// Shared divider hit regions and visible grips, based on the final pane geometry.
     pub fn dividers(&self, scale: f32) -> Vec<DividerGeometry> {
         if self.task_split {
-            return Vec::new();
+            return self.task_dividers.clone();
         }
         let [agent, service, runner] = self.panes.as_slice() else {
             return Vec::new();
@@ -166,12 +166,13 @@ impl PaneSplits {
             Divider::RightRow => self.right_row,
             Divider::UpperRow => self.upper,
             Divider::LowerRow => self.lower,
+            Divider::Task { .. } => unreachable!("task splits belong to their task"),
         }
     }
 
     pub fn limits(self, divider: Divider) -> (f32, f32) {
         match divider {
-            Divider::Column | Divider::RightRow => (0.15, 0.85),
+            Divider::Task { .. } | Divider::Column | Divider::RightRow => (0.15, 0.85),
             Divider::UpperRow => (0.1, self.lower - 0.1),
             Divider::LowerRow => (self.upper + 0.1, 0.9),
         }
@@ -198,6 +199,7 @@ impl PaneSplits {
             Divider::RightRow => self.right_row = fraction,
             Divider::UpperRow => self.upper = fraction,
             Divider::LowerRow => self.lower = fraction,
+            Divider::Task { .. } => unreachable!("task splits belong to their task"),
         }
     }
 }

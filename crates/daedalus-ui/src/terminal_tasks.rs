@@ -6,7 +6,7 @@ use daedalus_proto::{
 };
 use daedalus_ui::{
     bridge::{TaskSelection, UiCommand},
-    layout::HitTarget,
+    layout::{Divider, DividerChange, HitTarget},
     state::{
         ConnectionState, SessionAction,
         tasks::{TaskChoice, TaskPicker, TaskPrompt},
@@ -136,6 +136,9 @@ impl DaedalusApp {
         {
             return;
         }
+        if self.state.active_workspace_id == Some(workspace) {
+            self.cancel_divider_drag();
+        }
         self.state.task_views.trees.insert(workspace, trees);
         self.state.update_tasks(workspace, tasks);
         match select.filter(|_| current) {
@@ -187,6 +190,89 @@ impl DaedalusApp {
             );
         } else if current && self.state.can_close_terminal(id) {
             self.activate_session(HitTarget::SelectSession(id));
+        }
+    }
+
+    pub(super) fn resize_task(&mut self, divider: Divider, change: DividerChange) {
+        let Divider::Task { task, axis, path } = divider else {
+            return;
+        };
+        if !self.state.task_views.trees_supported
+            || self.state.task().map(|t| t.id) != Some(task)
+            || self.state.zoomed()
+        {
+            return;
+        }
+        let Some(workspace) = self.state.active_workspace_id else {
+            return;
+        };
+        let mut tasks = self.state.tasks().unwrap().clone();
+        let tab = tasks.tabs.iter_mut().find(|t| t.id == task).unwrap();
+        let Some(mut trees) = self.state.task_views.trees.get(&workspace).cloned() else {
+            return;
+        };
+        let key = task.to_string();
+        let Some(mut root) = trees.get(&key).cloned().or_else(|| from_flat(tab)) else {
+            return;
+        };
+        let mut node = &root;
+        for &right in path.steps() {
+            let SplitNode::Split { first, second, .. } = node else {
+                return;
+            };
+            node = if right { second } else { first };
+        }
+        let SplitNode::Split {
+            axis: current,
+            ratio,
+            ..
+        } = node
+        else {
+            return;
+        };
+        if *current != axis {
+            return;
+        }
+        let percent = match change {
+            DividerChange::Increase => *ratio + 5,
+            DividerChange::Decrease => *ratio - 5,
+            DividerChange::Minimum => 15,
+            DividerChange::Maximum => 85,
+            DividerChange::Percent(v) => u16::from(v),
+        }
+        .clamp(15, 85);
+        if percent == *ratio || !root.resize(path.steps(), i32::from(percent)) {
+            return;
+        }
+        if !path.steps().is_empty() || trees.contains_key(&key) {
+            root.project(tab);
+            trees.insert(key, root);
+        } else {
+            tab.ratio = percent;
+        }
+        self.save_tasks(workspace, tasks, Some(trees), None);
+    }
+
+    pub(super) fn swap_direction(&mut self, dir: daedalus_proto::task_tree::Direction) {
+        let (Some(a), Some(b)) = (self.state.focused_pane_id(), self.state.task_neighbor(dir))
+        else {
+            return;
+        };
+        let Some(workspace) = self.state.active_workspace_id else {
+            return;
+        };
+        let mut tasks = self.state.tasks().unwrap().clone();
+        let mut trees = self.state.task_views.trees.get(&workspace).cloned();
+        let tab = tasks
+            .tabs
+            .iter_mut()
+            .find(|t| t.panes.contains(&a))
+            .unwrap();
+        let tree = trees
+            .as_mut()
+            .and_then(|map| map.get_mut(&tab.id.to_string()));
+        if swap(tab, tree, a, b) {
+            self.save_tasks(workspace, tasks, trees, None);
         }
     }
 
@@ -538,23 +624,8 @@ impl DaedalusApp {
                         });
                     }
                     Swap(a, b) => {
-                        let index = |id| tab.panes.iter().position(|p| *p == id);
-                        let (Some(i), Some(j)) = (index(a), index(b)) else {
+                        if !swap(tab, tree.as_deref_mut(), a, b) {
                             return;
-                        };
-                        tab.panes.swap(i, j);
-                        if let Some(t) = tree.as_deref_mut() {
-                            *t = t
-                                .map_leaves(&|id| {
-                                    Some(if id == a {
-                                        b
-                                    } else if id == b {
-                                        a
-                                    } else {
-                                        id
-                                    })
-                                })
-                                .expect("swap preserves leaves");
                         }
                     }
                     _ => unreachable!(),
@@ -618,4 +689,26 @@ fn append_pane(tab: &mut TerminalTask, id: PaneId, trees: &mut Option<Trees>) {
     } else {
         tab.panes.push(id);
     }
+}
+
+fn swap(tab: &mut TerminalTask, tree: Option<&mut SplitNode>, a: PaneId, b: PaneId) -> bool {
+    let index = |id| tab.panes.iter().position(|p| *p == id);
+    let (Some(i), Some(j)) = (index(a), index(b)) else {
+        return false;
+    };
+    tab.panes.swap(i, j);
+    if let Some(t) = tree {
+        *t = t
+            .map_leaves(&|id| {
+                Some(if id == a {
+                    b
+                } else if id == b {
+                    a
+                } else {
+                    id
+                })
+            })
+            .expect("swap preserves leaves");
+    }
+    true
 }

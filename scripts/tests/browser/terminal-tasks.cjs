@@ -39,6 +39,7 @@ test("terminal tasks move rename swap split peek park and restore by pane ID", a
   const divider = page.locator('#terminal-divider[aria-orientation="horizontal"]');
   await divider.press("ArrowDown");
   await poll(() => state.tasks.tabs[0].ratio === 53);
+  await page.locator('#terminal-divider[aria-valuenow="53"]').waitFor();
   await organize(page);
   await page.fill("#task-search", secondPane);
   await page.click("#task-peek");
@@ -268,4 +269,119 @@ test("a rejected nested split keeps the initiating terminal zoomed", async (t) =
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("#split-terminals").isVisible(), false);
   await active(page, fixture.pane);
+});
+
+test("Escape restores the flat task divider before pointer release", async (t) => {
+  const tab = task([fixture.pane, secondPane]);
+  const { page, calls, errors } = await launch(t, { ...empty(), tabs: [tab] });
+  const divider = page.locator('#terminal-divider[data-split-key="taskWidth"]');
+  await divider.waitFor();
+  const box = await divider.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 120, box.y + box.height / 2);
+  assert.notEqual(await divider.getAttribute("aria-valuenow"), "50");
+  await page.keyboard.press("Escape");
+  assert.equal(await divider.getAttribute("aria-valuenow"), "50");
+  await page.mouse.up();
+  assert(!calls.some(({ request }) => request.action.startsWith("terminal.save_task")));
+  assert.deepEqual(errors, []);
+});
+
+function navigationKeys(page) {
+  return page.addInitScript(() => localStorage.setItem("daedalus.browser.personal-terminal", JSON.stringify({
+    height: 1, width: 1, scroll: 1, sound: "ping", palette: null,
+    keys: { commands: "k", find: "f", close: "x", zoom: "", actions: "", focusRight: "h", swapUp: "u", swapRight: "r", swapLeft: "l" },
+  })));
+}
+
+test("flat task navigation stops at the third displayed pane", async (t) => {
+  const ids = [fixture.pane, secondPane, replacementPane, spawnedPane];
+  const { page, state, errors } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [task(ids)] };
+      await navigationKeys(page);
+    });
+  await page.locator('#terminal-layout[data-task-count="3"]').waitFor();
+  await page.locator("#terminal-capture").focus();
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[1]);
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[2]);
+  await page.keyboard.press("Control+Shift+R");
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[2]);
+  await page.keyboard.press("Control+Shift+L");
+  await poll(() => state.tasks.revision === 2);
+  assert.deepEqual(state.tasks.tabs[0].panes, [ids[0], ids[2], ids[1], ids[3]]);
+  assert.deepEqual(errors, []);
+});
+
+async function nestedTask(t, ratio) {
+  const ids = [fixture.pane, secondPane, replacementPane];
+  const tab = task(ids);
+  const { page, state, errors, calls } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [tab] };
+      state.trees = { [tab.id]: { split: { axis: "horizontal", ratio: 50, first: { leaf: ids[0] },
+        second: { split: { axis: "vertical", ratio, first: { leaf: ids[1] }, second: { leaf: ids[2] } } } } } };
+      await navigationKeys(page);
+    });
+  await page.locator("#terminal-layout[data-tree] .tree-divider").first().waitFor();
+  await active(page, ids[0]);
+  return { page, state, errors, calls, ids, tab };
+}
+
+test("equal logical edges use traversal order despite a subpixel offset", async (t) => {
+  const { page, ids, errors } = await nestedTask(t, 50);
+  await page.locator('.split-pane[data-pane="' + ids[1] + '"]').evaluate((card) => card.style.translate = "0.5px");
+  await page.locator("#terminal-capture").focus();
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[1]);
+  assert.deepEqual(errors, []);
+});
+
+test("nested task keyboard focus swap and revision checked divider drags", async (t) => {
+  const { page, state, errors, calls, ids, tab } = await nestedTask(t, 35);
+  await page.locator("#terminal-capture").focus();
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[2]);
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[2]);
+  await page.keyboard.press("Control+Shift+U");
+  await poll(() => state.tasks.revision === 2);
+  assert.deepEqual(state.tasks.tabs[0].panes, [ids[0], ids[2], ids[1]]);
+  const divider = page.locator('.tree-divider[aria-orientation="horizontal"]');
+  async function drag(y) {
+    const box = await divider.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, y);
+  }
+  await drag(0);
+  await page.mouse.up();
+  await poll(() => state.tasks.revision === 3);
+  assert.equal(state.trees[tab.id].split.second.split.ratio, 15);
+  assert.equal(state.trees[tab.id].split.ratio, 50);
+  await page.locator("#terminal-capture").focus();
+  await drag(895);
+  await page.keyboard.down("Escape");
+  await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
+  await page.mouse.up();
+  await drag(895);
+  state.tasks = { ...state.tasks, revision: 4 };
+  state.trees[tab.id].split.second.split.ratio = 67;
+  await page.mouse.up();
+  await page.locator('.tree-divider[aria-valuenow="67"]').waitFor();
+  await drag(0);
+  await page.evaluate(() => document.getElementById("open-board").click());
+  await page.locator("#agent-board").waitFor();
+  assert.equal(await divider.evaluate((node) => node.style.translate), "");
+  await page.mouse.up();
+  assert.equal(calls.filter(({ request }) => request.action === "terminal.save_task_trees").length, 3);
+  assert(!calls.some(({ request }) => request.action === "terminal.input"));
+  assert.deepEqual(errors, []);
 });

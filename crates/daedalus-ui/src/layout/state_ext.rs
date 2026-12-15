@@ -199,7 +199,10 @@ impl AppState {
         use crate::layout::types::Divider;
         self.focused_divider = self
             .focused_divider
-            .filter(|_| layout.panes.len() == 3)
+            .filter(|d| match d {
+                Divider::Task { .. } => layout.task_dividers.iter().any(|h| h.divider == *d),
+                _ => !layout.task_split && layout.panes.len() == 3,
+            })
             .map(|divider| match (layout.stacked, divider) {
                 (true, Divider::Column) => Divider::UpperRow,
                 (true, Divider::RightRow) => Divider::LowerRow,

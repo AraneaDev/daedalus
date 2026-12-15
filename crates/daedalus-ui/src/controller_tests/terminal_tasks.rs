@@ -581,3 +581,182 @@ fn phase_09_native_reveals_split_pair_only_after_current_success() {
         assert_eq!(w.app.state.task_positions(), tab.panes[start..start + 3]);
     }
 }
+
+fn nested_task() -> (
+    Workbench,
+    WorkspaceInfo,
+    daedalus_proto::task_tree::TaskLayout,
+) {
+    use daedalus_proto::task_tree::{Axis, SplitNode, TaskLayout};
+    let (mut w, ws, mut tasks) = fixture();
+    let tab = &mut tasks.tabs[0];
+    let [hidden, a, b, c] = tab.panes[..] else {
+        unreachable!()
+    };
+    let task = tab.id;
+    let mut tree = SplitNode::Leaf(hidden);
+    tree.split_after(hidden, a, Axis::Vertical);
+    tree.split_after(a, b, Axis::Horizontal);
+    tree.split_after(b, c, Axis::Vertical);
+    tree.resize(&[true, true], 30);
+    tree.project(tab);
+    tasks.parked.push(hidden);
+    tasks.revision += 1;
+    let layout = TaskLayout {
+        tasks,
+        trees: [(task.to_string(), tree)].into_iter().collect(),
+    };
+    w.app
+        .handle_daemon_event(UiEvent::TaskTreesCapability(true));
+    w.app.receive_layout(ws.id, 0, None, Ok(layout.clone()));
+    w.app.state.switch_task(Some(task));
+    (w, ws, layout)
+}
+
+#[test]
+fn phase_10_native_directional_focus_swap_and_keyboard_capture() {
+    use winit::keyboard::{KeyCode, ModifiersState};
+    let (mut w, ws, original) = nested_task();
+    let [hidden, a, b, c] = original.tasks.tabs[0].panes[..] else {
+        unreachable!()
+    };
+    assert_eq!(w.app.state.focused_pane_id(), Some(a));
+    let primary = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    w.app.modifiers = primary | ModifiersState::SHIFT;
+    w.app.key_pressed(
+        KeyCode::KeyL.into(),
+        &Key::Character("L".into()),
+        Some("L"),
+        false,
+    );
+    assert_eq!(w.app.state.focused_pane_id(), Some(c));
+    w.app.modifiers |= ModifiersState::ALT;
+    w.app.key_pressed(
+        KeyCode::KeyL.into(),
+        &Key::Character("L".into()),
+        Some("L"),
+        false,
+    );
+    assert!(w.idle());
+    w.app
+        .ui_config
+        .personalization
+        .reload("[personalization.keys]\nswap_left='I'")
+        .unwrap();
+    w.app.key_pressed(
+        KeyCode::KeyI.into(),
+        &Key::Character("I".into()),
+        Some("I"),
+        false,
+    );
+    w.app.key_pressed(
+        KeyCode::KeyI.into(),
+        &Key::Character("I".into()),
+        Some("I"),
+        true,
+    );
+    let UiCommand::TerminalTasks {
+        request,
+        navigation,
+        select,
+    } = w.command()
+    else {
+        panic!()
+    };
+    let ActionRequest::TerminalSaveTaskTrees { mut layout, .. } = *request else {
+        panic!()
+    };
+    let tab = &layout.tasks.tabs[0];
+    assert_eq!(tab.panes, [hidden, c, b, a]);
+    assert!(layout.trees[&tab.id.to_string()].matches(tab));
+    assert_eq!(layout.tasks.revision, original.tasks.revision);
+    layout.tasks.revision += 1;
+    w.app.receive_layout(ws.id, navigation, select, Ok(layout));
+    assert_eq!(w.app.state.focused_pane_id(), Some(c));
+    assert!(w.idle());
+}
+
+#[test]
+fn phase_10_native_deep_drag_preview_cancel_and_stale_refresh() {
+    use winit::keyboard::KeyCode;
+    let metrics = ViewportMetrics {
+        size: (900, 700).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let (mut w, ws, mut original) = nested_task();
+    let task = original.tasks.tabs[0].id.to_string();
+    let focus = w.app.state.focused_pane_id();
+    for mode in ["escape", "stale", "release"] {
+        let handles = w.app.layout_for(metrics).dividers(1.);
+        assert_eq!(handles.len(), 2);
+        let row = handles[1];
+        assert!(!row.divider.is_column());
+        let x = row.bounds.x + row.bounds.width / 2.;
+        w.app.move_pointer(x, row.center, Some(metrics));
+        w.app.click_at(metrics);
+        assert!(w.app.pointer.dragging_divider());
+        w.app
+            .move_pointer(x, row.center + row.extent, Some(metrics));
+        let preview = w.app.layout_for(metrics).dividers(1.);
+        assert_eq!(preview[0], handles[0]);
+        assert!((preview[1].center - row.origin - row.extent * 0.85).abs() < 0.01);
+        assert_eq!(w.app.state.task_tree(), Some(&original.trees[&task]));
+        assert!(w.idle());
+        match mode {
+            "escape" => w.app.key_pressed(
+                KeyCode::Escape.into(),
+                &Key::Named(NamedKey::Escape),
+                None,
+                false,
+            ),
+            "stale" => {
+                original.tasks.revision += 1;
+                original
+                    .trees
+                    .get_mut(&task)
+                    .unwrap()
+                    .resize(&[true, true], 55);
+                w.app.receive_layout(ws.id, 0, None, Ok(original.clone()));
+            }
+            _ => {}
+        }
+        w.app.handle_left_mouse_up();
+        assert_eq!(w.app.state.focused_pane_id(), focus);
+        if mode != "release" {
+            assert!(w.idle());
+            assert_eq!(w.app.state.task_tree(), Some(&original.trees[&task]));
+        }
+    }
+    let UiCommand::TerminalTasks { request, .. } = w.command() else {
+        panic!()
+    };
+    let ActionRequest::TerminalSaveTaskTrees { layout, .. } = *request else {
+        panic!()
+    };
+    original
+        .trees
+        .get_mut(&task)
+        .unwrap()
+        .resize(&[true, true], 85);
+    assert_eq!(layout, original);
+    assert!(w.idle());
+}
+
+#[test]
+fn phase_10_native_zoom_hides_directional_targets() {
+    use daedalus_proto::task_tree::Direction;
+    let (mut w, _, _) = nested_task();
+    let focus = w.app.state.focused_pane_id();
+    assert!(w.app.state.task_neighbor(Direction::Right).is_some());
+    w.app.state.toggle_zoom();
+    assert_eq!(w.app.state.task_neighbor(Direction::Right), None);
+    w.app.handle_ui_action(UiAction::FocusDir(Direction::Right));
+    w.app.handle_ui_action(UiAction::SwapDir(Direction::Right));
+    assert_eq!(w.app.state.focused_pane_id(), focus);
+    assert!(w.idle());
+}

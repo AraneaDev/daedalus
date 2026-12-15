@@ -244,9 +244,7 @@ impl DaedalusApp {
             && let Some(handle) = divider_at(layout, x, y, scale)
         {
             self.focus_divider(Some(handle.divider));
-            self.claim_visible_terminal_sizes();
-            let initial = self.pointer.splits.fraction(handle.divider);
-            self.pointer.divider_drag = Some(DividerDrag::new(handle, workspace, x, y, initial));
+            self.begin_divider(handle, workspace, x, y);
             return true;
         }
         self.focus_recap(None);
@@ -356,6 +354,7 @@ impl DaedalusApp {
 
     pub(super) fn handle_left_mouse_up(&mut self) {
         self.pointer.board_scroll_drag = None;
+        self.finish_task_drag();
         let resized = self
             .pointer
             .divider_drag

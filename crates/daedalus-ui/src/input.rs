@@ -59,6 +59,7 @@ impl UpdateCommand {
 pub enum UiAction {
     FocusRole(PaneRole),
     FocusDir(FocusDirection),
+    SwapDir(FocusDirection),
     FocusDivider(crate::layout::Divider),
     FocusFirstDivider,
     TakeResizeOwnership,
@@ -243,6 +244,7 @@ impl KeyRepeatGuard {
         let one_shot = matches!(
             action,
             UiAction::ToggleZoom
+                | UiAction::SwapDir(_)
                 | UiAction::ToggleSidebar
                 | UiAction::ToggleAgentPicker
                 | UiAction::ToggleActionPalette

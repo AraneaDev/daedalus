@@ -1,11 +1,13 @@
+import { personal } from "./workbench-personalization.js";
 import { button, byId, cycleNavigation, on } from "./workbench-ui.js";
 
 // A removed or hidden leaf promotes its sibling, keeping the sibling's own ratio.
-function mapTree(node, visit) {
+function mapTree(node, visit, path) {
   if (!node) return null;
   if (node.leaf) return visit(node.leaf);
-  const first = mapTree(node.split.first, visit);
-  const second = mapTree(node.split.second, visit);
+  const first = mapTree(node.split.first, visit, path === undefined ? undefined : path + "0");
+  const second = mapTree(node.split.second, visit, path === undefined ? undefined : path + "1");
+  if (path !== undefined && first && second) return { split: { ...node.split, first, second, path } };
   return first && second ? { split: { ...node.split, first, second } } : first ?? second;
 }
 
@@ -280,6 +282,91 @@ export function createTerminalTasks({
     void save(layout(), (tasks) => { tasks.tabs.find((tab) => tab.id === id).ratio = ratio; })
       .catch((error) => { announce(error.message, true); render(); });
   }
+  function resizeTree(base, id, path, ratio) {
+    if (view.tab !== id) return;
+    void save(base, (tasks, trees) => {
+      let node = trees[id];
+      for (const bit of path) node = node.split[bit === "0" ? "first" : "second"];
+      node.split.ratio = ratio;
+      if (!path) tasks.tabs.find((tab) => tab.id === id).ratio = ratio;
+    }).catch((error) => { announce(error.message, true); render(); });
+  }
+
+  function visibleTree(root = tree()) {
+    return mapTree(root, (leaf) => live(leaf) && !parked(leaf) ? { leaf } : null, "");
+  }
+
+  function renderedFlatTree() {
+    // A flat task can contain more panes than the three displayed slots.
+    const rendered = new Set([session.paneId]);
+    for (const card of byId("split-terminals").querySelectorAll(".split-pane[data-pane]")) {
+      rendered.add(card.dataset.pane);
+    }
+    const tab = active();
+    const panes = tab.panes.filter((id) => rendered.has(id));
+    return panes.length > 1 ? flatTree({ ...tab, panes }) : null;
+  }
+
+  function neighbor(direction) {
+    const root = visibleTree(tree() ?? renderedFlatTree());
+    if (!root?.split) return;
+    // Match task_tree::neighbor exactly, independent of CSS gutters and rounding.
+    const unit = 100n ** 16n; // One percentage per level up to MAX_DEPTH.
+    const leaves = new Map();
+    function visit(node, bounds) {
+      if (node.leaf) return leaves.set(node.leaf, bounds);
+      const { axis, ratio, first, second } = node.split;
+      const i = axis === "vertical" ? 1 : 0;
+      const cut = bounds[i] + (bounds[i + 2] - bounds[i]) * BigInt(ratio) / 100n;
+      const a = bounds.slice();
+      const b = bounds.slice();
+      a[i + 2] = b[i] = cut;
+      visit(first, a);
+      visit(second, b);
+    }
+    visit(root, [0n, 0n, unit, unit]);
+    const source = leaves.get(session.paneId);
+    if (!source) return;
+    const [near, far, across] = { Left: [0, 2, 1], Right: [2, 0, 1], Up: [1, 3, 0], Down: [3, 1, 0] }[direction];
+    let best;
+    let longest = 0n;
+    for (const [id, bounds] of leaves) {
+      if (bounds[far] !== source[near]) continue;
+      const start = bounds[across] > source[across] ? bounds[across] : source[across];
+      const end = bounds[across + 2] < source[across + 2] ? bounds[across + 2] : source[across + 2];
+      if (end - start > longest) {
+        longest = end - start;
+        best = id;
+      }
+    }
+    return best;
+  }
+  function swap(tab, from, to) {
+    const a = tab.panes.indexOf(from);
+    const b = tab.panes.indexOf(to);
+    if (a < 0 || b < 0) throw new Error("Terminal tasks changed.");
+    [tab.panes[a], tab.panes[b]] = [tab.panes[b], tab.panes[a]];
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229 || !event.shiftKey || event.altKey || event.ctrlKey === event.metaKey ||
+        event.target !== byId("terminal-capture")) return;
+    const command = Object.keys(personal.keys).find((key) => personal.keys[key] === event.key.toLowerCase());
+    const match = /^(focus|swap)(Left|Right|Up|Down)$/.exec(command);
+    if (!match) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat || !active() || byId("split-terminals").hidden) return;
+    const id = neighbor(match[2]);
+    if (!id || !live(id) || parked(id) || owner(id) !== view.tab) return;
+    if (match[1] === "focus") {
+      setPane(id);
+      focusTerminalCapture();
+    } else {
+      void save(layout(), (tasks) => swap(tasks.tabs.find((tab) => tab.id === view.tab), session.paneId, id))
+        .catch((error) => announce(error.message, true));
+    }
+  }, { capture: true });
+
   function toggleZoom() {
     if (!view.zoom.delete(view.tab)) view.zoom.add(view.tab);
     render();
@@ -419,18 +506,15 @@ export function createTerminalTasks({
     tasks.tabs.push(tab);
     move(tasks, trees, id, tab.id);
   });
-  change("swap", (_, tab, id) => {
-    const a = tab.panes.indexOf(id);
-    const b = tab.panes.indexOf(reviewed.pane);
-    [tab.panes[a], tab.panes[b]] = [tab.panes[b], tab.panes[a]];
-  });
+  change("swap", (_, tab, id) => swap(tab, id, reviewed.pane));
   change("rename", (_, tab) => { tab.name = byId("task-current-name").value.trim(); });
   change("remove", (tasks, current) => { tasks.tabs = tasks.tabs.filter((tab) => tab.id !== current.id); });
   change("vertical", (_, tab) => { tab.vertical = true; }, true);
   change("horizontal", (_, tab) => { tab.vertical = false; }, true);
 
   return { prepare, forSelection, installSelection, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
-    visibleTree: () => mapTree(tree(), (leaf) => live(leaf) && !parked(leaf) ? { leaf } : null),
+    resizeTree,
+    visibleTree,
     supportsImage: () => current(view) && view.image,
     supportsCommit: () => current(view) && view.commit,
     supportsChanges: () => current(view) && view.changes,

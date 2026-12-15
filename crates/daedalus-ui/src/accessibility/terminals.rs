@@ -199,9 +199,13 @@ impl TerminalControls {
             .register_stop_workspace(session, &mut self.serial)
     }
 
-    pub(super) fn register_dividers(&mut self, workspace: WorkspaceId) -> NodeId {
+    pub(super) fn register_dividers(
+        &mut self,
+        workspace: WorkspaceId,
+        keys: Vec<daedalus_ui::layout::Divider>,
+    ) -> NodeId {
         self.modal_ids
-            .register_dividers(workspace, &mut self.serial)
+            .register_dividers(workspace, keys, &mut self.serial)
     }
 
     pub(super) fn register_worktree(&mut self, session: u64, path: &Path) -> NodeId {

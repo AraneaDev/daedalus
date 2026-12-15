@@ -79,6 +79,21 @@ impl AppState {
             .get(&self.task()?.id.to_string())
     }
 
+    pub fn task_neighbor(&self, dir: super::FocusDirection) -> Option<PaneId> {
+        use daedalus_proto::task_tree::{from_flat, neighbor};
+        if self.zoomed() {
+            return None;
+        }
+        let visible = self.task_positions();
+        let tree = match self.task_tree() {
+            Some(root) => root.map_leaves(&|id| visible.contains(&id).then_some(id))?,
+            None => {
+                from_flat(self.task()?)?.map_leaves(&|id| visible.contains(&id).then_some(id))?
+            }
+        };
+        neighbor(&tree, self.focused_pane_id()?, dir)
+    }
+
     pub fn task_zoomed(&self) -> Option<bool> {
         Some(
             self.task_views
