@@ -108,6 +108,16 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
+            AppEvent::Capture(reply) => {
+                if let Some(renderer) = self.renderer.as_mut()
+                    && !self.occluded
+                {
+                    renderer.request_capture(reply);
+                    self.request_redraw();
+                } else {
+                    let _ = reply.try_send(Err("Make this window visible and retry.".into()));
+                }
+            }
             AppEvent::Daemon(id, event) => self.route_machine_event(id, event),
             AppEvent::Monitor(id, snapshot) => {
                 self.machine_update(id, snapshot);

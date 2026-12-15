@@ -1,4 +1,5 @@
 mod badges;
+mod capture;
 mod footer_widget;
 mod frame_quads;
 mod image_preview;
@@ -111,6 +112,7 @@ pub struct GpuRenderer {
     text_renderer: TextRenderer,
     presented_recap: PresentedRecap,
     find_query_presented: bool,
+    capture: capture::Capture,
 }
 
 impl GpuRenderer {
@@ -228,6 +230,7 @@ impl GpuRenderer {
             text_renderer,
             presented_recap: PresentedRecap::default(),
             find_query_presented: false,
+            capture: capture::Capture::default(),
         })
     }
 
@@ -243,7 +246,13 @@ impl GpuRenderer {
         self.text_renderer.font_size()
     }
 
+    /// Capture the next frame into a one-slot reply channel.
+    pub fn request_capture(&mut self, reply: std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>) {
+        self.capture.request(reply);
+    }
+
     pub fn clear_terminal_cache(&mut self) {
+        self.capture.cancel();
         self.text_renderer.clear_terminal_cache();
     }
     pub fn set_font_size(&mut self, font_size: f32) -> bool {
@@ -335,7 +344,14 @@ impl GpuRenderer {
         self.quad_pipeline
             .prepare(&self.device, &self.queue, screen_w, screen_h, &quads);
 
-        let (frame, suboptimal) = match self.surface.get_current_texture() {
+        let acquired = self.surface.get_current_texture();
+        if !matches!(
+            acquired,
+            wgpu::CurrentSurfaceTexture::Success(_) | wgpu::CurrentSurfaceTexture::Suboptimal(_)
+        ) {
+            self.capture.fail_pending("window frame unavailable");
+        }
+        let (frame, suboptimal) = match acquired {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Occluded => return Ok(FrameStatus::Occluded),
@@ -358,11 +374,11 @@ impl GpuRenderer {
         let clear_color =
             rgba_to_wgpu_clear_color(self.theme.bg_window, self.config.format.is_srgb());
 
-        {
+        let draw = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView| {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("daedalus-main-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -377,7 +393,7 @@ impl GpuRenderer {
             });
 
             let mut first = 0;
-            for (range, clip) in clips {
+            for (range, clip) in &clips {
                 self.quad_pipeline
                     .render_range(&mut render_pass, first..range.start);
                 if let Some(bounds) = clip.intersection(Rect::new(0., 0., screen_w, screen_h)) {
@@ -407,10 +423,12 @@ impl GpuRenderer {
                     .render_range(&mut render_pass, base_quad_count..total_quad_count);
                 self.text_renderer.render_modal(&mut render_pass);
             }
-        }
-
+        };
+        draw(&mut encoder, &view);
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
+        self.capture
+            .draw_pending(&self.device, &self.queue, &self.config, draw);
         self.find_query_presented = true;
         self.text_renderer
             .publish_recap(&mut self.presented_recap, state);

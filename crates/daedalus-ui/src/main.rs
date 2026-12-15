@@ -28,6 +28,7 @@ mod terminal_search;
 mod terminal_tasks;
 mod viewport;
 mod widget_actions;
+mod window_capture;
 mod window_events;
 mod workbench_sync;
 mod workspace_activity;
@@ -88,6 +89,7 @@ struct Args {
 
 #[allow(clippy::large_enum_variant)]
 enum AppEvent {
+    Capture(std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>),
     Daemon(uuid::Uuid, UiEvent),
     Monitor(uuid::Uuid, daedalus_ui::machines::HostSnapshot),
     Accessibility(accesskit_winit::Event),
@@ -803,6 +805,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let event_loop: EventLoop<AppEvent> = EventLoop::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
+    let _capture_server = window_capture::start(proxy.clone())
+        .map_err(|error| tracing::warn!(%error,"Window capture unavailable"))
+        .ok();
     let mut app = DaedalusApp::new(
         config,
         ui_config,

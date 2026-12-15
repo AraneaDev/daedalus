@@ -214,6 +214,10 @@ shape!(
     fields(json!({"epoch": Uuid::shape(), "sequence": u64::shape()}))
 );
 
+record!(super::ActionEvent {
+    cursor: EventCursor, workspace_id: Option<WorkspaceId>, action: String, origin: crate::actions::ActionOrigin
+});
+
 pub(super) fn definition(kind: ActionKind, mut request: Value) -> ActionDefinition {
     let id = kind.id();
     let mutates = kind.mutates();
