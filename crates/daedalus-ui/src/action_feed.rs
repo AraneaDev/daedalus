@@ -165,6 +165,29 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn background_pages_cannot_change_the_foreground_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut feed = ActionFeed::new(&dir.path().join("profile"), Path::new("socket"));
+        let foreground = Uuid::new_v4();
+        feed.connection(true, Some(foreground));
+        let UiCommand::ReadActionEvents { token, .. } = feed.request(Instant::now()).unwrap()
+        else {
+            panic!()
+        };
+        let page = EventPage {
+            cursor: EventCursor {
+                epoch: Uuid::new_v4(),
+                sequence: 1,
+            },
+            events: vec![],
+            gap: true,
+        };
+        assert!(!feed.received(token, Ok(page)));
+        assert_eq!(feed.live_epoch(), Some(foreground));
+        assert_eq!(feed.saved.cursor, None);
+    }
+
+    #[test]
     fn feed_restores_cursor_and_discards_stale_replies_after_a_gap() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");

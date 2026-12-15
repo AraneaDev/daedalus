@@ -149,6 +149,16 @@ fn temporary_profiles_open_only_by_choice_and_never_edit_the_ssh_catalog() {
     assert!(w.app.machines.add_temporary(spec).is_err());
     assert!(
         w.app
+            .edit_machine(HostEdit::Add {
+                name: "sandbox".into(),
+                endpoint: "ssh://other".into(),
+                token_env: None,
+            })
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(
+        w.app
             .machines
             .add_temporary(r#"{"name":"saved","argv":["fixture"]}"#)
             .is_err()
