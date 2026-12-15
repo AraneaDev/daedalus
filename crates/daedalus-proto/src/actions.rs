@@ -251,6 +251,7 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("setup.launch_reviewed", "Launched terminal assignments"),
     ("setup.launch_runner", "Started saved runner"),
     ("setup.install", "Started installer"),
+    ("recovery.group", "Recovered terminals"),
     ("recovery.open", "Recovered terminal"),
     ("recovery.discard", "Discarded saved terminal"),
     ("recovery.history", "Changed terminal history recording"),

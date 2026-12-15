@@ -41,6 +41,7 @@ fn catalog_and_json_decoder_enforce_typed_terminal_dimensions() {
         "setup.install",
         "terminal.spawn",
         "terminal.new_shell",
+        "recovery.group",
         "recovery.open",
         "terminal.replace_agent",
         "terminal.resize",
@@ -340,7 +341,16 @@ fn recovery_requires_an_explicit_choice_and_never_accepts_session_or_command_ove
     for resume in [true, false] {
         call["request"]["resume"] = json!(resume);
         assert!(accepted(&call));
-        for key in ["session_id", "command", "argv", "cwd", "env"] {
+        for key in [
+            "session_id",
+            "provider",
+            "token",
+            "history",
+            "command",
+            "argv",
+            "cwd",
+            "env",
+        ] {
             let mut invalid = call.clone();
             invalid["request"][key] = json!("override");
             assert!(!accepted(&invalid));

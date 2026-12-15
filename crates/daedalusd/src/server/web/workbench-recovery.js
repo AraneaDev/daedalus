@@ -58,7 +58,7 @@ function choice(view, label, action, fields, warning) {
   return control;
 }
 
-function offer(view, entry) {
+function offer(view, entry, retains) {
   const section = element("section");
   const role = roleLabels[entry.role];
   const label = entry.name && entry.name !== role ? entry.name + " · " + role : role;
@@ -78,10 +78,11 @@ function offer(view, entry) {
   const pane_id = entry.pane_id;
   const controls = [];
   if (entry.available && view.supports.has("recovery.open")) {
+    const history = retains ? "Previous output stays read-only." : "Opening erases saved history.";
     controls.push(choice(view, "Open fresh shell", "recovery.open", { pane_id, resume: false },
-      entry.history && "Open a fresh shell and remove this terminal’s saved history?"));
+      entry.history && "Open a fresh shell? " + history));
     if (entry.resume) controls.push(choice(view, "Resume session", "recovery.open", { pane_id, resume: true },
-      entry.history && "Resume this session and remove the saved terminal output?"));
+      "Resume " + entry.resume + " in " + entry.cwd + "?" + (entry.history ? " " + history : "")));
   }
   if (view.supports.has("recovery.discard")) {
     controls.push(choice(view, "Discard", "recovery.discard", { pane_id }, "Discard this terminal and its saved history?"));
@@ -90,7 +91,42 @@ function offer(view, entry) {
   return section;
 }
 
-function render(view, { history_enabled, entries }) {
+function groupControls(view, state) {
+  const { entries, tasks } = state;
+  if (!tasks || !view.supports.has("recovery.group")) return [];
+  const offers = new Map(entries.map((entry) => [entry.pane_id, entry]));
+  const controls = [];
+  for (const tab of tasks.tabs) {
+    const selected = tab.panes.filter((id) => offers.has(id));
+    if (!selected.length) continue;
+    const review = button("Review task · " + tab.name, () => {
+      if (!current(view) || !content.contains(review)) return;
+      const cancel = button("Cancel", () => {
+        render(view, state);
+        status.focus();
+      });
+      const confirm = button("Open task shells", () => {
+        if (content.contains(confirm)) void update(view, "recovery.group", { selected });
+      }, "recovery.group");
+      content.replaceChildren(cancel, element("h3", tab.name));
+      for (const id of selected) {
+        const entry = offers.get(id);
+        const label = [tasks.names[id], roleLabels[entry.role], entry.name, id.slice(0, 8),
+          entry.cwd, tasks.parked.includes(id) && "Stays parked", !entry.available && "Directory unavailable"];
+        content.append(element("p", label.filter(Boolean).join(" · ")));
+      }
+      content.append(element("p", state.reopened ?
+        "Fresh shells only. Previous output stays read-only. Failed entries stay available." :
+        "Fresh shells only. Opening a shell erases its saved history. Failed entries stay available."), confirm);
+      cancel.focus();
+    });
+    controls.push(review);
+  }
+  return controls;
+}
+
+function render(view, state) {
+  const { history_enabled, entries } = state;
   const recording = history_enabled ? "on" : "off";
   const controls = [button("Refresh", () => update(view), "recovery.list")];
   if (view.supports.has("recovery.history")) {
@@ -105,7 +141,16 @@ function render(view, { history_enabled, entries }) {
   content.replaceChildren(element("p", "History recording is " + recording + ". Saved output may include secrets."),
     actions(...controls), element("p", entries.length ?
       "Opening a terminal uses its saved entry. Fresh shells start in the saved folder without running previous commands." :
-      "No saved terminals."), ...entries.map((entry) => offer(view, entry)));
+      "No saved terminals."), ...groupControls(view, state), ...entries.map((entry) => offer(view, entry, state.reopened)));
+  for (const [id, history] of Object.entries(state.reopened || {})) {
+    const details = element("details");
+    const text = element("pre", history);
+    text.tabIndex = 0;
+    const label = element("summary", "Previous output (read-only) · #" + id.slice(0, 8));
+    label.title = id;
+    details.append(label, text, element("hr"), element("p", "Terminal restarted"));
+    content.append(details);
+  }
 }
 
 // Fetch only on an explicit visit. Invalidate the entire displayed list before
@@ -118,6 +163,7 @@ async function update(view, action, fields) {
   status.focus();
   const workspace_id = view.workspace;
   let outcome = "";
+  let recovered;
   try {
     if (!view.supports) {
       const { actions } = await request("/api/v2/actions");
@@ -126,27 +172,36 @@ async function update(view, action, fields) {
     }
     if (!view.supports.has("recovery.list")) throw new Error("This daemon does not support recovery.");
     if (action) {
-      const open = action === "recovery.open";
+      const group = action === "recovery.group";
+      const open = action === "recovery.open" || group;
       try {
         const result = await execute(action, { workspace_id, ...fields, ...(open ? terminalSize() : {}) });
         if (!current(view)) return;
         if (open) {
-          const pane = rpc(result, "PaneSpawned");
+          if (group) recovered = result;
+          const pane = group ? null : rpc(result, "PaneSpawned");
+          outcome = group ? result.map(({ pane_id, error }) =>
+            "#" + pane_id.slice(0, 8) + " · " + (error || "Shell opened")).join("\n") : "Terminal opened.";
           await refreshWorkspace(true);
           if (!current(view)) return;
-          if (paneSummary(pane.id)) {
+          if (pane && paneSummary(pane.id)) {
             showTerminalSurface();
             setPane(pane.id);
           }
-          outcome = "Terminal opened.";
         } else outcome = "Recovery updated.";
       } catch (error) {
         if (!current(view)) return;
-        outcome = error.message;
+        outcome = [outcome, error.message].filter(Boolean).join(" ");
       }
     }
     const state = await execute("recovery.list", { workspace_id });
     if (!current(view)) return;
+    const visible = recovered?.find(({ pane }) => pane && paneSummary(pane.id) &&
+      !state.tasks?.parked.includes(pane.id));
+    if (visible) {
+      showTerminalSurface();
+      setPane(visible.pane.id);
+    }
     render(view, state);
     status.textContent = outcome;
   } catch (error) {

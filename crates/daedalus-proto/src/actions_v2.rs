@@ -208,6 +208,7 @@ define_actions! {
     ReplaceAgent { workspace_id: WorkspaceId, old_pane_id: Option<PaneId>, command: Option<Vec<String>>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.replace_agent", true;
     ClosePane { pane_id: PaneId } => "terminal.close", true;
     RecoveryList { workspace_id: WorkspaceId } => "recovery.list", false;
+    RecoveryGroup { workspace_id: WorkspaceId, selected: Vec<PaneId>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "recovery.group", true;
     RecoveryOpen { workspace_id: WorkspaceId, pane_id: PaneId, resume: bool, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "recovery.open", true;
     RecoveryDiscard { workspace_id: WorkspaceId, pane_id: PaneId } => "recovery.discard", true;
     RecoveryHistory { workspace_id: WorkspaceId, enabled: bool } => "recovery.history", true;
@@ -370,6 +371,7 @@ pub enum ActionValue {
     Provisioned(ProvisionedWorkspace),
     Setup(SetupLaunch),
     Recovery(RecoveryState),
+    Recovered(Vec<RecoveryOutcome>),
     Tasks(TerminalTasks),
     Files(FilePage),
     Changes(ChangeSet),
@@ -417,8 +419,21 @@ pub struct FilePreview {
 /// Recovery data is returned only on explicit request, outside shared settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryState {
+    /// Read-only history indexed by the replacement pane ID. Absent on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened: Option<BTreeMap<String, String>>,
     pub history_enabled: bool,
     pub entries: Vec<RecoveryEntry>,
+    /// Older daemons only support individual offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Box<TerminalTasks>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryOutcome {
+    pub pane_id: PaneId,
+    pub pane: Option<PaneSummary>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -614,6 +629,8 @@ mod tests {
     fn recovery_schema_validates_history_and_optional_resume_label() {
         let schema = reply_schema("recovery.list");
         let mut reply = wire_reply(ActionValue::Recovery(RecoveryState {
+            reopened: None,
+            tasks: None,
             history_enabled: true,
             entries: vec![RecoveryEntry {
                 pane_id: PaneId::new(),
@@ -625,6 +642,9 @@ mod tests {
                 resume: None,
             }],
         }));
+        assert!(schema::accepts(schema, &reply));
+        reply["result"]["value"]["reopened"] =
+            json!({ Uuid::new_v4().to_string(): "previous output" });
         assert!(schema::accepts(schema, &reply));
         reply["result"]["value"]["entries"][0]["resume"] = json!("Claude Code session");
         assert!(schema::accepts(schema, &reply));

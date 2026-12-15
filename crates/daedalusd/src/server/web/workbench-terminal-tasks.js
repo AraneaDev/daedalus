@@ -38,8 +38,21 @@ export function createTerminalTasks({
   async function prepare(workspace) {
     if (!current(view)) reset();
     const v = view;
-    if (!workspace || v.tasks || v.legacy) return;
-    v.membership = workspace.panes.map(({ id }) => id).join();
+    if (!workspace || v.legacy) return;
+    const membership = workspace.panes.map(({ id }) => id).join();
+    if (v.tasks) {
+      // Recovery replaces parked IDs. Check new panes before publishing the
+      // workspace, since even a temporary fallback selection polls a terminal.
+      if (workspace.panes.some(({ id }) => !live(id))) {
+        const tasks = await execute("terminal.tasks", { workspace_id: v.id });
+        if (!current(v)) return;
+        publish(v, tasks);
+        v.membership = membership;
+        v.lastRead = Date.now();
+      }
+      return;
+    }
+    v.membership = membership;
     v.preparing ??= refresh(true).finally(() => { v.preparing = null; });
     await v.preparing;
     if (current(v) && !v.tasks && !v.legacy) {

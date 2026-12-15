@@ -523,6 +523,13 @@ impl Registry {
         merged_env.extend(pane_env);
 
         let resume = Session::recognize(role, command.as_deref());
+        let reporter = crate::agent_detector::session_provider(role, command.as_deref())
+            .filter(|_| resume.is_none())
+            .map(|provider| {
+                let token = uuid::Uuid::new_v4();
+                merged_env.insert("DAEDALUS_SESSION_TOKEN".into(), token.to_string());
+                (provider, token)
+            });
         let selected = cwd
             .as_deref()
             .filter(|_| command.is_none() || recovery.is_some())
@@ -615,7 +622,7 @@ impl Registry {
                 }
                 panes.remove(&old)
             });
-            let saved = SavedPane {
+            let mut saved = SavedPane {
                 id: pane_id,
                 role,
                 cwd,
@@ -626,6 +633,8 @@ impl Registry {
                 assignment_id: summary.assignment_id.clone(),
                 resume,
                 history: String::new(),
+                reporter,
+                previous: String::new(),
                 excluded: false,
                 captured: None,
                 resumed: recovery.is_some() && resume.is_some(),
@@ -634,6 +643,9 @@ impl Registry {
                 .as_ref()
                 .and_then(|old| ws.recovery.panes.iter().position(|pane| pane.id == old.id))
             {
+                if ws.recovery.history_enabled {
+                    saved.previous = ws.recovery.panes[index].take_preview();
+                }
                 ws.recovery.panes[index] = saved;
                 let position = ws.recovery.panes[..index]
                     .iter()

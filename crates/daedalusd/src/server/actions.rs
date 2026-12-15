@@ -159,6 +159,7 @@ async fn execute_domain(
     if matches!(
         request,
         ActionRequest::RecoveryList { .. }
+            | ActionRequest::RecoveryGroup { .. }
             | ActionRequest::RecoveryOpen { .. }
             | ActionRequest::RecoveryDiscard { .. }
             | ActionRequest::RecoveryHistory { .. }
@@ -333,6 +334,22 @@ async fn execute_domain(
             Some(workspace_id),
             false,
         )),
+        ActionRequest::RecoveryGroup {
+            workspace_id,
+            selected,
+            cols,
+            rows,
+        } => {
+            let outcomes = registry
+                .recovery_group(workspace_id, selected, cols, rows)
+                .await?;
+            let changed = outcomes.iter().any(|outcome| outcome.pane.is_some());
+            Ok((
+                ActionValue::Recovered(outcomes),
+                Some(workspace_id),
+                changed,
+            ))
+        }
         ActionRequest::RecoveryOpen {
             workspace_id,
             pane_id,

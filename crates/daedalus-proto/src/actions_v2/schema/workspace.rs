@@ -1,5 +1,5 @@
 use super::super::{AutomationReport, AutomationRule, AutomationState, HelperLink};
-use super::super::{RecoveryEntry, RecoveryState};
+use super::super::{RecoveryEntry, RecoveryOutcome, RecoveryState};
 use super::super::{TerminalTask, TerminalTasks};
 use super::{Shape, fields, json, object};
 use crate::{RecentProject, SetupInspection, terminal_grid::*, types::*};
@@ -319,6 +319,14 @@ record!(RecentProject {
 record!(RecoveryState {
     history_enabled: bool,
     entries: Vec<RecoveryEntry>,
+} optional {
+    tasks: TerminalTasks,
+    reopened: BTreeMap<String,String>,
+});
+record!(RecoveryOutcome {
+    pane_id: PaneId,
+    pane: Option<PaneSummary>,
+    error: Option<String>,
 });
 record!(RecoveryEntry {
     pane_id: PaneId,
