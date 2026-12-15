@@ -1,4 +1,5 @@
 mod dividers;
+mod ordering;
 mod overlays;
 mod painted;
 mod scrollbars;
@@ -39,6 +40,7 @@ pub(super) struct PointerState {
     inside_window: bool,
     pub(super) splits: PaneSplits,
     pub(super) hovered_url: Option<String>,
+    order_drag: Option<ordering::OrderDrag>,
     divider_drag: Option<DividerDrag>,
     board_scroll_drag: Option<(BoardScrollRegion, f32)>,
     settings_scroll_drag: Option<(u64, f32)>,
@@ -95,7 +97,12 @@ impl PointerState {
         self.divider_drag.is_some()
     }
 
+    pub(super) fn cancel_order_drag(&mut self) -> bool {
+        self.order_drag.take().is_some()
+    }
+
     pub(super) fn end_drag(&mut self) {
+        self.order_drag = None;
         self.divider_drag = None;
         self.drag_anchor = None;
         self.settings_scroll_drag = None;
@@ -210,7 +217,9 @@ impl DaedalusApp {
             return;
         }
 
-        self.activate_hit_target(&layout, target);
+        if !self.begin_order_drag(target, metrics) {
+            self.activate_hit_target(&layout, target);
+        }
     }
 
     fn handle_viewport_controls(&mut self, layout: &WorkspaceLayout, scale: f32) -> bool {
@@ -354,6 +363,7 @@ impl DaedalusApp {
 
     pub(super) fn handle_left_mouse_up(&mut self) {
         self.pointer.board_scroll_drag = None;
+        self.finish_order_drag();
         self.finish_task_drag();
         let resized = self
             .pointer
@@ -400,6 +410,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn leave_pointer(&mut self) {
+        self.pointer.order_drag = None;
         self.pointer.inside_window = false;
         self.update_link_hover(None);
         self.update_board_action_hover(None);

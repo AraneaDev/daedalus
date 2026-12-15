@@ -1,5 +1,5 @@
 import { personal } from "./workbench-personalization.js";
-import { button, byId, cycleNavigation, on } from "./workbench-ui.js";
+import { button, byId, cycleNavigation, on, reorderControls } from "./workbench-ui.js";
 
 // A removed or hidden leaf promotes its sibling, keeping the sibling's own ratio.
 function mapTree(node, visit, path) {
@@ -45,6 +45,27 @@ export function createTerminalTasks({
   const preview = byId("task-preview");
   const bar = byId("terminal-tasks");
   const tabs = byId("task-tabs");
+  const overflow = byId("task-overflow");
+  function resizeTabs() {
+    if (bar.hidden) return;
+    // Measure against the space available without the chooser to avoid oscillation.
+    const extra = overflow.hidden ? 0 : overflow.offsetWidth + (parseFloat(getComputedStyle(bar).gap) || 0);
+    overflow.hidden = tabs.scrollWidth <= tabs.clientWidth + extra;
+  }
+  new ResizeObserver(resizeTabs).observe(tabs);
+  overflow.addEventListener("change", () => choose(overflow.value));
+  reorderControls(tabs, {
+    vertical: false,
+    group: () => layout() && { base: layout(), ids: layout().tabs.map((tab) => tab.id) },
+    move: async ({ base }, ids) => {
+      try {
+        await save(base, (tasks) => {
+          const byId = new Map(tasks.tabs.map((tab) => [tab.id, tab]));
+          tasks.tabs = ids.map((key) => byId.get(key));
+        });
+      } catch (error) { announce(error.message, true); }
+    },
+  });
   let view;
   let catalog;
   let reviewed;
@@ -240,15 +261,31 @@ export function createTerminalTasks({
     const signature = JSON.stringify(entries);
     if (tabs.dataset.signature !== signature) {
       tabs.dataset.signature = signature;
+      overflow.replaceChildren(...entries.map(([id, name]) => new Option(name, id)));
+      const focusedId = tabs.contains(document.activeElement) ? document.activeElement.dataset.id : undefined;
       tabs.replaceChildren(...entries.map(([id, name]) => {
         const node = button(name, () => choose(id));
         node.dataset.id = id;
-        node.title = name;
+        if (id) {
+          node.draggable = true;
+          node.setAttribute("aria-keyshortcuts", "Alt+Shift+ArrowLeft Alt+Shift+ArrowRight");
+        }
+        node.title = id ? name + " · Alt+Shift+←/→ to reorder" : name;
         return node;
       }));
+      if (focusedId !== undefined) {
+        [...tabs.children].find((node) => node.dataset.id === focusedId)?.focus();
+      }
     }
+    overflow.value = view.tab;
+    resizeTabs();
     for (const node of tabs.children) {
-      if (node.dataset.id === view.tab) node.setAttribute("aria-current", "page");
+      if (node.dataset.id === view.tab) {
+        if (!node.hasAttribute("aria-current")) {
+          node.setAttribute("aria-current", "page");
+          node.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      }
       else node.removeAttribute("aria-current");
     }
   }

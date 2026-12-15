@@ -174,3 +174,60 @@ export {
   scrollViewportWithKey, selectOptions, setValue, stableList, storageGet, storageSet, terminalRunnerLabels, textInput,
   valueOf,
 };
+
+// Drag state belongs to this viewer. Do not accept ids from external drops.
+// Capture the exact revision and order at pickup, including offscreen rows.
+export function reorderControls(parent, { vertical, group, move }) {
+  const selector = "button[data-id][draggable=true]";
+  const control = (event) => event.target.closest(selector);
+  let drag;
+  function start(button) {
+    if (!button) return null;
+    const id = button.dataset.id;
+    const snapshot = group(id);
+    return snapshot && { id, button, ...snapshot };
+  }
+  function finish(source, index) {
+    if (index < 0 || index >= source.ids.length || source.ids[index] === source.id) return;
+    const ids = source.ids.filter((id) => id !== source.id);
+    ids.splice(index, 0, source.id);
+    move(source, ids);
+  }
+  parent.addEventListener("keydown", (event) => {
+    if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    const arrows = vertical ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+    if (!arrows.includes(event.key)) return;
+    const source = start(control(event));
+    if (!source) return;
+    event.preventDefault();
+    finish(source, source.ids.indexOf(source.id) + (event.key === arrows[0] ? -1 : 1));
+  });
+  parent.addEventListener("dragstart", (event) => {
+    drag = start(control(event));
+    if (!drag) return;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", "");
+  });
+  function target(event) {
+    if (!drag?.button.isConnected) return null;
+    const button = control(event);
+    if (!button || !drag.ids.includes(button.dataset.id)) return null;
+    const current = group(button.dataset.id);
+    return current && current.base === drag.base && current.ids.join() === drag.ids.join() ? button : null;
+  }
+  parent.addEventListener("dragover", (event) => {
+    if (target(event)) event.preventDefault();
+  });
+  parent.addEventListener("drop", (event) => {
+    const button = target(event);
+    const source = drag;
+    drag = null;
+    if (!button || button === source.button) return;
+    event.preventDefault();
+    const rect = button.getBoundingClientRect();
+    const after = vertical ? event.clientY >= rect.y + rect.height / 2 : event.clientX >= rect.x + rect.width / 2;
+    const index = source.ids.filter((id) => id !== source.id).indexOf(button.dataset.id);
+    finish(source, index + Number(after));
+  });
+  parent.addEventListener("dragend", () => { drag = null; });
+}

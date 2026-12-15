@@ -203,7 +203,7 @@ impl SidebarContent {
         scale: f32,
     ) -> Self {
         Self::layout(
-            Self::workspace_rows(workspaces),
+            Self::workspace_rows(workspaces, repository_groups(workspaces)),
             workspaces,
             sidebar,
             scroll,
@@ -212,7 +212,7 @@ impl SidebarContent {
     }
 
     pub fn for_workbench(state: &AppState, sidebar: Rect, scale: f32, recent: Vec<String>) -> Self {
-        let mut rows = Self::workspace_rows(&state.workspaces);
+        let mut rows = Self::workspace_rows(&state.workspaces, state.sidebar_groups());
         if let Some(workspace) = state.active_workspace() {
             rows.push(SidebarRow::RailActions);
             let groups = state.agent_rail();
@@ -364,8 +364,10 @@ impl SidebarContent {
         }
     }
 
-    fn workspace_rows(workspaces: &[WorkspaceView]) -> Vec<SidebarRow> {
-        let groups = repository_groups(workspaces);
+    fn workspace_rows(
+        workspaces: &[WorkspaceView],
+        groups: Vec<(Option<&Path>, Vec<usize>)>,
+    ) -> Vec<SidebarRow> {
         let mut suffix_counts = HashMap::new();
         for path in groups.iter().filter_map(|(path, _)| *path) {
             for suffix in path_suffixes(path) {

@@ -16,6 +16,12 @@ impl DaedalusApp {
         text: Option<&str>,
         repeat: bool,
     ) {
+        if logical_key == &Key::Named(winit::keyboard::NamedKey::Escape)
+            && self.pointer.cancel_order_drag()
+        {
+            self.key_repeats.suppress(physical_key);
+            return;
+        }
         let overlay = self.state.active_overlay();
         if overlay.is_none()
             && self.state.image_preview_selected()
@@ -111,6 +117,10 @@ impl DaedalusApp {
             && (self.agent_board_key(logical_key, text, repeat)
                 || self.handle_recap_key(logical_key, repeat))
         {
+            self.key_repeats.suppress(physical_key);
+            return;
+        }
+        if overlay.is_none() && self.handle_order_key(logical_key, repeat) {
             self.key_repeats.suppress(physical_key);
             return;
         }

@@ -2911,3 +2911,6 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   cursor: row-resize;
 }
 .tree-divider:is(:hover, :focus-visible, :active) { background: var(--accent); }
+
+#task-overflow { flex: none; width: min(20%, 9rem); min-width: 2rem; }
+#task-tabs button[draggable], .workspace-row-open[draggable] { cursor: grab; }

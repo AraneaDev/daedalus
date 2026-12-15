@@ -205,6 +205,12 @@ async fn phase_09_typed_task_trees_recover() {
         panic!()
     };
     *axis = Axis::Vertical;
+    layout.tasks.tabs.push(TerminalTask {
+        id: Uuid::new_v4(),
+        name: "Review".into(),
+        panes: vec![],
+        ..tab.clone()
+    });
     layout.tasks.tabs.push(tab);
     layout.trees.insert(key.clone(), tree.clone());
     let mut invalid = layout.clone();
@@ -220,6 +226,23 @@ async fn phase_09_typed_task_trees_recover() {
     assert_eq!(saved.tasks.revision, layout.tasks.revision + 1);
     assert!(daemon.action(save(layout)).await.is_err());
     let mut legacy = tasks(&mut daemon, workspace_id).await;
+    // A flat client may reorder tasks by ID without seeing the nested tree.
+    legacy.tabs.reverse();
+    let ActionValue::Tasks(reordered) = daemon
+        .action(Action::TerminalSaveTasks {
+            workspace_id,
+            tasks: legacy.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(reordered.tabs, legacy.tabs);
+    assert_eq!(reordered.revision, saved.tasks.revision + 1);
+    let mut saved = saved;
+    saved.tasks = reordered.clone();
+    legacy = reordered;
     legacy.tabs[0].vertical = true;
     assert!(
         daemon

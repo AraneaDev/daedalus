@@ -353,6 +353,10 @@ test("nested task keyboard focus swap and revision checked divider drags", async
   await page.keyboard.press("Control+Shift+U");
   await poll(() => state.tasks.revision === 2);
   assert.deepEqual(state.tasks.tabs[0].panes, [ids[0], ids[2], ids[1]]);
+  await page.waitForFunction((id) => {
+    const lower = document.querySelector('.split-pane[data-pane="' + id + '"]');
+    return lower && document.getElementById("terminal-area").getBoundingClientRect().top < lower.getBoundingClientRect().top;
+  }, ids[1]);
   const divider = page.locator('.tree-divider[aria-orientation="horizontal"]');
   async function drag(y) {
     const box = await divider.boundingBox();
@@ -365,6 +369,7 @@ test("nested task keyboard focus swap and revision checked divider drags", async
   await poll(() => state.tasks.revision === 3);
   assert.equal(state.trees[tab.id].split.second.split.ratio, 15);
   assert.equal(state.trees[tab.id].split.ratio, 50);
+  await page.locator('.tree-divider[aria-valuenow="15"]').waitFor();
   await page.locator("#terminal-capture").focus();
   await drag(895);
   await page.keyboard.down("Escape");
@@ -383,5 +388,48 @@ test("nested task keyboard focus swap and revision checked divider drags", async
   await page.mouse.up();
   assert.equal(calls.filter(({ request }) => request.action === "terminal.save_task_trees").length, 3);
   assert(!calls.some(({ request }) => request.action === "terminal.input"));
+  assert.deepEqual(errors, []);
+});
+
+test("overflowing task tabs reorder without changing focused terminal", async (t) => {
+  const tabs = Array.from({ length: 14 }, (_, i) => ({ ...task(i ? [] : [fixture.pane]), name: "Long task number " + i }));
+  const { page, state, errors } = await launch(t, { ...empty(), tabs });
+  const button = (n) => page.locator('#task-tabs [data-id="' + tabs[n].id + '"]');
+  await page.selectOption("#task-overflow", tabs[13].id);
+  await button(13).press("Alt+Shift+ArrowLeft");
+  await poll(() => state.tasks.tabs[12].id === tabs[13].id);
+  await page.selectOption("#task-overflow", tabs[0].id);
+  await active(page, fixture.pane);
+  await button(0).dragTo(button(2), { targetPosition: { x: 2, y: 8 } });
+  await poll(() => state.tasks.tabs[1].id === tabs[0].id);
+  await active(page, fixture.pane);
+  await page.reload();
+  await active(page, fixture.pane);
+  assert.equal(await page.locator("#task-tabs button").nth(2).getAttribute("data-id"), tabs[0].id);
+  assert.deepEqual(errors, []);
+});
+
+test("task tab focus survives remote reordering and a conflicting keyboard move", async (t) => {
+  const first = task([fixture.pane]);
+  const second = task([secondPane]);
+  const { page, state, errors } = await launch(t, { ...empty(), tabs: [first, second] });
+  await active(page, fixture.pane);
+  const button = page.locator('#task-tabs [data-id="' + second.id + '"]');
+  await button.focus();
+  state.tasks = { ...state.tasks, revision: 2, tabs: [second, first] };
+  state.eventGap = true;
+  await page.locator('#task-tabs button:nth-child(2)[data-id="' + second.id + '"]').waitFor();
+  assert(await button.evaluate((node) => node === document.activeElement));
+
+  await page.route("**/api/v2/actions/terminal.save_tasks", async (route) => {
+    state.tasks = { ...state.tasks, revision: 3, tabs: [first, second] };
+    await route.continue();
+  }, { times: 1 });
+  await page.keyboard.press("Alt+Shift+ArrowRight");
+  await page.locator('#task-tabs button:nth-child(3)[data-id="' + second.id + '"]').waitFor();
+  assert(await button.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Alt+Shift+ArrowLeft");
+  await poll(() => state.tasks.revision === 4 && state.tasks.tabs[0].id === second.id);
+  await active(page, fixture.pane);
   assert.deepEqual(errors, []);
 });

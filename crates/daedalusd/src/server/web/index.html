@@ -96,6 +96,7 @@
     <main id="workbench" aria-labelledby="workspace-name" tabindex="-1">
       <div id="terminals-view">
         <div id="terminal-tasks" hidden>
+          <select id="task-overflow" aria-label="All task tabs" hidden></select>
           <nav id="task-tabs" aria-label="Terminal tasks"></nav>
           <button type="button" class="dialog-icon" data-icon="search" id="organize-terminals" data-agent-action="terminal.tasks" aria-haspopup="dialog">Organize</button>
           <button type="button" class="dialog-icon" data-icon="add" id="task-shell" data-agent-action="terminal.new_shell" aria-haspopup="dialog">Shell</button>

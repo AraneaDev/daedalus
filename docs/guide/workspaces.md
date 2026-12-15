@@ -272,6 +272,20 @@ launch settings.
 - After a daemon restart, use recovery to reopen terminals in their saved positions.
   Parking does not keep processes alive across a restart.
 
+### Reorder task tabs and workspaces
+
+Drag a task tab onto another tab in the same workspace to take its position.
+The **Workspace** tab stays first. If a task is out of view, select it from
+**Tasks ▾** on desktop or the **All task tabs** list in the browser. Move it
+with Alt+Shift+Left or Alt+Shift+Right. On desktop the shortcut moves the
+selected task. In the browser, focus the tab first. Reopen the workspace to
+see the saved order. Other viewers see the new order and keep their own focus.
+
+Drag a workspace row onto another row in the same repository group, or use
+Alt+Shift+Up and Alt+Shift+Down. On desktop this moves the active workspace.
+In the browser, focus the row first. This order lasts for your desktop or
+browser session and leaves other viewers’ sidebars unchanged.
+
 ### Stack two terminals on the right
 
 1. Move three terminals into one task and arrange them side by side. Focus the middle terminal.
