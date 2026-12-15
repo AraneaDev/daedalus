@@ -62,7 +62,7 @@ struct Watch {
 
 pub(super) struct Machines {
     pub profile: PathBuf,
-    primary: BridgeConfig,
+    pub(super) primary: BridgeConfig,
     pub tokens: HashMap<String, String>,
     book: HostBook,
     temporary: Vec<TemporaryProfile>,
@@ -810,6 +810,7 @@ impl DaedalusApp {
         std::mem::swap(&mut self.notify, &mut next.notify);
         // Never revive a deferred notification on returning to a parked host.
         self.pending_alerts = super::notifications::Pending::new();
+        std::mem::swap(&mut self.updates, &mut next.updates);
         self.focused = false;
         self.state.recap.focus(false);
         self.pointer.cancel_gestures();

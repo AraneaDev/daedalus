@@ -299,6 +299,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             self.read_personalization(false);
             self.reload_machines();
         }
+        if self.updates.restarting {
+            event_loop.exit();
+            return;
+        }
+        self.poll_updates();
         self.poll_workbench();
         if self
             .state
@@ -388,6 +393,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             .into_iter()
             .chain(alert_deadline)
             .chain(background_deadline)
+            .chain(self.updates.next_poll)
             .chain(self.state.task_views.refresh_at)
             .chain(
                 self.state

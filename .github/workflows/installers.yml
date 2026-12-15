@@ -117,6 +117,8 @@ jobs:
             *) exit 1 ;;
           esac
           cp "target/release/daedalus-ui$ext" "dist/daedalus-ui-$VERSION-$target$ext"
+          "target/release/daedalus-ui$ext" --update-protocol > "dist/daedalus-ui-$VERSION-$target$ext.api"
+          test -s "dist/daedalus-ui-$VERSION-$target$ext.api"
           cd dist
           for file in *.msi *.deb *.pkg *.pkg.tar.zst daedalus-ui-*; do
             [[ -f "$file" ]] || continue

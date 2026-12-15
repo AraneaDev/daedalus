@@ -1,4 +1,4 @@
-use super::Mode;
+use super::Policy;
 use semver::Version;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -42,7 +42,7 @@ pub(super) fn managed(dir: &Path, exe: &Path) -> io::Result<()> {
     let folder = dir.join("portable");
     let expected = folder.join(format!("daedalus-ui{}", std::env::consts::EXE_SUFFIX));
     let marker = folder.join("managed-v1");
-    let denied = || io::Error::other("Automatic updates require the managed portable client");
+    let denied = || io::Error::other("Downloads require the managed portable client");
     if exe != expected || !exe.is_absolute() {
         return Err(denied());
     }
@@ -97,6 +97,7 @@ pub(super) fn install(
     checksum: &str,
     original: [u8; 32],
     body: impl Read,
+    policy: Policy,
 ) -> io::Result<()> {
     managed(dir, exe)?;
     let folder = dir.join("portable");
@@ -128,10 +129,12 @@ pub(super) fn install(
     }
     #[cfg(windows)]
     windows::set_new_owner(stage.path())?;
+    #[cfg(target_os = "linux")]
+    elf::verify(File::open(stage.path())?, std::env::consts::ARCH)?;
     stage.as_file().sync_all()?;
     managed(dir, exe)?;
-    if Mode::load(dir)? != Mode::Automatic {
-        return Err(io::Error::other("Automatic updates disabled"));
+    if !policy.active(dir)? {
+        return Err(io::Error::other("Update preferences changed"));
     }
     // A second launch may have completed its download and swap before we took
     // the lock. Preserve the rollback copy and never overwrite a different upgrade.
@@ -168,3 +171,6 @@ fn replace(stage: NamedTempFile, exe: &Path, backup: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+mod elf;

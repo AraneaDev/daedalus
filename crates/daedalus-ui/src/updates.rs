@@ -1,4 +1,8 @@
-//! Desktop-only updates. No daemon commands, relaunch or privilege escalation.
+//! Desktop updates and explicit live daemon handoff.
+mod control;
+pub(super) use control::Controller;
+#[cfg(target_os = "linux")]
+mod live;
 mod portable;
 
 use super::{AppEvent, DaedalusApp};
@@ -72,87 +76,68 @@ impl Mode {
     }
 }
 
-impl DaedalusApp {
-    pub(super) fn update_command(&mut self, command: UpdateCommand) {
-        use UpdateCommand::*;
-        let mode = match command {
-            Check => return self.start_update_check(true),
-            Notes => {
-                if let Err(e) = open_link(&DetectedLink::Url(NOTES.into()), None) {
-                    self.show_toast(format!("Cannot open release notes · {e}"), true);
-                }
-                return;
-            }
-            Status => None,
-            Manual => Some(Mode::Manual),
-            Notify => Some(Mode::Notify),
-            Automatic => Some(Mode::Automatic),
-            PackageManager => Some(Mode::PackageManager),
-        };
-        let result = data_dir().and_then(|dir| {
-            let Some(mode) = mode else {
-                return Mode::load(&dir);
-            };
-            if mode == Mode::Automatic {
-                portable::managed(
-                    &dir,
-                    &daedalus_proto::strip_windows_verbatim_prefix(std::env::current_exe()?),
-                )?;
-            }
-            mode.save(&dir)?;
-            Ok(mode)
-        });
-        match result {
-            Ok(mode) => self.show_toast(format!("Client updates · {}", mode.description()), false),
-            Err(e) => self.show_toast(format!("Client updates · {e}"), true),
-        }
-    }
+const INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const PREVIEW: &str = "https://api.github.com/repos/AraneaDev/daedalus/releases?per_page=30";
 
-    pub(super) fn start_update_check(&mut self, manual: bool) {
-        if self.checking_updates {
-            self.show_toast("Already checking for client updates", false);
-            return;
-        }
-        let Some(proxy) = self.proxy.clone() else {
-            return;
-        };
-        let Ok(dir) = data_dir() else {
-            if manual {
-                self.show_toast("Missing user data directory", true);
-            }
-            return;
-        };
-        let Ok(mode) = Mode::load(&dir) else {
-            self.show_toast(
-                "Cannot read update mode · Choose a mode in Client updates",
-                true,
-            );
-            return;
-        };
-        if !mode.checks(manual) {
-            if manual {
-                self.show_toast("Package manager mode · Client checks disabled", false);
-            }
-            return;
-        }
-        self.checking_updates = true;
-        if manual {
-            self.show_toast("Checking for client updates…", false);
-        }
-        std::thread::spawn(move || {
-            let result = check(&dir, mode, manual).map_err(|e| e.to_string());
-            let _ = proxy.send_event(AppEvent::UpdateFinished(result));
-        });
-    }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Channel {
+    Stable,
+    Preview,
+}
 
-    pub(super) fn update_finished(&mut self, result: Result<Option<String>, String>) {
-        self.checking_updates = false;
-        match result {
-            Ok(Some(message)) => self.show_toast(message, false),
-            Ok(None) => {}
-            Err(e) => self.show_toast(format!("Client update failed · {e}"), true),
+impl Channel {
+    fn load(dir: &Path) -> io::Result<Self> {
+        match std::fs::read(dir.join("update-channel.json")) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::Stable),
+            Err(e) => Err(e),
         }
     }
+    fn save(self, dir: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut file, &self)?;
+        file.persist(dir.join("update-channel.json"))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Poll,
+    Check,
+    Download,
+}
+impl Request {
+    fn manual(self) -> bool {
+        self != Self::Poll
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Policy {
+    mode: Mode,
+    channel: Channel,
+    request: Request,
+}
+impl Policy {
+    fn active(self, dir: &Path) -> io::Result<bool> {
+        Ok(self.mode.checks(self.request.manual())
+            && Mode::load(dir)? == self.mode
+            && Channel::load(dir)? == self.channel)
+    }
+}
+
+pub(super) enum Outcome {
+    Message(String),
+    Ready(PathBuf, Version),
+}
+
+fn executable() -> io::Result<PathBuf> {
+    Ok(daedalus_proto::strip_windows_verbatim_prefix(
+        std::env::current_exe()?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -162,7 +147,19 @@ struct Release {
     prerelease: bool,
 }
 
-fn newer(bytes: &[u8], current: &str) -> io::Result<Option<Version>> {
+fn newer(bytes: &[u8], current: &str, channel: Channel) -> io::Result<Option<Version>> {
+    let installed = Version::parse(current).map_err(io::Error::other)?;
+    if channel == Channel::Preview {
+        let releases: Vec<Release> = serde_json::from_slice(bytes)?;
+        return Ok(releases
+            .into_iter()
+            .filter(|r| !r.draft)
+            .filter_map(|r| {
+                let v = Version::parse(r.tag_name.strip_prefix('v')?).ok()?;
+                (v.build.is_empty() && v > installed).then_some(v)
+            })
+            .max());
+    }
     let release: Release = serde_json::from_slice(bytes)?;
     let version = release
         .tag_name
@@ -170,7 +167,6 @@ fn newer(bytes: &[u8], current: &str) -> io::Result<Option<Version>> {
         .and_then(|v| Version::parse(v).ok())
         .filter(|v| v.pre.is_empty() && v.build.is_empty() && !release.draft && !release.prerelease)
         .ok_or_else(|| io::Error::other("Expected a stable release"))?;
-    let installed = Version::parse(current).map_err(io::Error::other)?;
     Ok((version > installed).then_some(version))
 }
 
@@ -185,57 +181,98 @@ fn fetch(client: &Client, url: &str) -> io::Result<reqwest::blocking::Response> 
     Ok(response)
 }
 
-fn check(dir: &Path, mode: Mode, manual: bool) -> io::Result<Option<String>> {
+fn check(
+    dir: &Path,
+    exe: &Path,
+    policy: Policy,
+    host: &daedalus_proto::hosts::MachineEndpoint,
+) -> io::Result<Option<Outcome>> {
     let client = Client::builder()
         .user_agent(concat!("daedalus-ui/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(io::Error::other)?;
-    let exe = daedalus_proto::strip_windows_verbatim_prefix(std::env::current_exe()?);
-    check_release(dir, &exe, mode, manual, |url| fetch(&client, url))
+
+    check_release(
+        dir,
+        exe,
+        policy,
+        |url| fetch(&client, url),
+        || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(daedalus_proto::hosts::monitor_host(host))
+                .map(|_| ())
+                .map_err(io::Error::other)
+        },
+    )
 }
 
 fn check_release<R: Read>(
     dir: &Path,
     exe: &Path,
-    mode: Mode,
-    manual: bool,
+    policy: Policy,
     fetch: impl Fn(&str) -> io::Result<R>,
-) -> io::Result<Option<String>> {
-    if !mode.checks(manual) || Mode::load(dir)? != mode {
+    check_server: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<Outcome>> {
+    if !policy.active(dir)? {
         return Ok(None);
     }
-    let original = if !manual && mode == Mode::Automatic && portable::managed(dir, exe).is_ok() {
+    let Policy {
+        mode,
+        channel,
+        request,
+    } = policy;
+    let download = request == Request::Download
+        || (request == Request::Poll
+            && mode == Mode::Automatic
+            && portable::managed(dir, exe).is_ok());
+    let original = if download {
+        portable::managed(dir, exe)?;
         Some(portable::installed_hash(exe)?)
     } else {
         None
     };
     let mut metadata = vec![];
-    fetch(LATEST)?
-        .take(1024 * 1024)
-        .read_to_end(&mut metadata)?;
-    let Some(version) = newer(&metadata, env!("CARGO_PKG_VERSION"))? else {
-        return Ok(manual.then(|| "Desktop client is up to date".into()));
+    fetch(match channel {
+        Channel::Stable => LATEST,
+        Channel::Preview => PREVIEW,
+    })?
+    .take(4 * 1024 * 1024)
+    .read_to_end(&mut metadata)?;
+    let Some(version) = newer(&metadata, env!("CARGO_PKG_VERSION"), channel)? else {
+        return Ok(request
+            .manual()
+            .then(|| Outcome::Message("Desktop client is up to date".into())));
     };
-    if Mode::load(dir)? != mode {
+    if !policy.active(dir)? {
         return Ok(None);
     }
     let Some(original) = original else {
-        return Ok(Some(format!(
+        return Ok(Some(Outcome::Message(format!(
             "Client {version} available · Open release notes in the command palette"
-        )));
+        ))));
     };
     let name = portable::asset(&version)?;
     let url = format!("{DOWNLOAD}/v{version}/{name}");
+    let mut api = String::new();
+    fetch(&format!("{url}.api"))?
+        .take(32)
+        .read_to_string(&mut api)?;
+    if api.trim() != daedalus_proto::actions::VERSION.to_string() {
+        return Err(io::Error::other(
+            "Incompatible client action API · Update client and daemon together",
+        ));
+    }
+    check_server()?;
     let mut checksum = String::new();
     fetch(&format!("{url}.sha256"))?
         .take(512)
         .read_to_string(&mut checksum)?;
-    portable::install(dir, exe, &name, &checksum, original, fetch(&url)?)?;
-    Ok(Some(format!(
-        "Client {version} ready for next launch · See release notes"
-    )))
+    portable::install(dir, exe, &name, &checksum, original, fetch(&url)?, policy)?;
+    Ok(Some(Outcome::Ready(exe.to_owned(), version)))
 }
 
 #[cfg(test)]

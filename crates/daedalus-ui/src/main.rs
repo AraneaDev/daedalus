@@ -65,6 +65,9 @@ const FALLBACK_PANE_ROWS: u16 = 36;
 #[derive(Debug, Parser)]
 #[command(name = "daedalus-ui", about = "Daedalus native GPU terminal workbench")]
 struct Args {
+    #[arg(long, hide = true)]
+    update_protocol: bool,
+
     /// Local daemon socket path or ssh:// URI.
     #[arg(long, env = "DAEDALUS_SOCKET")]
     socket: Option<PathBuf>,
@@ -96,7 +99,7 @@ struct Args {
 
 #[allow(clippy::large_enum_variant)]
 enum AppEvent {
-    UpdateFinished(Result<Option<String>, String>),
+    UpdateFinished(Result<Option<updates::Outcome>, String>),
     Capture(std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>),
     Connection(uuid::Uuid, uuid::Uuid),
     BindCommands(uuid::Uuid, tokio::sync::mpsc::UnboundedSender<UiCommand>),
@@ -166,7 +169,7 @@ impl UiEventSink for EventLoopProxySink {
 struct DaedalusApp {
     notify: notifications::Delivery,
     pending_alerts: notifications::Pending<notifications::AlertKey>,
-    checking_updates: bool,
+    updates: updates::Controller,
     machines: host_runtime::Machines,
     config: BridgeConfig,
     ui_config: UiConfig,
@@ -322,7 +325,7 @@ impl DaedalusApp {
             default_agent_override,
             theme_preference,
             system_theme: None,
-            checking_updates: false,
+            updates: Default::default(),
             proxy,
             window: None,
             displayed_title: String::new(),
@@ -838,6 +841,10 @@ impl DaedalusApp {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if args.update_protocol {
+        println!("{}", daedalus_proto::actions::VERSION);
+        return Ok(());
+    }
     let tokens = host_runtime::take_tokens();
     // SAFETY: startup is still single-threaded. Clap has copied the credential for
     // RPC authentication and the daemon launch before any desktop helpers start.
@@ -895,7 +902,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for spec in args.temporary_profile {
         app.machines.add_temporary(&spec)?;
     }
-    app.start_update_check(false);
+    app.poll_updates();
     event_loop.run_app(&mut app)?;
     Ok(())
 }
