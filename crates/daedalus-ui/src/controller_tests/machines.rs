@@ -479,3 +479,93 @@ fn phase_14_live_rail_rejects_late_replies_and_closes_only_one_host() {
     app.route_machine_event(second, UiEvent::Disconnected);
     assert_eq!(app.state.connection, ConnectionState::Connected);
 }
+
+#[test]
+fn phase_14_held_enter_stays_consumed_until_release_on_live_host() {
+    use winit::keyboard::KeyCode;
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let ws = workspace("Same");
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    app.choose_machine(id, None, None, None);
+    app.handle_daemon_event(UiEvent::Connected);
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    app.set_terminal_font_preference(19.);
+    app.toggle_standard_theme();
+    app.set_default_agent_preference(AgentPreset::Shell);
+    let theme = app.theme_preference;
+    app.open_machines();
+    app.state.set_palette_query("Local · Connected".into());
+    let enter = KeyCode::Enter.into();
+    let key = Key::Named(NamedKey::Enter);
+    app.key_pressed(enter, &key, None, false);
+    assert!(app.machine_rows()[0].active);
+    assert_eq!(app.theme_preference, theme);
+    assert_eq!(app.ui_config.font_size, 19.);
+    assert_eq!(app.ui_config.default_agent, AgentPreset::Shell);
+    assert_eq!(
+        *app.bridge_default_agent.lock().unwrap(),
+        AgentPreset::Shell
+    );
+    app.key_pressed(enter, &key, None, true);
+    let sent = |cmd: &UiCommand| matches!(cmd, UiCommand::SendInput { .. });
+    assert!(!w.commands.try_iter().any(|cmd| sent(&cmd)));
+    app.key_repeats.release(enter);
+    app.key_pressed(enter, &key, None, false);
+    assert_eq!(w.commands.try_iter().filter(sent).count(), 1);
+}
+
+#[test]
+fn phase_14_accessibility_never_reuses_live_machine_controls() {
+    use accesskit::{Action, ActionRequest, TreeId};
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let ws = workspace("Same");
+    let paint = |app: &mut DaedalusApp| {
+        app.state.test_workspaces.insert(ws.id);
+        let tree =
+            accessibility::workbench_tree(&app.state, 900., 600., 1., &mut app.terminal_controls);
+        let node = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Run tests"))
+            .unwrap()
+            .0;
+        app.last_accessibility_tree = Some(tree);
+        ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            action: Action::Click,
+            data: None,
+        }
+    };
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    let local = paint(app);
+    app.choose_machine(id, None, None, None);
+    app.handle_daemon_event(UiEvent::Connected);
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    let remote = paint(app);
+    assert_eq!(
+        accessibility::action(&app.state, &local, &app.terminal_controls),
+        None
+    );
+    assert_eq!(
+        accessibility::action(&app.state, &remote, &app.terminal_controls),
+        Some(UiAction::RunTests)
+    );
+    app.choose_machine(Uuid::nil(), None, None, None);
+    assert!(app.last_accessibility_tree.is_none());
+    let current = paint(app);
+    for stale in [local, remote] {
+        assert_eq!(
+            accessibility::action(&app.state, &stale, &app.terminal_controls),
+            None
+        );
+    }
+    assert_eq!(
+        accessibility::action(&app.state, &current, &app.terminal_controls),
+        Some(UiAction::RunTests)
+    );
+}

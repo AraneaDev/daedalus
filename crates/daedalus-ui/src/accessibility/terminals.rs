@@ -67,6 +67,16 @@ fn append_text_line(line: &str, mut append: impl FnMut(Node)) {
 }
 
 impl TerminalControls {
+    /// Retire the painted controls but never recycle their platform IDs
+    /// while this window is alive.
+    pub(crate) fn retire_for_switch(&mut self) -> Self {
+        let serial = std::mem::take(self).serial;
+        Self {
+            serial,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn append_terminal_text(
         &mut self,
         terminal_id: NodeId,

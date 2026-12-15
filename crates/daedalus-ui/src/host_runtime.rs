@@ -6,7 +6,6 @@ use daedalus_proto::{
     hosts::{HostBook, HostEdit},
 };
 use daedalus_ui::{
-    config::UiConfig,
     layout::HitTarget,
     machines::{
         HostSession, HostSnapshot, HostTarget, MachineEndpoint, Monitor, RailTarget, merge_hosts,
@@ -683,8 +682,6 @@ impl DaedalusApp {
         let fresh = existing.is_none();
         let mut next = existing.unwrap_or_else(|| {
             let profile = &self.machines.profile;
-            let mut ui = UiConfig::load(Some(profile));
-            ui.personalization = self.ui_config.personalization.clone();
             let mut config = self.machines.primary.clone();
             config.socket_path = endpoint.endpoint;
             config.auth_token = endpoint.token;
@@ -693,7 +690,7 @@ impl DaedalusApp {
             config.auto_spawn_daemon &= row.primary;
             let mut app = Box::new(Self::new(
                 config,
-                ui,
+                self.ui_config.clone(),
                 self.proxy.clone(),
                 profile,
                 self.default_agent_override,
@@ -716,10 +713,22 @@ impl DaedalusApp {
         next.window = self.window.take();
         next.clipboard = self.clipboard.take();
         next.accessibility = self.accessibility.take();
-        next.accessibility_active = self.accessibility_active;
+        next.terminal_controls = self.terminal_controls.retire_for_switch();
+        next.last_accessibility_tree = None;
+        self.last_accessibility_tree = None;
+        next.accessibility_active = std::mem::take(&mut self.accessibility_active);
         next.renderer = self.renderer.take();
         next.pointer.awaiting_paint = next.renderer.is_some();
         next.pointer.position = self.pointer.position;
+        // The profile is window-wide. Keep per-workspace views and their
+        // endpoint-specific preferences on the controller that owns them.
+        next.theme_preference = self.theme_preference;
+        next.ui_config.clone_from(&self.ui_config);
+        next.config.default_agent = self.config.default_agent;
+        if let Ok(mut hint) = next.bridge_default_agent.lock() {
+            *hint = next.config.default_agent;
+        }
+        next.initialize_preferences_dialog();
         let theme = next.theme_preference.resolve(next.system_theme);
         next.ui_config.theme = theme;
         next.state.set_theme(theme);
@@ -742,8 +751,10 @@ impl DaedalusApp {
         self.state.recap.focus(false);
         self.pointer.cancel_gestures();
         self.wheel_scroll = Default::default();
-        self.modifiers = Default::default();
-        self.key_repeats = Default::default();
+        // A held confirmation key stays consumed until its physical release,
+        // even if the destination PTY is already ready.
+        next.modifiers = std::mem::take(&mut self.modifiers);
+        next.key_repeats = std::mem::take(&mut self.key_repeats);
         self.state.action_palette.close();
         self.machines.background = true;
         self.machines.pending = None;
@@ -944,6 +955,8 @@ impl DaedalusApp {
         match event {
             UiEvent::Connected => m.connection = Some(Uuid::new_v4()),
             UiEvent::Disconnected => {
+                self.terminal_controls = self.terminal_controls.retire_for_switch();
+                self.last_accessibility_tree = None;
                 if m.transport.take().is_some() {
                     self.bridge = None;
                 }
