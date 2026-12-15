@@ -69,9 +69,7 @@ def check_links(root: Path, base: str) -> tuple[int, list[str]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument(
-        "--base", default=os.environ.get("PAGES_BASE_PATH") or "/"
-    )
+    parser.add_argument("--base", default=os.environ.get("PAGES_BASE_PATH") or "/")
     args = parser.parse_args()
     if (
         not args.base.startswith("/")
