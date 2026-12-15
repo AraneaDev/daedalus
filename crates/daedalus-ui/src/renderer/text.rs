@@ -425,6 +425,13 @@ impl TextRenderer {
         self.remeasure()
     }
 
+    pub(super) fn set_style(&mut self, style: crate::personalization::TerminalStyle<'_>) -> bool {
+        self.mono_family_name = resolve_mono_family(&self.font_system, style.family);
+        self.font_size_logical = style.size;
+        self.spacing = (style.width, style.height);
+        self.remeasure()
+    }
+
     pub(super) fn set_spacing(&mut self, width: f32, height: f32) -> bool {
         if self.spacing == (width, height) {
             return false;

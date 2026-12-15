@@ -1,3 +1,4 @@
+import { startLabels } from "./workbench-labels.js";
 import { startPersonalization } from "./workbench-personalization.js";
 import { byId, on, setValue, storageGet, storageSet, valueOf } from "./workbench-ui.js";
 
@@ -39,6 +40,7 @@ function startBrowserPreferences({ setTheme, scheduleResize }) {
   }
 
   syncBrowserPreferences();
+  startLabels();
   startPersonalization({ setTheme, scheduleResize });
   on("preference-theme", "change", () => setTheme(valueOf("preference-theme")));
   on("preference-agent", "change", () => writeBrowserPreference("default-agent", valueOf("preference-agent")));

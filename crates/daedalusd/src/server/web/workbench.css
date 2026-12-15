@@ -704,6 +704,7 @@ button[data-role="runner"] { --role-color: var(--runner); }
 #terminals .terminal-tab button:hover:not(:disabled) { background: var(--chrome-highlight); color: var(--text); }
 #terminals .terminal-tab .terminal-tab-close:hover:not(:disabled) { color: var(--danger); }
 .terminal-bar { gap: var(--space-1); padding: 3px; }
+#pane-caption { max-width: 40%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-inline: 4px; }
 #terminal-history { flex: none; color: var(--muted); font: 11px/1.35 var(--mono); white-space: nowrap; padding-inline: 4px; }
 .terminal-agent-status {
   flex: none; min-inline-size: 48px; min-block-size: 20px; padding: 1px 4px;

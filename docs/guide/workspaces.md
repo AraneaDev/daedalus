@@ -412,11 +412,15 @@ sensitive information first. Clearing terminal history leaves these files in pla
 
 ### Personalize the desktop terminal
 
-Edit the desktop client's `config.toml`, then use **Reload personalization from config.toml**
-in the action palette. A failed reload keeps your previous settings. Remove the sections
-below and reload to reset. The browser has separate local preferences.
+Save the desktop client's `config.toml`. The client checks for changes every five seconds
+while the Machines picker is closed. Choose **Reload personalization from config.toml**
+in the action palette to apply changes immediately. Invalid edits keep the previous
+settings. Remove the entries and save to reset them. The browser has separate local preferences.
 
 ```toml
+font_family = "JetBrains Mono"
+font_size = 14.0
+
 [personalization]
 line_height = 1.15
 cell_width = 1.05
@@ -432,7 +436,24 @@ palette = [
 [personalization.keys]
 zoom = "F"
 find = "Z"
+
+[personalization.layouts.split]
+font_family = "Cascadia Mono"
+font_size = 12.0
+cell_width = 0.95
+
+[personalization.bindings]
+"i 1" = "workspace:1"
+"i t" = "terminal:2"
+"i d" = "workspace_details"
+m = "recent_actions"
 ```
+
+Choose an installed font family or leave the name out for the default monospace font.
+A missing font falls back to monospace. A saved Preferences size takes priority over
+the base size in the file. The `split` and `zoomed` layouts can each override
+`font_family`, `font_size` (8–32), `line_height`, `cell_width` and the ANSI `palette`.
+Omitted fields inherit the base values.
 
 Line height and cell width accept multipliers from 0.8 to 2.0. Scroll speed accepts
 0.25 to 8.0. Supply all 16 ANSI colors or omit the palette to use the theme.
@@ -443,6 +464,22 @@ letter. G, Q and Y are reserved. Change both entries together to swap keys. The 
 are `left`, `down`, `up`, `right`, `zoom`, `sidebar`, `actions`, `sessions`, `agent_picker`,
 `worktree`, `close_workspace`, `toggle_running`, `close_terminal`, `find`, `new_workspace`,
 `settings`, `copy`, `paste`, `forward_failure`, `next_failure` and `tests`.
+
+For the example above, press Control+Shift+I (Command+Shift+I on macOS), release
+the modifiers, then press 1 within one second to select the first workspace in sidebar
+order. Use T instead to select the second visible terminal tab. Both indices start
+at one. Escape cancels a prefix. Unmatched or late keys follow normal keyboard
+handling. Dialogs and copy mode keep their own controls.
+
+In `[personalization.bindings]`, a free letter can run one command directly or
+prefix several chords. The optional second key is one ASCII letter or digit.
+Duplicate chords, reserved letters as prefixes and conflicts with existing shortcuts
+reject the edit. Palette commands keep their availability and confirmation checks.
+Supported names are `workspace_details`, `recent_actions`, `inbox`, `agent_board`,
+`new_workspace`, `new_worktree`, `settings`, `workspace_actions`, `activity`, `recovery`,
+`files`, `changes`, `sessions`, `add_terminal`, `next_workspace`, `previous_workspace`,
+`start_workspace`, `stop_workspace`, `sidebar`, `zoom`, `machines`, `reload`, `resize_splits`,
+`find`, `close_terminal` and `tests`.
 
 ## Work with branches
 
@@ -556,3 +593,38 @@ reported by the remote daemon.
 See [keyboard shortcuts](../reference/shortcuts.md) for navigation and terminal controls.
 
 [session-report]: https://github.com/AraneaDev/daedalus/blob/master/scripts/report-agent-session.py
+
+## Customize labels and the window title
+
+In browser **Preferences**, open **Labels and window title**, enter a format for
+each surface you want to change and select **Apply labels**. Select **Reset labels**
+to restore automatic labels. On desktop, add this section to `config.toml`, then
+choose **Reload personalization from config.toml**. Remove the section and reload
+to reset it.
+
+```toml
+[labels]
+workspace = "{workspace}|{branch}|{status}"
+tab = "{name}|{status}"
+pane = "{role}|{cwd}"
+title = "Daedalus|{workspace}|{name}|{publisher}"
+```
+
+Fields appear in the order written. A vertical bar separates parts, joined with
+a middle dot. If any value in a part is missing, that part disappears with its
+separator. Empty results, unknown tokens, unmatched braces and formats over 256
+characters restore the automatic label for that surface.
+
+- `{workspace}`, `{branch}`, `{root}` and `{publisher}` show the workspace name,
+  Git branch, root directory and latest published status label.
+- `{name}` uses the terminal's display name, or the workspace name on its row.
+  `{role}`, `{preset}` and `{cwd}` show the terminal role, launch preset and directory.
+- `{status}` shows the terminal process state, or the workspace activity and port
+  summary on a workspace row.
+
+A custom workspace label replaces the usual name, branch and status text. Result
+buttons, badges, side panel assignments and terminal selection stay independent.
+The title follows the focused terminal in the desktop window or browser tab.
+Values are plain text. Control characters are stripped and output is limited to
+256 characters. The client sends no title commands to the shell. Paths in a title
+can be visible to others during screen sharing.

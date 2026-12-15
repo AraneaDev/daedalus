@@ -37,6 +37,7 @@ pub enum SettingsAction {
     SetPreferenceFont(f32),
     ChooseWorktreeParent,
     ResetWorktreeParent,
+    AlertPreference(super::AlertControl),
     SetSidebarPanelDefault(crate::sidebar_panel::SidebarPanel, bool),
     ClearPublishedStatus(WorkspaceId, Option<String>),
     Workbench {

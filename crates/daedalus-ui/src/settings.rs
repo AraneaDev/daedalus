@@ -42,7 +42,7 @@ pub use action::SettingsAction;
 pub use workspace::SidePanel;
 mod control;
 pub use control::Control;
-pub use preferences::ProfilePreferences;
+pub use preferences::{AlertControl, ProfilePreferences};
 
 use Control::*;
 
@@ -865,7 +865,7 @@ impl SettingsDialog {
         if self.is_preferences_page() {
             return match c {
                 PreferenceTheme | PreferenceAgent | PreferenceFont | ApplyPreferenceFont => true,
-                PreferenceSidebarPanel(_) => true,
+                PreferenceSidebarPanel(_) | AlertPreference(_) => true,
                 ChooseWorktreeParent => self.profile_preferences.worktree_preview,
                 ResetWorktreeParent => self.profile_preferences.worktree_parent.is_some(),
                 ChoosePreferenceTheme(_) | ChoosePreferenceAgent(_) => {

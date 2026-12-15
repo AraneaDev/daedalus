@@ -1510,3 +1510,71 @@ fn keyboard_copy_mode_clips_to_the_local_pane_after_resize() {
     assert_eq!(pane.selection.unwrap().head.abs_row, 0);
     assert_eq!(pane.selection.unwrap().head.col, 1);
 }
+
+#[test]
+fn live_shortcuts_use_the_palette_and_keep_last_valid_layout_settings() {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    let mut w = Workbench::new();
+    w.app
+        .state
+        .set_workspaces(vec![workspace("Personal settings")]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    w.app.machines.profile = path.clone();
+    std::fs::write(
+        &path,
+        r#"
+font_family="Base Mono"
+[personalization]
+line_height=1.2
+[personalization.layouts.split]
+font_family="Compact Mono"
+font_size=11.0
+cell_width=0.9
+[personalization.bindings]
+"i d"="workspace_details"
+"#,
+    )
+    .unwrap();
+    w.app.read_personalization(false);
+    let config = w.app.ui_config.clone();
+    let split = config.terminal_style(false);
+    assert_eq!(split.family, Some("Compact Mono"));
+    assert_eq!((split.size, split.width, split.height), (11., 0.9, 1.2));
+    assert_eq!(config.terminal_style(true).family, Some("Base Mono"));
+    for bad in [
+        "[",
+        "font_size=nan",
+        "[personalization.layouts.split]\nline_height=0.5",
+        "[personalization.bindings]\n'i 1'='unknown'",
+    ] {
+        std::fs::write(&path, bad).unwrap();
+        w.app.read_personalization(false);
+        assert_eq!(w.app.ui_config, config);
+    }
+    let primary = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    let before = w.app.state.sidebar.panels;
+    w.app.modifiers = primary | ModifiersState::SHIFT;
+    w.app.key_pressed(
+        PhysicalKey::Code(KeyCode::KeyI),
+        &Key::Character("I".into()),
+        None,
+        false,
+    );
+    w.app.modifiers = ModifiersState::empty();
+    w.app.key_pressed(
+        PhysicalKey::Code(KeyCode::KeyD),
+        &Key::Character("d".into()),
+        Some("d"),
+        false,
+    );
+    assert_eq!(w.app.state.sidebar.panels, [!before[0], before[1]]);
+    std::fs::write(&path, "").unwrap();
+    w.app.read_personalization(false);
+    assert_eq!(w.app.ui_config.font_family, None);
+}

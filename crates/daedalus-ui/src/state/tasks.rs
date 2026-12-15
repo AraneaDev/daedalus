@@ -190,7 +190,20 @@ impl AppState {
     }
 
     pub fn visible_terminal_tabs(&self, ws: &WorkspaceView) -> Vec<(PaneId, String)> {
-        let mut tabs = self.terminal_tabs(ws);
+        let mut tabs = if self.labels.tab.is_empty() {
+            self.terminal_tabs(ws)
+        } else {
+            self.terminal_names(ws)
+                .into_iter()
+                .map(|(id, name)| {
+                    let pane = &self.panes[&id].summary;
+                    let label = self
+                        .format_label(&self.labels.tab, ws, Some(pane), &name)
+                        .unwrap_or(name);
+                    (id, super::terminal_title(label, pane.status))
+                })
+                .collect()
+        };
         if self.return_target().is_some() {
             let labels: HashMap<_, _> = tabs.iter().cloned().collect();
             let ids: Vec<_> = if self.task().is_some() {

@@ -183,6 +183,7 @@ pub struct AppState {
     pub workbench_repo_update: bool,
     pub recap: crate::recap::Recap,
     pub test_workspaces: HashSet<WorkspaceId>,
+    pub labels: crate::labels::Labels,
     pub reduced_motion: bool,
     /// The active theme, kept here so every reader sees the one the renderer uses.
     theme: crate::theme::ThemeName,
@@ -304,6 +305,7 @@ impl AppState {
             workbench_repo_update: false,
             recap: Default::default(),
             test_workspaces: HashSet::new(),
+            labels: Default::default(),
             reduced_motion: false,
             theme: crate::theme::ThemeName::default(),
             session_names: HashMap::new(),
