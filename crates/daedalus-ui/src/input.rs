@@ -27,6 +27,33 @@ impl SearchControl {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateCommand {
+    Check,
+    Notes,
+    Status,
+    Manual,
+    Notify,
+    Automatic,
+    PackageManager,
+}
+
+impl UpdateCommand {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Check => "Check for client updates",
+            Self::Notes => "Client updates · Open release notes",
+            Self::Status => "Client updates · Show current mode",
+            Self::Manual => "Client updates · Manual checks only",
+            Self::Notify => "Client updates · Notify only",
+            Self::Automatic => {
+                "Client updates · Automatically update portable client for next launch"
+            }
+            Self::PackageManager => "Client updates · Use package manager (disable checks)",
+        }
+    }
+}
+
 /// High-level UI action produced by translating a `winit` keyboard event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiAction {
@@ -81,6 +108,7 @@ pub enum UiAction {
     WorkspaceSettings,
     OpenWorkspaceSharing(WorkspaceId),
     ReloadPersonalization,
+    ClientUpdate(UpdateCommand),
     ToggleStandardTheme,
     SwitchWorkspaceNext,
     SwitchWorkspacePrev,

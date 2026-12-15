@@ -46,6 +46,7 @@ export default defineConfig({
         text: 'Guide',
         items: [
           { text: 'Install and get started', link: '/guide/getting-started' },
+          { text: 'Desktop updates', link: '/guide/updates' },
           { text: 'Workspaces and terminals', link: '/guide/workspaces' },
           { text: 'Widgets and sharing', link: '/guide/widgets' },
           { text: 'Agent coordination', link: '/guide/agent-coordination' },

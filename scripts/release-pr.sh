@@ -181,6 +181,10 @@ publish_release() {
         "daedalus-$version-arm64.pkg"
         "daedalus-$version-x86_64.pkg"
         "daedalus-$version-x64.msi"
+        "daedalus-ui-$version-linux-x86_64"
+        "daedalus-ui-$version-macos-arm64"
+        "daedalus-ui-$version-macos-x86_64"
+        "daedalus-ui-$version-windows-x86_64.exe"
     )
     expected=$(printf '%s\n' "${packages[@]}" | jq -Rsc 'split("\n")[:-1] | map(., . + ".sha256")')
     missing=$(jq -r --argjson expected "$expected" '

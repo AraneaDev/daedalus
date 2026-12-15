@@ -2,6 +2,34 @@
 
 ## Install
 
+The commands below run the installer from the repository's `master` branch. It selects
+the latest release for your machine, verifies the download against its SHA-256 file,
+then starts the native package installer. The package includes the desktop app,
+daemon and CLI. You may be prompted for administrator access.
+
+On supported Linux systems and macOS, run this in a terminal.
+
+```sh
+script=$(curl -fsSL https://raw.githubusercontent.com/AraneaDev/daedalus/master/packaging/install.sh) && bash -c "$script" --
+```
+
+On Windows x64, run this in PowerShell 7.
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AraneaDev/daedalus/master/packaging/install.ps1)))
+```
+
+### Portable desktop client
+
+If you already have a daemon, append `--portable` to the shell command or
+`-Portable` to the PowerShell command. This installs only the desktop client,
+without administrator access. Launch the executable directly from
+`~/.local/share/daedalus/portable/daedalus-ui` on Linux and macOS or
+`%LOCALAPPDATA%\Daedalus\portable\daedalus-ui.exe` on Windows. The installer
+creates a `managed-v1` file beside it so you can opt into [client updates](updates.md).
+
+### Manual installation
+
 Download the installer for your machine from
 [GitHub Releases](https://github.com/AraneaDev/daedalus/releases/latest).
 

@@ -209,6 +209,7 @@ fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 pub struct Registry {
+    pub(crate) managed_runner: AtomicBool,
     journal_epoch: WorkspaceId,
     action_log: Mutex<action_log::ActionLog>,
     action_calls: action_calls::ActionCalls,
@@ -278,6 +279,7 @@ impl Registry {
         let agent_bus =
             crate::agent_bus::Store::new(state_directory.map(|parent| parent.join("agent-bus")));
         Self {
+            managed_runner: AtomicBool::new(false),
             journal_epoch: WorkspaceId::new(),
             action_log: Mutex::default(),
             action_calls: action_calls::ActionCalls::default(),
@@ -498,3 +500,58 @@ type StartPause = (
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(target_os = "linux")]
+impl Registry {
+    pub(crate) async fn attach_runner(
+        &self,
+        root: PathBuf,
+        pane: PaneHandle,
+    ) -> Result<(), ProtoError> {
+        // The supervisor already started this job. Its original cwd is display
+        // metadata, even if it has vanished or contains invalid project files.
+        let ws = WorkspaceRecord {
+            id: pane.workspace_id(),
+            name: "Live Runner".into(),
+            canonical_root_dir: root.clone(),
+            root_dir: root,
+            registered_checkout_root: None,
+            slot_index: 0,
+            port_offset: 0,
+            compose_project_identity: None,
+            compose_project_name: None,
+            external_compose_project: None,
+            compose_project_override: None,
+            compose_environment: ComposeEnvironment::Reconstructible,
+            pending_compose_override: None,
+            git_branch: None,
+            git_status: None,
+            injected_env: HashMap::new(),
+            reserved_ports: HashSet::new(),
+            pane_ids: vec![pane.id()],
+            recovery: Default::default(),
+            default_panes: DefaultPanes::Manual,
+            compose_removed: false,
+            worktree_removed: false,
+            stopped: false,
+            relaunch_assignments: Vec::new(),
+            automation: Default::default(),
+            lifecycle: Default::default(),
+            widget_commands: Default::default(),
+            journal: Journal::default(),
+            bound_ports: Vec::new(),
+            containers: Vec::new(),
+            external_statuses: Vec::new(),
+            manifest: None,
+            project: Default::default(),
+        };
+        self.workspaces.write().await.insert(ws.id, ws);
+        self.panes.write().await.insert(pane.id(), pane);
+        self.managed_runner
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+    pub(crate) fn relay_runner_event(&self, event: ServerEvent) {
+        self.event_tx.send(event);
+    }
+}

@@ -16,6 +16,8 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
 mod commands;
+#[cfg(target_os = "linux")]
+pub mod live;
 mod output;
 
 use commands::PaneCommands;
@@ -55,6 +57,7 @@ impl RunnerCompletions {
 }
 
 #[derive(Debug)]
+#[cfg_attr(target_os = "linux", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct ScrollbackPage {
     pub total_scrollback: usize,
     pub rows: Vec<GridRow>,
@@ -62,6 +65,7 @@ pub(crate) struct ScrollbackPage {
 }
 
 #[derive(Debug)]
+#[cfg_attr(target_os = "linux", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct ScrollbackAt {
     pub history_generation: u64,
     pub total_scrollback: usize,
