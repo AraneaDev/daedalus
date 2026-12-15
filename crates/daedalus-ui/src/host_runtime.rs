@@ -93,6 +93,10 @@ impl Machines {
             awaiting_navigation: None,
         }
     }
+    pub fn notification_source(&self) -> Option<(Uuid, Uuid)> {
+        Some((self.active, self.connection?))
+    }
+
     pub fn input_blocked(&self) -> bool {
         self.pending.is_some() || self.require_selection
     }

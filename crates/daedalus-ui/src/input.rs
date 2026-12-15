@@ -108,6 +108,7 @@ pub enum UiAction {
     WorkspaceSettings,
     OpenWorkspaceSharing(WorkspaceId),
     ReloadPersonalization,
+    TestDesktopNotification,
     ClientUpdate(UpdateCommand),
     ToggleStandardTheme,
     SwitchWorkspaceNext,

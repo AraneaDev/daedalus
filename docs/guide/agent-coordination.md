@@ -66,7 +66,29 @@ On desktop, set either option to `false` in your UI's `config.toml` to mute that
 ```toml
 notify_blocked = true
 notify_done = true
+desktop_notifications = true
 ```
+
+Desktop notifications are off by default. To try one without enabling ongoing alerts,
+press **Ctrl+K** (**Cmd+K** on macOS) and choose **Test desktop notification**.
+The test has no terminal target. To enable alerts, save the settings above at the top
+level of `config.toml` and restart the app.
+
+- Linux needs [notify-send](https://manpages.debian.org/testing/libnotify-bin/notify-send.1.en.html)
+  at `/usr/bin/notify-send` with `--action` support and an action-capable notification service.
+- macOS needs [alerter](https://github.com/vjeantet/alerter) with `--actions` support.
+  Install it in `/opt/homebrew/bin` or `/usr/local/bin`. Allow notifications when prompted.
+- Windows uses Windows PowerShell and a temporary notification area icon.
+
+Try the waiting command above in another workspace on the active machine. Choose **Open**
+or click the notification while it is active to visit the exact terminal. The desktop
+message contains only a status, so terminal output, project names and prompts stay out
+of the banner. You still answer in the terminal yourself. After a disconnect, machine
+switch or change of target, use the inbox to check the latest state.
+
+Up to four alerts can listen for clicks at once, for about a minute each. Additional
+alerts still appear inside Daedalus. If a helper is missing, notifications are muted by
+the OS or your desktop blocks focus requests, check the in-app alert and agent rail.
 
 ### Customize prompt detection
 

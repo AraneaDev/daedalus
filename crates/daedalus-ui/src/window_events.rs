@@ -119,6 +119,13 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     let _ = reply.try_send(Err("Make this window visible and retry.".into()));
                 }
             }
+            AppEvent::ActivateAlert(key) => {
+                self.activate_alert(key);
+            }
+            AppEvent::NotificationTestFailed => self.show_toast(
+                "Desktop notifications unavailable. Check your notification settings.",
+                true,
+            ),
             AppEvent::Daemon(id, event) => self.route_machine_event(id, event),
             AppEvent::Monitor(id, snapshot) => {
                 self.machine_update(id, snapshot);
