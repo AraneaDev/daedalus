@@ -175,6 +175,14 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    /// Only the visible controller owns desktop activation handles and banners.
+    pub fn leave_foreground(&mut self) {
+        self.alerts = Default::default();
+        self.machines.clear();
+        self.stale.clear();
+        self.opening = None;
+    }
+
     pub fn disconnected(&mut self) {
         // Keep this window's receipts. A reconnect must never import
         // changes made by another window sharing the same profile.

@@ -336,6 +336,9 @@ impl TextRenderer {
                             false,
                         )
                     }
+                    SidebarRow::Machine(text, target) => {
+                        (text, theme.text_primary, target.workspace.is_none())
+                    }
                     SidebarRow::Repository(text) => (text, theme.text_muted, false),
                     SidebarRow::Heading(text) => (text, theme.text_muted, true),
                     SidebarRow::Detail(text, None) | SidebarRow::PanelLine(_, text, None) => {

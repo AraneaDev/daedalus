@@ -15,6 +15,7 @@ use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SidebarRow {
+    Machine(String, crate::machines::RailTarget),
     Workspace(usize),
     Repository(String),
     Heading(String),
@@ -47,7 +48,7 @@ impl SidebarRow {
                             }
                     })
             }
-            Self::Repository(_) => 24.,
+            Self::Machine(..) | Self::Repository(_) => 24.,
             Self::Heading(_) => 20.,
             Self::Detail(..) => 16.,
             Self::RailActions => SIDEBAR_NEW_BTN_LOGICAL_HEIGHT,
@@ -213,6 +214,18 @@ impl SidebarContent {
 
     pub fn for_workbench(state: &AppState, sidebar: Rect, scale: f32, recent: Vec<String>) -> Self {
         let mut rows = Self::workspace_rows(&state.workspaces);
+        if !state.machine_rail.is_empty() {
+            rows.insert(0, SidebarRow::Heading(state.inbox.machine_name.clone()));
+            rows.extend(
+                state
+                    .machine_rail
+                    .iter()
+                    .map(|(name, target)| match target {
+                        Some(target) => SidebarRow::Machine(name.clone(), *target),
+                        None => SidebarRow::Heading(name.clone()),
+                    }),
+            );
+        }
         if let Some(workspace) = state.active_workspace() {
             rows.push(SidebarRow::RailActions);
             let groups = state.agent_rail();

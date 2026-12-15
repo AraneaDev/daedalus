@@ -44,6 +44,9 @@ pub(super) type Delivery = Box<dyn Fn(Option<AlertKey>, &'static str) -> bool>;
 
 impl DaedalusApp {
     pub(super) fn observe_inbox_alerts(&mut self) {
+        if self.machines.background {
+            return;
+        }
         let alerts = self.state.observe_inbox_alerts(&self.ui_config);
         if let Some(source) = self.machines.notification_source() {
             for (event, target) in alerts {

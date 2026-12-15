@@ -84,6 +84,7 @@ fn machine_picker_prioritizes_pins_and_attention_across_duplicate_ids() {
         id: Uuid::new_v4(),
         name: name.into(),
         endpoint: format!("ssh://{name}"),
+        open_generation: None,
         primary: false,
         active: false,
         enabled: true,

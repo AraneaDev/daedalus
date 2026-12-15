@@ -10,6 +10,7 @@ pub enum MachineChoice {
         workspace: Option<WorkspaceId>,
         pane: Option<PaneId>,
     },
+    Close(Uuid, Uuid),
     Refresh,
     Add,
     Import,

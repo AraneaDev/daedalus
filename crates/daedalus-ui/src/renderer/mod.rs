@@ -253,6 +253,8 @@ impl GpuRenderer {
 
     pub fn clear_terminal_cache(&mut self) {
         self.capture.cancel();
+        self.presented_recap = Default::default();
+        self.find_query_presented = false;
         self.text_renderer.clear_terminal_cache();
     }
     pub fn set_font_size(&mut self, font_size: f32) -> bool {
