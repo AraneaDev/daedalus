@@ -21,6 +21,8 @@ pub struct MachineEndpoint {
 pub struct DiagnosedHost {
     pub stream: IpcStream,
     pub version: String,
+    pub membership: bool,
+    pub tasks: bool,
     _tunnel: Option<SshTunnel>,
 }
 
@@ -177,13 +179,20 @@ async fn probe(host: &MachineEndpoint, fresh_login: bool) -> Result<DiagnosedHos
         } else {
             "unknown".into()
         };
-        Ok((stream, version))
+        Ok((
+            stream,
+            version,
+            info.workspace_membership_supported,
+            info.action_v2_ids.iter().any(|id| id == "terminal.tasks"),
+        ))
     })
     .await
     .map_err(|_| MissingDaemon)?
-    .map(|(stream, version)| DiagnosedHost {
+    .map(|(stream, version, membership, tasks)| DiagnosedHost {
         stream,
         version,
+        membership,
+        tasks,
         _tunnel: tunnel,
     })
 }

@@ -3,12 +3,11 @@ use super::{AppEvent, BridgeConfig, DaedalusApp, UiEvent};
 use daedalus_proto::{
     PaneId, WorkspaceId, WorkspaceInfo,
     hosts::{HostBook, HostEdit},
-    types::ProgramState,
 };
 use daedalus_ui::{
     config::UiConfig,
     layout::HitTarget,
-    machines::{HostSnapshot, MachineEndpoint, Monitor},
+    machines::{HostSnapshot, HostTarget, MachineEndpoint, Monitor, merge_hosts},
     state::inbox::{AlertReceipts, InboxStatus},
     theme::Theme,
 };
@@ -54,6 +53,7 @@ struct Watch {
     ticket: Uuid,
     _monitor: Monitor,
     testing: bool,
+    sequence: u64,
 }
 
 pub(super) struct Machines {
@@ -70,8 +70,10 @@ pub(super) struct Machines {
     snapshots: HashMap<Uuid, HostSnapshot>,
     errors: HashMap<Uuid, String>,
     inactive_receipts: HashMap<Uuid, AlertReceipts>,
+    pub remote_alerts: HashMap<HostTarget, Uuid>,
 
     pending: Option<(WorkspaceId, Option<PaneId>)>,
+    pending_report: Option<InboxStatus>,
     require_selection: bool,
     awaiting_navigation: Option<u64>,
 }
@@ -93,13 +95,22 @@ impl Machines {
             snapshots: HashMap::new(),
             errors: HashMap::new(),
             inactive_receipts: HashMap::new(),
+            remote_alerts: HashMap::new(),
             pending: None,
+            pending_report: None,
             require_selection: false,
             awaiting_navigation: None,
         }
     }
     pub fn notification_source(&self) -> Option<(Uuid, Uuid)> {
         Some((self.active, self.connection?))
+    }
+
+    fn replace_book(&mut self, book: HostBook) {
+        self.inactive_receipts
+            .retain(|id, _| *id == PRIMARY || same_endpoint(*id, &self.book, &book));
+        self.book = book;
+        self.read_error = None;
     }
 
     pub fn input_blocked(&self) -> bool {
@@ -157,7 +168,52 @@ impl Machines {
     }
 }
 
+fn same_endpoint(id: Uuid, before: &HostBook, after: &HostBook) -> bool {
+    before.hosts.iter().any(|a| {
+        a.id == id
+            && after
+                .hosts
+                .iter()
+                .any(|b| b.id == id && a.endpoint == b.endpoint && a.token_env == b.token_env)
+    })
+}
+
 impl DaedalusApp {
+    pub(super) fn sync_machine_inbox(&mut self) {
+        let m = &self.machines;
+        let inbox = &mut self.state.inbox;
+        inbox.machine_name = if m.book.hosts.is_empty() {
+            String::new()
+        } else {
+            m.name(m.active)
+        };
+        inbox.machines.clear();
+        inbox.stale.clear();
+        for id in std::iter::once(PRIMARY)
+            .chain(m.book.hosts.iter().map(|h| h.id))
+            .filter(|id| *id != m.active && m.enabled(*id))
+        {
+            if let Some(snapshot) = m.snapshots.get(&id).filter(|s| s.result.is_ok()) {
+                inbox.machines.extend(
+                    merge_hosts(std::slice::from_ref(snapshot), "")
+                        .into_iter()
+                        .filter(|row| {
+                            (row.target.status.is_some() || row.pinned)
+                                && !m
+                                    .inactive_receipts
+                                    .get(&id)
+                                    .is_some_and(|receipts| receipts.read(&row.target))
+                        }),
+                );
+            } else if m.snapshots.contains_key(&id) || m.errors.contains_key(&id) {
+                inbox.stale.push((id, m.name(id)));
+            }
+        }
+        if self.state.action_palette.inbox {
+            self.state.refresh_command_palette();
+        }
+    }
+
     pub(super) fn machine_rows(&self) -> Vec<MachineRow> {
         let m = &self.machines;
         std::iter::once((
@@ -168,7 +224,7 @@ impl DaedalusApp {
         .map(|(id, endpoint)| {
             let active = m.active == id;
             let mut error = m.errors.get(&id).cloned();
-            let (connection, workspaces) = if active {
+            let (connection, mut workspaces) = if active {
                 let list = self
                     .state
                     .workspaces
@@ -191,6 +247,24 @@ impl DaedalusApp {
             } else {
                 (None, vec![])
             };
+            for ws in &mut workspaces {
+                let tasks = if active {
+                    self.state.searchable_tasks(ws.id)
+                } else {
+                    m.snapshots.get(&id).and_then(|s| s.tasks.get(&ws.id))
+                };
+                let Some(tasks) = tasks else {
+                    continue;
+                };
+                for pane in &mut ws.panes {
+                    let suffix = daedalus_ui::machines::task_label(Some(tasks), pane.id);
+                    if !suffix.is_empty() {
+                        pane.session_name
+                            .get_or_insert_with(|| pane.role.to_string())
+                            .push_str(&suffix);
+                    }
+                }
+            }
             if id == PRIMARY && m.read_error.is_some() {
                 error = m.read_error.clone();
             }
@@ -246,11 +320,7 @@ impl DaedalusApp {
     }
 
     fn apply_machines(&mut self, book: HostBook) {
-        self.machines
-            .inactive_receipts
-            .retain(|id, _| *id == PRIMARY || book.hosts.iter().any(|host| host.id == *id));
-        self.machines.book = book;
-        self.machines.read_error = None;
+        self.machines.replace_book(book);
         if self.machines.active != PRIMARY {
             self.state.remote_host = Some(self.machines.name(self.machines.active));
         }
@@ -281,6 +351,9 @@ impl DaedalusApp {
         m.watches.clear();
         m.snapshots.clear();
         m.errors.clear();
+        m.remote_alerts.clear();
+        self.sync_machine_inbox();
+        let m = &self.machines;
         if self.proxy.is_none() {
             return;
         }
@@ -291,8 +364,24 @@ impl DaedalusApp {
         for id in ids {
             if let Err(e) = self.watch_machine(id, false) {
                 self.machines.errors.insert(id, e);
+                self.sync_machine_inbox();
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_monitor(&mut self, id: Uuid) -> Uuid {
+        let ticket = Uuid::new_v4();
+        self.machines.watches.insert(
+            id,
+            Watch {
+                ticket,
+                _monitor: Monitor::start(vec![], |_| {}),
+                testing: false,
+                sequence: 0,
+            },
+        );
+        ticket
     }
 
     fn watch_machine(&mut self, id: Uuid, testing: bool) -> Result<(), String> {
@@ -308,10 +397,13 @@ impl DaedalusApp {
                 ticket,
                 _monitor: monitor,
                 testing,
+                sequence: 0,
             },
         );
         self.machines.snapshots.remove(&id);
         self.machines.errors.remove(&id);
+        self.machines.remote_alerts.retain(|t, _| t.machine != id);
+        self.sync_machine_inbox();
         Ok(())
     }
     pub(super) fn test_machine(&mut self, id: Uuid) -> Result<(), String> {
@@ -321,15 +413,26 @@ impl DaedalusApp {
         self.watch_machine(id, true)
     }
 
-    pub(super) fn machine_update(&mut self, ticket: Uuid, snapshot: HostSnapshot) {
+    pub(super) fn machine_update(&mut self, ticket: Uuid, mut snapshot: HostSnapshot) {
         let id = snapshot.id;
         let m = &mut self.machines;
         let Some(watch) = m.watches.get_mut(&id).filter(|w| w.ticket == ticket) else {
             return;
         };
+        if snapshot.sequence <= watch.sequence {
+            return;
+        }
+        watch.sequence = snapshot.sequence;
         let testing = std::mem::take(&mut watch.testing);
         let name = m.name(id);
+        snapshot.name = name.clone();
         let mut notice = None;
+        let targets = merge_hosts(std::slice::from_ref(&snapshot), "")
+            .into_iter()
+            .map(|r| r.target)
+            .collect::<std::collections::HashSet<_>>();
+        m.remote_alerts
+            .retain(|t, _| t.machine != id || targets.contains(t));
         if testing {
             notice = Some(match &snapshot.result {
                 Ok(_) => (
@@ -344,45 +447,75 @@ impl DaedalusApp {
             if id == m.active || !m.enabled(id) {
                 m.watches.remove(&id);
             }
-        } else if let Ok(list) = &snapshot.result
-            && let Some(previous) = m
+        }
+        if id != m.active
+            && m.enabled(id)
+            && let Ok(list) = &snapshot.result
+        {
+            let initial = !m
                 .snapshots
                 .get(&id)
-                .filter(|old| old.connection == snapshot.connection)
-                .and_then(|old| old.result.as_ref().ok())
-        {
-            let before = previous
-                .iter()
-                .flat_map(|w| &w.panes)
-                .map(|p| (p.id, InboxStatus::from_summary(p)))
-                .collect::<HashMap<_, _>>();
+                .is_some_and(|old| old.connection == snapshot.connection && old.result.is_ok());
+            let receipts = m.inactive_receipts.entry(id).or_default();
             for ws in list {
                 for pane in &ws.panes {
                     let Some(status) = InboxStatus::from_summary(pane) else {
                         continue;
                     };
-                    if before.get(&pane.id) == Some(&Some(status)) {
+                    let target = HostTarget {
+                        machine: id,
+                        connection: snapshot.connection,
+                        workspace: ws.id,
+                        pane: pane.id,
+                        status: Some(status),
+                    };
+                    // The initial snapshot establishes a baseline without firing a burst.
+                    if !targets.contains(&target)
+                        || !receipts.observe(&target, &self.ui_config)
+                        || initial
+                    {
                         continue;
                     }
-                    if (status.waiting() && self.ui_config.notify_blocked)
-                        || (matches!(status,InboxStatus::Report(report) if report.state==ProgramState::Done)
-                            && self.ui_config.notify_done)
-                    {
-                        notice = Some((
-                            format!("{name} · {} — {} · Open Machines", ws.name, status.label()),
-                            false,
-                        ));
+                    if self.ui_config.desktop_notifications {
+                        let event = Uuid::new_v4();
+                        m.remote_alerts.insert(target, event);
+                        (self.notify)(
+                            Some(super::notifications::AlertKey::remote(target, event)),
+                            status.label(),
+                        );
                     }
+                    notice = Some((
+                        format!(
+                            "{name} · {} — {} · Open Agent inbox",
+                            ws.name,
+                            status.label()
+                        ),
+                        false,
+                    ));
                 }
             }
         }
         if id != m.active && m.enabled(id) {
             m.snapshots.insert(id, snapshot);
+            self.sync_machine_inbox();
         }
         if let Some((text, error)) = notice {
             self.show_toast(text, error);
         }
         self.request_redraw();
+    }
+
+    pub(super) fn choose_machine_result(&mut self, target: HostTarget) {
+        let generation = self.machines.generation;
+        self.choose_machine(
+            target.machine,
+            Some(target.connection),
+            Some(target.workspace),
+            Some(target.pane),
+        );
+        if self.machines.generation != generation {
+            self.machines.pending_report = target.status;
+        }
     }
 
     pub(super) fn choose_machine(
@@ -416,6 +549,7 @@ impl DaedalusApp {
             self.show_toast("Machine changed. Reopen Machines and choose again.", true);
             return;
         }
+        self.machines.pending_report = None;
         let pending = workspace.map(|ws| (ws, pane));
         if row.active {
             self.machines.awaiting_navigation = None;
@@ -449,10 +583,22 @@ impl DaedalusApp {
         );
         // Self::new loaded the current catalog. Apply deferred edits before
         // restarting monitors so a removed host never gets a fresh tunnel.
+        if !row.primary && next.machines.read_error.is_some() {
+            self.show_toast(
+                "Cannot verify saved machine. Check the machines directory.",
+                true,
+            );
+            return;
+        }
         if next.machines.read_error.is_none() {
             if row.primary {
-                self.machines.book = std::mem::take(&mut next.machines.book);
-                self.machines.read_error = None;
+                let book = std::mem::take(&mut next.machines.book);
+                if self.machines.active != PRIMARY
+                    && !same_endpoint(self.machines.active, &self.machines.book, &book)
+                {
+                    self.state.inbox.take_alert_receipts();
+                }
+                self.machines.replace_book(book);
             } else if next.machines.book != self.machines.book {
                 self.show_toast(
                     "Machines changed. Switch to primary and review the hosts.",
@@ -505,6 +651,7 @@ impl DaedalusApp {
         }
         m.generation = Uuid::new_v4();
         m.active = id;
+        m.remote_alerts.clear();
         m.connection = None;
 
         m.awaiting_navigation = None;
@@ -581,7 +728,11 @@ impl DaedalusApp {
                 self.machines.awaiting_navigation = Some(self.state.terminal_navigation());
                 return;
             }
-            if self.state.parked(id) {
+            if self.state.parked(id)
+                || self.machines.pending_report.is_some_and(|expected| {
+                    InboxStatus::from_summary(&self.state.panes[&id].summary) != Some(expected)
+                })
+            {
                 self.lost_machine_target();
                 return;
             }
@@ -591,6 +742,9 @@ impl DaedalusApp {
             if self.state.focused_pane_id() != Some(id) {
                 self.lost_machine_target();
                 return;
+            }
+            if let Some(status) = self.machines.pending_report.take() {
+                self.state.read_machine_result(workspace, id, status);
             }
         }
         self.machines.pending = None;

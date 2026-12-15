@@ -186,3 +186,24 @@ active connection in this window. Terminal input, launches and image transfers g
 the selected daemon. Pending actions are never retried on another machine. If a target
 disappears, reopen Machines and select a current terminal. When a reply is interrupted,
 check the original terminal before deciding whether to resend it.
+
+## Live search across machines
+
+Open **Agent inbox** from the command palette. With a saved SSH machine enabled,
+search for a project shared by both machines. For example, **Local / Site** and
+**Build / Site** are separate results even if their terminal IDs match. Filter by
+machine, workspace, agent, pane ID or shared task name. The inbox includes pinned
+terminals from monitored machines. Use **Machines** for the full terminal list.
+
+The inbox refreshes while you search. Compatible daemons announce program status
+and pin changes. Monitors also check workspace summaries about every two seconds
+and read task names from up to two workspaces per pass. A disconnected machine
+shows **Stale** and its old results become unavailable. Clear the query to see
+disconnected machines.
+
+Opening a desktop alert from a monitored machine selects its inbox row. Press
+**Enter** on that row to switch this window and open the terminal. Pin or mark
+items read on the active machine only. If the connection drops during selection,
+choose a current result after reconnecting. Input stays blocked if the new
+connection cannot verify the selected terminal. Replacing an endpoint or its
+token variable clears its previous notification receipts.

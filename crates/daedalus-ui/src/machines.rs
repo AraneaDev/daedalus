@@ -1,8 +1,15 @@
 //! Session-scoped, read-only observers for inactive machines.
-use crate::bridge::exchange;
+use crate::state::inbox::InboxStatus;
 pub use daedalus_proto::hosts::{MachineEndpoint, diagnose_host};
 use daedalus_proto::transport::IpcStream;
 use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload, WorkspaceInfo};
+use daedalus_proto::{
+    PaneId, Request, ServerMessage, WorkspaceId,
+    actions_v2::{ActionCall, ActionRequest, ActionValue, TerminalTasks},
+    read_frame, write_frame,
+};
+use std::collections::HashMap;
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,11 +21,103 @@ const POLL: Duration = Duration::from_secs(2);
 const INITIAL_RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
+type Tasks = HashMap<WorkspaceId, TerminalTasks>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HostTarget {
+    pub machine: Uuid,
+    pub connection: Uuid,
+    pub workspace: WorkspaceId,
+    pub pane: PaneId,
+    pub status: Option<InboxStatus>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HostRow {
+    pub target: HostTarget,
+    pub label: String,
+    pub search: String,
+    pub pinned: bool,
+}
+
+pub fn task_label(tasks: Option<&TerminalTasks>, pane: PaneId) -> String {
+    let Some(tasks) = tasks else {
+        return String::new();
+    };
+    let mut label = String::new();
+    if let Some(tab) = tasks.tabs.iter().find(|t| t.panes.contains(&pane)) {
+        label.push_str(&format!(" · {}", tab.name));
+    }
+    if let Some(name) = tasks.names.get(&pane.to_string()) {
+        label.push_str(&format!(" · {name}"));
+    }
+    label
+}
+
+pub fn merge_hosts(snapshots: &[HostSnapshot], query: &str) -> Vec<HostRow> {
+    let query = query.trim().to_lowercase();
+    let mut rows = Vec::new();
+    for host in snapshots {
+        let Ok(list) = &host.result else { continue };
+        for ws in list {
+            let tasks = host.tasks.get(&ws.id);
+            for pane in &ws.panes {
+                if pane.workspace_id != ws.id || tasks.is_some_and(|t| t.parked.contains(&pane.id))
+                {
+                    continue;
+                }
+                let status = InboxStatus::from_summary(pane);
+                let mut label = format!(
+                    "{}{} / {} · {}{} · {}",
+                    if pane.pinned { "★ " } else { "" },
+                    host.name,
+                    ws.name,
+                    pane.session_name
+                        .clone()
+                        .unwrap_or_else(|| pane.role.to_string()),
+                    task_label(tasks, pane.id),
+                    status.map_or("Terminal", InboxStatus::label)
+                );
+                if pane.pinned {
+                    label.push_str(" · Pinned");
+                }
+                let search = format!(
+                    "{label} {} {} {} {} {}",
+                    ws.root_dir.display(),
+                    ws.id,
+                    pane.id,
+                    pane.role,
+                    pane.launch_preset.as_deref().unwrap_or_default()
+                )
+                .to_lowercase();
+                if search.contains(&query) {
+                    rows.push(HostRow {
+                        target: HostTarget {
+                            machine: host.id,
+                            connection: host.connection,
+                            workspace: ws.id,
+                            pane: pane.id,
+                            status,
+                        },
+                        label,
+                        search,
+                        pinned: pane.pinned,
+                    });
+                }
+            }
+        }
+    }
+    rows
+}
+
 #[derive(Clone)]
 pub struct HostSnapshot {
     pub id: Uuid,
     pub connection: Uuid,
     pub version: Option<String>,
+    pub name: String,
+    pub sequence: u64,
+    pub tasks: Tasks,
     pub result: Result<Vec<WorkspaceInfo>, String>,
 }
 
@@ -54,6 +153,9 @@ impl Monitor {
                             id: host.id,
                             connection: Uuid::new_v4(),
                             version: None,
+                            name: String::new(),
+                            sequence: 1,
+                            tasks: Tasks::new(),
                             result: Err("Could not start machine monitor".into()),
                         });
                     }
@@ -76,28 +178,36 @@ async fn observe(
     notify: Arc<dyn Fn(HostSnapshot) + Send + Sync>,
 ) {
     let mut previous = None;
+    let mut sequence = 0;
     let mut retry = INITIAL_RETRY;
     loop {
         let connection = Uuid::new_v4();
-        let mut publish = |version: Option<String>, result: Result<Vec<WorkspaceInfo>, String>| {
-            if previous.as_ref() != Some(&result) {
-                previous = Some(result.clone());
-                notify(HostSnapshot {
-                    id: host.id,
-                    connection,
-                    version,
-                    result,
-                });
-            }
-        };
-        let Err(error) = connected(&host, refresh, |version, workspaces| {
+        let mut publish =
+            |version: Option<String>, tasks: Tasks, result: Result<Vec<WorkspaceInfo>, String>| {
+                let observation = (result, tasks);
+                if previous.as_ref() != Some(&observation) {
+                    previous = Some(observation.clone());
+                    let (result, tasks) = observation;
+                    sequence += 1;
+                    notify(HostSnapshot {
+                        id: host.id,
+                        connection,
+                        version,
+                        sequence,
+                        tasks,
+                        name: String::new(),
+                        result,
+                    });
+                }
+            };
+        let Err(error) = connected(&host, refresh, |version, workspaces, tasks| {
             // Keep forcing a fresh login until the explicit check succeeds.
             refresh = false;
             retry = INITIAL_RETRY;
-            publish(Some(version), Ok(workspaces));
+            publish(Some(version), tasks, Ok(workspaces));
         })
         .await;
-        publish(None, Err(error));
+        publish(None, Tasks::new(), Err(error));
         sleep(retry).await;
         retry = (retry * 2).min(MAX_RETRY);
     }
@@ -106,44 +216,105 @@ async fn observe(
 async fn connected(
     host: &MachineEndpoint,
     refresh: bool,
-    mut publish: impl FnMut(String, Vec<WorkspaceInfo>),
+    mut publish: impl FnMut(String, Vec<WorkspaceInfo>, Tasks),
 ) -> Result<std::convert::Infallible, String> {
-    let mut peer = if refresh {
+    let peer = if refresh {
         diagnose_host(host).await
     } else {
         daedalus_proto::hosts::monitor_host(host).await
     }
     .map_err(|e| e.to_string())?;
-    let mut id = 3;
+    let mut rpc = Observer {
+        stream: BufReader::new(peer.stream),
+        id: 2,
+        changed: false,
+    };
+    let subscribed = peer.membership
+        && matches!(
+            rpc.call(ClientMessage::WatchWorkspaceMembership).await?,
+            Ok(ResponsePayload::Ok)
+        );
+    let mut tasks = Tasks::new();
+    let mut cursor = 0;
     loop {
-        let ResponsePayload::Workspaces(workspaces) =
-            read(&mut peer.stream, id, ClientMessage::ListWorkspaces).await?
-        else {
-            return Err("Unexpected workspace response".into());
+        rpc.changed = false;
+        let workspaces = match rpc.call(ClientMessage::ListWorkspaces).await? {
+            Ok(ResponsePayload::Workspaces(list)) => list,
+            Err(ProtoError::Unauthorized(_)) => {
+                return Err("Authentication required or token rejected".into());
+            }
+            _ => return Err("Machine rejected the workspace request".into()),
         };
-        publish(peer.version.clone(), workspaces);
-        id += 1;
-        sleep(POLL).await;
+        // Rotate a bounded batch so large catalogs cannot monopolize a monitor.
+        if peer.tasks && !workspaces.is_empty() {
+            tasks.retain(|id, _| workspaces.iter().any(|ws| ws.id == *id));
+            for _ in 0..workspaces.len().min(2) {
+                let workspace_id = workspaces[cursor % workspaces.len()].id;
+                cursor += 1;
+                let call = ActionCall {
+                    request_id: None,
+                    session_id: None,
+                    request: ActionRequest::TerminalTasks { workspace_id },
+                };
+                tasks.remove(&workspace_id);
+                if let Ok(ResponsePayload::ActionV2(reply)) = rpc
+                    .call(ClientMessage::ExecuteActionV2(Box::new(call)))
+                    .await?
+                    && let ActionValue::Tasks(value) = reply.result
+                {
+                    tasks.insert(workspace_id, value);
+                }
+            }
+        }
+        publish(peer.version.clone(), workspaces, tasks.clone());
+        if subscribed {
+            // Coalesce bursts. Only cancel fill_buf, never a partial frame read.
+            sleep(Duration::from_millis(200)).await;
+            if !rpc.changed {
+                let _ = timeout(POLL, rpc.stream.fill_buf()).await;
+            }
+        } else {
+            sleep(POLL).await;
+        }
     }
 }
 
-async fn read(
-    stream: &mut IpcStream,
+struct Observer {
+    stream: BufReader<IpcStream>,
     id: u64,
-    request: ClientMessage,
-) -> Result<ResponsePayload, &'static str> {
-    // Never pass through untrusted diagnostics, which can echo credentials.
-    timeout(
-        Duration::from_secs(5),
-        exchange(stream, "machine", id, request),
-    )
-    .await
-    .map_err(|_| "Machine did not respond in time")?
-    .map_err(|_| "Machine connection interrupted")?
-    .map_err(|error| match error {
-        ProtoError::Unauthorized(_) => "Authentication required or token rejected",
-        _ => "Machine rejected the request",
-    })
+    changed: bool,
+}
+
+impl Observer {
+    async fn call(
+        &mut self,
+        payload: ClientMessage,
+    ) -> Result<Result<ResponsePayload, ProtoError>, String> {
+        self.id += 1;
+        let id = self.id;
+        let interrupted = "Machine connection interrupted";
+        timeout(Duration::from_secs(5), async {
+            write_frame(self.stream.get_mut(), &Request { id, payload })
+                .await
+                .map_err(|_| interrupted)?;
+            loop {
+                match read_frame::<_, ServerMessage>(&mut self.stream)
+                    .await
+                    .map_err(|_| interrupted)?
+                {
+                    Some(ServerMessage::Response { id: reply, result }) if reply == id => {
+                        return Ok(result);
+                    }
+                    Some(ServerMessage::Event(
+                        daedalus_proto::ServerEvent::WorkspaceMembershipChanged,
+                    )) => self.changed = true,
+                    _ => return Err(interrupted.into()),
+                }
+            }
+        })
+        .await
+        .map_err(|_| "Machine did not respond in time")?
+    }
 }
 
 #[cfg(test)]
@@ -348,6 +519,87 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn phase_13_membership_wakes_monitor_and_indexes_task_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, mut listener) = endpoint(dir.path().join("live"), None).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _monitor = Monitor::start(vec![host], move |snapshot| {
+            let _ = tx.send(snapshot);
+        });
+        timeout(Duration::from_secs(5), async {
+            let mut stream = listener.accept().await.unwrap();
+            let id = request(&mut stream, ClientMessage::Ping).await;
+            reply(
+                &mut stream,
+                id,
+                Ok(ResponsePayload::Pong(daedalus_proto::PongInfo {
+                    workspace_membership_supported: true,
+                    action_v2_ids: vec!["terminal.tasks".into()],
+                    ..Default::default()
+                })),
+            )
+            .await;
+            let id = request(&mut stream, ClientMessage::WatchWorkspaceMembership).await;
+            reply(&mut stream, id, Ok(ResponsePayload::Ok)).await;
+            let mut ws = workspace();
+            list(&mut stream, &ws).await;
+            let id = request(
+                &mut stream,
+                ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+                    session_id: None,
+                    request_id: None,
+                    request: ActionRequest::TerminalTasks {
+                        workspace_id: ws.id,
+                    },
+                })),
+            )
+            .await;
+            use daedalus_proto::actions_v2::{ActionReply, EventCursor, TerminalTask};
+            let tasks = TerminalTasks {
+                tabs: vec![TerminalTask {
+                    id: Uuid::new_v4(),
+                    name: "Deploy".into(),
+                    panes: vec![ws.panes[0].id],
+                    ratio: 50,
+                    vertical: false,
+                }],
+                ..Default::default()
+            };
+            reply(
+                &mut stream,
+                id,
+                Ok(ResponsePayload::ActionV2(Box::new(ActionReply {
+                    result: ActionValue::Tasks(tasks),
+                    cursor: EventCursor {
+                        epoch: Uuid::new_v4(),
+                        sequence: 1,
+                    },
+                }))),
+            )
+            .await;
+            let first = rx.recv().await.unwrap();
+            let mut other = first.clone();
+            other.id = Uuid::new_v4();
+            other.name = "Build".into();
+            let rows = merge_hosts(&[first, other], "deploy");
+            assert_eq!(rows.len(), 2);
+            assert_ne!(rows[0].target, rows[1].target);
+            write_frame(
+                &mut stream,
+                &ServerMessage::Event(daedalus_proto::ServerEvent::WorkspaceMembershipChanged),
+            )
+            .await
+            .unwrap();
+            ws.panes[0].pinned = false;
+            timeout(Duration::from_secs(1), list(&mut stream, &ws))
+                .await
+                .unwrap();
         })
         .await
         .unwrap();
