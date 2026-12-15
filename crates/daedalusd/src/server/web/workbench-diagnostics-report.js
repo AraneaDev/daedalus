@@ -14,6 +14,7 @@ const actionLabels = {
   "setup.install": "Started installer",
   "terminal.save_task_trees": "Changed task layout",
   "terminal.save_records": "Changed terminal records",
+  "terminal.move_pane": "Moved a shell to another workspace",
   "terminal.save_tasks": "Changed terminal tasks", "terminal.new_shell": "Opened shell",
   "terminal.paste_image": "Pasted image path",
   "terminal.spawn": "Started terminal", "terminal.close": "Closed terminal",
