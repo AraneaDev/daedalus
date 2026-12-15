@@ -338,6 +338,19 @@ record!(RecoveryEntry {
     resume: Option<String>,
 });
 
+record!(super::super::TerminalRecords {
+    revision: u64,
+    labels: BTreeMap<String,Vec<String>>,
+    finished: Vec<super::super::FinishedTerminal>,
+});
+record!(super::super::FinishedTerminal {
+    pane_id: PaneId,
+    role: PaneRole,
+    code: Option<i32>,
+    alias: Option<String>,
+    labels: Vec<String>,
+    kept: bool,
+});
 record!(TerminalTasks {
     revision: u64,
     tabs: Vec<TerminalTask>,

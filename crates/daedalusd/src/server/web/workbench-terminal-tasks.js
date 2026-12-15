@@ -61,7 +61,7 @@ function project(tab, trees, node) {
 // Only the daemon's revisioned document crosses viewers. The selected pane per
 // tab and zoom stay with this viewer, even when a remote edit reorders panes.
 export function createTerminalTasks({
-  session, request, execute, actionRpc, announce, labeledPanes, render, redrawRail, setPane,
+  session, request, execute, actionRpc, refreshWorkspace, announce, labeledPanes, render, redrawRail, setPane,
   showDialog, inDialog, focusTerminalCapture, captureTerminalNavigation,
 }) {
   const organizer = byId("terminal-organizer");
@@ -209,6 +209,8 @@ export function createTerminalTasks({
   function features(actions) {
     const has = (key) => actions.some(({ id, available }) => id === key && available !== false);
     return {
+      transfer: has("terminal.move_pane"),
+      records: has("terminal.records") && has("terminal.save_records"),
       nested: has("terminal.task_trees") && has("terminal.save_task_trees"),
       image: has("terminal.paste_image"),
       commit: has("changes.commit_all"),
@@ -274,7 +276,7 @@ export function createTerminalTasks({
   }
   document.addEventListener("workbench:events", ({ detail }) => {
     if (detail.gap || detail.events.some((event) =>
-      event.workspace_id === session.workspaceId && ["terminal.save_tasks", "terminal.save_task_trees"].includes(event.action))) void refresh();
+      event.workspace_id === session.workspaceId && ["terminal.save_tasks", "terminal.save_task_trees", "terminal.move_pane"].includes(event.action))) void refresh();
   });
   document.addEventListener("workbench:view", () => void refresh());
 
@@ -501,6 +503,11 @@ export function createTerminalTasks({
     for (const key of ["task-peek", "task-open", "task-park", "task-label", "task-rename-pane", "task-move"]) {
       byId(key).disabled = !id;
     }
+    const selected = workspace().panes.find((pane) => pane.id === id);
+    byId("task-transfer-controls").hidden = !view.transfer || !byId("task-workspace").length ||
+      selected?.role !== "agent" || selected.assignment_id || typeof selected.status !== "string";
+    byId("task-labels").value = reviewed?.records?.labels[id]?.join(", ") ?? "";
+    byId("task-labels").disabled = byId("task-save-labels").disabled = !id;
     byId("task-label").value = layout().names[id] ?? "";
     byId("task-park").textContent = parked(id) ? "Restore" : "Park";
     byId("task-temporary").hidden = Boolean(view.temporary);
@@ -520,12 +527,45 @@ export function createTerminalTasks({
     list.replaceChildren();
     for (const [pane, name] of labeledPanes(workspace().panes)) {
       const group = layout().tabs.find((tab) => tab.id === owner(pane.id));
-      const label = [group ? taskTitle(group) : "Workspace", name, view.hidden.has(owner(pane.id) || pane.id) ? "Hidden here" : "", parked(pane.id) ? "Parked" : "", pane.id].filter(Boolean).join(" · ");
+      const label = [group ? taskTitle(group) : "Workspace", name, ...(reviewed?.records?.labels[pane.id] ?? []), view.hidden.has(owner(pane.id) || pane.id) ? "Hidden here" : "", parked(pane.id) ? "Parked" : "", pane.id].filter(Boolean).join(" · ");
       if (label.toLowerCase().includes(query)) list.add(new Option(label, pane.id));
     }
+    const finished = byId("finished-list");
+    const previous = finished.value;
+    finished.replaceChildren();
+    for (const record of [...(reviewed?.records?.finished ?? [])].reverse()) {
+      const label = [record.kept ? "Kept" : "", record.alias ?? record.role, "Exit " + (record.code ?? "unknown"),
+        ...record.labels, record.pane_id].filter(Boolean).join(" · ");
+      if (label.toLowerCase().includes(query)) finished.add(new Option(label, record.pane_id));
+    }
+    finished.value = previous;
+    if (!finished.value && finished.length) finished.selectedIndex = 0;
+    updateRecord();
     list.value = selected;
     if (!list.value && list.length) list.selectedIndex = 0;
     updateSelection();
+  }
+  function selectedRecord() {
+    return reviewed?.records?.finished.find((row) => row.pane_id === byId("finished-list").value);
+  }
+  function updateRecord() {
+    const row = selectedRecord();
+    byId("task-record-labels").value = row?.labels.join(", ") ?? "";
+    byId("task-record-labels").disabled = byId("task-save-record-labels").disabled = !row;
+    byId("task-retain").textContent = row?.kept ? "Release record" : "Keep record";
+    byId("task-retain").disabled = byId("task-forget").disabled = !row;
+  }
+  on("finished-list", "change", updateRecord);
+  async function loadRecords(target) {
+    try {
+      const records = await execute("terminal.records", { workspace_id: view.id });
+      if (target !== reviewed || !organizer.open) return;
+      target.records = records;
+      byId("terminal-records").hidden = false;
+      filter();
+    } catch (error) {
+      if (target === reviewed && organizer.open) byId("task-status").textContent = error.message;
+    }
   }
   on("task-search", "input", filter);
   on("task-panes", "change", updateSelection);
@@ -539,6 +579,11 @@ export function createTerminalTasks({
     destination.replaceChildren(new Option("Workspace", ""));
     for (const task of layout().tabs) destination.add(new Option(taskTitle(task), task.id));
     destination.value = view.tab;
+    const target = byId("task-workspace");
+    target.replaceChildren();
+    for (const ws of session.moveDestinations ?? []) {
+      if (!ws.stopped && ws.id !== view.id) target.add(new Option(ws.name + " (" + ws.id.slice(0, 8) + ")", ws.id));
+    }
     byId("task-settings").hidden = !active();
     byId("task-workspace-title").value = storageGet(localStorage, workspaceKey(view.id)) ?? workspace().name;
     byId("task-current-name").value = active() && storageGet(localStorage, taskKey(view.id, view.tab)) !== active().name ? active().name : "";
@@ -548,7 +593,9 @@ export function createTerminalTasks({
     }
     list.value = session.paneId;
     filter();
+    byId("terminal-records").hidden = true;
     showDialog("terminal-organizer");
+    if (view.records) void loadRecords(reviewed);
     void refresh();
   });
   on("task-peek", "click", async () => {
@@ -578,6 +625,32 @@ export function createTerminalTasks({
       });
     });
   }
+  function saveRecord(pane_id, edit) {
+    return execute("terminal.save_records", { workspace_id: view.id,
+      revision: reviewed.records.revision, pane_id, remove: false, ...edit });
+  }
+  function saveLabels(id, input) {
+    const labels = byId(input).value.split(",").map((label) => label.trim()).filter(Boolean);
+    return saveRecord(id, { labels });
+  }
+  perform("save-labels", (id) => saveLabels(id, "task-labels"));
+  perform("save-record-labels", () => saveLabels(selectedRecord().pane_id, "task-record-labels"));
+  perform("retain", () => saveRecord(selectedRecord().pane_id, { kept: !selectedRecord().kept }));
+  perform("forget", () => saveRecord(selectedRecord().pane_id, { remove: true }));
+  perform("transfer", async (pane_id) => {
+    const original = reviewed;
+    const destination = byId("task-workspace").value;
+    const v = view;
+    const target = await execute("terminal.tasks", { workspace_id: destination });
+    if (!current(v) || original !== reviewed || !organizer.open || original.tasks !== layout() ||
+        list.value !== pane_id || destination !== byId("task-workspace").value || !live(pane_id) ||
+        original.pane !== session.paneId || original.tab !== view.tab) {
+      throw new Error("The selection changed. Reopen Organize to review it.");
+    }
+    await execute("terminal.move_pane", { workspace_id: v.id, pane_id, destination,
+      revision: original.tasks.revision, destination_revision: target.revision });
+    if (current(v)) await refreshWorkspace(true);
+  });
   perform("temporary", (id) => {
     view.temporary = { from: session.paneId, to: id };
     organizer.close();

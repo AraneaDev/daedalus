@@ -37,6 +37,9 @@ pub(super) async fn initialize_session(
         conn.supports("terminal.paste_image")
             .then_some(conn.session_id),
     ));
+    sink.emit(UiEvent::RecordsCapability(
+        conn.supports("terminal.records") && conn.supports("terminal.save_records"),
+    ));
     sink.emit(UiEvent::TasksCapability(
         [
             "terminal.tasks",
@@ -45,6 +48,9 @@ pub(super) async fn initialize_session(
         ]
         .iter()
         .all(|id| conn.supports(id)),
+    ));
+    sink.emit(UiEvent::MovePaneCapability(
+        conn.supports("terminal.move_pane"),
     ));
     sink.emit(UiEvent::TaskTreesCapability(super::tasks::trees_supported(
         conn,

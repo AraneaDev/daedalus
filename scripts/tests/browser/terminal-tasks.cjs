@@ -564,3 +564,68 @@ test("temporary view handles lost return targets and agent terminal wake", async
   assert.equal(await page.locator("#task-return").isVisible(), false);
   assert.deepEqual(errors, []);
 });
+
+test("move a running shell to a workspace on this machine", async (t) => {
+  const destination = crypto.randomUUID();
+  const { page, calls, errors } = await start(t, userWorkspace, async (page, state) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    state.tasks = empty();
+    const target = { ...userWorkspace, name: "Other", id: destination, panes: [] };
+    state.workspaces = [state.workspace, target];
+    state.moveShell = ({ pane_id }) => {
+      const pane = state.workspace.panes.find(({ id }) => id === pane_id);
+      state.workspace = { ...state.workspace, panes: state.workspace.panes.filter((item) => item !== pane) };
+      state.workspaces = [state.workspace, { ...target, panes: [{ ...pane, workspace_id: destination }] }];
+      state.tasks = { ...state.tasks, revision: 2 };
+      return { tasks: state.tasks, trees: {} };
+    };
+  });
+  await organize(page);
+  await select(page, secondPane);
+  assert(await page.locator("#task-transfer").isHidden());
+  await select(page, fixture.pane);
+  await page.selectOption("#task-workspace", destination);
+  await page.click("#task-transfer");
+  await active(page, secondPane);
+  const moves = calls.filter(({ request }) => request.action === "terminal.move_pane");
+  assert.equal(moves.length, 1);
+  assert.deepEqual(moves[0].request, { action: "terminal.move_pane", workspace_id: fixture.workspace,
+    pane_id: fixture.pane, revision: 1, destination, destination_revision: 1 });
+  assert.deepEqual(errors, []);
+});
+
+test("terminal labels filter live and finished records without relaunch", async (t) => {
+  const { page, state, calls, errors } = await start(t, userWorkspace, async (_page, state) => {
+    state.tasks = empty();
+    state.records = { revision: 1, labels: {}, finished: [
+      { pane_id: secondPane, role: "runner", code: 4, kept: false, labels: ["Regression"] },
+    ] };
+  });
+  await organize(page);
+  await page.fill("#task-labels", "Build, Local");
+  await page.click("#task-save-labels");
+  await poll(() => state.records.labels[fixture.pane]?.length === 2);
+  await organize(page);
+  await page.locator("#terminal-records").waitFor();
+  await page.fill("#task-search", "local");
+  assert.equal(await page.locator("#task-panes option").count(), 1);
+  await page.fill("#task-search", "regression");
+  assert.equal(await page.locator("#task-panes option").count(), 0);
+  assert.equal(await page.inputValue("#task-record-labels"), "Regression");
+  await page.fill("#task-record-labels", "Verified, Archived");
+  await page.click("#task-save-record-labels");
+  await poll(() => state.records.finished[0].labels[0] === "Verified");
+  assert.deepEqual(state.records.labels[fixture.pane], ["Build", "Local"]);
+  await organize(page);
+  await page.fill("#task-search", "archived");
+  await page.click("#task-retain");
+  await poll(() => state.records.finished[0].kept);
+  await organize(page);
+  await page.getByRole("button", { name: "Release record" }).click();
+  await poll(() => !state.records.finished[0].kept);
+  await organize(page);
+  await page.click("#task-forget");
+  await poll(() => state.records.finished.length === 0);
+  assert(!calls.some(({ request }) => ["terminal.close", "terminal.spawn", "recovery.open"].includes(request.action)));
+  assert.deepEqual(errors, []);
+});

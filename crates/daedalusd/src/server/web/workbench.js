@@ -367,6 +367,7 @@ async function loadWorkspace(read, { recoveryEpoch, background } = {}) {
   const snapshot = background && selected && selected.id === session.activeWorkspace?.id &&
     list.epoch && list.epoch === activeWorkspaceEpoch ? selected : null;
   workspacePublishedSequence = read.sequence;
+  session.moveDestinations = entries;
   renderWorkspaces(entries, next);
   const state = next && !snapshot ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
   const replyEpoch = state?.epoch ?? list.epoch;
@@ -619,6 +620,7 @@ const { closingWorkspace, confirmWorkspaceClose, updateWorkspaceCloseReview } = 
   workspaceLabel,
 });
 const terminalTasks = createTerminalTasks({
+  refreshWorkspace,
   captureTerminalNavigation,
   session, request, execute, actionRpc, announce, labeledPanes, setPane, showDialog, inDialog, focusTerminalCapture,
   render: () => renderWorkspace(session.activeWorkspace),

@@ -677,7 +677,7 @@
       <button type="button" class="dialog-icon" data-icon="close" aria-label="Close" data-close></button>
     </header>
     <div class="task-fields">
-      <label for="task-search">Search by task, terminal or pane ID</label>
+      <label for="task-search">Search by task, terminal, label or pane ID</label>
       <input id="task-search" type="search" autofocus>
       <select id="task-panes" size="4" aria-label="All terminals"></select>
       <div class="controls">
@@ -695,10 +695,31 @@
         <input id="task-label" aria-label="Terminal name" placeholder="Terminal name">
         <button type="button" id="task-rename-pane">Rename terminal</button>
       </div>
+      <fieldset id="terminal-records" hidden data-agent-action="terminal.records">
+        <legend>Labels and finished terminals</legend>
+        <div class="controls">
+          <input id="task-labels" aria-label="Terminal labels" placeholder="Labels separated by commas">
+          <button type="button" id="task-save-labels" data-agent-action="terminal.save_records">Save labels</button>
+        </div>
+        <select id="finished-list" size="3" aria-label="Finished terminals"></select>
+        <div class="controls">
+          <input id="task-record-labels" aria-label="Finished record labels" placeholder="Labels separated by commas">
+          <button type="button" id="task-save-record-labels">Save record labels</button>
+        </div>
+        <div class="controls">
+          <button type="button" id="task-retain">Keep record</button>
+          <button type="button" id="task-forget">Remove record</button>
+        </div>
+        <small>Keep up to 32 of 64 records. Removing a record leaves its terminal alone.</small>
+      </fieldset>
       <div class="controls">
         <select id="task-destination" aria-label="Destination task"></select>
         <button type="button" id="task-move">Move</button>
         <button type="button" id="task-swap">Swap with focused</button>
+      </div>
+      <div class="controls" id="task-transfer-controls" hidden>
+        <select id="task-workspace" aria-label="Destination workspace"></select>
+        <button type="button" id="task-transfer" data-agent-action="terminal.move_pane">Move shell to workspace</button>
       </div>
       <div class="controls">
         <input id="task-name" aria-label="New task name" placeholder="New task name">

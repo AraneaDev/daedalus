@@ -414,7 +414,15 @@ pub enum UiEvent {
         pane_id: PaneId,
         result: Result<(), String>,
     },
+    RecordsCapability(bool),
+    TerminalRecords {
+        workspace_id: WorkspaceId,
+        navigation: u64,
+        saved: bool,
+        result: Result<daedalus_proto::actions_v2::TerminalRecords, String>,
+    },
     TasksCapability(bool),
+    MovePaneCapability(bool),
     TaskTreesCapability(bool),
     TerminalTaskTrees {
         workspace_id: WorkspaceId,

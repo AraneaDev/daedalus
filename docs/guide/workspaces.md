@@ -268,6 +268,21 @@ Unnamed terminal tabs also show the folder during work. **Rename terminal**
 overrides this label. Save an empty name to return to the launch preset name
 or the automatic label.
 
+## Move a running shell to another workspace
+
+Select an independent shell and open **Tasks ▾** on desktop or **Organize** in the browser.
+Choose **Move shell to workspace** and a running workspace on the same machine. The shell
+arrives in **Workspace** with its name, working directory, scrollback and process intact.
+Its environment still contains the original launch settings, including the workspace ID.
+Open a new shell in the destination if you need that workspace’s environment.
+
+The original workspace can stay open with no terminals. A split closes around the
+remaining terminals. Saved restart information follows the shell. If either workspace has
+recording disabled, the move clears saved output and excludes this shell from recording
+until you relaunch it. Default terminals, assignments, connected
+team members and terminals used by active automation stay in their workspace. If another
+viewer changes either layout, reopen the controls to review the move.
+
 ## Organize terminals by task
 
 Open **Tasks ▾** on desktop or use the task controls in the
@@ -304,6 +319,27 @@ attention event from one of its agents. You can also show it early from
 **Tasks ▾** or use **Keep in tab** on a terminal marked **Hidden here** in
 **Organize**. Other viewers keep their tabs and the saved layout and parking
 stay unchanged.
+
+### Label terminals and keep finished records
+
+On desktop open **Tasks ▾** and choose **Labels and finished terminals**. In the
+browser open **Organize**. Select a terminal and replace its labels with up to eight
+comma-separated names of 1–40 characters each. Save an empty list to clear them.
+Search by label to find a terminal even when parked.
+
+When a terminal exits, the daemon remembers its ID, role, exit code if available,
+custom alias and labels. It keeps up to 64 records per workspace across restarts.
+**Keep** protects a record from eviction, up to 32 protected records. **Release**
+makes it eligible again. The oldest eligible record expires first. **Remove record**
+forgets it immediately. These actions leave panes, recovery offers and processes
+alone. A finished record cannot start a terminal. Records contain no output,
+commands, environment or working directory. Labels and aliases are shared, so
+leave private information out of them.
+
+For typed access, read `terminal.records`. Send its revision, workspace ID and
+pane ID to `terminal.save_records`. Choose one edit per request. Set `remove` to
+false with either a `labels` array or a `kept` boolean, or send `remove: true`
+alone with the identifying fields. Refresh before retrying a stale revision.
 
 ### Reorder task tabs and workspaces
 

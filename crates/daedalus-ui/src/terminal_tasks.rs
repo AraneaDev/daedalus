@@ -441,6 +441,9 @@ impl DaedalusApp {
             (Prompt(Directory), "New shell in directory…".into()),
             (Show(None), "Workspace · unassigned terminals".into()),
         ];
+        if self.state.task_views.records_supported {
+            rows.push((Records, "Labels and finished terminals".into()));
+        }
         for tab in &tasks.tabs {
             let label = if self.state.hidden_task(tab.id) {
                 "Show hidden task"
@@ -467,6 +470,28 @@ impl DaedalusApp {
             let name = self.state.terminal_label(id).unwrap_or_default();
             rows.push((Prompt(Name(id)), format!("Rename terminal · {name}")));
             rows.push((Park(id), format!("Park · {name}")));
+            let pane = &self.state.panes[&id].summary;
+            if self.state.task_views.move_supported
+                && pane.role == daedalus_proto::PaneRole::Agent
+                && pane.assignment_id.is_none()
+                && !matches!(pane.status, PaneStatus::Exited { .. })
+            {
+                for destination in &self.state.workspaces {
+                    if destination.id != ws.id
+                        && !destination.stopped
+                        && let Some(target) = self.state.searchable_tasks(destination.id)
+                    {
+                        rows.push((
+                            Transfer(id, destination.id, target.revision),
+                            format!(
+                                "Move shell to workspace · {} ({})",
+                                destination.name,
+                                destination.id.short()
+                            ),
+                        ));
+                    }
+                }
+            }
             for tab in &tasks.tabs {
                 if !tab.panes.contains(&id) {
                     rows.push((
@@ -537,6 +562,61 @@ impl DaedalusApp {
             rows.push((Peek(id), format!("Peek · {status}{title} · {group} · {id}")));
         }
         self.task_picker(rows, None, false);
+    }
+
+    pub(super) fn open_records(&mut self, records: daedalus_proto::actions_v2::TerminalRecords) {
+        use TaskChoice::*;
+        let Some(ws) = self.state.active_workspace() else {
+            return;
+        };
+        let mut rows = vec![];
+        let revision = records.revision;
+        for (id, title) in self.state.terminal_tabs(ws) {
+            let labels = records
+                .labels
+                .get(&id.to_string())
+                .map(|v| v.join(", "))
+                .unwrap_or_default();
+            let text = format!("{title} · {labels} · {}", id.short());
+            rows.push((Peek(id), format!("Peek · {text}")));
+            rows.push((
+                Prompt(TaskPrompt::Labels(id, revision)),
+                format!("Replace labels · {text}"),
+            ));
+        }
+        for row in records.finished.iter().rev() {
+            let id = row.pane_id;
+            let name = row.alias.as_deref().unwrap_or(row.role.label());
+            let code = row
+                .code
+                .map_or_else(|| "unknown".into(), |code| code.to_string());
+            let text = format!(
+                "Finished · {name} · exit {code} · {} · {}",
+                row.labels.join(", "),
+                id.short()
+            );
+            let action = if row.kept { "Release" } else { "Keep" };
+            rows.push((
+                Retention(id, Some(!row.kept), revision),
+                format!("{action} · {text}"),
+            ));
+            rows.push((
+                Retention(id, None, revision),
+                format!("Remove record · {text}"),
+            ));
+            if !self.state.panes.contains_key(&id) {
+                rows.push((
+                    Prompt(TaskPrompt::Labels(id, revision)),
+                    format!("Replace labels · {text}"),
+                ));
+            }
+        }
+        if rows.is_empty() {
+            self.show_toast("No terminals or finished records.", false);
+            return;
+        }
+        self.task_picker(rows, None, false);
+        self.request_redraw();
     }
 
     fn peek_task(&mut self, id: PaneId) {
@@ -618,6 +698,9 @@ impl DaedalusApp {
             && current
         {
             let valid = match prompt {
+                Labels(..) => {
+                    palette.query.chars().count() <= daedalus_ui::state::tasks::LABEL_INPUT_LIMIT
+                }
                 Ratio => query.parse::<u16>().is_ok_and(|v| (15..=85).contains(&v)),
                 Directory => !query.is_empty() && query.chars().count() < 240,
                 WorkspaceTitle | Rename | Name(_) => {
@@ -629,6 +712,7 @@ impl DaedalusApp {
                 self.state.action_palette.session_actions = Some(vec![SessionAction::Task {
                     choice,
                     label: match prompt {
+                        Labels(..) => "Enter up to eight labels in 334 characters",
                         Ratio => "Enter a number between 15 and 85",
                         Directory => "Enter a directory shorter than 240 characters",
                         _ => "Enter a name of 1–120 characters",
@@ -658,6 +742,61 @@ impl DaedalusApp {
             return;
         }
         match choice {
+            Transfer(pane_id, destination, destination_revision) => {
+                if !self.state.task_membership_verified(workspace_id)
+                    || self.state.focused_pane_id() != Some(pane_id)
+                    || !self
+                        .state
+                        .workspaces
+                        .iter()
+                        .any(|ws| ws.id == destination && !ws.stopped)
+                    || !self.task_request(
+                        ActionRequest::TerminalMovePane {
+                            workspace_id,
+                            pane_id,
+                            revision: tasks.revision,
+                            destination,
+                            destination_revision,
+                        },
+                        None,
+                    )
+                {
+                    self.show_toast("Refresh workspaces before moving a shell.", true);
+                }
+                return;
+            }
+            Records | Apply(Labels(..)) | Retention(..) => {
+                let request = match choice {
+                    Apply(Labels(pane_id, revision)) => ActionRequest::TerminalSaveRecords {
+                        workspace_id,
+                        revision,
+                        pane_id,
+                        labels: Some(
+                            query
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .collect(),
+                        ),
+                        kept: None,
+                        remove: false,
+                    },
+                    Retention(pane_id, kept, revision) => ActionRequest::TerminalSaveRecords {
+                        workspace_id,
+                        revision,
+                        pane_id,
+                        labels: None,
+                        kept,
+                        remove: kept.is_none(),
+                    },
+                    _ => ActionRequest::TerminalRecords { workspace_id },
+                };
+                if !self.task_request(request, None) {
+                    self.show_toast("Reconnect to access terminal records.", true);
+                }
+                return;
+            }
             Show(id) => return self.choose_task(id),
             Peek(id) => return self.peek_task(id),
             Substitute(id) => {

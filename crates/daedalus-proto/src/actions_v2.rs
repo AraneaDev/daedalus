@@ -216,6 +216,9 @@ define_actions! {
     AutomationStatus { workspace_id: WorkspaceId } => "automation.status", false;
     AutomationRule { workspace_id: WorkspaceId, rule: AutomationRule } => "automation.rule", true;
     AutomationLifetime { workspace_id: WorkspaceId, helper: PaneId, stop_with_parent: bool } => "automation.lifetime", true;
+    TerminalMovePane { workspace_id: WorkspaceId, pane_id: PaneId, revision: u64, destination: WorkspaceId, destination_revision: u64 } => "terminal.move_pane", true;
+    TerminalRecords { workspace_id: WorkspaceId } => "terminal.records", false;
+    TerminalSaveRecords { workspace_id: WorkspaceId, revision: u64, pane_id: PaneId, labels: Option<Vec<String>>, kept: Option<bool>, remove: bool } => "terminal.save_records", true;
     TerminalTaskTrees { workspace_id: WorkspaceId } => "terminal.task_trees", false;
     TerminalSaveTaskTrees { workspace_id: WorkspaceId, layout: crate::task_tree::TaskLayout } => "terminal.save_task_trees", true;
     TerminalTasks { workspace_id: WorkspaceId } => "terminal.tasks", false;
@@ -374,6 +377,7 @@ pub enum ActionValue {
     Setup(SetupLaunch),
     Recovery(RecoveryState),
     Recovered(Vec<RecoveryOutcome>),
+    Records(TerminalRecords),
     Tasks(TerminalTasks),
     Files(FilePage),
     Changes(ChangeSet),
@@ -450,6 +454,26 @@ pub struct RecoveryEntry {
     pub history: String,
     /// Descriptive label only. Clients cannot supply a command or session identifier.
     pub resume: Option<String>,
+}
+
+/// Only user-entered aliases and labels accompany the daemon's exit metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalRecords {
+    pub revision: u64,
+    pub labels: BTreeMap<String, Vec<String>>,
+    pub finished: Vec<FinishedTerminal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinishedTerminal {
+    pub pane_id: PaneId,
+    pub role: PaneRole,
+    pub code: Option<i32>,
+    pub alias: Option<String>,
+    pub labels: Vec<String>,
+    pub kept: bool,
 }
 
 /// Shared terminal organization. Selected tab, focus and zoom belong to a viewer.

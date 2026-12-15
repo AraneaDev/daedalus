@@ -36,7 +36,9 @@ const POSITIONS: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::
 pub struct TaskViews {
     pub(super) local: super::temporary::TemporaryViews,
     pub supported: bool,
+    pub records_supported: bool,
     pub trees_supported: bool,
+    pub move_supported: bool,
     pub trees: HashMap<WorkspaceId, daedalus_proto::task_tree::Trees>,
     pub refresh_at: Option<Instant>,
     pub pending: Option<WorkspaceId>,
@@ -365,6 +367,8 @@ impl AppState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskChoice {
+    Records,
+    Retention(PaneId, Option<bool>, u64),
     Show(Option<Uuid>),
     Prompt(TaskPrompt),
     Apply(TaskPrompt),
@@ -373,6 +377,7 @@ pub enum TaskChoice {
     Flatten,
     Swap(PaneId, PaneId),
     Move(PaneId, Option<Uuid>),
+    Transfer(PaneId, WorkspaceId, u64),
     Park(PaneId),
     Substitute(PaneId),
     Return,
@@ -388,6 +393,7 @@ pub enum TaskPrompt {
     Create,
     WorkspaceTitle,
     Rename,
+    Labels(PaneId, u64),
     Name(PaneId),
     Directory,
     Ratio,
@@ -402,6 +408,9 @@ pub struct TaskPicker {
     pub preview: bool,
 }
 
+// Eight full labels with a comma and space between each pair.
+pub const LABEL_INPUT_LIMIT: usize = 8 * 40 + 7 * 2;
+
 impl TaskPicker {
     pub fn labels(&self) -> (&'static str, &'static str) {
         use TaskPrompt::*;
@@ -410,6 +419,10 @@ impl TaskPicker {
             Some(WorkspaceTitle) => ("Set workspace title", "Leave blank for automatic title"),
             Some(Rename) => ("Rename task", "Leave blank for automatic title"),
             Some(Name(_)) => ("Rename terminal", "Leave blank to clear name"),
+            Some(Labels(..)) => (
+                "Replace labels",
+                "Comma-separated labels · leave blank to clear",
+            ),
             Some(Directory) => ("New shell", "Absolute directory on daemon host"),
             Some(Ratio) => ("Resize split", "First pane’s share (15–85%)"),
             None if self.preview => ("Read-only preview", "Filter output or actions"),

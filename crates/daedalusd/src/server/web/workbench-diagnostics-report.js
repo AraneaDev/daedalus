@@ -13,6 +13,7 @@ const actionLabels = {
   "setup.launch_reviewed": "Launched terminal assignments", "setup.launch_runner": "Started saved runner",
   "setup.install": "Started installer",
   "terminal.save_task_trees": "Changed task layout",
+  "terminal.save_records": "Changed terminal records",
   "terminal.save_tasks": "Changed terminal tasks", "terminal.new_shell": "Opened shell",
   "terminal.paste_image": "Pasted image path",
   "terminal.spawn": "Started terminal", "terminal.close": "Closed terminal",

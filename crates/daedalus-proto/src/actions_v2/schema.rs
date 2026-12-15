@@ -372,6 +372,11 @@ fn description(kind: ActionKind) -> &'static str {
         AutomationStatus => "Read live workspace rules, outcomes and approved helpers",
         AutomationRule => "Set or disable a built-in automation rule for specific terminals",
         AutomationLifetime => "Choose whether an approved helper stops when its parent exits",
+        TerminalMovePane => "Move a running shell to another workspace on this daemon",
+        TerminalRecords => "Read terminal labels and finished records",
+        TerminalSaveRecords => {
+            "Set labels, keep or release a finished record, or remove it against its revision"
+        }
         TerminalTaskTrees => "Read shared terminal tasks and nested splits",
         TerminalSaveTaskTrees => {
             "Save terminal tasks and nested splits against the current revision"
@@ -605,7 +610,10 @@ fn output(kind: ActionKind) -> Value {
         AutomationStatus | AutomationRule | AutomationLifetime => {
             result("automation", super::AutomationState::reply_shape())
         }
-        TerminalTaskTrees | TerminalSaveTaskTrees => {
+        TerminalRecords | TerminalSaveRecords => {
+            result("records", super::TerminalRecords::reply_shape())
+        }
+        TerminalMovePane | TerminalTaskTrees | TerminalSaveTaskTrees => {
             result("task_trees", crate::task_tree::TaskLayout::reply_shape())
         }
         TerminalTasks | TerminalSaveTasks => result("tasks", super::TerminalTasks::reply_shape()),

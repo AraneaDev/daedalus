@@ -1085,3 +1085,122 @@ fn temporary_view_blocks_slot_edits_and_retires_when_parked() {
         Some(ws.panes[0].id)
     );
 }
+
+#[test]
+fn native_move_shell_updates_focus() {
+    let (mut w, mut source, tasks) = fixture();
+    let mut target = workspace("Other");
+    let pane_id = w.app.state.focused_pane_id().unwrap();
+    let workspace_id = source.id;
+    let destination = target.id;
+    w.app
+        .state
+        .set_workspaces(vec![source.clone(), target.clone()]);
+    w.app.handle_daemon_event(UiEvent::MovePaneCapability(true));
+    w.app.state.inbox.task_index.insert(
+        destination,
+        TerminalTasks {
+            revision: 7,
+            ..Default::default()
+        },
+    );
+    choose(&mut w, TaskChoice::Transfer(pane_id, destination, 7));
+    loop {
+        let UiCommand::TerminalTasks { request, .. } = w.command() else {
+            panic!()
+        };
+        if matches!(*request, ActionRequest::TerminalTasks { .. }) {
+            continue;
+        }
+        assert_eq!(
+            *request,
+            ActionRequest::TerminalMovePane {
+                workspace_id,
+                pane_id,
+                revision: tasks.revision,
+                destination,
+                destination_revision: 7
+            }
+        );
+        break;
+    }
+    let mut pane = source
+        .panes
+        .remove(source.panes.iter().position(|p| p.id == pane_id).unwrap());
+    pane.workspace_id = destination;
+    target.panes.push(pane);
+    w.app.state.set_workspaces(vec![source, target]);
+    assert_ne!(w.app.state.focused_pane_id(), Some(pane_id));
+    assert_eq!(
+        w.app.state.panes[&pane_id].summary.workspace_id,
+        destination
+    );
+    assert!(w.app.state.terminal_input_notice().is_some());
+}
+
+#[test]
+fn native_terminal_records_filter_and_keep() {
+    let (mut w, ws, _) = fixture();
+    w.app.handle_daemon_event(UiEvent::RecordsCapability(true));
+    choose(&mut w, TaskChoice::Records);
+    let id = PaneId::new();
+    loop {
+        let UiCommand::TerminalTasks {
+            request,
+            navigation,
+            ..
+        } = w.command()
+        else {
+            panic!()
+        };
+        if matches!(*request, ActionRequest::TerminalRecords { .. }) {
+            w.app.handle_daemon_event(UiEvent::TerminalRecords {
+                workspace_id: ws.id,
+                navigation,
+                saved: false,
+                result: Ok(daedalus_proto::actions_v2::TerminalRecords {
+                    revision: 3,
+                    finished: vec![daedalus_proto::actions_v2::FinishedTerminal {
+                        pane_id: id,
+                        role: PaneRole::Runner,
+                        code: Some(4),
+                        kept: false,
+                        alias: None,
+                        labels: vec!["Regression".into()],
+                    }],
+                    ..Default::default()
+                }),
+            });
+            break;
+        }
+    }
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText("regression".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    let UiCommand::TerminalTasks { request, .. } = w.command() else {
+        panic!()
+    };
+    assert!(matches!(*request, ActionRequest::TerminalSaveRecords {
+        pane_id, revision: 3, kept: Some(true), remove: false, ..
+    } if pane_id == id));
+}
+
+#[test]
+fn native_labels_preserve_eight_full_names_and_reject_truncated_pastes() {
+    let (mut w, ws, _) = fixture();
+    let id = ws.panes[0].id;
+    let labels: Vec<_> = (0..8).map(|i| format!("{i}{}", "x".repeat(39))).collect();
+    let input = labels.join(", ");
+    w.app.open_records(Default::default());
+    submit(&mut w, TaskPrompt::Labels(id, 0), &format!("{input},extra"));
+    assert!(w.app.state.action_palette.open);
+    assert!(w.idle());
+    w.app.state.action_palette.set_query(input);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    let UiCommand::TerminalTasks { request, .. } = w.command() else {
+        panic!()
+    };
+    assert!(matches!(*request, ActionRequest::TerminalSaveRecords {
+        pane_id, labels: Some(sent), ..
+    } if pane_id == id && sent == labels));
+}

@@ -61,6 +61,9 @@ impl Registry {
                 }
                 ws.relaunch_assignments = open;
             }
+            for handle in &handles {
+                ws.recovery.capture_exit(handle);
+            }
             ws.recovery.panes.clear();
             ws.recovery.normalize_tasks();
             ws.stopped = true;

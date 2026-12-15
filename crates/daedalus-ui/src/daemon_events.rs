@@ -199,6 +199,31 @@ impl DaedalusApp {
                     }
                 }
             }
+            UiEvent::MovePaneCapability(supported) => {
+                self.state.task_views.move_supported = supported
+            }
+            UiEvent::RecordsCapability(supported) => {
+                self.state.task_views.records_supported = supported
+            }
+            UiEvent::TerminalRecords {
+                workspace_id,
+                navigation,
+                saved,
+                result,
+            } => {
+                if self.state.active_workspace_id == Some(workspace_id)
+                    && self.state.terminal_navigation() == navigation
+                {
+                    match result {
+                        Err(error) => self.show_toast(error, true),
+                        Ok(_) if saved => self.show_toast("Terminal records saved.", false),
+                        Ok(records) if self.state.active_overlay().is_none() => {
+                            self.open_records(records)
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
             UiEvent::TaskTreesCapability(supported) => {
                 self.state.task_views.trees_supported = supported;
                 if !supported {

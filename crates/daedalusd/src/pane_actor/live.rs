@@ -80,6 +80,8 @@ impl From<Activity> for PaneActivity {
 
 #[derive(Serialize, Deserialize)]
 struct Recovery {
+    #[serde(default)]
+    status: Option<daedalus_proto::PaneStatus>,
     failed: bool,
     cwd: Option<PathBuf>,
     history: Option<(Timestamp, String)>,
@@ -88,6 +90,7 @@ struct Recovery {
 impl From<RecoveryUpdate> for Recovery {
     fn from(r: RecoveryUpdate) -> Self {
         Self {
+            status: r.status,
             failed: r.failed,
             cwd: r.cwd,
             history: r.history.map(|(at, text)| (Some(at).into(), text)),
@@ -98,6 +101,7 @@ impl From<RecoveryUpdate> for Recovery {
 impl From<Recovery> for RecoveryUpdate {
     fn from(r: Recovery) -> Self {
         Self {
+            status: r.status,
             failed: r.failed,
             cwd: r.cwd,
             history: r
@@ -254,8 +258,10 @@ pub fn attach(
         root.retire();
     }
     let handle = PaneHandle {
+        exit: Default::default(),
         id: summary.id,
-        workspace_id: summary.workspace_id,
+        owner: PaneOwner::new(summary.workspace_id, Default::default()),
+        movable_shell: false,
         role: summary.role,
         monitor_root: Some(root.clone()),
         assignment: None,

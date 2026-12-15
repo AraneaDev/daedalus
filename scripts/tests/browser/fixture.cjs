@@ -124,6 +124,8 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       if (state.changes) actions.push({ id: "changes.list" }, { id: "changes.diff" });
       if (state.files) actions.push({ id: "files.list" }, { id: "files.preview" });
       if (state.images) actions.push({ id: "terminal.paste_image" });
+      if (state.moveShell) actions.push({ id: "terminal.move_pane" });
+      if (state.records) actions.push({ id: "terminal.records" }, { id: "terminal.save_records" });
       if (state.trees) actions.push({ id: "terminal.task_trees" }, { id: "terminal.save_task_trees" });
       if (state.tasks) actions.push({ id: "terminal.tasks" }, { id: "terminal.save_tasks" }, { id: "terminal.new_shell" });
       if (state.checkedDispatch) actions.push({ id: "agent.dispatch_checked" });
@@ -610,6 +612,23 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       case "files.list":
       case "files.preview":
         result = { type: data.action === "files.list" ? "files" : "file_preview", value: await state.files(data) };
+        break;
+      case "terminal.move_pane":
+        result = { type: "task_trees", value: state.moveShell(data) };
+        break;
+      case "terminal.records":
+      case "terminal.save_records":
+        if (data.action === "terminal.save_records") {
+          state.records.revision++;
+          if (data.labels) {
+            const row = state.records.finished.find((r) => r.pane_id === data.pane_id);
+            if (row) row.labels = data.labels;
+            if (state.workspace.panes.some((pane) => pane.id === data.pane_id)) state.records.labels[data.pane_id] = data.labels;
+          }
+          if (data.remove) state.records.finished = state.records.finished.filter((r) => r.pane_id !== data.pane_id);
+          if (data.kept != null) state.records.finished.find((r) => r.pane_id === data.pane_id).kept = data.kept;
+        }
+        result = { type: "records", value: state.records };
         break;
       case "terminal.task_trees":
       case "terminal.save_task_trees":
