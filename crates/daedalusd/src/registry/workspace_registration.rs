@@ -529,6 +529,7 @@ fn build_workspace_record(
         worktree_removed: false,
         stopped: entry.stopped,
         relaunch_assignments: entry.relaunch_assignments.clone(),
+        automation: Default::default(),
         lifecycle: Default::default(),
         widget_commands: Default::default(),
         journal: Journal::default(),

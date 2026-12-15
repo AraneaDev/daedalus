@@ -17,6 +17,9 @@ SURFACES = ("native", "browser", "typed")
 FRAMED_ACTIONS = {
     "app.open_editor",
     "app.open_url",
+    "automation.lifetime",
+    "automation.rule",
+    "automation.status",
     "file.pick_save",
     "recovery.clear",
     "recovery.discard",

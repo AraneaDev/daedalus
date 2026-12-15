@@ -33,6 +33,11 @@ a workspace by directory. Commands that accept a workspace ID can use it without
 
 ## Agent teams
 
+Use `daedalus-ctl agent helpers --workspace ID` to list approved helpers. Filter by
+`--parent PANE_UUID` or repeat `--helper PANE_UUID`. Add `--wait SECONDS` (1 to 86400) to wait
+for the selected group, or `--json` to print the result. See
+the [agent manual](../guide/agent-manual.md).
+
 `daedalus-ctl agent team` starts, grows and stops a team of agents in one workspace. The
 [Agent Board contract](agent-board.md#agent-teams) describes the rules behind these commands.
 Only you can start, stop or change a team: an agent token gets `Only the person can start, stop or

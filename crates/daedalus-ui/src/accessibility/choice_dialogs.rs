@@ -206,6 +206,8 @@ impl ChoiceControls {
                 "Commands"
             } else if state.action_palette.is_replace_agent_picker() {
                 "Agent choices"
+            } else if state.action_palette.is_automation() {
+                "Automation and helpers"
             } else if state.action_palette.is_recovery() {
                 "Recovery"
             } else if state.action_palette.is_workspace_activity() {
@@ -241,7 +243,10 @@ impl ChoiceControls {
                             choice: daedalus_ui::state::tasks::TaskChoice::Output,
                             ..
                         }
-                ) | Choice::Session(SessionAction::Recovery {
+                ) | Choice::Session(SessionAction::Automation {
+                    choice: daedalus_ui::state::AutomationChoice::Notice,
+                    ..
+                }) | Choice::Session(SessionAction::Recovery {
                     choice: daedalus_ui::state::RecoveryChoice::Notice,
                     ..
                 })

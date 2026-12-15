@@ -35,6 +35,8 @@ pub(super) struct PaneCommands {
     resize_owner: Option<Uuid>,
     monitor_root: Option<MonitorRoot>,
     verified_stopped: bool,
+    /// An unattended nudge must never submit a failure awaiting review.
+    pending_trace: bool,
     pub(super) last_input: Option<Instant>,
 }
 
@@ -54,6 +56,7 @@ impl PaneCommands {
             resize_owner: None,
             monitor_root,
             verified_stopped: false,
+            pending_trace: false,
             last_input: None,
         }
     }
@@ -64,14 +67,16 @@ impl PaneCommands {
         }
     }
 
-    fn queue_input(&self, data: Vec<u8>, reply: oneshot::Sender<Result<(), ProtoError>>) {
+    fn queue_input(&self, data: Vec<u8>, reply: oneshot::Sender<Result<(), ProtoError>>) -> bool {
         if let Err(err) = self.write_tx.try_send(WriteRequest { data, reply }) {
             let (msg, request) = match err {
                 mpsc::error::TrySendError::Full(req) => ("PTY input queue full", req),
                 mpsc::error::TrySendError::Closed(req) => ("PTY writer closed", req),
             };
             let _ = request.reply.send(Err(ProtoError::IoError(msg.into())));
+            return false;
         }
+        true
     }
 
     fn resize(
@@ -114,7 +119,10 @@ impl PaneCommands {
         match command {
             PaneCmd::SendInput { data, reply } => {
                 self.last_input = Some(Instant::now());
-                self.queue_input(data, reply);
+                let resolves = resolves_pending_trace(&data);
+                if self.queue_input(data, reply) && resolves {
+                    self.pending_trace = false;
+                }
             }
             PaneCmd::Paste {
                 data,
@@ -124,6 +132,27 @@ impl PaneCommands {
             } => {
                 if observed_exit {
                     let _ = reply.send(Err(ProtoError::PaneNotFound(output.pane_id)));
+                    return None;
+                }
+                if !attended && submit && self.pending_trace {
+                    let _ = reply.send(Err(ProtoError::InvalidRequest(
+                        "A failure trace is awaiting review.".into(),
+                    )));
+                    return None;
+                }
+                // Recheck at dispatch, even if a nudge was selected while idle.
+                // A detector override can hide a blocked program in the UI.
+                if !attended
+                    && (output.detector.as_ref().is_some_and(|d| {
+                        d.state() == daedalus_proto::AgentState::WaitingForApproval
+                    }) || output
+                        .tracker
+                        .program_status()
+                        .is_some_and(|s| s.state == daedalus_proto::ProgramState::Blocked))
+                {
+                    let _ = reply.send(Err(ProtoError::InvalidRequest(
+                        "The Agent needs a reply.".into(),
+                    )));
                     return None;
                 }
                 if attended {
@@ -137,7 +166,9 @@ impl PaneCommands {
                 if submit {
                     data.push(b'\r');
                 }
-                self.queue_input(data, reply);
+                if self.queue_input(data, reply) && (submit || !attended) {
+                    self.pending_trace = !submit;
+                }
             }
             PaneCmd::Resize {
                 session,
@@ -339,4 +370,18 @@ fn scrollback_at(
         rows,
         page,
     }
+}
+
+// A pasted newline, Ctrl+J or Alt+Enter can edit a draft without submitting it.
+fn resolves_pending_trace(data: &[u8]) -> bool {
+    matches!(data, [3] | [13])
+}
+
+#[test]
+fn automation_draft_requires_standalone_enter_or_cancel() {
+    for input in [b"\x1b\r".as_slice(), b"a\nb", b"\n", b"a\rb", b"a\x03"] {
+        assert!(!resolves_pending_trace(input));
+    }
+    assert!(resolves_pending_trace(b"\r"));
+    assert!(resolves_pending_trace(b"\x03"));
 }

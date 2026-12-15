@@ -1,0 +1,88 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { fixture, secondPane, spawnedPane, start, userWorkspace, poll } = require("./fixture.cjs");
+
+async function open(t) {
+  const calls = [];
+  const helper = { parent: fixture.pane, parent_name: "Lead", helper: spawnedPane, name: "Review", status: "attention", stop_with_parent: false };
+  const state = { rules: [], helpers: [helper], reports: [] };
+  const result = await start(t, userWorkspace, async (page, settings) => {
+    settings.actions = ["automation.status", "automation.rule", "automation.lifetime"];
+    await page.route("**/api/v2/actions", (route) =>
+      route.fulfill({ json: { version: 2, actions: settings.actions.map((id) => ({ id })) } }));
+    await page.route("**/api/v2/actions/automation.*", async (route) => {
+      const call = route.request().postDataJSON();
+      calls.push(call);
+      const data = call.request;
+      if (data.action === "automation.rule") {
+        state.rules = [data.rule];
+        state.reports = [{ rule: data.rule.id, at_ms: 10, message: "Forwarded once" }];
+      }
+      if (data.action === "automation.lifetime") helper.stop_with_parent = data.stop_with_parent;
+      await settings.automationPause;
+      await route.fulfill({ json: { result: { type: "automation", value: state }, cursor: fixture.cursor } });
+    });
+  });
+  const { page } = result;
+  await page.click("#workspace-actions");
+  await page.click("#open-automation");
+  await page.getByText("No live rules.").waitFor();
+  return { ...result, requests: calls, dialog: page.locator("#automation") };
+}
+
+test("automation status shows approved helper identities and outcomes on narrow screens", async (t) => {
+  const { page, requests, dialog, errors } = await open(t);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await dialog.getByText(/Lead → Review.*attention/).waitFor();
+  assert.equal(requests[0].request_id, null);
+  assert.deepEqual(requests[0].request, { action: "automation.status", workspace_id: fixture.workspace });
+  assert(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  assert.deepEqual(errors, []);
+});
+
+test("automation forwards from one exact runner to one agent and disables the same rule", async (t) => {
+  const { page, requests, errors } = await open(t);
+  await page.getByRole("button", { name: "Enable rule" }).click();
+  await page.getByText(/Forwarded once/).waitFor();
+  const rule = requests[1].request.rule;
+  assert.deepEqual(rule, { id: rule.id, trigger: "runner_failed", source: secondPane, action: "forward_failure", target: fixture.pane, enabled: true });
+  assert(requests[1].request_id && rule.id);
+  await page.getByRole("button", { name: "Disable" }).click();
+  await page.getByRole("button", { name: "Enable", exact: true }).waitFor();
+  assert.deepEqual(requests[2].request, { action: "automation.rule", workspace_id: fixture.workspace, rule: { ...rule, enabled: false } });
+  await page.selectOption("#automation-trigger", "done");
+  await page.selectOption("#automation-source", fixture.pane);
+  await page.getByRole("button", { name: "Enable rule" }).click();
+  await poll(() => requests.length === 4);
+  assert.equal(requests[3].request.rule.target, null);
+  assert.equal(requests[3].request.rule.action, "record");
+  assert.deepEqual(errors, []);
+});
+
+test("automation lifetime requires confirmation and only changes the selected approved helper", async (t) => {
+  const { page, requests } = await open(t);
+  const stop = page.getByRole("button", { name: "Stop with parent" });
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await stop.click();
+  assert.equal(requests.length, 1);
+  page.once("dialog", (dialog) => dialog.accept());
+  await stop.click();
+  await page.getByRole("button", { name: "Keep running after parent exits" }).waitFor();
+  assert.deepEqual(requests[1].request, { action: "automation.lifetime", workspace_id: fixture.workspace,
+    helper: spawnedPane, stop_with_parent: true });
+});
+
+test("a changed daemon discards an in-flight automation reply without replaying the mutation", async (t) => {
+  const { page, state, requests, dialog } = await open(t);
+  let release;
+  state.automationPause = new Promise((resolve) => { release = resolve; });
+  await page.getByRole("button", { name: "Enable rule" }).click();
+  await poll(() => requests.length === 2);
+  state.daemonCursor = { ...fixture.cursor, epoch: crypto.randomUUID() };
+  await dialog.waitFor({ state: "hidden" });
+  const reply = page.waitForResponse("**/api/v2/actions/automation.rule");
+  release();
+  await (await reply).finished();
+  assert.equal(requests.length, 2);
+  assert.equal(await page.locator("#automation-summary").innerText(), "");
+});

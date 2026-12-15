@@ -46,6 +46,11 @@ pub enum UiCommand {
         navigation: u64,
         select: Option<(Option<uuid::Uuid>, Option<PaneId>)>,
     },
+    Automation {
+        request: Box<daedalus_proto::actions_v2::ActionRequest>,
+        session: u64,
+        connection: uuid::Uuid,
+    },
     Recovery {
         request: Box<daedalus_proto::actions_v2::ActionRequest>,
         session: u64,
@@ -391,6 +396,13 @@ pub enum UiEvent {
         navigation: u64,
         task: Option<uuid::Uuid>,
         result: Result<PaneId, String>,
+    },
+    AutomationCapability(Option<uuid::Uuid>),
+    Automation {
+        workspace_id: WorkspaceId,
+        session: u64,
+        connection: uuid::Uuid,
+        result: Result<daedalus_proto::actions_v2::AutomationState, String>,
     },
     RecoveryCapability(bool),
     Recovery {

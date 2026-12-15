@@ -210,6 +210,9 @@ define_actions! {
     RecoveryDiscard { workspace_id: WorkspaceId, pane_id: PaneId } => "recovery.discard", true;
     RecoveryHistory { workspace_id: WorkspaceId, enabled: bool } => "recovery.history", true;
     RecoveryClear { workspace_id: WorkspaceId } => "recovery.clear", true;
+    AutomationStatus { workspace_id: WorkspaceId } => "automation.status", false;
+    AutomationRule { workspace_id: WorkspaceId, rule: AutomationRule } => "automation.rule", true;
+    AutomationLifetime { workspace_id: WorkspaceId, helper: PaneId, stop_with_parent: bool } => "automation.lifetime", true;
     TerminalTasks { workspace_id: WorkspaceId } => "terminal.tasks", false;
     TerminalSaveTasks { workspace_id: WorkspaceId, tasks: TerminalTasks } => "terminal.save_tasks", true;
     TerminalNewShell { workspace_id: WorkspaceId, sibling: Option<PaneId>, cwd: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.new_shell", true;
@@ -361,6 +364,7 @@ pub enum ActionValue {
     Setup(SetupLaunch),
     Recovery(RecoveryState),
     Tasks(TerminalTasks),
+    Automation(AutomationState),
     Terminal(TerminalUpdate),
     ResizeOwner { owner: Option<Uuid> },
     Forwarded { exit_code: i32 },
@@ -407,6 +411,44 @@ pub struct TerminalTask {
     pub vertical: bool,
     /// First pane's percentage of the split axis.
     pub ratio: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationRule {
+    pub id: uuid::Uuid,
+    pub source: PaneId,
+    pub trigger: String,
+    pub action: String,
+    pub target: Option<PaneId>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationReport {
+    pub rule: uuid::Uuid,
+    pub at_ms: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelperLink {
+    pub parent: PaneId,
+    pub parent_name: String,
+    pub helper: PaneId,
+    pub name: String,
+    pub stop_with_parent: bool,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationState {
+    pub rules: Vec<AutomationRule>,
+    pub reports: Vec<AutomationReport>,
+    pub helpers: Vec<HelperLink>,
 }
 
 impl From<ResponsePayload> for ActionValue {

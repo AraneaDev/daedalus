@@ -288,7 +288,19 @@ impl Registry {
                     .agent_team_op(id, TeamOp::RequestStarted { request, name })
                     .await
                 {
-                    Ok(_) => (Some(started.pane), None),
+                    Ok(reply) => {
+                        // An old request without an exact requester remains independent.
+                        if let TeamOpReply::Started(Some(parent)) = reply {
+                            self.record_helper(
+                                id,
+                                parent,
+                                asked.from,
+                                started.pane,
+                                spec.name.clone(),
+                            );
+                        }
+                        (Some(started.pane), None)
+                    }
                     // A request still waiting must not have an agent running for it, or the
                     // allowance could be passed: the agent goes again and the request waits.
                     Err(error) => {

@@ -4,6 +4,7 @@ mod accessibility;
 mod accessibility_events;
 mod agent_coordination;
 mod agent_picker;
+mod automation;
 mod clipboard;
 mod daemon_events;
 mod diagnostics;

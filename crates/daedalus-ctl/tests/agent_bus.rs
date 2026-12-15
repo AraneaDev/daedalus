@@ -1223,3 +1223,101 @@ async fn a_person_starts_a_team_from_the_cli_and_the_lead_requests_an_agent() {
     let _ = shutdown.send(());
     daemon.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn helper_wait_watches_the_original_group_and_reports_unfinished_members() {
+    use daedalus_proto::{
+        ClientMessage, PaneId, Request, ResponsePayload, ServerMessage, WorkspaceId,
+        actions_v2::{
+            ActionReply, ActionRequest, ActionValue, AutomationState, EventCursor, HelperLink,
+        },
+        read_frame,
+        transport::IpcListener,
+        write_frame,
+    };
+    use std::time::Duration;
+    let workspace = WorkspaceId::new();
+    let mut listener = IpcListener::bind(Path::new("tcp://127.0.0.1:0"))
+        .await
+        .unwrap();
+    let parent = PaneId::new();
+    let member = |name: &str| HelperLink {
+        parent,
+        parent_name: "lead".into(),
+        helper: PaneId::new(),
+        name: name.into(),
+        stop_with_parent: false,
+        status: "running".into(),
+    };
+    for wait in ["5", "1"] {
+        let mut group = vec![member("first"), member("second")];
+        let client = agent(
+            &listener.local_endpoint(),
+            &workspace.to_string(),
+            &["helpers", "--wait", wait, "--json"],
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(12), async {
+            let mut stream = listener.accept().await.unwrap();
+            let cursor = EventCursor {
+                epoch: uuid::Uuid::new_v4(),
+                sequence: 0,
+            };
+            let mut reads = 0;
+            while let Some(call) = read_frame::<_, Request>(&mut stream).await.unwrap() {
+                let ClientMessage::ExecuteActionV2(call_data) = call.payload else {
+                    panic!()
+                };
+                assert_eq!(
+                    call_data.request,
+                    ActionRequest::AutomationStatus {
+                        workspace_id: workspace
+                    }
+                );
+                assert_eq!(call_data.request_id, None);
+                if reads == 1 {
+                    group[0].status = "exited".into();
+                    group[1].status = "attention".into();
+                    group.push(member("late"));
+                }
+                if reads == 2 && wait == "5" {
+                    group[1].status = "done".into();
+                }
+                reads += 1;
+                write_frame(
+                    &mut stream,
+                    &ServerMessage::Response {
+                        id: call.id,
+                        result: Ok(ResponsePayload::ActionV2(Box::new(ActionReply {
+                            cursor,
+                            result: ActionValue::Automation(AutomationState {
+                                helpers: group.clone(),
+                                ..Default::default()
+                            }),
+                        }))),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            client.wait_with_output().await.unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            reply.status.success(),
+            wait == "5",
+            "{}",
+            String::from_utf8_lossy(&reply.stderr)
+        );
+        let result: Vec<HelperLink> = serde_json::from_slice(&reply.stdout).unwrap();
+        assert_eq!(result, group[..2]);
+        assert_eq!(
+            result[1].status,
+            if wait == "5" { "done" } else { "attention" }
+        );
+    }
+}

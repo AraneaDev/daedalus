@@ -25,10 +25,11 @@ pub use crate::output_opener::{OutputOpener, WidgetActionOrigin};
 pub use crate::pane_view::PaneViewState;
 pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
-    ActionPaletteState, AgentPickerChoice, AgentReplacement, CloseTerminalModalState,
-    CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup, GlobalCommand, ImageUpload,
-    PickerState, RecoveryChoice, SessionAction, StopWorkspaceModalState, TerminalMenuAction,
-    WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
+    ActionPaletteState, AgentPickerChoice, AgentReplacement, AutomationChoice,
+    CloseTerminalModalState, CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup,
+    GlobalCommand, ImageUpload, PickerState, RecoveryChoice, RuleKind, SessionAction,
+    StopWorkspaceModalState, TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl,
+    WorktreeModalState,
 };
 pub use search::{SearchControl, SearchState};
 pub use view::{

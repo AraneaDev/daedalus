@@ -34,6 +34,9 @@ All successful replies include an event cursor.
 | `agent.timeline` | Read | `after`, `workspace_id` | `AgentBus` |
 | `app.open_editor` | Write | `column` (optional), `line` (optional), `path` | `client_receipt` |
 | `app.open_url` | Write | `url` | `client_receipt` |
+| `automation.lifetime` | Write | `helper`, `stop_with_parent`, `workspace_id` | `automation` |
+| `automation.rule` | Write | `rule`, `workspace_id` | `automation` |
+| `automation.status` | Read | `workspace_id` | `automation` |
 | `client.request.status` | Read | `receipt` | `client_status` |
 | `client.sessions.list` | Read | None | `client_sessions` |
 | `clipboard.read_text` | Write | None | `client_receipt` |

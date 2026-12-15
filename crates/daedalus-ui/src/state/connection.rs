@@ -68,7 +68,8 @@ impl AppState {
             self.action_palette.close();
         }
         self.daemon_features.recovery = false;
-        if self.action_palette.is_recovery() {
+        self.daemon_features.automation = None;
+        if self.action_palette.is_recovery() || self.action_palette.is_automation() {
             self.action_palette.close();
         }
         self.daemon_features.workspace_activity = false;

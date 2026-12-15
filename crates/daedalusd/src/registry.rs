@@ -3,7 +3,9 @@ mod action_log;
 mod actions;
 mod agent_bridge;
 mod agent_teams;
+mod automation;
 pub(crate) mod client_local;
+mod helpers;
 mod inspection;
 mod panes;
 mod persistence;
@@ -73,6 +75,7 @@ struct WorkspaceRecord {
     stopped: bool,
     /// Saved assignment IDs a stopped reviewed-setup workspace relaunches on start.
     relaunch_assignments: Vec<String>,
+    automation: Arc<Mutex<automation::Rules>>,
     lifecycle: std::sync::Arc<Mutex<()>>,
     widget_commands: Arc<WidgetCommands>,
     journal: Journal,
@@ -232,6 +235,7 @@ pub struct Registry {
     /// first channel and waits for the second.
     #[cfg(test)]
     start_pause: std::sync::Mutex<Option<StartPause>>,
+    helpers: std::sync::Mutex<helpers::Helpers>,
     /// What the nudger still has to type into agent panes.
     agent_nudges: std::sync::Mutex<crate::agent_nudge::Nudges>,
     workbench_store: WorkbenchStore,
@@ -290,6 +294,7 @@ impl Registry {
             team_op_fault: Default::default(),
             #[cfg(test)]
             start_pause: Default::default(),
+            helpers: Default::default(),
             agent_nudges: Default::default(),
             workbench_store: WorkbenchStore::new(workbench_directory),
             runner_completions: Default::default(),

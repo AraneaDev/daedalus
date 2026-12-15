@@ -17,6 +17,7 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 use uuid::Uuid;
 
+mod helpers;
 mod me;
 mod plan;
 mod team;
@@ -65,6 +66,8 @@ enum Switch {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    /// List approved helpers or wait for a group of them to finish.
+    Helpers(helpers::Helpers),
     /// Coordinate an approved plan and exchange task handoff results.
     Plan(plan::Plan),
     /// Join an agent pane to the board. NAME defaults to the client name, made unique.
@@ -308,6 +311,7 @@ impl Agent {
         let text = |filled_in: bool| !json && (caller.dae || filled_in);
         let (target, request) = match self.action {
             Action::Plan(plan) => return plan.run(client).await,
+            Action::Helpers(options) => return options.run(client, caller, json).await,
             Action::Join {
                 name,
                 pane,

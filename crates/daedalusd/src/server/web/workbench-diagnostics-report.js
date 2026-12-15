@@ -1,4 +1,5 @@
 const actionLabels = {
+  "automation.rule": "Updated automation rule", "automation.lifetime": "Updated helper lifetime",
   "workspace.create_manual": "Opened workspace", "workspace.create": "Opened workspace",
   "workspace.create_and_provision": "Created workspace",
   "workspace.close": "Closed workspace", "workspace.set_project_order": "Reordered projects",

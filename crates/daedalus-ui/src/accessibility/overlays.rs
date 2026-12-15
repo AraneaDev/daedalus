@@ -125,6 +125,13 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
             )
         } else if let Some(task) = &state.action_palette.task_picker {
             (ACTIONS, task.labels().0, task.labels().1.into())
+        } else if state.action_palette.is_automation() {
+            (
+                ACTIONS,
+                "Automation and helpers",
+                "Use Up and Down to review rules and helpers, Enter to choose, or Escape to close."
+                    .into(),
+            )
         } else if state.action_palette.is_recovery() {
             (ACTIONS,"Recovery","Use Up and Down to review saved terminals and read-only history, Enter to choose, or Escape to close.".into())
         } else if state.action_palette.is_workspace_activity() {

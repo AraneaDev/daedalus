@@ -44,6 +44,12 @@ pub(super) struct State {
     /// Requests for more agents, waiting for the person.
     #[serde(default)]
     agent_requests: Vec<AgentRequest>,
+    /// Pin the requester across reconnects. Older snapshots have no proof of identity.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    request_parents: BTreeMap<Uuid, PaneId>,
+    /// Retained helper messages belong to one parent pane even after a reconnect.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    helper_recipients: BTreeMap<u64, PaneId>,
 }
 
 /// What a participant told the bus about itself, kept with its name.
@@ -112,7 +118,7 @@ impl State {
                         .filter(|task| &task.to == name)
                         .cloned()
                         .collect(),
-                    messages: self.page(*after, |kind| addressed_to(kind, name))?,
+                    messages: self.page(*after, |event| self.addressed_to(event, name))?,
                     unread: None,
                 })
             }),
@@ -173,12 +179,21 @@ impl State {
             .map(str::to_owned)
     }
 
+    fn addressed_to(&self, event: &Event, name: &str) -> bool {
+        if let Some(parent) = self.helper_recipients.get(&event.sequence)
+            && self.participants.get(name) != Some(parent)
+        {
+            return false;
+        }
+        matches!(&event.kind, EventKind::Message { from, to, .. } if to == name || (to == TEAM && from != name))
+    }
+
     /// Messages to `name` that arrived after its read cursor.
     pub(super) fn unread(&self, name: &str) -> Vec<&Event> {
         let cursor = self.read_cursors.get(name).copied().unwrap_or(0);
         self.events
             .iter()
-            .filter(|event| event.sequence > cursor && addressed_to(&event.kind, name))
+            .filter(|event| event.sequence > cursor && self.addressed_to(event, name))
             .collect()
     }
 
@@ -190,7 +205,8 @@ impl State {
         }
     }
 
-    /// Events recorded after `after`, with the board and lead as they stand now.
+    /// Only name-addressed events can trigger a nudge. A helper report stays on
+    /// the board and in its parent's inbox, outside the name-based paste queue.
     pub(super) fn feed(&self, after: u64, panes: &PaneAvailability) -> Feed {
         let board = match self.read(&Request::Board, panes) {
             Ok(Reply::Board(board)) => board,
@@ -200,7 +216,9 @@ impl State {
             events: self
                 .events
                 .iter()
-                .filter(|event| event.sequence > after)
+                .filter(|event| {
+                    event.sequence > after && !self.helper_recipients.contains_key(&event.sequence)
+                })
                 .cloned()
                 .collect(),
             board,
@@ -439,7 +457,7 @@ impl State {
     fn read_inbox(&mut self, name: String) -> Result<Reply, ProtoError> {
         self.participant(&name)?;
         let after = self.read_cursors.get(&name).copied().unwrap_or(0);
-        let messages = self.page(after, |kind| addressed_to(kind, &name))?;
+        let messages = self.page(after, |event| self.addressed_to(event, &name))?;
         self.read_cursors.insert(name.clone(), messages.cursor);
         Ok(Reply::Inbox {
             tasks: self
@@ -635,8 +653,10 @@ impl State {
             .sequence
             .checked_add(1)
             .ok_or_else(|| ProtoError::Internal("Agent bus sequence exhausted".into()))?;
-        if self.events.len() >= RETAINED_EVENTS {
-            self.events.pop_front();
+        if self.events.len() >= RETAINED_EVENTS
+            && let Some(expired) = self.events.pop_front()
+        {
+            self.helper_recipients.remove(&expired.sequence);
         }
         self.events.push_back(Event {
             sequence: self.sequence,
@@ -646,11 +666,7 @@ impl State {
         Ok(())
     }
 
-    fn page(
-        &self,
-        after: u64,
-        include: impl Fn(&EventKind) -> bool,
-    ) -> Result<EventPage, ProtoError> {
+    fn page(&self, after: u64, include: impl Fn(&Event) -> bool) -> Result<EventPage, ProtoError> {
         if after > self.sequence {
             return Err(invalid("Timeline cursor is ahead of this workspace"));
         }
@@ -661,7 +677,7 @@ impl State {
         let mut matches = self
             .events
             .iter()
-            .filter(|event| event.sequence > after && include(&event.kind));
+            .filter(|event| event.sequence > after && include(event));
         let events: Vec<_> = matches.by_ref().take(PAGE_SIZE).cloned().collect();
         let cursor = if matches.next().is_some() {
             events.last().map_or(after, |event| event.sequence)
@@ -674,11 +690,6 @@ impl State {
             events,
         })
     }
-}
-
-/// Whether a message event belongs in `name`'s inbox: sent to it, or to the team by someone else.
-fn addressed_to(kind: &EventKind, name: &str) -> bool {
-    matches!(kind, EventKind::Message { from, to, .. } if to == name || (to == TEAM && from != name))
 }
 
 /// The wall clock in Unix milliseconds, taken inside a state write so it is saved with it.

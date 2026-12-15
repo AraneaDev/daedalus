@@ -182,7 +182,10 @@ impl Registry {
         };
         let view = PaneView {
             pane: member.pane,
-            idle: is_idle(activity.agent_state),
+            idle: is_idle(activity.agent_state)
+                && summary
+                    .program_status
+                    .is_none_or(|p| p.state != daedalus_proto::ProgramState::Blocked),
             last_input: activity.last_input,
             nudges: member.nudges,
             client_known: agent_client(summary.launch_preset.as_deref()).is_some(),
@@ -206,7 +209,7 @@ impl Registry {
             .await
     }
 
-    async fn agent_pane_availability(
+    pub(super) async fn agent_pane_availability(
         &self,
         id: WorkspaceId,
     ) -> Result<(PaneAvailability, Vec<PaneHandle>), ProtoError> {

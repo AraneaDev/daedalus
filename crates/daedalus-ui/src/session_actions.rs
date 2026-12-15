@@ -4,6 +4,35 @@ use daedalus_proto::{Assignment, PaneRole, PaneStatus, WorkspaceId};
 use daedalus_ui::bridge::{AssignmentLaunch, UiCommand};
 use daedalus_ui::settings::TerminalLaunchMode;
 use daedalus_ui::state::{ConnectionState, SessionAction, WorkspaceLaunchAction};
+use unicode_width::UnicodeWidthChar;
+
+// Keep output inert and visibly separate from every actionable row.
+pub(super) fn notice_lines(
+    rows: &mut Vec<SessionAction>,
+    text: &str,
+    notice: impl Fn(String) -> SessionAction,
+) {
+    for line in text.lines() {
+        let mut part = String::from("│ ");
+        let mut width = 0;
+        for c in line.chars() {
+            let c = match c {
+                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' => '�',
+                c if c.is_control() => ' ',
+                c => c,
+            };
+            let n = c.width().unwrap_or(1);
+            if width + n > 30 {
+                rows.push(notice(part));
+                part = String::from("│ ");
+                width = 0;
+            }
+            width += n;
+            part.push(c);
+        }
+        rows.push(notice(part));
+    }
+}
 
 impl DaedalusApp {
     pub(super) fn open_terminal_form(&mut self) {
@@ -106,6 +135,7 @@ impl DaedalusApp {
         let actions = [
             (Recovery, self.state.daemon_features.recovery),
             (Sessions, true),
+            (Automation, self.state.daemon_features.automation.is_some()),
             (Tasks, self.state.tasks().is_some()),
             (RunTests, self.state.active_test_workspace().is_some()),
             (ProjectActions, !self.state.active_actions().is_empty()),
@@ -138,6 +168,7 @@ impl DaedalusApp {
         use daedalus_ui::settings::Control;
 
         match action {
+            WorkspaceLaunchAction::Automation => self.open_automation(),
             WorkspaceLaunchAction::Recovery => self.open_recovery(),
             WorkspaceLaunchAction::Sessions => self.open_sessions(),
             WorkspaceLaunchAction::Tasks => self.open_tasks(),
@@ -287,6 +318,7 @@ impl DaedalusApp {
             }
             SessionAction::ImageReview { .. }
             | SessionAction::Task { .. }
+            | SessionAction::Automation { .. }
             | SessionAction::Recovery { .. }
             | SessionAction::Terminal { .. }
             | SessionAction::WorkspaceActivity { .. } => {
@@ -384,6 +416,16 @@ impl DaedalusApp {
                 }
                 self.request_redraw();
             }
+            return;
+        }
+        if let Some(SessionAction::Automation { choice, .. }) = self
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .and_then(|actions| actions.get(selected))
+        {
+            self.activate_automation(choice.clone());
             return;
         }
         if let Some(SessionAction::Recovery { choice, .. }) = self

@@ -1,14 +1,25 @@
 use crate::terminal_wire::retained_delta_bytes;
-use daedalus_proto::ServerEvent;
+use daedalus_proto::{FailureTrace, PaneId, PaneStatus, ProgramState, ServerEvent};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio::sync::{Notify, broadcast};
+
+/// Live daemon observations only. Keep the private trace out of client events and
+/// terminal frames out of the automation queue.
+#[derive(Clone)]
+pub(crate) enum Observation {
+    Event(Box<ServerEvent>),
+    Program(PaneId, ProgramState),
+    Failure(PaneId, Option<Arc<FailureTrace>>),
+}
 
 const MAX_DELTA_BYTES: usize = 128 * 1024 * 1024;
 
 /// Shares a byte budget across the terminal deltas retained by the event ring.
 #[derive(Clone)]
 pub(crate) struct EventPublisher {
+    observations: Arc<std::sync::OnceLock<broadcast::Sender<(Instant, Observation)>>>,
     events: broadcast::Sender<ServerEvent>,
     history: Arc<Mutex<EventHistory>>,
     membership_changed: Arc<Notify>,
@@ -25,10 +36,23 @@ struct EventHistory {
 impl EventPublisher {
     pub(crate) fn new(events: broadcast::Sender<ServerEvent>) -> Self {
         Self {
+            observations: Arc::default(),
             events,
             history: Arc::default(),
             membership_changed: Arc::default(),
             byte_limit: MAX_DELTA_BYTES,
+        }
+    }
+
+    pub(crate) fn listen(&self) -> Option<broadcast::Receiver<(Instant, Observation)>> {
+        let (sender, receiver) = broadcast::channel(256);
+        self.observations.set(sender).ok()?;
+        Some(receiver)
+    }
+
+    pub(crate) fn observe(&self, observation: Observation) {
+        if let Some(sender) = self.observations.get() {
+            let _ = sender.send((Instant::now(), observation));
         }
     }
 
@@ -43,6 +67,18 @@ impl EventPublisher {
     pub(crate) fn send(&self, mut event: ServerEvent) -> bool {
         if matches!(event, ServerEvent::WorkspaceMembershipChanged) {
             self.membership_changed.notify_one();
+        }
+        if matches!(
+            event,
+            ServerEvent::AgentStateChanged { .. }
+                | ServerEvent::PaneExited { .. }
+                | ServerEvent::PaneStatusChanged {
+                    status: PaneStatus::Exited { .. },
+                    ..
+                }
+                | ServerEvent::WorkspaceMembershipChanged
+        ) {
+            self.observe(Observation::Event(Box::new(event.clone())));
         }
         let mut bytes = match &event {
             ServerEvent::GridDelta(delta) => retained_delta_bytes(delta),

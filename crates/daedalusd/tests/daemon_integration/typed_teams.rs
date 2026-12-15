@@ -142,6 +142,7 @@ async fn typed_team_start_and_stop_open_and_close_agent_terminals() {
 #[tokio::test]
 async fn typed_agent_requests_are_started_or_declined_by_the_person() {
     let mut daemon = TypedFixture::bind(Some(SHARED), None, None).await;
+    daemon.evidence_scenario = Some("typed_agent_requests_are_started_or_declined_by_the_person");
     assert_eq!(
         daemon
             .wire(ClientMessage::Authenticate {
@@ -215,6 +216,11 @@ async fn typed_agent_requests_are_started_or_declined_by_the_person() {
 
     let requests = board(&mut daemon, workspace_id).await.agent_requests;
     assert_eq!(requests.len(), 2);
+    let status = || Action::AutomationStatus { workspace_id };
+    let ActionValue::Automation(pending) = daemon.action(status()).await.unwrap() else {
+        panic!()
+    };
+    assert!(pending.helpers.is_empty());
     let grown = started(
         team(
             &mut daemon,
@@ -247,6 +253,44 @@ async fn typed_agent_requests_are_started_or_declined_by_the_person() {
     assert!(on_board.agent_requests.is_empty());
     assert_eq!(on_board.participants.len(), 2);
 
+    let ActionValue::Automation(state) = daemon.action(status()).await.unwrap() else {
+        panic!()
+    };
+    let [link] = state.helpers.as_slice() else {
+        panic!("expected exactly one approved helper")
+    };
+    let pane = |name| {
+        on_board
+            .participants
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .pane
+    };
+    assert_eq!(link.parent, pane("lead"));
+    assert_eq!(link.helper, pane("docs"));
+    assert!(!link.stop_with_parent);
+    let lifetime = |helper, stop_with_parent| Action::AutomationLifetime {
+        workspace_id,
+        helper,
+        stop_with_parent,
+    };
+    assert!(matches!(
+        as_lead(lifetime(link.helper, true)).await,
+        Err(ProtoError::Unauthorized(_))
+    ));
+    assert!(daemon.action(lifetime(link.parent, true)).await.is_err());
+    for enabled in [true, false] {
+        let ActionValue::Automation(updated) =
+            daemon.action(lifetime(link.helper, enabled)).await.unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(updated.helpers[0].stop_with_parent, enabled);
+    }
+    assert!(
+        matches!(as_lead(status()).await,Ok(Reply::ActionV2(reply)) if matches!(reply.result,ActionValue::Automation(_)))
+    );
     let ActionValue::Rpc(_) = daemon
         .action(Action::TeamStop { workspace_id })
         .await

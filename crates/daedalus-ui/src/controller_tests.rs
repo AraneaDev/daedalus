@@ -32,6 +32,7 @@ struct Workbench {
 }
 
 mod agent_board;
+mod automation;
 
 mod coverage_paths;
 mod membership;

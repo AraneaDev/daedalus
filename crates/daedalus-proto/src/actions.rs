@@ -255,6 +255,8 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("recovery.discard", "Discarded saved terminal"),
     ("recovery.history", "Changed terminal history recording"),
     ("recovery.clear", "Cleared saved terminal history"),
+    ("automation.rule", "Updated automation rule"),
+    ("automation.lifetime", "Updated helper lifetime"),
     ("terminal.save_tasks", "Changed terminal tasks"),
     ("terminal.new_shell", "Opened shell"),
     ("terminal.paste_image", "Pasted image path"),

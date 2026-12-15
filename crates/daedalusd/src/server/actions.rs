@@ -169,6 +169,35 @@ async fn execute_domain(
         ));
     }
     match request {
+        ActionRequest::AutomationStatus { workspace_id } => Ok((
+            ActionValue::Automation(registry.automation_status(workspace_id).await?),
+            Some(workspace_id),
+            false,
+        )),
+        ActionRequest::AutomationRule { workspace_id, rule } => {
+            require_person(origin)?;
+            registry.set_automation_rule(workspace_id, rule).await?;
+            Ok((
+                ActionValue::Automation(registry.automation_status(workspace_id).await?),
+                Some(workspace_id),
+                true,
+            ))
+        }
+        ActionRequest::AutomationLifetime {
+            workspace_id,
+            helper,
+            stop_with_parent,
+        } => {
+            require_person(origin)?;
+            registry
+                .set_helper_lifetime(workspace_id, helper, stop_with_parent)
+                .await?;
+            Ok((
+                ActionValue::Automation(registry.automation_status(workspace_id).await?),
+                Some(workspace_id),
+                true,
+            ))
+        }
         ActionRequest::TerminalTasks { workspace_id } => {
             require_terminal_person(origin)?;
             Ok((
@@ -778,6 +807,22 @@ mod tests {
             .unwrap()
             .id;
         let requests = [
+            ActionRequest::AutomationLifetime {
+                workspace_id,
+                helper: daedalus_proto::PaneId::new(),
+                stop_with_parent: true,
+            },
+            ActionRequest::AutomationRule {
+                workspace_id,
+                rule: daedalus_proto::actions_v2::AutomationRule {
+                    id: Uuid::new_v4(),
+                    source: daedalus_proto::PaneId::new(),
+                    trigger: "blocked".into(),
+                    action: "record".into(),
+                    target: None,
+                    enabled: true,
+                },
+            },
             ActionRequest::TeamStart {
                 workspace_id,
                 name: "Team".into(),
@@ -834,6 +879,8 @@ mod tests {
                 "agent.request.decline",
                 "agent.request.start",
                 "agent.start",
+                "automation.lifetime",
+                "automation.rule",
                 "team.shape.delete",
                 "team.shape.save",
                 "team.start",

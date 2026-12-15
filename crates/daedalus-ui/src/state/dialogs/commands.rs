@@ -5,6 +5,27 @@ pub use crate::ui_commands::AgentReplacement;
 use daedalus_proto::{ActivityCursor, Assignment, PaneId, WorkspaceId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleKind {
+    ForwardFailure,
+    RecordFailure,
+    RecordBlocked,
+    RecordDone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutomationChoice {
+    Notice,
+    Refresh,
+    New,
+    Sources(RuleKind),
+    Targets(PaneId),
+    Review(RuleKind, PaneId, Option<PaneId>),
+    SetRule(Box<daedalus_proto::actions_v2::AutomationRule>),
+    ReviewStop(PaneId, PaneId),
+    Lifetime(PaneId, bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryChoice {
     Notice,
     Refresh,
@@ -63,6 +84,10 @@ pub enum SessionAction {
         pane: PaneId,
         navigation: u64,
     },
+    Automation {
+        choice: AutomationChoice,
+        label: String,
+    },
     Recovery {
         choice: RecoveryChoice,
         label: String,
@@ -119,6 +144,7 @@ impl SessionAction {
             Self::ReplaceWithCustomAgent { .. } => "Custom command".into(),
             Self::ImageReview { label, .. }
             | Self::Task { label, .. }
+            | Self::Automation { label, .. }
             | Self::Recovery { label, .. } => label.clone(),
             Self::WorkspaceActivity { row, .. } => row.label(),
         }
@@ -147,6 +173,7 @@ pub enum WorkspaceLaunchAction {
     Worktrees,
     Status,
     Diagnostics,
+    Automation,
     Recovery,
     Activity,
     StartDefaultTerminals,
@@ -166,6 +193,7 @@ impl WorkspaceLaunchAction {
             Self::Worktrees => "Worktrees",
             Self::Status => "Manage status",
             Self::Diagnostics => "Diagnostics",
+            Self::Automation => "Automation and helpers",
             Self::Recovery => "Recovery",
             Self::Activity => "Activity",
             Self::StartDefaultTerminals => "Start default terminals",

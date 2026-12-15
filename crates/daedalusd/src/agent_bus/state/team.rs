@@ -1,9 +1,9 @@
 use super::{State, invalid, now_ms, require_text};
-use daedalus_proto::ProtoError;
 use daedalus_proto::agent_bus::{EventKind, PERSON, Reply};
 use daedalus_proto::agent_team::{
     AgentClient, AgentRequest, Permissions, Place, RoleRow, Team, validate_rows,
 };
+use daedalus_proto::{PaneId, ProtoError};
 use uuid::Uuid;
 
 const REASON_LIMIT: usize = 512;
@@ -24,6 +24,12 @@ pub(crate) enum TeamOp {
     Request(Uuid),
     /// The person started the agent a request asked for.
     RequestStarted { request: Uuid, name: String },
+    /// Deliver only to the same parent that requested the helper.
+    HelperReport {
+        parent: PaneId,
+        to: String,
+        text: String,
+    },
     /// The person declined a request.
     Decline {
         request: Uuid,
@@ -37,6 +43,7 @@ pub(crate) enum TeamOp {
 pub(crate) enum TeamOpReply {
     Done,
     Request(AgentRequest),
+    Started(Option<PaneId>),
     Ended(Option<Team>),
 }
 
@@ -45,6 +52,7 @@ impl State {
     pub(in crate::agent_bus) fn team_write(
         &mut self,
         op: TeamOp,
+        panes: &super::PaneAvailability,
     ) -> Result<(TeamOpReply, bool), ProtoError> {
         match op {
             TeamOp::Begin(team) => {
@@ -52,6 +60,7 @@ impl State {
                     return Err(invalid("A team is already running in this workspace."));
                 }
                 self.agent_requests.clear();
+                self.request_parents.clear();
                 self.team = Some(team);
                 Ok((TeamOpReply::Done, true))
             }
@@ -82,6 +91,7 @@ impl State {
                 .map(|request| (TeamOpReply::Request(request), false))
                 .ok_or_else(missing_request),
             TeamOp::RequestStarted { request, name } => {
+                let parent = self.request_parents.remove(&request);
                 let request = self.take_request(request)?;
                 let team = self
                     .team
@@ -93,9 +103,22 @@ impl State {
                     name: name.clone(),
                 })?;
                 self.tell_requester(&request, format!("Started {name} for your request."))?;
+                Ok((TeamOpReply::Started(parent), true))
+            }
+            TeamOp::HelperReport { parent, to, text } => {
+                if self.participants.get(&to) != Some(&parent) || !panes.online.contains(&parent) {
+                    return Ok((TeamOpReply::Done, false));
+                }
+                self.record(EventKind::Message {
+                    from: PERSON.into(),
+                    to,
+                    text,
+                })?;
+                self.helper_recipients.insert(self.sequence, parent);
                 Ok((TeamOpReply::Done, true))
             }
             TeamOp::Decline { request, reason } => {
+                self.request_parents.remove(&request);
                 let request = self.take_request(request)?;
                 let mut text = format!("Your request for {} was declined.", request.role);
                 if let Some(reason) = reason.map(|reason| reason.trim().to_owned())
@@ -114,6 +137,7 @@ impl State {
             TeamOp::End => {
                 let changed = self.team.is_some() || !self.agent_requests.is_empty();
                 self.agent_requests.clear();
+                self.request_parents.clear();
                 Ok((TeamOpReply::Ended(self.team.take()), changed))
             }
         }
@@ -186,6 +210,8 @@ impl State {
             reason,
             requested_at_ms: now_ms(),
         };
+        self.request_parents
+            .insert(request.id, self.participant(&request.from)?);
         self.agent_requests.push(request.clone());
         self.record(EventKind::AgentRequested { request })?;
         Ok(self.updated())

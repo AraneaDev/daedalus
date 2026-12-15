@@ -49,6 +49,7 @@ export default defineConfig({
           { text: 'Workspaces and terminals', link: '/guide/workspaces' },
           { text: 'Widgets and sharing', link: '/guide/widgets' },
           { text: 'Agent coordination', link: '/guide/agent-coordination' },
+          { text: 'Agent manual', link: '/guide/agent-manual' },
           { text: 'Browser workbench', link: '/guide/browser' },
           { text: 'Remote daemon', link: '/guide/remote' },
         ],

@@ -1771,3 +1771,5 @@ async fn remove_all_clean_waits_for_a_start_in_another_workspace_on_the_same_fol
     assert!(scout.exists());
     fixture.close().await;
 }
+
+mod helpers;
