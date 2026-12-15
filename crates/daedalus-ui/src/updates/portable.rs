@@ -34,6 +34,8 @@ fn owned(_path: &Path, meta: &fs::Metadata) -> bool {
 mod windows;
 #[cfg(windows)]
 use windows::owned;
+#[cfg(all(windows, test))]
+pub(super) use windows::set_new_owner;
 
 pub(super) fn managed(dir: &Path, exe: &Path) -> io::Result<()> {
     let folder = dir.join("portable");
@@ -123,6 +125,8 @@ pub(super) fn install(
             .as_file()
             .set_permissions(fs::Permissions::from_mode(0o700))?;
     }
+    #[cfg(windows)]
+    windows::set_new_owner(stage.path())?;
     stage.as_file().sync_all()?;
     managed(dir, exe)?;
     if Mode::load(dir)? != Mode::Automatic {

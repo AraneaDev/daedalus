@@ -87,6 +87,10 @@ fn fixture() -> Option<(tempfile::TempDir, PathBuf)> {
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(folder.join("managed-v1"), fs::Permissions::from_mode(0o600)).unwrap();
     }
+    #[cfg(windows)]
+    for path in [&folder, &exe, &folder.join("managed-v1")] {
+        portable::set_new_owner(path).unwrap();
+    }
     Mode::Automatic.save(dir.path()).unwrap();
     #[cfg(unix)]
     if nix::unistd::Uid::effective().is_root() {
@@ -120,6 +124,7 @@ fn managed_replacement_keeps_previous_image_and_ignores_daemon() {
     .unwrap();
     assert!(result.contains("next launch"));
     assert_eq!(fs::read(&exe).unwrap(), payload);
+    portable::managed(dir, &exe).expect("replacement remains user-owned and eligible");
     assert_eq!(
         fs::read(dir.join("portable/daedalus-ui.previous")).unwrap(),
         b"old client"
@@ -211,6 +216,8 @@ fn delayed_check_preserves_the_first_upgrade_and_rollback_copy() {
                 fs::rename(&exe, &backup)?;
                 fs::copy(&backup, &exe)?;
                 fs::write(&exe, installed)?;
+                #[cfg(windows)]
+                portable::set_new_owner(&exe)?;
                 return Ok(RELEASE);
             }
             if request.ends_with(".sha256") {
