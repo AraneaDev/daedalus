@@ -118,6 +118,8 @@ async fn negotiate(
             "Unexpected response to daemon handshake.".into(),
         )));
     };
+    daedalus_proto::hosts::check_protocol(&info)
+        .map_err(|error| RpcError::Proto(ProtoError::InvalidRequest(error.to_string())))?;
     let _ = conn
         .call(ClientMessage::Subscribe {
             pane_ids: None,

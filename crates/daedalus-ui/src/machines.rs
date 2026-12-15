@@ -1,9 +1,9 @@
 //! Session-scoped, read-only observers for inactive machines.
 use crate::bridge::exchange;
-use daedalus_proto::remote::{SshTarget, SshTunnel};
+pub use daedalus_proto::hosts::{MachineEndpoint, diagnose_host};
 use daedalus_proto::transport::IpcStream;
 use daedalus_proto::{ClientMessage, ProtoError, ResponsePayload, WorkspaceInfo};
-use std::path::{Path, PathBuf};
+
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -15,16 +15,10 @@ const INITIAL_RETRY: Duration = Duration::from_secs(1);
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
-pub struct MachineEndpoint {
-    pub id: Uuid,
-    pub endpoint: PathBuf,
-    pub token: Option<String>,
-}
-
-#[derive(Clone)]
 pub struct HostSnapshot {
     pub id: Uuid,
     pub connection: Uuid,
+    pub version: Option<String>,
     pub result: Result<Vec<WorkspaceInfo>, String>,
 }
 
@@ -51,6 +45,7 @@ impl Monitor {
                         notify(HostSnapshot {
                             id: host.id,
                             connection: Uuid::new_v4(),
+                            version: None,
                             result: Err("Could not start machine monitor".into()),
                         });
                     }
@@ -72,62 +67,41 @@ async fn observe(host: MachineEndpoint, notify: Arc<dyn Fn(HostSnapshot) + Send 
     let mut retry = INITIAL_RETRY;
     loop {
         let connection = Uuid::new_v4();
-        let mut publish = |result: Result<Vec<WorkspaceInfo>, String>| {
+        let mut publish = |version: Option<String>, result: Result<Vec<WorkspaceInfo>, String>| {
             if previous.as_ref() != Some(&result) {
                 previous = Some(result.clone());
                 notify(HostSnapshot {
                     id: host.id,
                     connection,
+                    version,
                     result,
                 });
             }
         };
-        let Err(error) = connected(&host, |workspaces| {
+        let Err(error) = connected(&host, |version, workspaces| {
             retry = INITIAL_RETRY;
-            publish(Ok(workspaces));
+            publish(Some(version), Ok(workspaces));
         })
         .await;
-        publish(Err(error.into()));
+        publish(None, Err(error));
         sleep(retry).await;
         retry = (retry * 2).min(MAX_RETRY);
     }
 }
 
-async fn connect_endpoint(endpoint: &Path) -> std::io::Result<(IpcStream, Option<SshTunnel>)> {
-    let tunnel = if let Some(uri) = endpoint.to_str().filter(|uri| uri.starts_with("ssh://")) {
-        let target = SshTarget::parse(uri).map_err(std::io::Error::other)?;
-        Some(SshTunnel::start_background(target).await?)
-    } else {
-        None
-    };
-    let address = tunnel.as_ref().map_or(endpoint, |ssh| ssh.local_endpoint());
-    Ok((IpcStream::connect(address).await?, tunnel))
-}
-
 async fn connected(
     host: &MachineEndpoint,
-    mut publish: impl FnMut(Vec<WorkspaceInfo>),
-) -> Result<std::convert::Infallible, &'static str> {
-    let (mut stream, _tunnel) = timeout(Duration::from_secs(15), connect_endpoint(&host.endpoint))
-        .await
-        .map_err(|_| "Connection timed out")?
-        .map_err(|_| "Could not connect to machine")?;
-    if let Some(token) = host.token.as_ref().filter(|token| !token.is_empty()) {
-        let auth = ClientMessage::Authenticate {
-            token: token.clone(),
-        };
-        if !matches!(read(&mut stream, 1, auth).await?, ResponsePayload::Ok) {
-            return Err("Unexpected authentication response");
-        }
-    }
-    let mut id = 2;
+    mut publish: impl FnMut(String, Vec<WorkspaceInfo>),
+) -> Result<std::convert::Infallible, String> {
+    let mut peer = diagnose_host(host).await.map_err(|e| e.to_string())?;
+    let mut id = 3;
     loop {
         let ResponsePayload::Workspaces(workspaces) =
-            read(&mut stream, id, ClientMessage::ListWorkspaces).await?
+            read(&mut peer.stream, id, ClientMessage::ListWorkspaces).await?
         else {
-            return Err("Unexpected workspace response");
+            return Err("Unexpected workspace response".into());
         };
-        publish(workspaces);
+        publish(peer.version.clone(), workspaces);
         id += 1;
         sleep(POLL).await;
     }
@@ -157,6 +131,7 @@ mod tests {
     use super::*;
     use daedalus_proto::transport::IpcListener;
     use daedalus_proto::{PaneId, Request, ServerMessage, WorkspaceId, read_frame, write_frame};
+    use std::path::PathBuf;
     use tokio::sync::mpsc;
 
     async fn endpoint(path: PathBuf, token: Option<String>) -> (MachineEndpoint, IpcListener) {
@@ -181,6 +156,19 @@ mod tests {
         write_frame(stream, &ServerMessage::Response { id, result })
             .await
             .unwrap();
+    }
+
+    async fn hello(stream: &mut IpcStream) {
+        let id = request(stream, ClientMessage::Ping).await;
+        reply(
+            stream,
+            id,
+            Ok(ResponsePayload::Pong(daedalus_proto::PongInfo {
+                version: "0.0.53".into(),
+                ..Default::default()
+            })),
+        )
+        .await;
     }
 
     async fn list(stream: &mut IpcStream, workspace: &WorkspaceInfo) {
@@ -219,6 +207,8 @@ mod tests {
             });
             let mut first = local.accept().await.unwrap();
             let mut second = remote.accept().await.unwrap();
+            hello(&mut first).await;
+            hello(&mut second).await;
             let mut project = workspace();
             let mut other = project.clone();
             other.name = "remote".into();
@@ -250,6 +240,7 @@ mod tests {
             assert_eq!(updated.result, Ok(vec![project]));
 
             let mut replacement = remote.accept().await.unwrap();
+            hello(&mut replacement).await;
             list(&mut replacement, &other).await;
             let restored = rx.recv().await.unwrap();
             assert_eq!(restored.id, b.id);
@@ -290,6 +281,53 @@ mod tests {
             let error = rx.recv().await.unwrap().result.unwrap_err();
             assert!(error.contains("Authentication"));
             assert!(!error.contains(&token));
+
+            // Correct the login on the fake peer without restarting the desktop.
+            let mut retry = listener.accept().await.unwrap();
+            let id = request(&mut retry, ClientMessage::Authenticate { token }).await;
+            reply(&mut retry, id, Ok(ResponsePayload::Ok)).await;
+            hello(&mut retry).await;
+            let ws = workspace();
+            list(&mut retry, &ws).await;
+            let snapshot = rx.recv().await.unwrap();
+            assert_eq!(snapshot.version.as_deref(), Some("0.0.53"));
+            assert_eq!(snapshot.result, Ok(vec![ws]));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn phase_12_host_version_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, mut listener) = endpoint(dir.path().join("old"), None).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _monitor = Monitor::start(vec![host], move |event| {
+            let _ = tx.send(event);
+        });
+        timeout(Duration::from_secs(5), async {
+            let mut stream = listener.accept().await.unwrap();
+            let id = request(&mut stream, ClientMessage::Ping).await;
+            let info = daedalus_proto::PongInfo {
+                version: "9.0.0".into(),
+                action_api_version: Some(99),
+                home_dir: Some("/Users/test".into()),
+                ..Default::default()
+            };
+            reply(&mut stream, id, Ok(ResponsePayload::Pong(info))).await;
+            let error = rx.recv().await.unwrap().result.unwrap_err();
+            assert!(
+                error.contains("Incompatible")
+                    && error.contains("Update")
+                    && error.contains("macOS"),
+                "{error}"
+            );
+            assert!(
+                read_frame::<_, Request>(&mut stream)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
         })
         .await
         .unwrap();

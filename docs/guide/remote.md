@@ -121,11 +121,32 @@ for details.
 
 ## Saved machines
 
-Open **Machines** from the desktop command palette. Add an SSH endpoint, give it a
-name and optionally supply the name of a token variable. Added machines connect for
-read-only monitoring. They need a running daemon and non-interactive SSH access.
-Use **Test connection** to check an endpoint. Disable monitoring to disconnect an
-inactive machine. Switch to another machine before disabling or removing the current one.
+Open **Machines** from the desktop command palette to set up a trusted host.
+
+1. Choose **Import** for literal aliases from `~/.ssh/config`. Review the alias,
+   host name and any proxy commands before you enable monitoring. Imports start
+   disabled and use the remote TCP default. For a custom socket, choose **Add SSH
+   machine** instead, enter a name and endpoint, then optionally enter a token
+   variable name. Adding an endpoint enables read-only monitoring immediately.
+2. Search for **Sign in manually**. Run the displayed command in your own local
+   terminal, for example `ssh -- devbox`. Verify the host key independently and
+   load your key in your SSH agent. Daedalus needs a login that works without
+   prompts. Never type passwords, private keys or token values into Machines.
+3. Choose **Test connection** to refresh SSH credentials and check the daemon
+   version over a new tunnel. This uses the current SSH agent and leaves the
+   active terminal alone. If login fails, fix it in the local terminal and test
+   again. Reopen Machines and select the connected host, workspace or pane.
+
+An unreachable host needs a network, alias or port check. If SSH works but the
+daemon is unavailable, check the forwarded socket and [start the service](#keep-the-daemon-running).
+For a missing or incompatible daemon, [install the matching release](getting-started.md#install)
+on the remote host and restart the service. Use the distribution package on Linux,
+the `.pkg` on macOS or the `.msi` on Windows. The platform hint uses the daemon’s
+home path when available. Confirm the OS before installing. The test checks the
+advertised action protocol and accepts older peers that omit this field.
+
+Disable monitoring to disconnect an inactive machine. Switch to another machine
+before disabling, removing or changing the token variable of the current one.
 
 The CLI shares the same directory of machines. For example, with a remote Unix socket
 that does not require a token, run the following commands.
@@ -148,13 +169,15 @@ that endpoint. Selecting a saved machine with a missing variable fails.
 
 Both clients use the file next to the selected configuration, for example
 `config.hosts.json` for `config.toml`. Use the same `--config` path in both clients.
-Restart the desktop to load CLI edits and changed environment variables.
+The desktop checks for edits every five seconds with Machines closed and when you
+open or refresh the picker. Invalid edits leave the last valid directory in use.
+Changes to the active endpoint, token reference or enabled state wait until you switch
+back to the primary machine. If the directory changes during review, choose again.
 
-**Import** and `daedalus-ctl host import` read literal aliases from `~/.ssh/config`.
-Review each imported alias before enabling it. Check the SSH configuration as well,
-including proxy commands. An alias without a socket path uses the remote TCP default.
-For a custom socket or token variable, remove the imported entry and add the endpoint
-explicitly. An explicit CLI `--host` or test can reach a disabled entry.
+Use **Change token variable** to select a different variable available when the
+desktop started. Restart the desktop if you changed the environment itself.
+The CLI reads the current environment on each invocation. Use `daedalus-ctl host import`
+to import aliases for review. An explicit CLI `--host` or test can reach a disabled entry.
 
 Search by machine, workspace or pane. The picker prioritizes pins and attention across
 hosts. Refresh the list to see changes while it is open. Selecting a result changes the

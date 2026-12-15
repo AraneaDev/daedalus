@@ -90,6 +90,11 @@ fn explicit_connections_use_only_the_selected_hosts_credentials() {
         &ssh,
         r#"#!/bin/sh
 set -eu
+if [ -n "${MOCK_FAILURE:-}" ]; then
+    [ "$1" = "-o" ] && [ "$2" = "BatchMode=yes" ] || exit 1
+    echo "$MOCK_FAILURE secret-remote" >&2
+    exit 255
+fi
 while [ "$1" != "-L" ]; do shift; done
 export MOCK_SSH_FORWARD="$2" MOCK_SSH_ALIAS="$4"
 exec "$TEST_BINARY" --exact fake_ssh --nocapture
@@ -112,6 +117,26 @@ exec "$TEST_BINARY" --exact fake_ssh --nocapture
             "DAEDALUS_HOST_TOKEN_LAB",
         ],
     );
+    for (failure, message) in [
+        (
+            "Permission denied (publickey)",
+            "SSH login required. Verify the host key and sign in with ssh -- worker",
+        ),
+        ("Could not resolve hostname", "Host unreachable"),
+    ] {
+        let out = cli(&dir)
+            .env("PATH", dir.path())
+            .env("MOCK_FAILURE", failure)
+            .args(["host", "test", "Lab"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains(message) && !error.contains("secret-"),
+            "{error}"
+        );
+    }
     for args in [["--host", "offline", "ping"], ["host", "test", "Lab"]] {
         let out = cli(&dir)
             .env("PATH", dir.path())

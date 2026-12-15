@@ -22,6 +22,8 @@ pub enum MachineChoice {
     Rename(Uuid),
     SaveName(Uuid),
     Test(Uuid),
+    TokenVariable(Uuid),
+    SaveTokenVariable(Uuid),
     Review {
         id: Uuid,
         enabled: bool,

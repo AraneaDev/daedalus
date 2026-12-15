@@ -15,6 +15,7 @@ use daedalus_ui::{
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -60,6 +61,7 @@ pub(super) struct Machines {
     primary: BridgeConfig,
     pub tokens: HashMap<String, String>,
     book: HostBook,
+    pub reload_at: Instant,
     read_error: Option<String>,
     active: Uuid,
     pub generation: Uuid,
@@ -82,6 +84,7 @@ impl Machines {
             tokens: HashMap::new(),
             read_error: book.as_ref().err().cloned(),
             book: book.unwrap_or_default(),
+            reload_at: Instant::now() + Duration::from_secs(5),
             active: PRIMARY,
             generation: Uuid::new_v4(),
             connection: None,
@@ -204,33 +207,74 @@ impl DaedalusApp {
         std::env::home_dir().map(|home| home.join(".ssh/config"))
     }
 
-    pub(super) fn edit_machine(&mut self, edit: HostEdit) -> Result<(), String> {
-        let active = self.machines.active;
-        if matches!(&edit,HostEdit::Remove{id}|HostEdit::Enable{id,enabled:false} if *id==active) {
-            return Err("Switch machines before removing or disabling this host.".into());
+    /// Never change the target behind a live bridge, even if an external editor
+    /// reuses a saved UUID. Defer the catalog until the user switches back.
+    pub(super) fn reload_machines(&mut self) -> bool {
+        let m = &mut self.machines;
+        m.reload_at = Instant::now() + Duration::from_secs(5);
+        let book = match HostBook::load(&m.profile) {
+            Ok(book) => book,
+            Err(error) => {
+                m.read_error = Some(error);
+                return false;
+            }
+        };
+        m.read_error = None;
+        if book == m.book {
+            return false;
         }
-        let book = HostBook::edit(&self.machines.profile, edit)?;
+        if let Some(active) = m.book.hosts.iter().find(|h| h.id == m.active)
+            && !book.hosts.iter().any(|h| {
+                h.id == active.id
+                    && h.enabled
+                    && h.endpoint == active.endpoint
+                    && h.token_env == active.token_env
+            })
+        {
+            m.read_error =
+                Some("Active host changed. Switch to primary to reload machines.".into());
+            return false;
+        }
+        self.apply_machines(book);
+        true
+    }
+
+    fn apply_machines(&mut self, book: HostBook) {
         self.machines.book = book;
         self.machines.read_error = None;
-        if !self.machines.enabled(active) {
-            self.choose_machine(PRIMARY, None, None, None);
-        } else {
-            if active != PRIMARY {
-                self.state.remote_host = Some(self.machines.name(active));
-            }
-            self.start_monitors();
+        if self.machines.active != PRIMARY {
+            self.state.remote_host = Some(self.machines.name(self.machines.active));
         }
+        self.start_monitors();
+    }
+
+    pub(super) fn edit_machine(&mut self, edit: HostEdit) -> Result<(), String> {
+        let active = self.machines.active;
+        if matches!(
+            &edit,
+            HostEdit::Remove { id }
+                | HostEdit::Enable { id, enabled: false }
+                | HostEdit::TokenVariable { id, .. } if *id == active
+        ) {
+            return Err(
+                "Switch machines before removing, disabling or changing credentials for this host."
+                    .into(),
+            );
+        }
+        let book =
+            HostBook::edit_if_current(&self.machines.profile, edit, Some(&self.machines.book))?;
+        self.apply_machines(book);
         Ok(())
     }
 
     pub(super) fn start_monitors(&mut self) {
-        if self.proxy.is_none() {
-            return;
-        }
         let m = &mut self.machines;
         m.watches.clear();
         m.snapshots.clear();
         m.errors.clear();
+        if self.proxy.is_none() {
+            return;
+        }
         let ids = std::iter::once(PRIMARY)
             .chain(m.book.hosts.iter().filter(|h| h.enabled).map(|h| h.id))
             .filter(|id| *id != m.active)
@@ -262,6 +306,9 @@ impl DaedalusApp {
         Ok(())
     }
     pub(super) fn test_machine(&mut self, id: Uuid) -> Result<(), String> {
+        if !self.machines.enabled(id) {
+            return Err("Review and enable the host before testing.".into());
+        }
         self.watch_machine(id, true)
     }
 
@@ -276,7 +323,13 @@ impl DaedalusApp {
         let mut notice = None;
         if testing {
             notice = Some(match &snapshot.result {
-                Ok(_) => (format!("{name} connected"), false),
+                Ok(_) => (
+                    format!(
+                        "{name} connected · daedalusd v{}",
+                        snapshot.version.as_deref().unwrap_or("unknown")
+                    ),
+                    false,
+                ),
                 Err(e) => (format!("{name} — {e}"), true),
             });
             if id == m.active || !m.enabled(id) {
@@ -338,7 +391,8 @@ impl DaedalusApp {
             self.show_toast("Enable the machine before connecting.", true);
             return;
         };
-        if pane.is_some() && workspace.is_none()
+        if connection.is_some() && connection != row.connection
+            || pane.is_some() && workspace.is_none()
             || workspace.is_some_and(|ws| {
                 connection.is_none()
                     || connection != row.connection
@@ -384,6 +438,20 @@ impl DaedalusApp {
             profile,
             self.default_agent_override,
         );
+        // Self::new loaded the current catalog. Apply deferred edits before
+        // restarting monitors so a removed host never gets a fresh tunnel.
+        if next.machines.read_error.is_none() {
+            if row.primary {
+                self.machines.book = std::mem::take(&mut next.machines.book);
+                self.machines.read_error = None;
+            } else if next.machines.book != self.machines.book {
+                self.show_toast(
+                    "Machines changed. Switch to primary and review the hosts.",
+                    true,
+                );
+                return;
+            }
+        }
         next.state.remote_host = if row.primary {
             row.endpoint
                 .strip_prefix("ssh://")

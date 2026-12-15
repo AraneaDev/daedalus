@@ -126,3 +126,92 @@ fn machines_delayed_task_confirmation_cannot_override_new_navigation() {
     assert_eq!(app.state.active_workspace_id, Some(other.id));
     assert!(!app.machines.input_blocked());
 }
+
+#[test]
+fn phase_12_host_invalid_reload() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let path = app.machines.profile.with_extension("hosts.json");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    app.open_machines();
+    assert_eq!(app.machine_rows()[1].id, id);
+    assert!(app.machine_rows()[0].error.is_some());
+    std::fs::write(&path, valid.replace("Build", "Builder")).unwrap();
+    app.open_machines();
+    assert_eq!(app.machine_rows()[1].name, "Builder");
+    assert!(app.machine_rows()[0].error.is_none());
+}
+
+#[test]
+fn phase_12_host_reload_never_retargets_active_input() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    app.choose_machine(id, None, None, None);
+    let generation = app.machines.generation;
+    let path = app.machines.profile.with_extension("hosts.json");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, valid.replace("ssh://build", "ssh://other")).unwrap();
+    assert!(!app.reload_machines());
+    assert_eq!(app.machines.generation, generation);
+    assert_eq!(app.machine_rows()[1].endpoint, "ssh://build");
+    assert_eq!(app.config.socket_path, std::path::Path::new("ssh://build"));
+    assert!(
+        app.edit_machine(HostEdit::Rename {
+            id,
+            name: "New".into()
+        })
+        .is_err()
+    );
+    app.choose_machine(Uuid::nil(), None, None, None);
+    assert_eq!(app.machine_rows()[1].endpoint, "ssh://other");
+    assert!(app.machine_rows()[0].active);
+}
+
+#[test]
+fn phase_12_host_review_cannot_enable_a_replaced_alias() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let config = w.root.path().join("ssh");
+    std::fs::write(&config, "Host trial").unwrap();
+    app.edit_machine(HostEdit::Import { path: config }).unwrap();
+    app.open_machines();
+    app.state.set_palette_query("trial".into());
+    app.confirm_machine(0);
+    let path = app.machines.profile.with_extension("hosts.json");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, valid.replace("ssh://trial", "ssh://changed")).unwrap();
+    app.confirm_machine(1);
+    let host = &app.machine_rows()[1];
+    assert_eq!(host.endpoint, "ssh://changed");
+    assert!(!host.enabled);
+    assert!(w.idle());
+}
+
+#[test]
+fn phase_12_host_refreshes_token_reference_without_restarting() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let key = "DAEDALUS_HOST_TOKEN_NEW";
+    app.machines.tokens.insert(key.into(), "only-new".into());
+    app.edit_machine(HostEdit::Add {
+        name: "Build".into(),
+        endpoint: "ssh://build".into(),
+        token_env: Some("DAEDALUS_HOST_TOKEN_MISSING".into()),
+    })
+    .unwrap();
+    let id = app.machine_rows()[1].id;
+    app.choose_machine(id, None, None, None);
+    assert!(app.machine_rows()[0].active);
+    app.open_machines();
+    app.state.set_palette_query("change token variable".into());
+    app.confirm_machine(0);
+    app.state.set_palette_query(key.into());
+    app.confirm_machine(0);
+    let saved = std::fs::read_to_string(app.machines.profile.with_extension("hosts.json")).unwrap();
+    assert!(saved.contains(key) && !saved.contains("only-new"));
+    app.choose_machine(id, None, None, None);
+    assert_eq!(app.config.auth_token.as_deref(), Some("only-new"));
+}

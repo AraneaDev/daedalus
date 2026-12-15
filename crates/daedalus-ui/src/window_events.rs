@@ -249,6 +249,12 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Preserve the reviewed rows until the user confirms or dismisses them.
+        if Instant::now() >= self.machines.reload_at
+            && self.state.action_palette.machine_picker.is_none()
+        {
+            self.reload_machines();
+        }
         self.poll_workbench();
         if self
             .state
@@ -335,6 +341,13 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         if let Some(deadline) = next_deadline
             .into_iter()
             .chain(self.state.task_views.refresh_at)
+            .chain(
+                self.state
+                    .action_palette
+                    .machine_picker
+                    .is_none()
+                    .then_some(self.machines.reload_at),
+            )
             .chain(self.history.deadline())
             .chain(self.action_feed.deadline())
             .chain(self.workbench_sync.widget_refresh_at)
