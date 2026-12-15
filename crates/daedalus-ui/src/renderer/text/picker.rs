@@ -33,7 +33,7 @@ fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
 fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
     match action {
         SessionAction::ImageReview { .. } => WorkbenchIcon::Image,
-        SessionAction::Task { .. } => WorkbenchIcon::Split,
+        SessionAction::Machine { .. } | SessionAction::Task { .. } => WorkbenchIcon::Split,
         SessionAction::Launch { .. }
         | SessionAction::RunSavedRunner { .. }
         | SessionAction::ReplaceAgent { .. }
@@ -81,9 +81,9 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         GlobalCommand::ReloadPersonalization | GlobalCommand::WorkspaceSettings => {
             Some(WorkbenchIcon::Settings)
         }
-        GlobalCommand::WorkspaceSessions | GlobalCommand::ToggleTerminalLayout => {
-            Some(WorkbenchIcon::Split)
-        }
+        GlobalCommand::Machines
+        | GlobalCommand::WorkspaceSessions
+        | GlobalCommand::ToggleTerminalLayout => Some(WorkbenchIcon::Split),
         GlobalCommand::ResizeTerminalSplits | GlobalCommand::TakeTerminalResizeOwnership => {
             Some(WorkbenchIcon::TakeSize)
         }
@@ -173,7 +173,9 @@ impl TextRenderer {
         let s = layout.unit;
         let font_scale = s / self.scale_factor;
         if palette && state.action_palette.has_query() {
-            let (title, hint) = if let Some(task) = &state.action_palette.task_picker {
+            let (title, hint) = if let Some(machine) = &state.action_palette.machine_picker {
+                (machine.title, machine.hint)
+            } else if let Some(task) = &state.action_palette.task_picker {
                 task.labels()
             } else if state.action_palette.inbox {
                 (state.inbox.heading(), state.inbox_hint())
@@ -217,7 +219,9 @@ impl TextRenderer {
         if layout.visible.is_empty() {
             let row = layout.row(0);
             self.push_modal_line(ChromeLineSpec {
-                text: if state.action_palette.task_picker.is_some() {
+                text: if state.action_palette.machine_picker.is_some() {
+                    "No matching machines, workspaces or terminals."
+                } else if state.action_palette.task_picker.is_some() {
                     "No matching tasks or terminals."
                 } else if state.action_palette.inbox {
                     "No agents need you"
@@ -342,8 +346,17 @@ impl TextRenderer {
             } else {
                 theme.text_muted
             };
+            // Reserve room for the pane ID even when a long title is clipped.
+            let (label, pane_id) = match session_action {
+                Some(SessionAction::Machine {
+                    choice: crate::state::MachineChoice::Open { pane: Some(id), .. },
+                    label,
+                }) => (label.as_str(), Some(id.short())),
+                _ => (label.as_str(), None),
+            };
             let shortcut = command
                 .and_then(|command| command.shortcut(cfg!(target_os = "macos"), on_board))
+                .or(pane_id.as_deref())
                 .filter(|_| item_rect.width >= 220. * s);
             let icon = icon.map(|icon| {
                 (
@@ -355,7 +368,7 @@ impl TextRenderer {
                     },
                 )
             });
-            self.push_picker_row(theme, item_rect, &label, icon, ink, shortcut, s);
+            self.push_picker_row(theme, item_rect, label, icon, ink, shortcut, s);
         }
     }
 

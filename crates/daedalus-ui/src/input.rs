@@ -45,6 +45,7 @@ pub enum UiAction {
     ToggleAgentPicker,
     ToggleActionPalette,
     ToggleCommandPalette,
+    OpenMachines,
     OpenInbox,
     OpenInboxRow(uuid::Uuid),
     PinInbox,

@@ -123,6 +123,8 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
                 "Paste PNG path",
                 "Confirm the workspace and terminal before uploading to the daemon.".into(),
             )
+        } else if let Some(machine) = &state.action_palette.machine_picker {
+            (ACTIONS, machine.title, machine.hint.into())
         } else if let Some(task) = &state.action_palette.task_picker {
             (ACTIONS, task.labels().0, task.labels().1.into())
         } else if state.action_palette.is_automation() {

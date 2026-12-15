@@ -100,7 +100,13 @@ async fn negotiate(
             .call(ClientMessage::Authenticate {
                 token: token.to_owned(),
             })
-            .await?;
+            .await
+            .map_err(|error| match error {
+                RpcError::Proto(_) => {
+                    RpcError::Proto(ProtoError::Unauthorized("Authentication rejected".into()))
+                }
+                other => other,
+            })?;
         if !matches!(response, ResponsePayload::Ok) {
             return Err(RpcError::Proto(ProtoError::InvalidRequest(
                 "unexpected authentication response".into(),

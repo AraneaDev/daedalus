@@ -44,6 +44,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::remove_var("DAEDALUS_AUTH_TOKEN");
         std::env::remove_var("DAEDALUS_HUMAN_TOKEN");
         std::env::remove_var("DAEDALUS_AUTOMATION_TOKEN");
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with(daedalus_proto::hosts::TOKEN_ENV_PREFIX)
+            {
+                std::env::remove_var(key);
+            }
+        }
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

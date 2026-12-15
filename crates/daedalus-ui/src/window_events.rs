@@ -94,15 +94,8 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             }
         };
 
-        let sink = Arc::new(EventLoopProxySink {
-            proxy: proxy.clone(),
-            active_workspace: Arc::clone(&self.bridge_active_workspace),
-            default_agent: Arc::clone(&self.bridge_default_agent),
-        });
         #[cfg(target_os = "linux")]
         super::preferences::portal::watch_system_theme(proxy.clone());
-        let bridge = DaemonBridge::start(self.config.clone(), sink);
-
         window.set_visible(true);
         self.focused = window.has_focus();
         self.state.recap.focus(self.focused);
@@ -110,23 +103,23 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         self.window = Some(window);
         renderer.set_spacing(prefs.cell_width, prefs.line_height);
         self.renderer = Some(renderer);
-        self.bridge = Some(Box::new(move |command| bridge.send(command)));
+        self.start_machine_bridge();
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
-        let event = match event {
-            AppEvent::Daemon(event) => event,
+        match event {
+            AppEvent::Daemon(id, event) => self.route_machine_event(id, event),
+            AppEvent::Monitor(id, snapshot) => {
+                self.machine_update(id, snapshot);
+            }
             #[cfg(target_os = "linux")]
             AppEvent::SystemTheme(theme) => {
                 self.follow_system_theme(theme);
-                return;
             }
             AppEvent::Accessibility(event) => {
                 self.handle_accessibility_event(event);
-                return;
             }
-        };
-        self.handle_daemon_event(event);
+        }
     }
 
     fn window_event(
@@ -412,5 +405,23 @@ impl DaedalusApp {
                 .active_workspace_id
                 .zip(layout.agent_board.clone());
         }
+    }
+}
+
+impl DaedalusApp {
+    pub(super) fn start_machine_bridge(&mut self) {
+        let Some(proxy) = self.proxy.as_ref() else {
+            return;
+        };
+        let sink = Arc::new(EventLoopProxySink {
+            proxy: proxy.clone(),
+            generation: self.machines.generation,
+            active_workspace: Arc::clone(&self.bridge_active_workspace),
+            default_agent: Arc::clone(&self.bridge_default_agent),
+        });
+        let bridge = DaemonBridge::start(self.config.clone(), sink);
+
+        self.bridge = Some(Box::new(move |command| bridge.send(command)));
+        self.start_monitors();
     }
 }

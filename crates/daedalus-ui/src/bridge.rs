@@ -40,6 +40,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+pub(crate) use background_rpc::exchange;
 use daedalus_proto::{ClientMessage, PaneId, ProtoError, ResponsePayload, WorkspaceId};
 use launch::{
     connect_endpoint, daemon_startup_error, should_auto_spawn_daemon, spawn_daemon_detached,

@@ -118,7 +118,7 @@ fn editor_command(configured: &OsStr) -> Result<Command, ClientError> {
             command
         }
     };
-    command.env_remove("DAEDALUS_AUTH_TOKEN");
+    daedalus_proto::hosts::scrub_credentials(&mut command);
     Ok(command)
 }
 

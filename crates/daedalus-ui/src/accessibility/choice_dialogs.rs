@@ -169,7 +169,9 @@ impl ChoiceControls {
             };
             let mut input = named(
                 Role::SearchInput,
-                if let Some(task) = &state.action_palette.task_picker {
+                if let Some(machine) = &state.action_palette.machine_picker {
+                    machine.hint
+                } else if let Some(task) = &state.action_palette.task_picker {
                     task.labels().1
                 } else if state.action_palette.inbox {
                     "Search agents"
@@ -202,6 +204,8 @@ impl ChoiceControls {
                 "Agent presets"
             } else if state.action_palette.inbox {
                 "Agent inbox"
+            } else if let Some(machine) = &state.action_palette.machine_picker {
+                machine.title
             } else if global {
                 "Commands"
             } else if state.action_palette.is_replace_agent_picker() {

@@ -9,6 +9,8 @@ mod clipboard;
 mod daemon_events;
 mod diagnostics;
 mod dialog_actions;
+mod host_picker;
+mod host_runtime;
 mod inbox;
 mod keyboard;
 mod local_actions;
@@ -86,7 +88,8 @@ struct Args {
 
 #[allow(clippy::large_enum_variant)]
 enum AppEvent {
-    Daemon(UiEvent),
+    Daemon(uuid::Uuid, UiEvent),
+    Monitor(uuid::Uuid, daedalus_ui::machines::HostSnapshot),
     Accessibility(accesskit_winit::Event),
     #[cfg(target_os = "linux")]
     SystemTheme(Option<winit::window::Theme>),
@@ -99,6 +102,7 @@ impl From<accesskit_winit::Event> for AppEvent {
 }
 
 struct EventLoopProxySink {
+    generation: uuid::Uuid,
     proxy: EventLoopProxy<AppEvent>,
     active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
     default_agent: Arc<std::sync::Mutex<AgentPreset>>,
@@ -106,7 +110,9 @@ struct EventLoopProxySink {
 
 impl UiEventSink for EventLoopProxySink {
     fn emit(&self, event: UiEvent) {
-        let _ = self.proxy.send_event(AppEvent::Daemon(event));
+        let _ = self
+            .proxy
+            .send_event(AppEvent::Daemon(self.generation, event));
     }
 
     fn active_workspace_hint(&self) -> Option<WorkspaceId> {
@@ -122,6 +128,7 @@ impl UiEventSink for EventLoopProxySink {
 }
 
 struct DaedalusApp {
+    machines: host_runtime::Machines,
     config: BridgeConfig,
     ui_config: UiConfig,
     default_agent_override: Option<AgentPreset>,
@@ -220,6 +227,7 @@ impl DaedalusApp {
         profile: &std::path::Path,
         default_agent_override: Option<AgentPreset>,
     ) -> Self {
+        let machines = host_runtime::Machines::new(profile, config.clone());
         let preferences =
             daedalus_ui::view_preferences::ViewPreferences::new(profile, &config.socket_path);
         let theme_preference = preferences
@@ -241,6 +249,7 @@ impl DaedalusApp {
         let widget_directory = profile.with_extension("widgets");
         state.workspace_widgets = daedalus_ui::workspace_widgets::load_all(&widget_directory);
         Self {
+            machines,
             project_setups: Default::default(),
             widget_directory,
             workbench_sync: Default::default(),
@@ -342,6 +351,7 @@ impl DaedalusApp {
                 | UiCommand::Paste { .. }
                 | UiCommand::PasteImage(_)
         ) && (self.state.connection != ConnectionState::Connected
+            || self.machines.input_blocked()
             || self.state.terminal_input_notice().is_some())
         {
             return false;
@@ -398,7 +408,7 @@ impl DaedalusApp {
 
     fn ensure_active_workspace_panes(&mut self) {
         // Selecting a workspace after a restart must leave its offers dormant.
-        if !self.state.daemon_features.recovery {
+        if !self.state.daemon_features.recovery && self.state.remote_host.is_none() {
             self.start_default_panes();
         }
     }
@@ -551,6 +561,7 @@ impl DaedalusApp {
             UiAction::RunCargo(preset) => self.run_cargo_preset(preset),
             UiAction::WorkspaceSettings => self.open_workspace_settings(),
             UiAction::OpenWorkspaceSharing(workspace) => self.open_workspace_sharing(workspace),
+            UiAction::OpenMachines => self.open_machines(),
             UiAction::ReloadPersonalization => self.reload_personalization(),
             UiAction::ToggleStandardTheme => self.toggle_standard_theme(),
             UiAction::NewWorkspace => self.create_new_workspace(),
@@ -752,6 +763,7 @@ impl DaedalusApp {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    let tokens = host_runtime::take_tokens();
     // SAFETY: startup is still single-threaded. Clap has copied the credential for
     // RPC authentication and the daemon launch before any desktop helpers start.
     unsafe {
@@ -801,6 +813,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.agent,
     );
     app.state.remote_host = remote_host;
+    app.machines.tokens = tokens;
     event_loop.run_app(&mut app)?;
     Ok(())
 }

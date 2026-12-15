@@ -7,6 +7,7 @@ pub struct ActionPaletteState {
     pub open: bool,
     pub selected_index: usize,
     pub image_upload: Option<std::sync::Arc<super::ImageUpload>>,
+    pub machine_picker: Option<super::MachinePicker>,
     pub task_picker: Option<crate::state::tasks::TaskPicker>,
     pub session_actions: Option<Vec<SessionAction>>,
     pub global: bool,
@@ -23,6 +24,28 @@ pub struct ActionPaletteState {
 }
 
 impl ActionPaletteState {
+    pub fn has_query(&self) -> bool {
+        self.global || self.task_picker.is_some() || self.machine_picker.is_some()
+    }
+
+    pub(in crate::state) fn filter_session_choices(&mut self) {
+        let (choices, search) = if let Some(picker) = &self.task_picker {
+            (&picker.choices, picker.prompt.is_none())
+        } else if let Some(picker) = &self.machine_picker {
+            (&picker.choices, picker.search)
+        } else {
+            return;
+        };
+        let query = self.query.to_lowercase();
+        self.session_actions = Some(
+            choices
+                .iter()
+                .filter(|row| !search || row.label().to_lowercase().contains(&query))
+                .cloned()
+                .collect(),
+        );
+    }
+
     pub fn is_terminal_actions_picker(&self) -> bool {
         matches!(
             self.session_actions
@@ -38,6 +61,7 @@ impl ActionPaletteState {
         self.selected_index = 0;
         self.recovery = None;
         self.image_upload = None;
+        self.machine_picker = None;
         self.task_picker = None;
         self.session_actions = None;
         self.global = false;
@@ -109,6 +133,7 @@ impl ActionPaletteState {
         self.open = false;
         self.recovery = None;
         self.image_upload = None;
+        self.machine_picker = None;
         self.task_picker = None;
         self.session_actions = None;
         self.global = false;

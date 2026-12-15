@@ -3,6 +3,7 @@ pub(super) mod agent_bus;
 mod common;
 pub(crate) mod diagnostics;
 mod document_io;
+pub(super) mod host;
 pub(super) mod pane;
 pub(super) mod rpc_actions;
 pub(crate) mod service;

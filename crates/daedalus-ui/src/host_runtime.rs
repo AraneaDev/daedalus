@@ -1,0 +1,513 @@
+//! A single command-capable bridge. Other machines only publish snapshots.
+use super::{AppEvent, BridgeConfig, DaedalusApp, UiEvent};
+use daedalus_proto::{
+    PaneId, WorkspaceId, WorkspaceInfo,
+    hosts::{HostBook, HostEdit},
+    types::ProgramState,
+};
+use daedalus_ui::{
+    config::UiConfig,
+    layout::HitTarget,
+    machines::{HostSnapshot, MachineEndpoint, Monitor},
+    state::inbox::InboxStatus,
+    theme::Theme,
+};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+const PRIMARY: Uuid = Uuid::nil();
+
+pub(super) fn take_tokens() -> HashMap<String, String> {
+    let mut tokens = HashMap::new();
+    for (name, value) in std::env::vars_os() {
+        let Some(key) = name.to_str() else { continue };
+        if key.to_ascii_uppercase().starts_with("DAEDALUS_HOST_TOKEN_") {
+            // SAFETY: called once before creating any threads, including GUI helpers.
+            unsafe { std::env::remove_var(&name) };
+            if let Ok(value) = value.into_string()
+                && !value.is_empty()
+            {
+                tokens.insert(key.to_owned(), value);
+            }
+        }
+    }
+    tokens
+}
+
+pub(super) struct MachineRow {
+    pub id: Uuid,
+    pub connection: Option<Uuid>,
+    pub name: String,
+    pub endpoint: String,
+    pub primary: bool,
+    pub active: bool,
+    pub enabled: bool,
+    pub error: Option<String>,
+    pub workspaces: Vec<WorkspaceInfo>,
+}
+
+struct Watch {
+    ticket: Uuid,
+    _monitor: Monitor,
+    testing: bool,
+}
+
+pub(super) struct Machines {
+    pub profile: PathBuf,
+    primary: BridgeConfig,
+    pub tokens: HashMap<String, String>,
+    book: HostBook,
+    read_error: Option<String>,
+    active: Uuid,
+    pub generation: Uuid,
+    connection: Option<Uuid>,
+    watches: HashMap<Uuid, Watch>,
+    snapshots: HashMap<Uuid, HostSnapshot>,
+    errors: HashMap<Uuid, String>,
+
+    pending: Option<(WorkspaceId, Option<PaneId>)>,
+    require_selection: bool,
+    awaiting_navigation: Option<u64>,
+}
+
+impl Machines {
+    pub fn new(profile: &Path, primary: BridgeConfig) -> Self {
+        let book = HostBook::load(profile);
+        Self {
+            profile: profile.into(),
+            primary,
+            tokens: HashMap::new(),
+            read_error: book.as_ref().err().cloned(),
+            book: book.unwrap_or_default(),
+            active: PRIMARY,
+            generation: Uuid::new_v4(),
+            connection: None,
+            watches: HashMap::new(),
+            snapshots: HashMap::new(),
+            errors: HashMap::new(),
+            pending: None,
+            require_selection: false,
+            awaiting_navigation: None,
+        }
+    }
+    pub fn input_blocked(&self) -> bool {
+        self.pending.is_some() || self.require_selection
+    }
+    fn endpoint(&self, id: Uuid) -> Result<MachineEndpoint, String> {
+        if id == PRIMARY {
+            return Ok(MachineEndpoint {
+                id,
+                endpoint: self.primary.socket_path.clone(),
+                token: self.primary.auth_token.clone(),
+            });
+        }
+        let host = self
+            .book
+            .hosts
+            .iter()
+            .find(|h| h.id == id)
+            .ok_or("Unknown machine")?;
+        let token = host
+            .token_env
+            .as_ref()
+            .map(|name| {
+                self.tokens
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("Set {name} and restart Daedalus."))
+            })
+            .transpose()?;
+        Ok(MachineEndpoint {
+            id,
+            endpoint: host.endpoint.clone().into(),
+            token,
+        })
+    }
+    fn name(&self, id: Uuid) -> String {
+        if id == PRIMARY {
+            let path = self.primary.socket_path.to_string_lossy();
+            return if path.starts_with("ssh://") || path.starts_with("tcp://") {
+                "Primary"
+            } else {
+                "Local"
+            }
+            .into();
+        }
+        self.book
+            .hosts
+            .iter()
+            .find(|host| host.id == id)
+            .map(|h| h.name.clone())
+            .unwrap_or_else(|| "Removed machine".into())
+    }
+    fn enabled(&self, id: Uuid) -> bool {
+        id == PRIMARY || self.book.hosts.iter().any(|h| h.id == id && h.enabled)
+    }
+}
+
+impl DaedalusApp {
+    pub(super) fn machine_rows(&self) -> Vec<MachineRow> {
+        let m = &self.machines;
+        std::iter::once((
+            PRIMARY,
+            m.primary.socket_path.to_string_lossy().into_owned(),
+        ))
+        .chain(m.book.hosts.iter().map(|h| (h.id, h.endpoint.clone())))
+        .map(|(id, endpoint)| {
+            let active = m.active == id;
+            let mut error = m.errors.get(&id).cloned();
+            let (connection, workspaces) = if active {
+                let list = self
+                    .state
+                    .workspaces
+                    .iter()
+                    .cloned()
+                    .map(|mut ws| {
+                        ws.panes.retain(|id| self.state.panes.contains_key(id));
+                        ws.map_panes(|id| self.state.panes[&id].summary.clone())
+                    })
+                    .collect();
+                (m.connection, list)
+            } else if let Some(snapshot) = m.snapshots.get(&id) {
+                match &snapshot.result {
+                    Ok(list) => (Some(snapshot.connection), list.clone()),
+                    Err(e) => {
+                        error = Some(e.clone());
+                        (None, vec![])
+                    }
+                }
+            } else {
+                (None, vec![])
+            };
+            if id == PRIMARY && m.read_error.is_some() {
+                error = m.read_error.clone();
+            }
+            MachineRow {
+                id,
+                connection,
+                name: m.name(id),
+                endpoint,
+                primary: id == PRIMARY,
+                active,
+                enabled: m.enabled(id),
+                error,
+                workspaces,
+            }
+        })
+        .collect()
+    }
+
+    pub(super) fn ssh_config_path(&self) -> Option<PathBuf> {
+        std::env::home_dir().map(|home| home.join(".ssh/config"))
+    }
+
+    pub(super) fn edit_machine(&mut self, edit: HostEdit) -> Result<(), String> {
+        let active = self.machines.active;
+        if matches!(&edit,HostEdit::Remove{id}|HostEdit::Enable{id,enabled:false} if *id==active) {
+            return Err("Switch machines before removing or disabling this host.".into());
+        }
+        let book = HostBook::edit(&self.machines.profile, edit)?;
+        self.machines.book = book;
+        self.machines.read_error = None;
+        if !self.machines.enabled(active) {
+            self.choose_machine(PRIMARY, None, None, None);
+        } else {
+            if active != PRIMARY {
+                self.state.remote_host = Some(self.machines.name(active));
+            }
+            self.start_monitors();
+        }
+        Ok(())
+    }
+
+    pub(super) fn start_monitors(&mut self) {
+        if self.proxy.is_none() {
+            return;
+        }
+        let m = &mut self.machines;
+        m.watches.clear();
+        m.snapshots.clear();
+        m.errors.clear();
+        let ids = std::iter::once(PRIMARY)
+            .chain(m.book.hosts.iter().filter(|h| h.enabled).map(|h| h.id))
+            .filter(|id| *id != m.active)
+            .collect::<Vec<_>>();
+        for id in ids {
+            if let Err(e) = self.watch_machine(id, false) {
+                self.machines.errors.insert(id, e);
+            }
+        }
+    }
+
+    fn watch_machine(&mut self, id: Uuid, testing: bool) -> Result<(), String> {
+        let endpoint = self.machines.endpoint(id)?;
+        let proxy = self.proxy.clone().ok_or("Desktop event loop unavailable")?;
+        let ticket = Uuid::new_v4();
+        let monitor = Monitor::start(vec![endpoint], move |snapshot| {
+            let _ = proxy.send_event(AppEvent::Monitor(ticket, snapshot));
+        });
+        self.machines.watches.insert(
+            id,
+            Watch {
+                ticket,
+                _monitor: monitor,
+                testing,
+            },
+        );
+        self.machines.snapshots.remove(&id);
+        self.machines.errors.remove(&id);
+        Ok(())
+    }
+    pub(super) fn test_machine(&mut self, id: Uuid) -> Result<(), String> {
+        self.watch_machine(id, true)
+    }
+
+    pub(super) fn machine_update(&mut self, ticket: Uuid, snapshot: HostSnapshot) {
+        let id = snapshot.id;
+        let m = &mut self.machines;
+        let Some(watch) = m.watches.get_mut(&id).filter(|w| w.ticket == ticket) else {
+            return;
+        };
+        let testing = std::mem::take(&mut watch.testing);
+        let name = m.name(id);
+        let mut notice = None;
+        if testing {
+            notice = Some(match &snapshot.result {
+                Ok(_) => (format!("{name} connected"), false),
+                Err(e) => (format!("{name} — {e}"), true),
+            });
+            if id == m.active || !m.enabled(id) {
+                m.watches.remove(&id);
+            }
+        } else if let Ok(list) = &snapshot.result
+            && let Some(previous) = m
+                .snapshots
+                .get(&id)
+                .filter(|old| old.connection == snapshot.connection)
+                .and_then(|old| old.result.as_ref().ok())
+        {
+            let before = previous
+                .iter()
+                .flat_map(|w| &w.panes)
+                .map(|p| (p.id, InboxStatus::from_summary(p)))
+                .collect::<HashMap<_, _>>();
+            for ws in list {
+                for pane in &ws.panes {
+                    let Some(status) = InboxStatus::from_summary(pane) else {
+                        continue;
+                    };
+                    if before.get(&pane.id) == Some(&Some(status)) {
+                        continue;
+                    }
+                    if (status.waiting() && self.ui_config.notify_blocked)
+                        || (matches!(status,InboxStatus::Report(report) if report.state==ProgramState::Done)
+                            && self.ui_config.notify_done)
+                    {
+                        notice = Some((
+                            format!("{name} · {} — {} · Open Machines", ws.name, status.label()),
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
+        if id != m.active && m.enabled(id) {
+            m.snapshots.insert(id, snapshot);
+        }
+        if let Some((text, error)) = notice {
+            self.show_toast(text, error);
+        }
+        self.request_redraw();
+    }
+
+    pub(super) fn choose_machine(
+        &mut self,
+        id: Uuid,
+        connection: Option<Uuid>,
+        workspace: Option<WorkspaceId>,
+        pane: Option<PaneId>,
+    ) {
+        let Some(row) = self
+            .machine_rows()
+            .into_iter()
+            .find(|r| r.id == id && r.enabled)
+        else {
+            self.show_toast("Enable the machine before connecting.", true);
+            return;
+        };
+        if pane.is_some() && workspace.is_none()
+            || workspace.is_some_and(|ws| {
+                connection.is_none()
+                    || connection != row.connection
+                    || !row.workspaces.iter().any(|w| {
+                        w.id == ws
+                            && pane.is_none_or(|p| {
+                                w.panes.iter().any(|x| x.id == p && x.workspace_id == ws)
+                            })
+                    })
+            })
+        {
+            self.show_toast("Machine changed. Reopen Machines and choose again.", true);
+            return;
+        }
+        let pending = workspace.map(|ws| (ws, pane));
+        if row.active {
+            self.machines.awaiting_navigation = None;
+            self.machines.pending = pending;
+            self.machines.require_selection = false;
+            self.resolve_machine_target();
+            return;
+        }
+        let endpoint = match self.machines.endpoint(id) {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                self.show_toast(error, true);
+                return;
+            }
+        };
+        let profile = &self.machines.profile;
+        let mut ui = UiConfig::load(Some(profile));
+        ui.personalization = self.ui_config.personalization.clone();
+        let mut config = self.machines.primary.clone();
+        config.socket_path = endpoint.endpoint;
+        config.auth_token = endpoint.token;
+        config.bootstrap_explicit_dir = false;
+        config.initial_dir.clear();
+        config.auto_spawn_daemon &= row.primary;
+        let mut next = Self::new(
+            config,
+            ui,
+            self.proxy.clone(),
+            profile,
+            self.default_agent_override,
+        );
+        next.state.remote_host = if row.primary {
+            row.endpoint
+                .strip_prefix("ssh://")
+                .and_then(|_| daedalus_proto::remote::SshTarget::parse(&row.endpoint).ok())
+                .map(|t| t.host)
+        } else {
+            Some(row.name)
+        };
+        next.focused = self.focused;
+        next.occluded = self.occluded;
+        next.state.recap.focus(self.focused);
+        next.system_theme = self.system_theme;
+        next.window = self.window.take();
+        next.clipboard = self.clipboard.take();
+        next.accessibility = self.accessibility.take();
+        next.accessibility_active = self.accessibility_active;
+        next.renderer = self.renderer.take();
+        let theme = next.theme_preference.resolve(next.system_theme);
+        next.ui_config.theme = theme;
+        next.state.set_theme(theme);
+        if let Some(renderer) = next.renderer.as_mut() {
+            renderer.clear_terminal_cache();
+            let prefs = &next.ui_config.personalization;
+            let mut palette = Theme::from_preset(theme);
+            prefs.apply_palette(&mut palette);
+            renderer.set_theme(palette);
+            renderer.set_font_size(next.ui_config.font_size);
+            renderer.set_spacing(prefs.cell_width, prefs.line_height);
+        }
+        if let Some(window) = &next.window {
+            window.set_title("Daedalus Workbench");
+        }
+        std::mem::swap(&mut self.machines, &mut next.machines);
+        let m = &mut next.machines;
+        m.generation = Uuid::new_v4();
+        m.active = id;
+        m.connection = None;
+
+        m.awaiting_navigation = None;
+        m.pending = pending;
+        m.require_selection = false;
+        m.watches.clear();
+        m.snapshots.clear();
+        *self = next;
+        self.start_machine_bridge();
+        self.request_redraw();
+    }
+
+    pub(super) fn route_machine_event(&mut self, generation: Uuid, event: UiEvent) {
+        if generation == self.machines.generation {
+            self.handle_daemon_event(event);
+        }
+    }
+
+    pub(super) fn observe_machine_event(&mut self, event: &UiEvent) {
+        let m = &mut self.machines;
+        // Check before applying the reply. A task update can itself change focus.
+        if let Some(navigation) = m.awaiting_navigation.take()
+            && m.pending.is_some()
+            && self.state.terminal_navigation() != navigation
+        {
+            m.pending = None;
+        }
+        match event {
+            UiEvent::Connected => m.connection = Some(Uuid::new_v4()),
+            UiEvent::Disconnected => {
+                m.connection = None;
+                if m.pending.take().is_some() {
+                    self.lost_machine_target();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn lost_machine_target(&mut self) {
+        self.machines.pending = None;
+        self.machines.require_selection = true;
+        self.show_toast(
+            "Target unavailable. Choose a terminal in Machines to resume input.",
+            true,
+        );
+    }
+
+    pub(super) fn resolve_machine_target(&mut self) {
+        let Some((workspace, pane)) = self.machines.pending else {
+            return;
+        };
+        if self.machines.connection.is_none() || !self.state.workspace_list_loaded {
+            return;
+        }
+        if !self.state.workspaces.iter().any(|w| w.id == workspace)
+            || pane.is_some_and(|id| {
+                !self
+                    .state
+                    .panes
+                    .get(&id)
+                    .is_some_and(|p| p.summary.workspace_id == workspace)
+            })
+        {
+            self.lost_machine_target();
+            return;
+        }
+        if self.state.active_workspace_id != Some(workspace) {
+            self.activate_workspace(workspace);
+            self.refresh_tasks();
+        }
+        if let Some(id) = pane {
+            if self.state.task_views.supported && !self.state.task_membership_verified(workspace) {
+                self.machines.awaiting_navigation = Some(self.state.terminal_navigation());
+                return;
+            }
+            if self.state.parked(id) {
+                self.lost_machine_target();
+                return;
+            }
+            let task = self.state.task_of(id);
+            self.state.switch_task(task);
+            self.activate_session(HitTarget::SelectSession(id));
+            if self.state.focused_pane_id() != Some(id) {
+                self.lost_machine_target();
+                return;
+            }
+        }
+        self.machines.pending = None;
+    }
+}

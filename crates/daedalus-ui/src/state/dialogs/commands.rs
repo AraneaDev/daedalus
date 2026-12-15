@@ -46,6 +46,10 @@ pub enum RecoveryChoice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionAction {
+    Machine {
+        choice: super::MachineChoice,
+        label: String,
+    },
     ImageReview {
         confirm: Option<bool>,
         label: String,
@@ -142,7 +146,12 @@ impl SessionAction {
                 AgentReplacement::Saved(assignment) => format!("{} · Saved", assignment.name),
             },
             Self::ReplaceWithCustomAgent { .. } => "Custom command".into(),
-            Self::ImageReview { label, .. }
+            Self::Machine {
+                choice: super::MachineChoice::Open { pane: Some(id), .. },
+                label,
+            } => format!("{label} · {id}"),
+            Self::Machine { label, .. }
+            | Self::ImageReview { label, .. }
             | Self::Task { label, .. }
             | Self::Automation { label, .. }
             | Self::Recovery { label, .. } => label.clone(),
@@ -247,6 +256,7 @@ pub enum GlobalCommand {
     ToggleWorkspaceSidebar,
     SidebarPanel(crate::sidebar_panel::SidebarPanel),
     ToggleTerminalLayout,
+    Machines,
     ReloadPersonalization,
     SwitchTheme(crate::theme::ThemeName),
     ResizeTerminalSplits,
@@ -286,6 +296,7 @@ impl GlobalCommand {
             Self::ToggleWorkspaceSidebar => "Toggle workspace sidebar",
             Self::SidebarPanel(panel) => panel.title(),
             Self::ToggleTerminalLayout => "Toggle terminal layout",
+            Self::Machines => "Machines",
             Self::ReloadPersonalization => "Reload personalization from config.toml",
             Self::SwitchTheme(theme) => theme.standard_toggle_label(),
             Self::ResizeTerminalSplits => "Resize terminal splits",
@@ -310,9 +321,10 @@ impl GlobalCommand {
             | Self::CloseTerminal
             | Self::CloseImagePreview
             | Self::ForwardControlK => CommandGroup::Terminal,
-            Self::ReloadPersonalization | Self::ToggleWorkspaceSidebar | Self::SwitchTheme(_) => {
-                CommandGroup::App
-            }
+            Self::Machines
+            | Self::ReloadPersonalization
+            | Self::ToggleWorkspaceSidebar
+            | Self::SwitchTheme(_) => CommandGroup::App,
             _ => CommandGroup::Workspace,
         }
     }
@@ -320,6 +332,7 @@ impl GlobalCommand {
     pub fn matches(self, query: &str) -> bool {
         let aliases = match self {
             Self::Terminals => "back to terminal",
+            Self::Machines => "ssh hosts remote connections",
             Self::ReloadPersonalization => "keys palette sound spacing scroll",
             Self::SwitchTheme(_) => "change theme",
             Self::SearchTerminal => "find terminal text",
@@ -404,6 +417,7 @@ impl GlobalCommand {
             Self::ToggleWorkspaceSidebar => UiAction::ToggleSidebar,
             Self::SidebarPanel(panel) => UiAction::ToggleSidebarPanel(panel),
             Self::ToggleTerminalLayout => UiAction::ToggleZoom,
+            Self::Machines => UiAction::OpenMachines,
             Self::ReloadPersonalization => UiAction::ReloadPersonalization,
             Self::SwitchTheme(_) => UiAction::ToggleStandardTheme,
             Self::ResizeTerminalSplits => UiAction::FocusFirstDivider,

@@ -91,6 +91,7 @@ impl AppState {
             (CloseImagePreview, terminal && image_selected),
             (ForwardControlK, connected && terminal),
             (SwitchTheme(self.theme()), true),
+            (Machines, true),
             (ReloadPersonalization, true),
             (ToggleWorkspaceSidebar, true),
         ]
@@ -270,8 +271,8 @@ impl AppState {
         self.inbox.notice = None;
         self.inbox.opening = None;
         self.action_palette.set_query(query);
-        if self.action_palette.task_picker.is_some() {
-            self.action_palette.filter_tasks();
+        if !self.action_palette.global {
+            self.action_palette.filter_session_choices();
             return;
         }
         self.action_palette.commands = self.global_palette_commands();
@@ -283,8 +284,8 @@ impl AppState {
         self.inbox.notice = None;
         self.inbox.opening = None;
         self.action_palette.edit_query(append);
-        if self.action_palette.task_picker.is_some() {
-            self.action_palette.filter_tasks();
+        if !self.action_palette.global {
+            self.action_palette.filter_session_choices();
             return;
         }
         self.action_palette.commands = self.global_palette_commands();

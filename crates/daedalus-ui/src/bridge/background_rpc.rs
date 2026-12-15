@@ -127,7 +127,8 @@ pub(super) async fn connect(
                     token: token.to_owned(),
                 },
             )
-            .await?;
+            .await
+            .map_err(|_| format!("Authentication failed for the {connection} connection."))?;
             if response != ResponsePayload::Ok {
                 return Err(format!(
                     "Unexpected authentication response for the {connection} connection."
@@ -151,7 +152,7 @@ pub(super) async fn call(
         .map_err(|error| error.to_string())
 }
 
-pub(super) async fn exchange(
+pub(crate) async fn exchange(
     stream: &mut IpcStream,
     connection: &str,
     id: u64,

@@ -19,6 +19,12 @@ const DEFAULT_DAEDALUSD_BIN: &str = "/usr/local/bin/daedalusd";
     about = "CLI control and smoke client for daedalusd"
 )]
 struct Cli {
+    /// Saved SSH host to use instead of the default socket and auth token.
+    #[arg(long, global = true)]
+    host: Option<String>,
+    /// UI config profile used to find the saved host directory.
+    #[arg(long, global = true, env = "DAEDALUS_CONFIG")]
+    config: Option<PathBuf>,
     #[arg(long, global = true, env = "DAEDALUS_SOCKET")]
     socket: Option<PathBuf>,
     #[arg(
@@ -50,6 +56,11 @@ fn accepts_workspace_update_and_widget_creation() {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Manage saved SSH hosts for this profile.
+    Host {
+        #[command(subcommand)]
+        action: commands::host::Action,
+    },
     Ping,
     /// Discover or run typed workbench actions.
     Rpc {
@@ -445,9 +456,39 @@ async fn cli_main() -> std::process::ExitCode {
     }
 }
 
-async fn run(cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> {
+async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> {
     if dae {
         commands::agent_bus::pane_from_env()?;
+    }
+    let profile = cli
+        .config
+        .unwrap_or_else(daedalus_proto::default_config_file_path);
+    if let Commands::Host { action } = cli.command {
+        if cli.host.is_some() {
+            return Err("host management does not accept --host".into());
+        }
+        return commands::host::execute(action, &profile).await;
+    }
+    if let Some(name) = cli.host {
+        if dae || matches!(cli.command, Commands::Service { .. }) {
+            return Err("this command does not accept --host".into());
+        }
+        // Agent join gets its pane from clap, while helper, "me" and workspace
+        // resolution read these variables at runtime. Reject both sources before
+        // opening a tunnel. A matching UUID on another daemon is unrelated.
+        if matches!(cli.command, Commands::Agent(_))
+            && ["DAEDALUS_PANE_ID", "DAEDALUS_WORKSPACE_ID"]
+                .iter()
+                .any(|key| std::env::var_os(key).is_some())
+        {
+            return Err(
+                "agent --host requires a shell without DAEDALUS_PANE_ID or DAEDALUS_WORKSPACE_ID"
+                    .into(),
+            );
+        }
+        let (endpoint, token) = commands::host::resolve(&profile, &name)?;
+        cli.socket = Some(endpoint);
+        cli.auth_token = token;
     }
     let caller = commands::agent_bus::Caller {
         dae,
@@ -517,6 +558,7 @@ async fn run(cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Events { pane, json } => {
             commands::diagnostics::events(&mut client, pane, json).await?
         }
+        Commands::Host { .. } => unreachable!("host commands exit before daemon connect"),
         Commands::Service { .. } => unreachable!("service commands exit before daemon connect"),
     }
 

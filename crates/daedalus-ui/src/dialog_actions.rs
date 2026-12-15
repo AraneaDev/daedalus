@@ -131,7 +131,12 @@ impl DaedalusApp {
             }
             UiAction::CommandPaletteCycleFocus if self.state.action_palette.has_query() => {
                 let palette = &mut self.state.action_palette;
-                if !palette.commands.is_empty() || palette.task_picker.is_some() {
+                if !palette.commands.is_empty()
+                    || palette
+                        .session_actions
+                        .as_ref()
+                        .is_some_and(|rows| !rows.is_empty())
+                {
                     palette.query_focused = !palette.query_focused;
                     self.request_redraw();
                 }

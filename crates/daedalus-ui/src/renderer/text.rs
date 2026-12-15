@@ -411,6 +411,9 @@ impl TextRenderer {
 
     /// Updates the logical terminal font size (clamped to `[8.0, 32.0]`), recalculates cell
     /// metrics, invalidates cached row buffers, and returns whether `(cell_w, cell_h)` changed.
+    pub(super) fn clear_terminal_cache(&mut self) {
+        self.pane_buffers.clear();
+    }
     pub fn set_font_size(&mut self, font_size_logical: f32) -> bool {
         let clamped = clamp_font_size(font_size_logical);
         if (clamped - self.font_size_logical).abs() <= 1e-4 {
