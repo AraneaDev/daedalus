@@ -7,7 +7,7 @@ import { button, byId, element, on, stableList, storageGet, storageSet } from ".
 import { workspaceGroups, workspaceLabel } from "./workbench-workspace-rail-model.js";
 import {
   announce, captureConnection, captureTerminalNavigation, execute, focusTerminalCapture, labeledPanes, refreshWorkspace, request, rpc,
-  selectInboxWorkspace, session, showDialog, sidebarWorkspaces,
+  selectInboxWorkspace, session, showDialog, sidebarWorkspaces, terminalTasks,
 } from "./workbench.js";
 
 const dialog = byId("agent-inbox");
@@ -19,6 +19,8 @@ back.id = "back-to-inbox";
 back.setAttribute("aria-controls", "agent-inbox");
 const unavailable = "Agent is no longer available";
 const boards = new Map();
+const teams = new Map();
+const collapsed = new Set();
 let visit = 0;
 let activeScan = null;
 // Both an intentional read and a vanished target leave Enter unassigned.
@@ -131,6 +133,96 @@ function paneItem(pane, label) {
     key: JSON.stringify([pane.workspace_id, "pane", pane.id, state, report?.revision]) };
 }
 
+// Parent links are authoritative only inside their own workspace. Join names
+// to tasks through the Board participant, never to another pane by its title.
+function agentInfo(workspace, pane) {
+  const team = teams.get(workspace);
+  const member = team?.board?.participants?.find((member) => member.pane === pane);
+  const link = team?.helpers.find((link) => link.helper === pane);
+  const name = member?.name ?? link?.name ?? team?.helpers.find((link) => link.parent === pane)?.parent_name;
+  const tasks = team?.board?.tasks?.filter((task) => task.to === name) ?? [];
+  const task = tasks.find((task) => task.claimed) ?? tasks[0];
+  return { name, goal: task?.goal, parent: link?.parent };
+}
+
+function agentGroups(items) {
+  const byPane = new Map(items.map((item) => [item.pane, item]));
+  const roots = new Map();
+  const groups = new Map();
+  for (const item of items) {
+    // Follow the chain once. A repeated node becomes the root of its cycle.
+    const path = new Set();
+    let root = item;
+    while (!roots.has(root) && !path.has(root) && byPane.has(root.parent)) {
+      path.add(root);
+      root = byPane.get(root.parent);
+    }
+    root = roots.get(root) ?? root;
+    for (const node of path) roots.set(node, root);
+    if (!groups.has(root)) groups.set(root, { root, rows: [] });
+    groups.get(root).rows.push(item);
+  }
+  return [...groups.values()];
+}
+
+// An unrelated update may rebuild every button while workspace.state is
+// pending. Validate the pane identity and status revision against live data.
+function currentRailItem(item) {
+  const workspace = inboxWorkspaces().find(({ id }) => id === item.workspace);
+  return membership !== null && item.connection === captureConnection() &&
+    workspace?.panes.some((pane) => pane.id === item.pane && paneItem(pane)?.key === item.key);
+}
+
+function renderRail() {
+  const groups = [];
+  if (membership !== null) {
+    const entries = inboxWorkspaces();
+    for (const workspace of entries) {
+      const items = [];
+      for (const [pane, label] of labeledPanes(workspace.panes)) {
+        const item = paneItem(pane, label);
+        if (!item || pane.workspace_id !== workspace.id) continue;
+        items.push({ ...item, ...agentInfo(workspace.id, pane.id), pinned: Boolean(pane.pinned),
+          workspace: workspace.id, source: workspaceLabel(workspace, entries), connection: captureConnection(),
+          unseen: item.rank <= 2 && !viewed.has(item.key) });
+      }
+      groups.push(...agentGroups(items));
+    }
+  }
+  const order = (a, b) => a.rank - b.rank || Number(b.pinned) - Number(a.pinned);
+  for (const group of groups) {
+    group.rows.sort(order);
+    group.key = JSON.stringify([group.root.workspace, group.root.pane]);
+    group.folded = group.rows.length > 1 && collapsed.has(group.key);
+  }
+  groups.sort((a, b) => order(a.rows[0], b.rows[0]));
+  byId("agent-rail").hidden = !groups.length;
+  stableList(byId("agent-groups"), JSON.stringify(groups), () => groups.map(({ root, rows, key, folded }) => {
+    const group = element("div");
+    group.dataset.focusGroup = key;
+    if (rows.length > 1) {
+      const unseen = rows.filter((item) => item.unseen).length;
+      const toggle = button([folded ? "▸" : "▾", root.name ?? root.label, "·", unseen, "unseen"].join(" "), () => {
+        if (folded) collapsed.delete(key);
+        else collapsed.add(key);
+        renderRail();
+      });
+      toggle.dataset.focusKey = "toggle";
+      toggle.setAttribute("aria-expanded", String(!folded));
+      group.append(toggle);
+    }
+    for (const item of folded ? rows.slice(0, 1) : rows) {
+      const name = (item.pinned ? "★ " : "") + (item.name ?? item.label);
+      const open = button(name + " · " + item.reason, () => void activate(item, () => currentRailItem(item)));
+      open.dataset.focusKey = item.key;
+      if (item.rank < 2) open.dataset.urgent = "";
+      open.append(element("small", [item.source, item.goal].filter(Boolean).join(" · ")));
+      group.append(open);
+    }
+    return group;
+  }));
+}
+
 function boardItems(view) {
   if (!view.state) return [];
   const items = attentionItems(view).filter(({ kind }) => kind !== "waiting")
@@ -168,9 +260,12 @@ function rows({ alertsOnly = false, entries = inboxWorkspaces() } = {}) {
       for (const item of items) {
         if (viewed.has(item.key)) continue;
         const terminal = panes.find(([pane]) => pane.id === item.pane);
-        const search = [source, location, item.label, item.reason, terminal?.[1], item.pane].join(" ");
+        const info = item.pane && agentInfo(workspace.id, item.pane);
+        const search = [source, location, info?.name, info?.goal, item.label, item.reason, terminal?.[1], item.pane].join(" ");
         if (!search.toLowerCase().includes(filter)) continue;
+        const context = item.kind === "pane" ? [info.name !== item.label && info.name, info.goal] : [];
         result.push({ ...item, workspace: workspace.id, source, connection: captureConnection(),
+          label: [item.label, ...context].filter(Boolean).join(" · "),
           pinned: Boolean(terminal?.[0].pinned) });
       }
     }
@@ -217,6 +312,7 @@ function loseSelection() {
 }
 
 function render() {
+  renderRail();
   if (!dialog.open) return;
   visible = rows();
   stableList(list, JSON.stringify([canPin, visible]), () => visible.map(renderRow), "button", query);
@@ -277,17 +373,25 @@ async function activate(item, alertCurrent) {
     const view = item.kind === "pane" ? null : await snapshot(workspace, item.connection);
     const matches = view ? view.state && boardItems(view).some(({ key, pane }) => key === item.key && pane === item.pane)
       : workspace.panes.some((pane) => pane.workspace_id === workspace.id && paneItem(pane)?.key === item.key);
+    const prepared = !view && matches ? await terminalTasks.forSelection(item.workspace) : null;
     if (!matches || ticket !== visit || !valid() || !sidebarWorkspaces().has(item.workspace)) {
       throw new Error(unavailable);
+    }
+    if (prepared?.tasks?.parked.includes(item.pane)) {
+      const message = "This terminal is parked. Restore it in Organize.";
+      if (dialog.open) status.textContent = message;
+      else announce(message, true);
+      return;
     }
     selected = item.key;
     if (dialog.open) dialog.close();
     byId("workspace-views").append(back);
-    if (!await selectInboxWorkspace(workspace, view ? null : item.pane)) return;
+    if (!await selectInboxWorkspace(workspace, view ? null : item.pane, prepared)) return;
     if (view) review(item, view);
     else if (session.paneId === item.pane) {
       if (item.alert === "done") markRead(item);
       else dismissAlert(item.key);
+      renderRail();
       focusTerminalCapture();
     }
   } catch {
@@ -306,8 +410,7 @@ async function activate(item, alertCurrent) {
 // Let a pass reach every workspace and finish pin discovery even when activity
 // is continuous. A newer visit can start immediately and discards late replies.
 function scan() {
-  if (!dialog.open) return;
-  dialog.ariaBusy = "true";
+  if (dialog.open) dialog.ariaBusy = "true";
   if (membership === null) return;
   if (activeScan?.visit === visit) {
     activeScan.again = true;
@@ -327,23 +430,32 @@ function scan() {
 
 async function scanBoards(pass) {
   const connection = captureConnection();
-  const valid = () => dialog.open && pass === activeScan && pass.visit === visit && connection === captureConnection();
-  const pending = [...sidebarWorkspaces().values()];
-  const discovery = request("/api/v2/actions").then(({ actions }) =>
-    actions.some(({ id }) => id === "terminal.set_pinned")).catch(() => false);
+  const valid = () => pass === activeScan && pass.visit === visit && connection === captureConnection();
+  const pending = inboxWorkspaces();
+  const supported = await request("/api/v2/actions").then(({ actions }) =>
+    new Set(actions.map(({ id }) => id))).catch(() => new Set());
   async function worker() {
     while (pending.length && valid()) {
       const workspace = pending.shift();
-      const view = await snapshot(workspace, connection);
+      const full = dialog.open;
+      // The persistent rail needs only current metadata. Reserve history and
+      // plan reads for an explicit visit to the inbox.
+      if (!full && !workspace.panes.some((pane) => paneItem(pane))) continue;
+      const [view, automation] = await Promise.all([
+        full ? snapshot(workspace, connection) : supported.has("agent.board")
+          ? read("agent.board", workspace.id, "AgentBus", connection).then((state) => ({ state })).catch(() => ({})) : {},
+        supported.has("automation.status") ? execute("automation.status", { workspace_id: workspace.id }).catch(() => null) : null,
+      ]);
       if (!valid() || !sidebarWorkspaces().has(workspace.id)) continue;
-      boards.set(workspace.id, { items: boardItems(view), incomplete: view.incomplete, historyLoaded: view.historyLoaded });
+      teams.set(workspace.id, { board: view.state && { participants: view.state.participants, tasks: view.state.tasks },
+        helpers: automation?.helpers ?? [] });
+      if (full && dialog.open) boards.set(workspace.id, { items: boardItems(view), incomplete: view.incomplete, historyLoaded: view.historyLoaded });
       render();
     }
   }
   await Promise.all([worker(), worker(), worker()]);
-  const supported = await discovery;
   if (!valid()) return;
-  canPin = supported;
+  canPin = supported.has("terminal.set_pinned");
   const retained = new Set([...boards.values()].flatMap(({ items }) => items.map(({ key }) => key)));
   pruneReceipts(inboxWorkspaces(), retained);
   render();
@@ -389,11 +501,13 @@ document.addEventListener("workbench:workspace", () => {
   // example when a terminal exits or starts waiting for approval.
   const entries = inboxWorkspaces();
   const signature = JSON.stringify(entries.map(({ id, panes }) =>
-    [id, panes.filter((pane) => pane.role === "agent").map((pane) =>
+    [id, panes.filter((pane) => pane.role === "agent" || pane.program_status).map((pane) =>
       [pane.id, pane.agent_state, typeof pane.status === "string" && pane.status !== "exited"])]));
   if (membership !== signature) {
     membership = signature;
-    for (const id of boards.keys()) if (!sidebarWorkspaces().has(id)) boards.delete(id);
+    for (const cache of [boards, teams]) {
+      for (const id of cache.keys()) if (!sidebarWorkspaces().has(id)) cache.delete(id);
+    }
     void scan();
   }
   pruneReceipts(entries);
@@ -401,7 +515,7 @@ document.addEventListener("workbench:workspace", () => {
   render();
 });
 document.addEventListener("workbench:events", ({ detail }) => {
-  if (detail.gap || detail.events.some(({ action }) => /^(agent|team)\./.test(action))) void scan();
+  if (detail.gap || detail.events.some(({ action }) => /^(agent|team|automation)\./.test(action))) void scan();
 });
 document.addEventListener("workbench:workspace-unavailable", () => {
   if (!dialog.open) return;
@@ -412,6 +526,7 @@ document.addEventListener("workbench:connection", () => {
   ++visit;
   membership = null;
   boards.clear();
+  teams.clear();
   clearAlerts();
   canPin = false;
   render();

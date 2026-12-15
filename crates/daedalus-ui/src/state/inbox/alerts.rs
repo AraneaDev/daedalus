@@ -3,6 +3,7 @@ use super::{AppState, ConnectionState, InboxPane, InboxStatus};
 use crate::config::UiConfig;
 use daedalus_proto::{AgentState, PaneId, ProgramState, WorkspaceId};
 use std::collections::{HashMap, VecDeque};
+use uuid::Uuid;
 
 #[derive(Debug, Default)]
 struct Receipt {
@@ -11,10 +12,25 @@ struct Receipt {
     waiting: Option<InboxStatus>,
 }
 
+/// Only receipts travel between connections. The pending banners and desktop
+/// activation handles belong to the old connection and must be discarded.
+pub struct AlertReceipts(HashMap<(WorkspaceId, PaneId), Receipt>);
+
+impl super::Inbox {
+    pub fn take_alert_receipts(&mut self) -> AlertReceipts {
+        AlertReceipts(std::mem::take(&mut self.alerts.receipts))
+    }
+
+    pub fn restore_alert_receipts(&mut self, receipts: AlertReceipts) {
+        self.alerts.receipts = receipts.0;
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Alerts {
     receipts: HashMap<(WorkspaceId, PaneId), Receipt>,
     pending: VecDeque<InboxPane>,
+    desktop: HashMap<Uuid, InboxPane>,
 }
 
 impl Alerts {
@@ -32,7 +48,7 @@ impl Alerts {
                 .is_some_and(|receipt| receipt.read_done == Some(report.revision)))
     }
 
-    fn observe(&mut self, target: InboxPane, config: &UiConfig) {
+    fn observe(&mut self, target: InboxPane, config: &UiConfig) -> Option<(Uuid, InboxPane)> {
         let receipt = self
             .receipts
             .entry((target.workspace, target.pane))
@@ -43,7 +59,7 @@ impl Alerts {
         let notify = match target.status {
             InboxStatus::Report(report) => {
                 if receipt.revision.is_some_and(|seen| seen >= report.revision) {
-                    return;
+                    return None;
                 }
                 receipt.revision = Some(report.revision);
                 // A report may confirm a wait already observed via detection.
@@ -62,16 +78,33 @@ impl Alerts {
                     && config.notify_blocked
             }
         };
-        if notify {
-            self.pending.push_back(target);
+        if !notify {
+            return None;
         }
+        self.pending.push_back(target.clone());
+        if !config.desktop_notifications {
+            return None;
+        }
+        // Inferred waits have no revision. Give each transition a distinct handle,
+        // even when a pane returns to the same status on the same connection.
+        let event = Uuid::new_v4();
+        self.desktop.insert(event, target.clone());
+        Some((event, target))
     }
 }
 
 impl AppState {
-    pub fn observe_inbox_alerts(&mut self, config: &UiConfig) {
+    pub fn desktop_alerts(&self) -> impl Iterator<Item = (Uuid, &InboxPane)> {
+        self.inbox
+            .alerts
+            .desktop
+            .iter()
+            .map(|(event, target)| (*event, target))
+    }
+
+    pub fn observe_inbox_alerts(&mut self, config: &UiConfig) -> Vec<(Uuid, InboxPane)> {
         if self.connection != ConnectionState::Connected {
-            return;
+            return Vec::new();
         }
         let targets: Vec<_> = self
             .workspaces
@@ -103,6 +136,7 @@ impl AppState {
             old == next
         };
         alerts.pending.retain_mut(refresh);
+        alerts.desktop.retain(|_, target| refresh(target));
         if let Some(target) = &mut self.toast.inbox_target {
             let previous = target.status;
             if !refresh(target) {
@@ -114,10 +148,12 @@ impl AppState {
                 *text = format!("{}{detail}", target.status.label());
             }
         }
-        for target in targets {
-            alerts.observe(target, config);
-        }
+        let desktop = targets
+            .into_iter()
+            .filter_map(|target| alerts.observe(target, config))
+            .collect();
         self.show_next_inbox_alert();
+        desktop
     }
 
     pub fn show_next_inbox_alert(&mut self) -> bool {
@@ -169,5 +205,6 @@ impl AppState {
             self.toast = Default::default();
         }
         self.inbox.alerts.pending.retain(|p| p != target);
+        self.inbox.alerts.desktop.retain(|_, p| p != target);
     }
 }

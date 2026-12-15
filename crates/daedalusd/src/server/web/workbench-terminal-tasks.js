@@ -57,6 +57,36 @@ export function createTerminalTasks({
     }
   }
 
+  function capabilities(epoch) {
+    if (!catalog || catalog.epoch !== epoch) {
+      catalog = { epoch, promise: request("/api/v2/actions") };
+    }
+    return catalog.promise;
+  }
+
+  // Check a destination without switching the active task view. The inbox
+  // revalidates navigation and connection before installing this exact read.
+  async function forSelection(id) {
+    const epoch = session.daemonEpoch;
+    try {
+      const { actions } = await capabilities(epoch);
+      const image = actions.some(({ id }) => id === "terminal.paste_image");
+      if (!actions.some(({ id }) => id === "terminal.tasks")) return { legacy: true, image };
+      const tasks = await execute("terminal.tasks", { workspace_id: id });
+      const latest = session.workspaceId === id && layout()?.revision > tasks.revision ? layout() : tasks;
+      return { tasks: latest, image };
+    } catch (error) {
+      if (catalog?.epoch === epoch) catalog = null;
+      throw error;
+    }
+  }
+
+  function installSelection(workspace, prepared) {
+    if (!current(view)) reset();
+    Object.assign(view, prepared, { membership: workspace.panes.map(({ id }) => id).join(),
+      lastRead: Date.now(), initial: false });
+  }
+
   async function refresh(initial = false) {
     const v = view;
     if (!current(v) || !v.id || v.membership === undefined) return;
@@ -64,10 +94,7 @@ export function createTerminalTasks({
     if (v.reading) { v.again = true; return; }
     v.reading = true;
     try {
-      if (!catalog || catalog.epoch !== v.epoch) {
-        catalog = { epoch: v.epoch, promise: request("/api/v2/actions") };
-      }
-      const { actions } = await catalog.promise;
+      const { actions } = await capabilities(v.epoch);
       if (!current(v)) return;
       v.image = actions.some(({ id }) => id === "terminal.paste_image");
       v.commit = actions.some(({ id, available }) => id === "changes.commit_all" && available !== false);
@@ -308,7 +335,7 @@ export function createTerminalTasks({
   change("vertical", (_, tab) => { tab.vertical = true; });
   change("horizontal", (_, tab) => { tab.vertical = false; });
 
-  return { prepare, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
+  return { prepare, forSelection, installSelection, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
     supportsImage: () => current(view) && view.image,
     supportsCommit: () => current(view) && view.commit,
     supportsChanges: () => current(view) && view.changes,

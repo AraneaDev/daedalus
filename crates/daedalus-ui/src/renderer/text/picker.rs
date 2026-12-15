@@ -82,9 +82,9 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         GlobalCommand::Files => Some(WorkbenchIcon::Folder),
         GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
         GlobalCommand::ClientUpdate(_) => Some(WorkbenchIcon::Refresh),
-        GlobalCommand::ReloadPersonalization | GlobalCommand::WorkspaceSettings => {
-            Some(WorkbenchIcon::Settings)
-        }
+        GlobalCommand::TestDesktopNotification
+        | GlobalCommand::ReloadPersonalization
+        | GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
         GlobalCommand::Machines
         | GlobalCommand::WorkspaceSessions
         | GlobalCommand::ToggleTerminalLayout => Some(WorkbenchIcon::Split),

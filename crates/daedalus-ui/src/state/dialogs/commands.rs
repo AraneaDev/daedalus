@@ -282,6 +282,7 @@ pub enum GlobalCommand {
     ToggleTerminalLayout,
     Machines,
     ReloadPersonalization,
+    TestDesktopNotification,
     ClientUpdate(crate::input::UpdateCommand),
     SwitchTheme(crate::theme::ThemeName),
     ResizeTerminalSplits,
@@ -325,6 +326,7 @@ impl GlobalCommand {
             Self::ToggleTerminalLayout => "Toggle terminal layout",
             Self::Machines => "Machines",
             Self::ClientUpdate(command) => command.label(),
+            Self::TestDesktopNotification => "Test desktop notification",
             Self::ReloadPersonalization => "Reload personalization from config.toml",
             Self::SwitchTheme(theme) => theme.standard_toggle_label(),
             Self::ResizeTerminalSplits => "Resize terminal splits",
@@ -351,6 +353,7 @@ impl GlobalCommand {
             | Self::ForwardControlK => CommandGroup::Terminal,
             Self::Machines
             | Self::ClientUpdate(_)
+            | Self::TestDesktopNotification
             | Self::ReloadPersonalization
             | Self::ToggleWorkspaceSidebar
             | Self::SwitchTheme(_) => CommandGroup::App,
@@ -451,6 +454,7 @@ impl GlobalCommand {
             Self::ToggleTerminalLayout => UiAction::ToggleZoom,
             Self::Machines => UiAction::OpenMachines,
             Self::ClientUpdate(command) => UiAction::ClientUpdate(command),
+            Self::TestDesktopNotification => UiAction::TestDesktopNotification,
             Self::ReloadPersonalization => UiAction::ReloadPersonalization,
             Self::SwitchTheme(_) => UiAction::ToggleStandardTheme,
             Self::ResizeTerminalSplits => UiAction::FocusFirstDivider,

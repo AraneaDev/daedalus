@@ -119,6 +119,13 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     let _ = reply.try_send(Err("Make this window visible and retry.".into()));
                 }
             }
+            AppEvent::ActivateAlert(key) => {
+                self.activate_alert(key);
+            }
+            AppEvent::NotificationTestFailed => self.show_toast(
+                "Desktop notifications unavailable. Check your notification settings.",
+                true,
+            ),
             AppEvent::Daemon(id, event) => self.route_machine_event(id, event),
             AppEvent::Monitor(id, snapshot) => {
                 self.machine_update(id, snapshot);
@@ -411,6 +418,7 @@ impl DaedalusApp {
             self.record_painted_settings_controls(metrics);
             self.record_painted_setup_controls(metrics);
             self.record_painted_inbox(metrics);
+            self.pointer.painted_rail = layout.agent_rail_targets();
             self.pointer.painted_alert = layout.banner.zip(self.state.toast.inbox_target.clone());
             self.pointer.painted_agent_board = self
                 .state

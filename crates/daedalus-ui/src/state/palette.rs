@@ -109,6 +109,7 @@ impl AppState {
             (SwitchTheme(self.theme()), true),
             (Machines, true),
             (ReloadPersonalization, true),
+            (TestDesktopNotification, true),
             (ToggleWorkspaceSidebar, true),
             (ClientUpdate(UpdateCommand::Check), true),
             (ClientUpdate(UpdateCommand::Notes), true),
