@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRoute } from 'vitepress'
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 
 interface Screenshot {
   button: HTMLButtonElement
@@ -35,9 +35,24 @@ function openScreenshot(event: MouseEvent) {
   if (index < 0) return
   opener = button
   screenshots.value = pageScreenshots
+  zoomed.value = false
   selected.value = index
   dialog.value.showModal()
   closeButton.value?.focus({ preventScroll: true })
+}
+
+const zoomed = ref(false)
+const stage = ref<HTMLDivElement>()
+
+async function toggleZoom(event: MouseEvent) {
+  const box = stage.value
+  if (!box) return
+  const rect = box.getBoundingClientRect()
+  const x = event.detail ? (event.clientX - rect.left) / rect.width : 0.5
+  const y = event.detail ? (event.clientY - rect.top) / rect.height : 0.5
+  zoomed.value = !zoomed.value
+  await nextTick()
+  box.scrollTo(x * box.scrollWidth - box.clientWidth / 2, y * box.scrollHeight - box.clientHeight / 2)
 }
 
 function move(step: -1 | 1) {
@@ -48,10 +63,12 @@ function move(step: -1 | 1) {
       (index === screenshots.value.length - 1 && focusedStep === 'next')) {
     closeButton.value?.focus({ preventScroll: true })
   }
+  zoomed.value = false
   selected.value = index
 }
 
 function navigate(event: KeyboardEvent) {
+  if (zoomed.value && stage.value?.contains(document.activeElement)) return
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
   event.preventDefault()
   move(event.key === 'ArrowLeft' ? -1 : 1)
@@ -86,7 +103,11 @@ onUnmounted(() => document.removeEventListener('click', openScreenshot))
         <button ref="closeButton" type="button" @click="dialog?.close()">Close</button>
       </div>
       <figure v-if="current" class="screenshot-gallery-figure">
-        <img :src="current.src" :alt="current.alt">
+        <div ref="stage" class="screenshot-stage">
+          <button type="button" aria-label="Show original size" :aria-pressed="zoomed" @click="toggleZoom">
+            <img :src="current.src" :alt="current.alt">
+          </button>
+        </div>
         <figcaption aria-live="polite">{{ current.alt }}</figcaption>
       </figure>
       <nav v-if="screenshots.length > 1" class="screenshot-gallery-nav" aria-label="Screenshots on this page">
@@ -145,6 +166,7 @@ html:has(.screenshot-gallery[open]) {
 }
 
 .screenshot-gallery-figure {
+  min-width: 0;
   display: grid;
   justify-items: center;
   gap: 8px;
@@ -205,5 +227,25 @@ html:has(.screenshot-gallery[open]) {
 .screenshot-gallery button:focus-visible {
   outline: 2px solid var(--daedalus-mint);
   outline-offset: 2px;
+}
+
+.screenshot-stage {
+  max-width: 100%;
+  max-height: max(45dvh, calc(94dvh - 10rem));
+  overflow: auto;
+}
+
+.screenshot-stage button {
+  display: block;
+  padding: 0;
+  border: none;
+  cursor: zoom-in;
+}
+
+.screenshot-stage button:focus-visible { outline-offset: -3px; }
+.screenshot-stage button[aria-pressed="true"] { cursor: zoom-out; }
+.screenshot-stage button[aria-pressed="true"] img {
+  max-width: none;
+  max-height: none;
 }
 </style>
