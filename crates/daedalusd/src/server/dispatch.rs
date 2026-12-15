@@ -13,6 +13,15 @@ pub(super) async fn dispatch_request(
     msg: ClientMessage,
     origin: ActionOrigin,
 ) -> Result<ResponsePayload, ProtoError> {
+    if registry
+        .managed_runner
+        .load(std::sync::atomic::Ordering::Acquire)
+        && !runner_message(&msg)
+    {
+        return Err(ProtoError::InvalidRequest(
+            "This dedicated live session only manages its existing Runner.".into(),
+        ));
+    }
     let mutation = legacy_actions::LegacyMutation::identify(registry, &msg).await;
     let response = dispatch(registry, filter, msg, origin).await?;
     if let Some(mutation) = mutation {
@@ -75,28 +84,32 @@ async fn dispatch(
             let vt_backend = create_vt_engine(VtConfig::default())
                 .backend_name()
                 .to_string();
+            let standard = !registry
+                .managed_runner
+                .load(std::sync::atomic::Ordering::Acquire);
             Ok(ResponsePayload::Pong(daedalus_proto::PongInfo {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 vt_backend,
                 isolation_mode: registry.isolation_mode().as_str().to_string(),
-                journal_supported: true,
-                inspect_setup_supported: true,
-                recent_projects_supported: true,
-                project_setup_supported: true,
-                image_preview_supported: cfg!(unix),
+                journal_supported: standard,
+                inspect_setup_supported: standard,
+                recent_projects_supported: standard,
+                project_setup_supported: standard,
+                image_preview_supported: standard && cfg!(unix),
                 paste_supported: true,
-                workbench_supported: true,
+                workbench_supported: standard,
                 workspace_membership_supported: true,
-                runner_assignment_supported: true,
-                guarded_runner_assignment_supported: true,
-                resolved_import_preview_supported: true,
-                agent_launch_metadata_supported: true,
-                default_pane_fallback_supported: true,
+                runner_assignment_supported: standard,
+                guarded_runner_assignment_supported: standard,
+                resolved_import_preview_supported: standard,
+                agent_launch_metadata_supported: standard,
+                default_pane_fallback_supported: standard,
                 bounded_scrollback_offsets_supported: true,
-                agent_board_supported: true,
-                action_api_version: Some(daedalus_proto::actions::VERSION),
+                agent_board_supported: standard,
+                action_api_version: standard.then_some(daedalus_proto::actions::VERSION),
                 action_v2_ids: daedalus_proto::actions_v2::action_ids()
                     .iter()
+                    .filter(|id| standard || runner_action(id))
                     .map(|id| (*id).to_owned())
                     .collect(),
                 persistence_health: registry.persistence_health(),
@@ -407,5 +420,46 @@ async fn dispatch(
         | ClientMessage::ActivateWidget { .. }) => {
             workbench::dispatch(registry, filter, request, origin).await
         }
+    }
+}
+
+// Managed workers carry no project or team state between generations. Keep mutations
+// confined to the existing PTY, and advertise exactly the actions admitted here.
+fn runner_action(id: &str) -> bool {
+    matches!(
+        id,
+        "workspace.list"
+            | "terminal.snapshot"
+            | "terminal.updates"
+            | "terminal.search"
+            | "terminal.scrollback"
+            | "terminal.scrollback_at"
+            | "terminal.failure_trace"
+            | "terminal.resize"
+            | "terminal.take_resize_ownership"
+            | "terminal.paste"
+            | "terminal.send_bytes"
+            | "terminal.input"
+            | "terminal.set_pinned"
+    )
+}
+fn runner_message(msg: &ClientMessage) -> bool {
+    use ClientMessage::*;
+    match msg {
+        ExecuteActionV2(call) => runner_action(call.request.id()),
+        Ping
+        | ListWorkspaces
+        | Subscribe { .. }
+        | Unsubscribe
+        | WatchWorkspaceMembership
+        | GetSnapshot { .. }
+        | GetScrollback { .. }
+        | GetFailureTrace { .. }
+        | SearchPane { .. }
+        | SendInput { .. }
+        | Paste { .. }
+        | ResizePane { .. }
+        | ReadActionEventsV2 { .. } => true,
+        _ => false,
     }
 }

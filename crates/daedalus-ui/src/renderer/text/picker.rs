@@ -78,6 +78,7 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
         GlobalCommand::Recovery => Some(WorkbenchIcon::History),
         GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
+        GlobalCommand::ClientUpdate(_) => Some(WorkbenchIcon::Refresh),
         GlobalCommand::ReloadPersonalization | GlobalCommand::WorkspaceSettings => {
             Some(WorkbenchIcon::Settings)
         }

@@ -4,6 +4,7 @@ use daedalus_proto::{PaneRole, WorkspaceId};
 
 impl AppState {
     pub fn global_palette_commands(&self) -> Vec<GlobalCommand> {
+        use crate::input::UpdateCommand;
         use GlobalCommand::*;
         if self.action_palette.inbox {
             return self.inbox.commands(&self.action_palette.query);
@@ -94,6 +95,13 @@ impl AppState {
             (Machines, true),
             (ReloadPersonalization, true),
             (ToggleWorkspaceSidebar, true),
+            (ClientUpdate(UpdateCommand::Check), true),
+            (ClientUpdate(UpdateCommand::Notes), true),
+            (ClientUpdate(UpdateCommand::Status), true),
+            (ClientUpdate(UpdateCommand::Manual), true),
+            (ClientUpdate(UpdateCommand::Notify), true),
+            (ClientUpdate(UpdateCommand::Automatic), true),
+            (ClientUpdate(UpdateCommand::PackageManager), true),
         ]
         .into_iter()
         .filter_map(|(command, enabled)| (enabled && command.matches(&query)).then_some(command))

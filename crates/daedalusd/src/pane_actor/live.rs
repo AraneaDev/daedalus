@@ -1,0 +1,425 @@
+//! Private Linux runner bridge. Only the supervisor owns the PTY and VT.
+//! Each attachment has an independent stream, including during handoff.
+use super::*;
+use daedalus_proto::{CodecError, read_frame, write_frame};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io;
+use std::sync::OnceLock;
+use std::time::SystemTime;
+use tokio::net::UnixStream;
+use tokio::task::JoinSet;
+
+const IN_FLIGHT: usize = 32;
+
+// Map monotonic timestamps onto a shared scale once per process. Using elapsed
+// time at each RPC would break equality checks on the recovery cursor.
+fn clock() -> &'static (Instant, SystemTime) {
+    static CLOCK: OnceLock<(Instant, SystemTime)> = OnceLock::new();
+    CLOCK.get_or_init(|| (Instant::now(), SystemTime::now()))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Timestamp(Option<SystemTime>);
+
+impl From<Option<Instant>> for Timestamp {
+    fn from(value: Option<Instant>) -> Self {
+        let &(origin, wall) = clock();
+        Self(value.and_then(|t| {
+            if t >= origin {
+                wall.checked_add(t - origin)
+            } else {
+                wall.checked_sub(origin - t)
+            }
+        }))
+    }
+}
+
+impl From<Timestamp> for Option<Instant> {
+    fn from(value: Timestamp) -> Self {
+        let &(origin, wall) = clock();
+        value.0.and_then(|t| match t.duration_since(wall) {
+            Ok(delta) => origin.checked_add(delta),
+            Err(err) => origin.checked_sub(err.duration()),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Activity {
+    last_input: Timestamp,
+    last_output: Timestamp,
+    last_output_wall_ms: Option<u64>,
+    agent_state: Option<AgentState>,
+    last_line: Option<String>,
+}
+
+impl From<PaneActivity> for Activity {
+    fn from(a: PaneActivity) -> Self {
+        Self {
+            last_input: a.last_input.into(),
+            last_output: a.last_output.into(),
+            last_output_wall_ms: a.last_output_wall_ms,
+            agent_state: a.agent_state,
+            last_line: a.last_line,
+        }
+    }
+}
+
+impl From<Activity> for PaneActivity {
+    fn from(a: Activity) -> Self {
+        Self {
+            last_input: a.last_input.into(),
+            last_output: a.last_output.into(),
+            last_output_wall_ms: a.last_output_wall_ms,
+            agent_state: a.agent_state,
+            last_line: a.last_line,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Recovery {
+    failed: bool,
+    cwd: Option<PathBuf>,
+    history: Option<(Timestamp, String)>,
+}
+
+impl From<RecoveryUpdate> for Recovery {
+    fn from(r: RecoveryUpdate) -> Self {
+        Self {
+            failed: r.failed,
+            cwd: r.cwd,
+            history: r.history.map(|(at, text)| (Some(at).into(), text)),
+        }
+    }
+}
+
+impl From<Recovery> for RecoveryUpdate {
+    fn from(r: Recovery) -> Self {
+        Self {
+            failed: r.failed,
+            cwd: r.cwd,
+            history: r
+                .history
+                .and_then(|(at, text)| Option::<Instant>::from(at).map(|t| (t, text))),
+        }
+    }
+}
+
+// Keep both sides of each request together. Senders stay local and the wire
+// has no command capable of closing the supervised job.
+macro_rules! bridge {
+    ($($name:ident { $($field:ident : $ty:ty),* } => $local:ty, $wire:ty;)*) => {
+        #[derive(Serialize, Deserialize)]
+        enum Request { $($name { $($field: $ty),* },)* }
+        #[derive(Serialize, Deserialize)]
+        enum Response { $($name($wire),)* }
+        enum Pending { $($name(oneshot::Sender<$local>),)* }
+
+        fn split(cmd: PaneCmd) -> Option<(Request, Pending)> {
+            match cmd {
+                $(PaneCmd::$name { $($field,)* reply } =>
+                    Some((Request::$name { $($field: $field.into()),* }, Pending::$name(reply))),)*
+                PaneCmd::Close { reply } => {
+                    let _ = reply.send(false);
+                    None
+                }
+            }
+        }
+
+        impl Request {
+            async fn dispatch(self, pane: &PaneHandle, id: u64, replies: &mut JoinSet<(u64, Option<Response>)>) -> io::Result<()> {
+                match self {
+                    $(Request::$name { $($field),* } => {
+                        let (reply, rx) = oneshot::channel();
+                        pane.cmd_tx.send(PaneCmd::$name { $($field: $field.into(),)* reply })
+                            .await.map_err(|_| io::ErrorKind::BrokenPipe)?;
+                        replies.spawn(async move {
+                            (id, rx.await.ok().map(|value| Response::$name(value.into())))
+                        });
+                    })*
+                }
+                Ok(())
+            }
+        }
+
+        impl Pending {
+            fn complete(self, response: Response) -> io::Result<()> {
+                match (self, response) {
+                    $((Pending::$name(reply), Response::$name(value)) => {
+                        let _ = reply.send(value.into());
+                    })*
+                    _ => return Err(io::ErrorKind::InvalidData.into()),
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+type InputResult = Result<(), ProtoError>;
+type Change = Result<bool, ProtoError>;
+type StateChange = Result<Option<bool>, ProtoError>;
+type SearchResults = (usize, Vec<SearchMatch>);
+type Summary = (PaneSummary, bool);
+
+bridge! {
+    SendInput { data: Vec<u8> } => InputResult, InputResult;
+    Paste { data: Vec<u8>, submit: bool, attended: bool } => InputResult, InputResult;
+    Resize { session: Option<Uuid>, cols: u16, rows: u16 } => Change, Change;
+    TakeResizeOwnership { session: Uuid } => bool, bool;
+    Recovery { record: bool, captured: Timestamp } => RecoveryUpdate, Recovery;
+    GetSnapshot {} => GridSnapshot, GridSnapshot;
+    GetUpdates { after: Option<u64> } => TerminalUpdate, TerminalUpdate;
+    GetScrollback { offset_from_bottom: usize, count: usize } => ScrollbackPage, ScrollbackPage;
+    GetScrollbackAt { abs_row: u64, history_generation: u64, count: usize } => ScrollbackAt, ScrollbackAt;
+    Search { query: String, case_sensitive: bool } => SearchResults, SearchResults;
+    GetFailureTrace {} => Option<FailureTrace>, Option<FailureTrace>;
+    SetPinned { pinned: bool } => Change, Change;
+    GetSummary {} => Summary, Summary;
+    GetActivity {} => PaneActivity, Activity;
+    SetAgentState { state: AgentState, require_live: bool } => StateChange, StateChange;
+    VerifyStopped {} => bool, bool;
+}
+
+#[derive(Serialize, Deserialize)]
+enum Frame {
+    Event(ServerEvent),
+    Reply(u64, Option<Response>),
+}
+
+/// Serve one daemon. The supervisor must retain its own handle across attachments.
+pub async fn serve(
+    mut stream: UnixStream,
+    pane: PaneHandle,
+    mut events: broadcast::Receiver<ServerEvent>,
+) -> io::Result<()> {
+    let (mut reader, mut writer) = stream.split();
+    let mut replies = JoinSet::new();
+    let mut subscribed = true;
+    loop {
+        // A partial frame must survive intervening output events.
+        let request = read_frame::<_, (u64, Request)>(&mut reader);
+        tokio::pin!(request);
+        loop {
+            let frame = tokio::select! {
+                request = &mut request, if replies.len() < IN_FLIGHT => {
+                    let Some((id, request)) = request.map_err(io::Error::other)? else {return Ok(())};
+                    request.dispatch(&pane, id, &mut replies).await?;
+                    break;
+                }
+                result = replies.join_next(), if !replies.is_empty() => {
+                    let (id, response) = result.unwrap().map_err(io::Error::other)?;
+                    Frame::Reply(id, response)
+                }
+                event = events.recv(), if subscribed => match event {
+                    Ok(event) => Frame::Event(event),
+                    Err(broadcast::error::RecvError::Lagged(_)) =>
+                        Frame::Event(ServerEvent::ResyncRequired { pane_id: pane.id }),
+                    Err(broadcast::error::RecvError::Closed) => {
+                        subscribed = false;
+                        continue;
+                    }
+                }
+            };
+            match write_frame(&mut writer, &frame).await {
+                Err(CodecError::FrameTooLarge(_)) => {
+                    let fallback = match frame {
+                        Frame::Reply(id, _) => Frame::Reply(id, None),
+                        Frame::Event(_) => {
+                            Frame::Event(ServerEvent::ResyncRequired { pane_id: pane.id })
+                        }
+                    };
+                    write_frame(&mut writer, &fallback)
+                        .await
+                        .map_err(io::Error::other)?;
+                }
+                result => result.map_err(io::Error::other)?,
+            }
+        }
+    }
+}
+
+/// Construct a proxy with no local process, PTY, or terminal parser.
+pub fn attach(
+    stream: UnixStream,
+    summary: PaneSummary,
+    pid: u32,
+    events: broadcast::Sender<ServerEvent>,
+) -> PaneHandle {
+    let (cmd_tx, cmd_rx) = mpsc::channel(128);
+    let root = MonitorRoot::new(pid);
+    if matches!(summary.status, PaneStatus::Exited { .. }) {
+        root.retire();
+    }
+    let handle = PaneHandle {
+        id: summary.id,
+        workspace_id: summary.workspace_id,
+        role: summary.role,
+        monitor_root: Some(root.clone()),
+        assignment: None,
+        recovered: None,
+        cmd_tx,
+    };
+    tokio::spawn(async move {
+        if let Err(error) = relay(stream, cmd_rx, EventPublisher::new(events), &root).await {
+            tracing::warn!(%error, "lost supervised runner connection");
+        }
+        root.retire();
+    });
+    handle
+}
+
+async fn relay(
+    mut stream: UnixStream,
+    mut commands: mpsc::Receiver<PaneCmd>,
+    events: EventPublisher,
+    root: &MonitorRoot,
+) -> io::Result<()> {
+    let (mut reader, mut writer) = stream.split();
+    // Keep draining events even while a large input frame fills the send buffer.
+    // Only the two local futures share this table. Never hold it across I/O.
+    let slots = tokio::sync::Semaphore::new(IN_FLIGHT);
+    let pending = Mutex::new(HashMap::new());
+    let send = async {
+        let mut next = 0u64;
+        while let Some(cmd) = commands.recv().await {
+            let Some((request, reply)) = split(cmd) else {
+                continue;
+            };
+            next = next.wrapping_add(1);
+            let slot = slots.acquire().await.map_err(io::Error::other)?;
+            pending.lock().unwrap().insert(next, (reply, slot));
+            match write_frame(&mut writer, &(next, request)).await {
+                Err(CodecError::FrameTooLarge(_)) => {
+                    pending.lock().unwrap().remove(&next);
+                }
+                result => result.map_err(io::Error::other)?,
+            }
+        }
+        Ok(())
+    };
+    let receive = async {
+        while let Some(frame) = read_frame::<_, Frame>(&mut reader)
+            .await
+            .map_err(io::Error::other)?
+        {
+            match frame {
+                Frame::Event(event) => {
+                    if matches!(event, ServerEvent::PaneExited { .. }) {
+                        root.retire();
+                    }
+                    events.send(event);
+                }
+                Frame::Reply(id, response) => {
+                    let (reply, _slot) = pending
+                        .lock()
+                        .unwrap()
+                        .remove(&id)
+                        .ok_or(io::ErrorKind::InvalidData)?;
+                    if let Some(response) = response {
+                        reply.complete(response)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    tokio::select! {
+        result = send => result,
+        result = receive => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell_integration::ShellLaunchSpec;
+    use crate::supervisor::{IsolationMode, Supervisor};
+    use tokio::time::{sleep, timeout};
+
+    async fn wait_for(pane: &PaneHandle, text: &str) {
+        while pane.search(text.into(), true).await.unwrap().1.is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn attachments_share_one_runner_across_disconnect() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let workspace = WorkspaceId::new();
+        let id = PaneId::new();
+        let spawned = Supervisor::with_mode(IsolationMode::PgidFallback)
+            .spawn_pty(
+                workspace,
+                id,
+                PaneRole::Runner,
+                dir.path(),
+                80,
+                8,
+                &ShellLaunchSpec {
+                    direct: true,
+                    program: "/bin/sh".into(),
+                    args: vec![
+                        "-c".into(),
+                        "stty -echo && echo ready && exec /bin/cat".into(),
+                    ],
+                    extra_env: HashMap::new(),
+                },
+                &HashMap::new(),
+            )
+            .unwrap();
+        let (events, _) = broadcast::channel(16);
+        let owner = PaneHandle::spawn(
+            workspace,
+            id,
+            PaneRole::Runner,
+            80,
+            8,
+            spawned,
+            events.clone(),
+        );
+        let pid = owner.root_pid().unwrap();
+        let summary = owner.summary().await.unwrap();
+        let connect = || {
+            let (server, client) = UnixStream::pair().unwrap();
+            let task = tokio::spawn(serve(server, owner.clone(), events.subscribe()));
+            let (tx, rx) = broadcast::channel(16);
+            (attach(client, summary.clone(), pid, tx), rx, task)
+        };
+        let result = timeout(Duration::from_secs(10), async {
+            let (first, _, old) = connect();
+            wait_for(&first, "ready").await;
+            first.resize(64, 5).await.unwrap();
+            first.send_input(b"before\n1\n2\n3\n4\n5\n6\nend\n".to_vec()).await.unwrap();
+            wait_for(&first, "end").await;
+            let original = first.snapshot().await.unwrap();
+            let (second, mut rx, new) = connect();
+            assert!(!first.close_confirmed().await);
+            drop(first);
+            let _ = old.await.unwrap();
+            assert_eq!(second.root_pid(), Some(pid));
+            assert_eq!(second.summary().await.unwrap().cols, 64);
+            let screen = second.snapshot().await.unwrap();
+            assert_eq!(screen.pane_id, id);
+            assert_eq!(screen.rows_data, original.rows_data);
+            assert!(screen.scrollback_len > 0);
+            let history = second.scrollback_page(1, 5).await.unwrap();
+            let anchor = history.rows[0].abs_row;
+            let page = second.scrollback_at(anchor, screen.history_generation, 5).await.unwrap();
+            assert!(page.rows.iter().any(|r| r.abs_row == anchor));
+            wait_for(&second, "before").await;
+            second.paste_and_submit(b"after".to_vec()).await.unwrap();
+            wait_for(&second, "after").await;
+            while !matches!(rx.recv().await.unwrap(), ServerEvent::GridDelta(delta) if delta.pane_id == id) {}
+            assert!(second.activity().await.unwrap().last_input.is_some());
+            let saved = second.recovery(true, None).await.unwrap().history.unwrap().0;
+            assert!(second.recovery(true, Some(saved)).await.unwrap().history.is_none());
+            drop(second);
+            let _ = new.await.unwrap();
+        }).await;
+        owner.close().await;
+        result.unwrap();
+    }
+}

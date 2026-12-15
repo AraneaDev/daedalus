@@ -26,6 +26,7 @@ mod terminal_history;
 mod terminal_image;
 mod terminal_search;
 mod terminal_tasks;
+mod updates;
 mod viewport;
 mod widget_actions;
 mod window_capture;
@@ -89,6 +90,7 @@ struct Args {
 
 #[allow(clippy::large_enum_variant)]
 enum AppEvent {
+    UpdateFinished(Result<Option<String>, String>),
     Capture(std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>),
     Daemon(uuid::Uuid, UiEvent),
     Monitor(uuid::Uuid, daedalus_ui::machines::HostSnapshot),
@@ -130,6 +132,7 @@ impl UiEventSink for EventLoopProxySink {
 }
 
 struct DaedalusApp {
+    checking_updates: bool,
     machines: host_runtime::Machines,
     config: BridgeConfig,
     ui_config: UiConfig,
@@ -273,6 +276,7 @@ impl DaedalusApp {
             default_agent_override,
             theme_preference,
             system_theme: None,
+            checking_updates: false,
             proxy,
             window: None,
             renderer: None,
@@ -564,6 +568,7 @@ impl DaedalusApp {
             UiAction::WorkspaceSettings => self.open_workspace_settings(),
             UiAction::OpenWorkspaceSharing(workspace) => self.open_workspace_sharing(workspace),
             UiAction::OpenMachines => self.open_machines(),
+            UiAction::ClientUpdate(command) => self.update_command(command),
             UiAction::ReloadPersonalization => self.reload_personalization(),
             UiAction::ToggleStandardTheme => self.toggle_standard_theme(),
             UiAction::NewWorkspace => self.create_new_workspace(),
@@ -819,6 +824,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     app.state.remote_host = remote_host;
     app.machines.tokens = tokens;
+    app.start_update_check(false);
     event_loop.run_app(&mut app)?;
     Ok(())
 }

@@ -55,41 +55,15 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config dpkg-dev libxkbcommon-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev openssh-server
       - run: cargo build --release --locked --workspace
-      - name: Build and test Debian package
+      - name: Build Debian package
         if: runner.os == 'Linux'
-        run: |
-          packaging/linux.sh "$VERSION"
-          sudo apt-get install -y ./dist/*.deb
-          grep -qx 'Icon=daedalus' /usr/share/applications/daedalus.desktop
-          cmp packaging/daedalus.png /usr/share/icons/hicolor/256x256/apps/daedalus.png
-          /usr/bin/daedalus-ui --help >/dev/null
-          /usr/bin/daedalus-ctl --help >/dev/null
-          /usr/bin/daedalusd --help >/dev/null
-          /usr/bin/dae --help | grep -q "Usage: dae agent"
-          /usr/bin/dae --help | grep -q inbox
-          cmp /usr/bin/dae /usr/bin/daedalus-ctl
-          if [[ ! -d /run/sshd ]]; then sudo install -d -m 0755 /run/sshd; fi
-          sudo python3 packaging/test-linux-installed-ssh.py "$VERSION"
-          sudo dpkg -r daedalus
+        run: packaging/linux.sh "$VERSION"
       - name: Build and test Arch Linux package
         if: runner.os == 'Linux'
         run: packaging/arch.sh "$VERSION"
-      - name: Build and test macOS package
+      - name: Build macOS package
         if: runner.os == 'macOS'
-        run: |
-          packaging/macos.sh "$VERSION" "${{ matrix.pkg_arch }}"
-          sudo installer -pkg dist/*.pkg -target /
-          app=/Applications/Daedalus.app
-          test "$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")" = daedalus.icns
-          cmp packaging/daedalus.icns "$app/Contents/Resources/daedalus.icns"
-          /Applications/Daedalus.app/Contents/MacOS/daedalus-ui --help >/dev/null
-          /usr/local/bin/daedalus-ctl --help >/dev/null
-          /usr/local/bin/daedalusd --help >/dev/null
-          /usr/local/bin/dae --help | grep -q "Usage: dae agent"
-          /usr/local/bin/dae --help | grep -q inbox
-          bash packaging/test-macos-installed.sh \
-            /Applications/Daedalus.app/Contents/MacOS/daedalus-ui \
-            /usr/local/bin/daedalusd /usr/local/bin/daedalus-ctl
+        run: packaging/macos.sh "$VERSION" "${{ matrix.pkg_arch }}"
       - name: Build Windows installer
         if: runner.os == 'Windows'
         timeout-minutes: 6
@@ -129,18 +103,63 @@ jobs:
             throw "The welcome dialog does not contain the full license text."
           }
           $view.Close()
+      - name: Copy portable desktop and checksum all installers
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) target=linux-x86_64; ext="" ;;
+            macOS) target=macos-${{ matrix.pkg_arch }}; ext="" ;;
+            Windows) target=windows-x86_64; ext=.exe ;;
+            *) exit 1 ;;
+          esac
+          cp "target/release/daedalus-ui$ext" "dist/daedalus-ui-$VERSION-$target$ext"
+          cd dist
+          for file in *.msi *.deb *.pkg *.pkg.tar.zst daedalus-ui-*; do
+            [[ -f "$file" ]] || continue
+            if command -v sha256sum >/dev/null; then digest=$(sha256sum "$file"); else digest=$(shasum -a 256 "$file"); fi
+            printf '%s  %s\n' "${digest%% *}" "$file" > "$file.sha256"
+          done
+      - name: Install and test Debian package
+        if: runner.os == 'Linux'
+        run: |
+          bash packaging/test-install.sh --ci-native
+          grep -qx 'Icon=daedalus' /usr/share/applications/daedalus.desktop
+          cmp packaging/daedalus.png /usr/share/icons/hicolor/256x256/apps/daedalus.png
+          /usr/bin/daedalus-ui --help >/dev/null
+          /usr/bin/daedalus-ctl --help >/dev/null
+          /usr/bin/daedalusd --help >/dev/null
+          /usr/bin/dae --help | grep -q "Usage: dae agent"
+          /usr/bin/dae --help | grep -q inbox
+          cmp /usr/bin/dae /usr/bin/daedalus-ctl
+          if [[ ! -d /run/sshd ]]; then sudo install -d -m 0755 /run/sshd; fi
+          sudo python3 packaging/test-linux-installed-ssh.py "$VERSION"
+          sudo dpkg -r daedalus
+      - name: Install and test macOS package
+        if: runner.os == 'macOS'
+        run: |
+          bash packaging/test-install.sh --ci-native
+          app=/Applications/Daedalus.app
+          test "$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")" = daedalus.icns
+          cmp packaging/daedalus.icns "$app/Contents/Resources/daedalus.icns"
+          /Applications/Daedalus.app/Contents/MacOS/daedalus-ui --help >/dev/null
+          /usr/local/bin/daedalus-ctl --help >/dev/null
+          /usr/local/bin/daedalusd --help >/dev/null
+          /usr/local/bin/dae --help | grep -q "Usage: dae agent"
+          /usr/local/bin/dae --help | grep -q inbox
+          bash packaging/test-macos-installed.sh \
+            /Applications/Daedalus.app/Contents/MacOS/daedalus-ui \
+            /usr/local/bin/daedalusd /usr/local/bin/daedalus-ctl
       - name: Install Windows package
         id: windows-install
         if: runner.os == 'Windows'
         timeout-minutes: 4
         shell: pwsh
         run: |
-          $msi = Join-Path (Resolve-Path dist).Path "daedalus-$env:VERSION-x64.msi"
-          $log = Join-Path $env:RUNNER_TEMP 'daedalus-msi-install.log'
-          $proc = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /norestart /L*v `"$log`"" -Wait -PassThru
-          if ($proc.ExitCode -ne 0) {
+          try { & ./packaging/test-install.ps1 -CiNative }
+          catch {
+            $log = Join-Path $env:TEMP 'daedalus-msi-install.log'
             if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 }
-            throw "Installer exited with $($proc.ExitCode)"
+            throw
           }
       - name: Smoke test installed Windows workbench
         if: runner.os == 'Windows'
@@ -175,14 +194,6 @@ jobs:
             if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 }
             throw "Uninstaller exited with $($proc.ExitCode)"
           }
-      - name: Checksum installer
-        shell: bash
-        run: |
-          cd dist
-          for file in *.msi *.deb *.pkg *.pkg.tar.zst; do
-            [[ -f "$file" ]] || continue
-            if command -v sha256sum >/dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi > "$file.sha256"
-          done
       - uses: actions/upload-artifact@v7
         with:
           name: daedalus-installer-${{ matrix.os }}
@@ -191,6 +202,7 @@ jobs:
             dist/*.pkg.tar.zst
             dist/*.pkg
             dist/*.msi
+            dist/daedalus-ui-*
             dist/*.sha256
       - name: Upload verified installer and checksum to the draft
         if: inputs.tag != ''
@@ -200,4 +212,4 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
           shopt -s nullglob
-          gh release upload "$RELEASE_TAG" dist/*.msi dist/*.deb dist/*.pkg dist/*.pkg.tar.zst dist/*.sha256 --clobber
+          gh release upload "$RELEASE_TAG" dist/*.msi dist/*.deb dist/*.pkg dist/*.pkg.tar.zst dist/daedalus-ui-* dist/daedalus-[0-9]*.sha256 --clobber
