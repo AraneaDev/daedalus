@@ -13,6 +13,7 @@ pub(super) fn asset(version: &Version) -> io::Result<String> {
     let target = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "macos-arm64",
         ("macos", "x86_64") => "macos-x86_64",
+        ("linux", "aarch64") => "linux-arm64",
         ("linux", "x86_64") => "linux-x86_64",
         ("windows", "x86_64") => "windows-x86_64.exe",
         _ => return Err(io::Error::other("No portable build for this system")),

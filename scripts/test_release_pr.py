@@ -92,14 +92,17 @@ class ReleasePublicationTests(unittest.TestCase):
     release_id = "77"
     packages = (
         f"daedalus-{tag}-x86_64-unknown-linux-gnu.tar.gz",
+        f"daedalus-{tag}-aarch64-unknown-linux-gnu.tar.gz",
         f"daedalus-{tag}-aarch64-apple-darwin.tar.gz",
         f"daedalus-{tag}-x86_64-pc-windows-msvc.zip",
         f"daedalus-{version}-amd64.deb",
+        f"daedalus-{version}-arm64.deb",
         f"daedalus-{version}-1-x86_64.pkg.tar.zst",
         f"daedalus-{version}-arm64.pkg",
         f"daedalus-{version}-x86_64.pkg",
         f"daedalus-{version}-x64.msi",
         f"daedalus-ui-{version}-linux-x86_64",
+        f"daedalus-ui-{version}-linux-arm64",
         f"daedalus-ui-{version}-macos-arm64",
         f"daedalus-ui-{version}-macos-x86_64",
         f"daedalus-ui-{version}-windows-x86_64.exe",

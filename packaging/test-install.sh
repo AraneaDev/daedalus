@@ -38,13 +38,20 @@ dir="$HOME/.local/share/daedalus/portable"
 case "$(uname -s)" in
     Darwin) target="macos-$(uname -m)"; package="$(uname -m).pkg" ;;
     Linux) target=linux-x86_64; package=amd64.deb
-        if [[ -f /etc/arch-release ]]; then package=1-x86_64.pkg.tar.zst; fi ;;
+        if [[ $(uname -m) == aarch64 || $(uname -m) == arm64 ]]; then
+            target=linux-arm64; package=arm64.deb
+        fi
+        if [[ $target == linux-x86_64 && -f /etc/arch-release ]]; then package=1-x86_64.pkg.tar.zst; fi ;;
     *) exit 1 ;;
 esac
 native=daedalus-$release-$package
 portable=daedalus-ui-$release-$target
 for asset in "$native" "$portable"; do
-    printf '%s' "$asset" > "$fixture/$asset"
+    if [[ $asset == "$portable" && $target == linux-* ]]; then
+        cp /bin/bash "$fixture/$asset"
+    else
+        printf '%s' "$asset" > "$fixture/$asset"
+    fi
     (cd "$fixture" && shasum -a 256 "$asset" > "$asset.sha256")
 done
 reject() {
@@ -56,6 +63,16 @@ for mode in corrupt partial wrong; do
     [[ ! -e "$root/called" && ! -e "$dir" ]]
 done
 mode=ok
+if [[ $target == linux-* ]]; then
+    # A correct download hash cannot establish the executable architecture.
+    cp "$fixture/$portable" "$fixture/original"
+    printf '\000\000' | dd of="$fixture/$portable" bs=1 seek=18 conv=notrunc status=none
+    (cd "$fixture" && shasum -a 256 "$portable" > "$portable.sha256")
+    reject --portable
+    [[ ! -e "$dir" ]]
+    mv "$fixture/original" "$fixture/$portable"
+    (cd "$fixture" && shasum -a 256 "$portable" > "$portable.sha256")
+fi
 bash "$installer"
 grep -Fq "/$native" "$root/called"
 bash "$installer" --portable

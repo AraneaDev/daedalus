@@ -23,8 +23,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, macos-15-intel, windows-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
         include:
+          - os: ubuntu-24.04
+            pkg_arch: x86_64
+          - os: ubuntu-24.04-arm
+            pkg_arch: arm64
           - os: macos-latest
             pkg_arch: arm64
           - os: macos-15-intel
@@ -59,7 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: packaging/linux.sh "$VERSION"
       - name: Build and test Arch Linux package
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         run: packaging/arch.sh "$VERSION"
       - name: Build macOS package
         if: runner.os == 'macOS'
@@ -107,7 +111,7 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS" in
-            Linux) target=linux-x86_64; ext="" ;;
+            Linux) target=linux-${{ matrix.pkg_arch }}; ext="" ;;
             macOS) target=macos-${{ matrix.pkg_arch }}; ext="" ;;
             Windows) target=windows-x86_64; ext=.exe ;;
             *) exit 1 ;;
@@ -133,7 +137,10 @@ jobs:
           cmp /usr/bin/dae /usr/bin/daedalus-ctl
           if [[ ! -d /run/sshd ]]; then sudo install -d -m 0755 /run/sshd; fi
           sudo python3 packaging/test-linux-installed-ssh.py "$VERSION"
+          test "$(dpkg-query -W -f='${Version}' daedalus)" = "$VERSION"
+          test "$(dpkg-query -W -f='${Architecture}' daedalus)" = "$(dpkg --print-architecture)"
           sudo dpkg -r daedalus
+          test ! -e /usr/bin/daedalus-ui
       - name: Install and test macOS package
         if: runner.os == 'macOS'
         run: |
