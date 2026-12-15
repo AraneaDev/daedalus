@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 use uuid::Uuid;
 
 #[test]
-fn standalone_agent_bus_actions_round_trip_all_seventeen_requests() {
+fn standalone_agent_bus_actions_round_trip() {
     let workspace = WorkspaceId::new();
     let pane = PaneId::new();
     let task = Uuid::new_v4();
@@ -99,6 +99,7 @@ fn standalone_agent_bus_actions_round_trip_all_seventeen_requests() {
             "agent.inbox",
             false,
         ),
+        (Request::PeekInbox { pane }, "agent.peek_inbox", false),
         (Request::Timeline { after: 59 }, "agent.timeline", false),
         (
             Request::SetNudges {

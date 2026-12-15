@@ -1,7 +1,7 @@
 use super::{DaedalusApp, session_actions::notice_lines};
 use daedalus_proto::{
     PaneId, PaneRole, PaneStatus, WorkspaceId,
-    actions_v2::{ActionRequest, AutomationRule, AutomationState, HelperLink},
+    actions_v2::{ActionRequest, AutomationRule, AutomationState, HelperLink, SavedScope},
 };
 use daedalus_ui::{
     bridge::UiCommand,
@@ -37,6 +37,9 @@ fn trigger_label(trigger: &str) -> &str {
 
 fn overview(state: AutomationState) -> Vec<SessionAction> {
     let mut rows = vec![row(Refresh, "Refresh status"), row(New, "Create rule…")];
+    if state.saving_available {
+        rows.push(row(Saved, "Create saved rule…"));
+    }
     if state.rules.is_empty() {
         rows.push(row(Notice, "No live rules"));
     }
@@ -54,6 +57,15 @@ fn overview(state: AutomationState) -> Vec<SessionAction> {
         let event = trigger_label(&rule.trigger);
         let status = if rule.enabled { "On" } else { "Off" };
         rows.push(row(Notice, format!("{status} · {event} · #{source}")));
+        if let Some(scope) = &rule.saved {
+            details(
+                &mut rows,
+                &match &scope.provider {
+                    Some(provider) => format!("Saved · Submit to idle {provider} with empty input"),
+                    None => "Saved · Always record".into(),
+                },
+            );
+        }
         rows.push(row(
             Notice,
             match rule.target {
@@ -127,7 +139,13 @@ fn helpers(rows: &mut Vec<SessionAction>, links: &[HelperLink]) {
     }
 }
 
-fn review(kind: RuleKind, source: PaneId, target: Option<PaneId>) -> Vec<SessionAction> {
+fn review(
+    kind: RuleKind,
+    source: PaneId,
+    target: Option<PaneId>,
+    saved: bool,
+    provider: Option<String>,
+) -> Vec<SessionAction> {
     let trigger = match kind {
         ForwardFailure | RecordFailure => "runner_failed",
         RecordBlocked => "blocked",
@@ -143,13 +161,40 @@ fn review(kind: RuleKind, source: PaneId, target: Option<PaneId>) -> Vec<Session
     let action = if let Some(agent) = target {
         rows.push(row(Notice, format!("Forward to Agent #{}", agent.short())));
         details(&mut rows, daedalus_ui::state::FAILURE_FORWARD_SCOPE);
-        rows.push(row(Notice, "Pastes without Enter"));
-        "forward_failure"
+        if saved {
+            let Some(name) = provider.as_ref() else {
+                rows.push(row(Notice, "Choose a recognized Agent client."));
+                return rows;
+            };
+            details(
+                &mut rows,
+                &format!("Submits automatically to idle {name} with empty input."),
+            );
+            "submit_failure"
+        } else {
+            rows.push(row(Notice, "Pastes without Enter"));
+            "forward_failure"
+        }
     } else {
         rows.push(row(Notice, "Record outcome"));
         "record"
     };
+    if saved {
+        details(
+            &mut rows,
+            "Saved for this workspace. Follows explicit terminal recovery.",
+        );
+    }
     let rule = AutomationRule {
+        saved: saved.then(|| SavedScope {
+            provider,
+            condition: if target.is_some() {
+                "idle_empty"
+            } else {
+                "always"
+            }
+            .into(),
+        }),
         id: Uuid::new_v4(),
         source,
         trigger: trigger.into(),
@@ -225,16 +270,34 @@ impl DaedalusApp {
         let rows = match choice {
             Notice => return,
             Refresh => return self.open_automation(),
-            New => vec![
-                row(Refresh, "Back to automation"),
-                row(Sources(ForwardFailure), "Runner failed → Forward trace"),
-                row(Sources(RecordFailure), "Runner failed → Record"),
-                row(Sources(RecordBlocked), "Needs attention → Record"),
-                row(Sources(RecordDone), "Completed → Record"),
-            ],
-            Sources(kind) => self.terminals_for_rule(kind, None),
-            Targets(source) => self.terminals_for_rule(ForwardFailure, Some(source)),
-            Review(kind, source, target) => review(kind, source, target),
+            New | Saved => {
+                let saved = choice == Saved;
+                vec![
+                    row(Refresh, "Back to automation"),
+                    row(
+                        Sources(ForwardFailure, saved),
+                        if saved {
+                            "Runner failed → Submit trace"
+                        } else {
+                            "Runner failed → Forward trace"
+                        },
+                    ),
+                    row(Sources(RecordFailure, saved), "Runner failed → Record"),
+                    row(Sources(RecordBlocked, saved), "Needs attention → Record"),
+                    row(Sources(RecordDone, saved), "Completed → Record"),
+                ]
+            }
+            Sources(kind, saved) => self.terminals_for_rule(kind, None, saved),
+            Targets(source, saved) => self.terminals_for_rule(ForwardFailure, Some(source), saved),
+            Review(kind, source, target, saved) => {
+                let provider = target
+                    .and_then(|id| self.state.panes.get(&id))
+                    .and_then(|pane| pane.summary.launch_preset.as_deref())
+                    .and_then(daedalus_proto::canonical_agent_preset)
+                    .filter(|name| *name != "shell")
+                    .map(str::to_owned);
+                review(kind, source, target, saved, provider)
+            }
             SetRule(rule) => {
                 return self.request_automation(ActionRequest::AutomationRule {
                     workspace_id,
@@ -261,8 +324,13 @@ impl DaedalusApp {
         self.open_session_choices(rows);
     }
 
-    fn terminals_for_rule(&self, kind: RuleKind, source: Option<PaneId>) -> Vec<SessionAction> {
-        let mut rows = vec![row(New, "Back to rule types")];
+    fn terminals_for_rule(
+        &self,
+        kind: RuleKind,
+        source: Option<PaneId>,
+        saved: bool,
+    ) -> Vec<SessionAction> {
+        let mut rows = vec![row(if saved { Saved } else { New }, "Back to rule types")];
         let (role, prompt) = match (source, kind) {
             (Some(_), _) => (Some(PaneRole::Agent), "Choose target Agent"),
             (None, ForwardFailure | RecordFailure) => {
@@ -279,9 +347,9 @@ impl DaedalusApp {
                     continue;
                 }
                 let choice = match source {
-                    Some(runner) => Review(kind, runner, Some(pane.id)),
-                    None if kind == ForwardFailure => Targets(pane.id),
-                    None => Review(kind, pane.id, None),
+                    Some(runner) => Review(kind, runner, Some(pane.id), saved),
+                    None if kind == ForwardFailure => Targets(pane.id, saved),
+                    None => Review(kind, pane.id, None, saved),
                 };
                 let name = pane
                     .assignment_id

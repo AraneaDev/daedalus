@@ -19,6 +19,7 @@ All successful replies include an event cursor.
 | `agent.join` | Write | `client` (optional), `deliver_brief` (optional), `model` (optional), `name`, `pane`, `workspace_id` | `AgentBus` |
 | `agent.leave` | Write | `name`, `workspace_id` | `AgentBus` |
 | `agent.list` | Read | `workspace_id` | `AgentBus` |
+| `agent.peek_inbox` | Read | `pane`, `workspace_id` | `AgentBus` |
 | `agent.plan.apply` | Write | `command`, `workspace_id` | `AgentPlan` |
 | `agent.plan.get` | Read | `workspace_id` | `AgentPlan` |
 | `agent.read_inbox` | Write | `name`, `workspace_id` | `AgentBus` |
@@ -36,6 +37,7 @@ All successful replies include an event cursor.
 | `app.open_url` | Write | `url` | `client_receipt` |
 | `automation.lifetime` | Write | `helper`, `stop_with_parent`, `workspace_id` | `automation` |
 | `automation.rule` | Write | `rule`, `workspace_id` | `automation` |
+| `automation.saved` | Read | `workspace_id` | `automation` |
 | `automation.status` | Read | `workspace_id` | `automation` |
 | `changes.commit_all` | Write | `confirmed`, `message`, `pane_id`, `revision`, `workspace_id` | `committed` |
 | `changes.diff` | Read | `pane_id`, `path`, `revision`, `section`, `workspace_id` | `file_preview` |

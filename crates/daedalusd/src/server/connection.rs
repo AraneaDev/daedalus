@@ -444,6 +444,7 @@ pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId
             | Action::AgentSetNudges { workspace_id, .. }
             | Action::AgentRequest { workspace_id, .. }
             | Action::AgentReadInbox { workspace_id, .. }
+            | Action::AgentPeekInbox { workspace_id, .. }
             | Action::AgentInbox { workspace_id, .. }
             | Action::AgentTimeline { workspace_id, .. } => *workspace_id == workspace,
             _ => false,

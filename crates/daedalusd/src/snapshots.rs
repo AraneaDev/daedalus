@@ -124,6 +124,16 @@ impl SavedLayout {
                 entry.recovery = Recovery {
                     records: entry.recovery.records,
                     observed_exits: Default::default(),
+                    // A layout import cannot authorize automatic delivery.
+                    rules: entry
+                        .recovery
+                        .rules
+                        .into_iter()
+                        .map(|mut rule| {
+                            rule.enabled = false;
+                            rule
+                        })
+                        .collect(),
                     trees: ws.trees,
                     tasks,
                     history_enabled: false,

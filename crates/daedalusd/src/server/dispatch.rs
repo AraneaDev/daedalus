@@ -314,6 +314,34 @@ async fn dispatch(
             registry.close_pane(pane_id).await?;
             Ok(ResponsePayload::Ok)
         }
+        ClientMessage::GuardedInput {
+            pane_id,
+            expected,
+            text,
+            keys,
+        } => {
+            let turn = registry
+                .get_pane(pane_id)
+                .await?
+                .guarded_input(expected, text, keys, true)
+                .await?;
+            Ok(ResponsePayload::AgentTurn {
+                turn,
+                complete: false,
+            })
+        }
+        ClientMessage::AgentTurn {
+            pane_id,
+            turn,
+            acknowledge,
+        } => {
+            let complete = registry
+                .get_pane(pane_id)
+                .await?
+                .agent_turn(turn, acknowledge)
+                .await?;
+            Ok(ResponsePayload::AgentTurn { turn, complete })
+        }
         ClientMessage::SendInput { pane_id, data } => {
             registry.get_pane(pane_id).await?.send_input(data).await?;
             Ok(ResponsePayload::Ok)

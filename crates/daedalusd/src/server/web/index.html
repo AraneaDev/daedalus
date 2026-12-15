@@ -544,7 +544,8 @@
         <option value="record">Record the event</option>
       </select></label>
       <label>Destination<select id="automation-target" required></select></label>
-      <p>Rules apply to these exact terminals until the daemon stops. Forwarding pastes output without pressing Enter. Review it before submitting.</p>
+      <label id="automation-save-label" hidden><input type="checkbox" id="automation-save"> Save for explicit terminal recovery</label>
+      <p id="automation-preview">Forwarding pastes output without pressing Enter. Review it before submitting.</p>
       <div class="dialog-actions">
         <button type="button" id="automation-refresh">Refresh</button>
         <button type="submit" class="primary" data-agent-action="automation.rule">Enable rule</button>

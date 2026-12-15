@@ -9,6 +9,8 @@ const trigger = byId("automation-trigger");
 const source = byId("automation-source");
 const action = byId("automation-action");
 const target = byId("automation-target");
+const save = byId("automation-save");
+let savedAvailable = false;
 let visit;
 let discovered;
 
@@ -24,6 +26,7 @@ document.addEventListener("workbench:workspace", async () => {
     const { actions } = await request("/api/v2/actions");
     if (connection === captureConnection()) {
       discovered = connection;
+      savedAvailable = actions.some(({ id }) => id === "automation.saved");
       byId("open-automation").hidden = !actions.some(({ id }) => id === "automation.status");
     }
   } catch {
@@ -66,6 +69,14 @@ function configure() {
 function updateDestination() {
   target.disabled = action.value !== "forward_failure";
   target.parentElement.hidden = target.disabled;
+  action.options[0].text = save.checked ? "Submit the failure to an Agent" : "Paste the failure into an Agent";
+  const provider = session.activeWorkspace.panes.find((pane) => pane.id === target.value)?.launch_preset;
+  const recognized = provider && provider !== "shell";
+  target.setCustomValidity(save.checked && !target.disabled && !recognized ? "Choose a recognized Agent client." : "");
+  const effect = target.disabled ? "Record the event without sending input." : save.checked
+    ? "Automatically submit command, output and Git context to idle " + (recognized ? provider : "Agent") + " with empty input."
+    : "Paste output without pressing Enter. Review it before submitting.";
+  byId("automation-preview").textContent = (save.checked ? "Saved for this workspace. " : "Until the daemon stops. ") + effect;
 }
 
 function helpers(view, links) {
@@ -102,18 +113,22 @@ function helpers(view, links) {
 }
 
 function render(view, state) {
+  byId("automation-save-label").hidden = !state.saving_available;
+  if (!state.saving_available) save.checked = false;
+  updateDestination();
   const section = element("section");
   section.append(element("h3", "Rules"));
   if (!state.rules.length) section.append(element("p", "No live rules."));
   for (const rule of state.rules) {
     const when = [...trigger.options].find(({ value }) => value === rule.trigger)?.text ?? rule.trigger;
-    const destination = rule.target ? "Forward to " + rule.target.slice(0, 8) : "Record";
+    const destination = rule.saved?.provider ? "Submit to idle " + rule.saved.provider + " with empty input · " + rule.target.slice(0, 8)
+      : rule.target ? "Forward to " + rule.target.slice(0, 8) : "Record";
     const toggle = button(rule.enabled ? "Disable" : "Enable", () => {
       if (current(view) && summary.contains(toggle)) {
         void refresh(view, "automation.rule", { rule: { ...rule, enabled: !rule.enabled } });
       }
     }, "automation.rule");
-    section.append(element("p", when + " · " + rule.source.slice(0, 8) + " → " + destination), toggle);
+    section.append(element("p", (rule.saved ? "Saved · " : "") + when + " · " + rule.source.slice(0, 8) + " → " + destination), toggle);
     const latest = state.reports.filter((report) => report.rule === rule.id).sort((a, b) => b.at_ms - a.at_ms)[0];
     if (latest) section.append(element("p", new Date(latest.at_ms).toLocaleTimeString() + " · " + latest.message));
   }
@@ -126,7 +141,9 @@ async function refresh(view, command = "automation.status", fields = {}) {
   form.inert = summary.inert = true;
   status.textContent = "Updating…";
   try {
-    const state = await execute(command, { workspace_id: view.id, ...fields });
+    const read = command === "automation.status";
+    let state = await execute(read && savedAvailable ? "automation.saved" : command, { workspace_id: view.id, ...fields });
+    if (!read && savedAvailable && current(view)) state = await execute("automation.saved", { workspace_id: view.id });
     if (!current(view)) return;
     render(view, state);
     if (command === "automation.status") configure();
@@ -150,10 +167,19 @@ on("open-automation", "click", () => {
 });
 trigger.addEventListener("change", configure);
 action.addEventListener("change", updateDestination);
+save.addEventListener("change", updateDestination);
+target.addEventListener("change", updateDestination);
 on("automation-refresh", "click", () => void refresh(visit));
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const rule = { id: crypto.randomUUID(), source: source.value, trigger: trigger.value,
     action: action.value, target: target.disabled ? null : target.value, enabled: true };
+  if (save.checked) {
+    const provider = rule.target ? session.activeWorkspace.panes.find((pane) => pane.id === rule.target)?.launch_preset : null;
+    rule.saved = { provider, condition: rule.target ? "idle_empty" : "always" };
+    if (rule.target) rule.action = "submit_failure";
+    if (!window.confirm(trigger.selectedOptions[0].text + " · " + source.selectedOptions[0].text +
+        (rule.target ? " → " + target.selectedOptions[0].text : "") + "\n" + byId("automation-preview").textContent)) return;
+  }
   void refresh(visit, "automation.rule", { rule });
 });

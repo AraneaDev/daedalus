@@ -173,6 +173,10 @@ enum Action {
     /// Read this pane's unread messages, or a named participant's tasks and messages.
     Inbox {
         name: Option<String>,
+        /// Preview unread messages for this pane, waiting up to SECONDS. Leaves them unread.
+        #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=86400),
+            conflicts_with_all = ["name", "all", "after"])]
+        wait: Option<u64>,
         #[arg(long, default_value_t = 0)]
         after: u64,
         /// Show the whole history instead of only what is unread.
@@ -476,6 +480,23 @@ impl Agent {
             }
             Action::Cancel { from, task, target } => (target, Request::Cancel { from, task }),
             Action::Inbox {
+                wait: Some(seconds),
+                target,
+                ..
+            } => {
+                let workspace = target.resolve_in_pane(client).await?;
+                let reply =
+                    helpers::wait_for_message(client, workspace, pane_from_env()?, seconds).await?;
+                if text(true)
+                    && let Reply::Inbox { messages, .. } = &reply
+                {
+                    println!("{}", text::inbox(&[], messages, None));
+                    return Ok(());
+                }
+                return print_reply(&reply);
+            }
+            Action::Inbox {
+                wait: None,
                 name,
                 after,
                 all,
