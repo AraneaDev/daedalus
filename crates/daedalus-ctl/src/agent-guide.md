@@ -1,3 +1,5 @@
+# Daedalus {} agent guide
+
 ## Set up the workspace
 
 Start the local daemon and open the project in Daedalus. On the Agent Board, choose

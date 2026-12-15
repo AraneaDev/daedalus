@@ -210,9 +210,9 @@ starts at 120 columns by 40 rows. Set `DAEDALUS_HEADLESS_COLS` and
 `--rows` take precedence. These settings apply only when spawning a pane.
 Reading or arranging panes leaves resize ownership with the attached viewer.
 
-Use `daedalus-ctl pane spawn "$WORKSPACE_ID" --program claude-code` to launch by name
-or alias. The [project catalogue](../guide/agent-coordination.md#project-programs-and-role-templates)
-also supplies named argument lists. Use `--program` on its own without `--shell` or a trailing command.
+Use `daedalus-ctl pane spawn "$WORKSPACE_ID" --program claude-code` to launch by name or alias. The
+[project catalogue](../guide/agent-coordination.md#project-programs-and-role-templates) also
+supplies named argument lists. Use `--program` on its own without `--shell` or a trailing command.
 
 ```sh
 daedalus-ctl pane geometry "$PANE_ID" --json

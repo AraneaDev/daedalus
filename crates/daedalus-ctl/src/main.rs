@@ -505,12 +505,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
     }
     if let Commands::Skill = cli.command {
         use std::io::Write;
-        let guide = concat!(
-            "# Daedalus ",
-            env!("CARGO_PKG_VERSION"),
-            " agent guide\n\n",
-            include_str!("agent-guide.md")
-        );
+        let guide = format!(include_str!("agent-guide.md"), env!("CARGO_PKG_VERSION"));
         std::io::stdout().lock().write_all(guide.as_bytes())?;
         return Ok(());
     }

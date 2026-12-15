@@ -410,14 +410,15 @@ and aliases must be unique ignoring ASCII case, including the built-in names and
 `antigravity`, `claude-code`, `openai-codex` and `interactive-shell`. Missing executables
 stay visible so the launch can report an error on the daemon host.
 
-Review project instructions and arguments before starting a template. Enter **template-inspect**
-as the team role and choose **Codex**, or use `daedalus-ctl agent team add --role template-inspect --client codex`.
-Save the row in a shape to reuse it. Template names allow 1–23 letters, digits, underscores or
-dashes. Both text fields are single lines of up to 4096 bytes each. A template requires a
-direct Claude, Codex or Agy program matching the selected client. Its instructions and first
-task arrive together with the board brief once the new terminal is idle and quiet. A replacement
-terminal never receives the previous launch’s task. After two minutes the board offers the
-undelivered brief for copying. Ordinary roles keep their usual launch behavior.
+Review project instructions and arguments before starting a template. Enter **template-inspect** as
+the team role and choose **Codex**, or use
+`daedalus-ctl agent team add --role template-inspect --client codex`. Save the row in a shape to
+reuse it. Template names allow 1–23 letters, digits, underscores or dashes. Both text fields are
+single lines of up to 4096 bytes each. A template requires a direct Claude, Codex or Agy program
+matching the selected client. Its instructions and first task arrive together with the board brief
+once the new terminal is idle and quiet. A replacement terminal never receives the previous launch’s
+task. After two minutes the board offers the undelivered brief for copying. Ordinary roles keep
+their usual launch behavior.
 
 ### Goal and extra agents
 

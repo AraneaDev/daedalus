@@ -224,10 +224,10 @@ it. Daedalus accepts the first matching report while the pane is live.
 Wrappers, missing reports and non-UUID identifiers leave only a fresh shell
 available. Session references work independently of output recording.
 
-After restarting the daemon, open **Recovery**, inspect the provider, UUID
-and folder, then select **Resume** and confirm. Daedalus runs only
-`codex resume <uuid>`, `claude --resume <uuid>` or `agy --conversation <uuid>`.
-If the provider no longer has the conversation and exits with an error, refresh to open a fresh shell.
+After restarting the daemon, open **Recovery**, inspect the provider, UUID and folder, then select
+**Resume** and confirm. Daedalus runs only `codex resume <uuid>`, `claude --resume <uuid>` or
+`agy --conversation <uuid>`. If the provider no longer has the conversation and exits with an error,
+refresh to open a fresh shell.
 
 ### Restore an earlier layout
 
