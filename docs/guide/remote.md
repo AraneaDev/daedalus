@@ -133,9 +133,10 @@ Open **Machines** from the desktop command palette to set up a trusted host.
    load your key in your SSH agent. Daedalus needs a login that works without
    prompts. Never type passwords, private keys or token values into Machines.
 3. Choose **Test connection** to refresh SSH credentials and check the daemon
-   version over a new tunnel. This uses the current SSH agent and leaves the
-   active terminal alone. If login fails, fix it in the local terminal and test
-   again. Reopen Machines and select the connected host, workspace or pane.
+   version over a new tunnel. Both this check and `daedalus-ctl host test` bypass
+   existing SSH control sockets to test a fresh login with the current credentials.
+   Your active terminal stays connected. If login fails, fix it in the local terminal
+   and test again. Reopen Machines and select the connected host, workspace or pane.
 
 An unreachable host needs a network, alias or port check. If SSH works but the
 daemon is unavailable, check the forwarded socket and [start the service](#keep-the-daemon-running).

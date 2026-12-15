@@ -34,6 +34,14 @@ impl Monitor {
         endpoints: Vec<MachineEndpoint>,
         notify: impl Fn(HostSnapshot) + Send + Sync + 'static,
     ) -> Self {
+        Self::start_with_refresh(endpoints, false, notify)
+    }
+
+    pub fn start_with_refresh(
+        endpoints: Vec<MachineEndpoint>,
+        refresh: bool,
+        notify: impl Fn(HostSnapshot) + Send + Sync + 'static,
+    ) -> Self {
         let (stop, stopped) = oneshot::channel();
         if !endpoints.is_empty() {
             std::thread::spawn(move || {
@@ -53,7 +61,7 @@ impl Monitor {
                 };
                 let notify = Arc::new(notify);
                 for host in endpoints {
-                    runtime.spawn(observe(host, notify.clone()));
+                    runtime.spawn(observe(host, refresh, notify.clone()));
                 }
                 let _ = runtime.block_on(stopped);
             });
@@ -62,7 +70,11 @@ impl Monitor {
     }
 }
 
-async fn observe(host: MachineEndpoint, notify: Arc<dyn Fn(HostSnapshot) + Send + Sync>) {
+async fn observe(
+    host: MachineEndpoint,
+    mut refresh: bool,
+    notify: Arc<dyn Fn(HostSnapshot) + Send + Sync>,
+) {
     let mut previous = None;
     let mut retry = INITIAL_RETRY;
     loop {
@@ -78,7 +90,9 @@ async fn observe(host: MachineEndpoint, notify: Arc<dyn Fn(HostSnapshot) + Send 
                 });
             }
         };
-        let Err(error) = connected(&host, |version, workspaces| {
+        let Err(error) = connected(&host, refresh, |version, workspaces| {
+            // Keep forcing a fresh login until the explicit check succeeds.
+            refresh = false;
             retry = INITIAL_RETRY;
             publish(Some(version), Ok(workspaces));
         })
@@ -91,9 +105,15 @@ async fn observe(host: MachineEndpoint, notify: Arc<dyn Fn(HostSnapshot) + Send 
 
 async fn connected(
     host: &MachineEndpoint,
+    refresh: bool,
     mut publish: impl FnMut(String, Vec<WorkspaceInfo>),
 ) -> Result<std::convert::Infallible, String> {
-    let mut peer = diagnose_host(host).await.map_err(|e| e.to_string())?;
+    let mut peer = if refresh {
+        diagnose_host(host).await
+    } else {
+        daedalus_proto::hosts::monitor_host(host).await
+    }
+    .map_err(|e| e.to_string())?;
     let mut id = 3;
     loop {
         let ResponsePayload::Workspaces(workspaces) =
@@ -261,7 +281,7 @@ mod tests {
             let (host, mut listener) =
                 endpoint(dir.path().join("private"), Some(token.clone())).await;
             let (tx, mut rx) = mpsc::unbounded_channel();
-            let _monitor = Monitor::start(vec![host], move |event| {
+            let _monitor = Monitor::start_with_refresh(vec![host], true, move |event| {
                 let _ = tx.send(event);
             });
             let mut stream = listener.accept().await.unwrap();

@@ -290,7 +290,7 @@ impl DaedalusApp {
         let endpoint = self.machines.endpoint(id)?;
         let proxy = self.proxy.clone().ok_or("Desktop event loop unavailable")?;
         let ticket = Uuid::new_v4();
-        let monitor = Monitor::start(vec![endpoint], move |snapshot| {
+        let monitor = Monitor::start_with_refresh(vec![endpoint], testing, move |snapshot| {
             let _ = proxy.send_event(AppEvent::Monitor(ticket, snapshot));
         });
         self.machines.watches.insert(

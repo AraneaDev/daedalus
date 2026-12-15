@@ -90,8 +90,11 @@ fn explicit_connections_use_only_the_selected_hosts_credentials() {
         &ssh,
         r#"#!/bin/sh
 set -eu
-if [ -n "${MOCK_FAILURE:-}" ]; then
+if [ "${EXPECT_FRESH_LOGIN:-}" = yes ]; then
     [ "$1" = "-o" ] && [ "$2" = "BatchMode=yes" ] || exit 1
+    [ "$3" = "-S" ] && [ "$4" = "none" ] || exit 1
+fi
+if [ -n "${MOCK_FAILURE:-}" ]; then
     echo "$MOCK_FAILURE secret-remote" >&2
     exit 255
 fi
@@ -126,6 +129,7 @@ exec "$TEST_BINARY" --exact fake_ssh --nocapture
     ] {
         let out = cli(&dir)
             .env("PATH", dir.path())
+            .env("EXPECT_FRESH_LOGIN", "yes")
             .env("MOCK_FAILURE", failure)
             .args(["host", "test", "Lab"])
             .output()
@@ -140,6 +144,10 @@ exec "$TEST_BINARY" --exact fake_ssh --nocapture
     for args in [["--host", "offline", "ping"], ["host", "test", "Lab"]] {
         let out = cli(&dir)
             .env("PATH", dir.path())
+            .env(
+                "EXPECT_FRESH_LOGIN",
+                if args[0] == "host" { "yes" } else { "no" },
+            )
             .env("TEST_BINARY", std::env::current_exe().unwrap())
             .env("DAEDALUS_HOST_TOKEN_OTHER", "secret-other")
             .args(args)

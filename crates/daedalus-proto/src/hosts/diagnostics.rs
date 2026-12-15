@@ -119,6 +119,15 @@ async fn request(
 }
 
 pub async fn diagnose_host(host: &MachineEndpoint) -> Result<DiagnosedHost, HostDiagnostic> {
+    probe(host, true).await
+}
+
+/// Passive observers respect the user's SSH multiplexing settings.
+pub async fn monitor_host(host: &MachineEndpoint) -> Result<DiagnosedHost, HostDiagnostic> {
+    probe(host, false).await
+}
+
+async fn probe(host: &MachineEndpoint, fresh_login: bool) -> Result<DiagnosedHost, HostDiagnostic> {
     use HostDiagnostic::*;
     let tunnel = if let Some(uri) = host
         .endpoint
@@ -127,7 +136,7 @@ pub async fn diagnose_host(host: &MachineEndpoint) -> Result<DiagnosedHost, Host
     {
         let target = SshTarget::parse(uri).map_err(|_| Unreachable)?;
         Some(
-            SshTunnel::start_background(target)
+            SshTunnel::start_batch(target, fresh_login)
                 .await
                 .map_err(|e| ssh_error(uri, &e))?,
         )
