@@ -241,9 +241,143 @@ pub fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
 }
 
+/// Explicit server selection is independent of the legacy socket and state overrides.
+#[derive(Clone, Debug)]
+pub struct NamedServer(String);
+
+impl NamedServer {
+    pub fn new(name: &str) -> Result<Self, String> {
+        if name == "default"
+            || name.len() > 32
+            || !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+        {
+            return Err("server names require 1–32 lowercase ASCII letters, digits, - or _, starting with a letter or digit (default is reserved)".into());
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+
+    pub fn runtime_dir(&self) -> PathBuf {
+        default_runtime_dir().join(format!("server-{}", self.name()))
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        #[cfg(windows)]
+        return resolve_windows_socket_path(
+            None,
+            &current_user_tag(),
+            &format!("server-{}-rpc", self.name()),
+        );
+        #[cfg(not(windows))]
+        self.runtime_dir().join("rpc.sock")
+    }
+
+    pub fn events_socket_path(&self) -> PathBuf {
+        #[cfg(windows)]
+        return resolve_windows_socket_path(
+            None,
+            &current_user_tag(),
+            &format!("server-{}-events", self.name()),
+        );
+        #[cfg(not(windows))]
+        self.runtime_dir().join("events.sock")
+    }
+
+    pub fn state_file_path(&self) -> PathBuf {
+        #[cfg(windows)]
+        let (state, home) = ("LOCALAPPDATA", "USERPROFILE");
+        #[cfg(not(windows))]
+        let (state, home) = ("XDG_STATE_HOME", "HOME");
+        resolve_state_file_path(
+            None,
+            std::env::var(state).ok().as_deref(),
+            std::env::var(home).ok().as_deref(),
+        )
+        .with_file_name(format!("server-{}", self.name()))
+        .join("state.json")
+    }
+
+    pub fn token_path(&self) -> PathBuf {
+        self.runtime_dir().join("token")
+    }
+
+    pub fn stop_path(&self, instance: uuid::Uuid) -> PathBuf {
+        self.runtime_dir().join(format!("stop-{instance}"))
+    }
+
+    /// Refuse substituted runtime directories before reading or writing credentials.
+    pub fn check_runtime(&self) -> std::io::Result<()> {
+        for dir in [default_runtime_dir(), self.runtime_dir()] {
+            let metadata = std::fs::symlink_metadata(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if metadata.uid() != nix::unistd::Uid::effective().as_raw()
+                    || metadata.mode() & 0o077 != 0
+                {
+                    return Err(std::io::Error::other(
+                        "server directory must be private and user-owned",
+                    ));
+                }
+            }
+            if !metadata.is_dir() {
+                return Err(std::io::Error::other("expected a server directory"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn token(&self) -> std::io::Result<String> {
+        self.check_runtime()?;
+        let path = self.token_path();
+        if !path.symlink_metadata()?.is_file() {
+            return Err(std::io::Error::other("expected a server credential file"));
+        }
+        let token = std::fs::read_to_string(path)?;
+        if uuid::Uuid::try_parse(&token).is_err() {
+            return Err(std::io::Error::other("invalid server credential"));
+        }
+        Ok(token)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_servers_isolate_all_paths_and_reject_ambiguous_names() {
+        for name in [
+            "",
+            "default",
+            "../x",
+            "a/b",
+            "-x",
+            "A",
+            "two words",
+            "a;id",
+            &"x".repeat(33),
+        ] {
+            assert!(NamedServer::new(name).is_err());
+        }
+        let a = NamedServer::new("one-1").unwrap();
+        let b = NamedServer::new("two_2").unwrap();
+        assert_ne!(a.runtime_dir(), b.runtime_dir());
+        assert_ne!(a.socket_path(), b.socket_path());
+        assert_ne!(a.events_socket_path(), b.events_socket_path());
+        assert_ne!(a.token_path(), b.token_path());
+        assert_ne!(a.state_file_path(), b.state_file_path());
+        assert_ne!(
+            a.socket_path(),
+            default_runtime_dir().join("daedalusd.sock")
+        );
+    }
 
     #[test]
     fn runtime_dir_uses_xdg_or_uid_fallback() {

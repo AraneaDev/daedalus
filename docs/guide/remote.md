@@ -224,3 +224,40 @@ items read on the active machine only. If the connection drops during selection,
 choose a current result after reconnecting. Input stays blocked if the new
 connection cannot verify the selected terminal. Replacing an endpoint or its
 token variable clears its previous notification receipts.
+
+## Named servers
+
+Run more than one daemon under the same account. Each name gets a separate RPC
+socket, events socket, credential, shell integration directory and workspace
+state. Omitting the name keeps the original daemon and socket settings.
+
+```sh
+daedalus-ctl server create blue
+daedalus-ctl server list
+daedalus-ctl server connect blue
+daedalus-ctl --server blue workspace list
+daedalus-ctl server stop blue
+```
+
+Names start with a lowercase ASCII letter or digit and accept up to 32 lowercase
+letters, digits, hyphens and underscores. The name `default` is reserved.
+`connect` authenticates and prints the version. Pass `--server blue` to each
+subsequent command. Stopping a server ends its running processes. Creating it
+again reuses its saved workspace state. To see startup diagnostics in the
+foreground, run `daedalusd --server blue` without any path or token overrides.
+
+For a saved SSH host, add `--host` to the same commands.
+
+```sh
+daedalus-ctl --host lab server create blue
+daedalus-ctl --host lab server list
+daedalus-ctl --host lab server connect blue
+daedalus-ctl --host lab --server blue ping
+daedalus-ctl --host lab server stop blue
+```
+
+Use a Unix SSH host with noninteractive SSH access, both executables on its
+PATH, and Unix socket forwarding enabled. Named commands use the saved SSH
+destination and port. The remote CLI resolves the socket and passes its own
+credential over SSH for RPC forwarding. The saved host socket and token stay
+unchanged. A missing server fails without connecting to the default daemon.

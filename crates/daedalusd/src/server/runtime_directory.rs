@@ -65,7 +65,7 @@ fn directory_locations(path: &Path) -> [Option<PathBuf>; 2] {
     [resolved, prospective]
 }
 
-fn prepare(path: &Path, owner: u32) -> io::Result<()> {
+pub fn prepare(path: &Path, owner: u32) -> io::Result<()> {
     let path = absolute(path)?;
     let parent = path
         .parent()

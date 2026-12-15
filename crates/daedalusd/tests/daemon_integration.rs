@@ -18,6 +18,9 @@ use tokio::sync::oneshot;
 mod external_status;
 #[path = "daemon_integration/ipc_endpoints.rs"]
 mod ipc_endpoints;
+#[cfg(unix)]
+#[path = "daemon_integration/named_servers.rs"]
+mod named_servers;
 #[path = "daemon_integration/process_terminals.rs"]
 mod process_terminals;
 #[path = "daemon_integration/state_persistence.rs"]
