@@ -986,7 +986,10 @@ detached\0";
         let repo = init_temp_repo(root.path(), "sample");
         let parent = root.path().join("my trees");
         let target = prepare_worktree_target(&repo, "topic/a", &parent).unwrap();
-        assert_eq!(target.path, parent.join("sample/topic-a"));
+        assert_eq!(
+            target.path,
+            canonicalize_path(root.path()).join("my trees/sample/topic-a")
+        );
         assert!(!parent.exists());
         let created = create_worktree(&repo, "topic/a", true, &parent).unwrap();
         assert_eq!(created.path, target.path);

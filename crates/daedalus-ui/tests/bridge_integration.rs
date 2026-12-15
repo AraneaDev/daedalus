@@ -995,7 +995,10 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
     );
     let parent = dir.path().join("my trees");
     std::fs::create_dir(&parent).unwrap();
-    let expected = parent.join("repo/feat-bridge-cleanup");
+    let expected = parent
+        .canonicalize()
+        .unwrap()
+        .join("repo/feat-bridge-cleanup");
     #[cfg(unix)]
     {
         bridge.send(UiCommand::PreviewWorktree {
