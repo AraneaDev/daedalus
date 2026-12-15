@@ -2844,3 +2844,23 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #automation-status:empty { display: none; }
 
 #terminal-layout[data-tree] { gap: var(--split-gutter); }
+
+.tree-divider {
+  z-index: 1;
+  background: transparent;
+  touch-action: none;
+  user-select: none;
+}
+.tree-divider[aria-orientation="vertical"] {
+  width: var(--split-gutter);
+  margin-right: calc(-1 * var(--split-gutter));
+  justify-self: end;
+  cursor: col-resize;
+}
+.tree-divider[aria-orientation="horizontal"] {
+  height: var(--split-gutter);
+  margin-bottom: calc(-1 * var(--split-gutter));
+  align-self: end;
+  cursor: row-resize;
+}
+.tree-divider:is(:hover, :focus-visible, :active) { background: var(--accent); }

@@ -179,6 +179,104 @@ function resolveSplitSlots(panes, live, selected, { layout, assignments }) {
   return { slots, missing };
 }
 
+let treeDrag;
+
+function cancelTreeDrag() {
+  if (!treeDrag) return;
+  const { handle, pointer } = treeDrag;
+  treeDrag = null;
+  handle.style.translate = "";
+  if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && (treeDrag || splitDrag?.task)) {
+    event.preventDefault();
+    event.stopPropagation();
+    cancelTreeDrag();
+    if (stopSplitDrag()) drawSplitValues(currentSplitValues());
+  }
+}, { capture: true });
+window.addEventListener("blur", cancelTreeDrag);
+document.addEventListener("workbench:workspace-pending", cancelTreeDrag);
+
+function newTreeDivider() {
+  const handle = document.createElement("div");
+  handle.className = "tree-divider";
+  handle.setAttribute("role", "separator");
+  handle.tabIndex = 0;
+  handle.setAttribute("aria-valuemin", "15");
+  handle.setAttribute("aria-valuemax", "85");
+  handle.addEventListener("keydown", (event) => {
+    const { split, base, id } = handle.targetSplit;
+    const keys = split.axis === "horizontal" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    const value = clampSplit(split.ratio + (event.key === keys[0] ? -3 : 3), 15, 85);
+    if (value !== split.ratio) terminalTasks.resizeTree(base, id, split.path, value);
+  });
+  handle.addEventListener("pointerdown", (event) => {
+    if (treeDrag || event.button !== 0 || !event.isPrimary) return;
+    const { split, base, id, first, last } = handle.targetSplit;
+    const horizontal = split.axis === "horizontal";
+    const start = first.getBoundingClientRect()[horizontal ? "left" : "top"];
+    const end = last.getBoundingClientRect()[horizontal ? "right" : "bottom"];
+    if (end <= start) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    handle.focus({ preventScroll: true });
+    treeDrag = { handle, pointer: event.pointerId, horizontal, base, id, split, size: end - start,
+      origin: horizontal ? event.clientX : event.clientY, value: split.ratio };
+  });
+  const matches = (event) => treeDrag?.handle === handle && treeDrag.pointer === event.pointerId;
+  handle.addEventListener("pointermove", (event) => {
+    if (!matches(event)) return;
+    const { horizontal, origin, size, split } = treeDrag;
+    const delta = (horizontal ? event.clientX : event.clientY) - origin;
+    treeDrag.value = clampSplit(split.ratio + delta * 100 / size, 15, 85);
+    const offset = (treeDrag.value - split.ratio) * size / 100 + "px";
+    handle.style.translate = horizontal ? offset : "0 " + offset;
+  });
+  handle.addEventListener("pointerup", (event) => {
+    if (!matches(event)) return;
+    const { base, id, split, value } = treeDrag;
+    cancelTreeDrag();
+    if (value !== split.ratio) terminalTasks.resizeTree(base, id, split.path, value);
+  });
+  for (const name of ["pointercancel", "lostpointercapture"]) {
+    handle.addEventListener(name, (event) => { if (matches(event)) cancelTreeDrag(); });
+  }
+  return handle;
+}
+
+function treeDividers(holder, positions, cards, row, col) {
+  const base = terminalTasks.layout();
+  const id = terminalTasks.active()?.id;
+  const existing = new Map([...holder.querySelectorAll(".tree-divider")].map((node) => [node.dataset.path, node]));
+  if (treeDrag && (treeDrag.base !== base || treeDrag.id !== id || !positions.length)) cancelTreeDrag();
+  function edge(node, side) {
+    return node.leaf ? cards.get(node.leaf) : edge(node.split[side], side);
+  }
+  for (const { split, x, y, right, bottom, cut } of positions) {
+    const handle = existing.get(split.path) ?? newTreeDivider();
+    existing.delete(split.path);
+    handle.dataset.path = split.path;
+    handle.targetSplit = { base, id, split, first: edge(split.first, "first"), last: edge(split.second, "second") };
+    const horizontal = split.axis === "horizontal";
+    handle.setAttribute("aria-label", horizontal ? "Task column width" : "Task row height");
+    handle.setAttribute("aria-valuenow", split.ratio);
+    handle.setAttribute("aria-orientation", horizontal ? "vertical" : "horizontal");
+    handle.style.gridArea = horizontal
+      ? [row.line(y), col.line(x), row.line(bottom), col.line(cut)].join(" / ")
+      : [row.line(y), col.line(x), row.line(cut), col.line(right)].join(" / ");
+    if (!handle.isConnected) holder.append(handle);
+  }
+  for (const node of existing.values()) {
+    if (treeDrag?.handle === node) cancelTreeDrag();
+    node.remove();
+  }
+}
+
 // Keep the live terminal in place for IME and focus. Every distinct split
 // coordinate becomes a grid line, so unrelated branches can span it.
 function drawTree(holder, tree) {
@@ -186,6 +284,7 @@ function drawTree(holder, tree) {
   const cards = [...holder.querySelectorAll(".split-pane[data-pane]")];
   if (!tree) {
     if (!holder.hasAttribute("data-tree")) return;
+    treeDividers(holder, []);
     holder.removeAttribute("data-tree");
     holder.style.removeProperty("grid-template");
     for (const card of [area, ...cards]) card.style.removeProperty("grid-area");
@@ -193,6 +292,7 @@ function drawTree(holder, tree) {
   }
   holder.dataset.tree = "true";
   const rects = new Map();
+  const positions = [];
   const columns = new Set([0, 1]);
   const rows = new Set([0, 1]);
   function visit(node, x, y, right, bottom) {
@@ -204,11 +304,13 @@ function drawTree(holder, tree) {
     if (axis === "horizontal") {
       const cut = x + (right - x) * ratio / 100;
       columns.add(cut);
+      positions.push({ split: node.split, x, y, right, bottom, cut });
       visit(first, x, y, cut, bottom);
       visit(second, cut, y, right, bottom);
     } else {
       const cut = y + (bottom - y) * ratio / 100;
       rows.add(cut);
+      positions.push({ split: node.split, x, y, right, bottom, cut });
       visit(first, x, y, right, cut);
       visit(second, x, cut, right, bottom);
     }
@@ -222,6 +324,9 @@ function drawTree(holder, tree) {
   const row = tracks(rows);
   const col = tracks(columns);
   holder.style.gridTemplate = row.css + " / " + col.css;
+  const elements = new Map(cards.map((card) => [card.dataset.pane, card]));
+  elements.set(session.paneId, area);
+  treeDividers(holder, positions, elements, row, col);
   for (const card of [area, ...cards]) {
     const { x, y, right, bottom } = rects.get(card === area ? session.paneId : card.dataset.pane);
     card.style.gridArea = [row.line(y), col.line(x), row.line(bottom), col.line(right)].join(" / ");
@@ -686,6 +791,6 @@ splitSizeObserver.observe(splitHolder);
 splitSizeObserver.observe(byId("terminal-measure"));
 
 export {
-  clearSplitPaneCache, currentSplitPercent, currentSplitValues, drawSplitValues, renderSplitLayout,
+  cancelTreeDrag, clearSplitPaneCache, currentSplitPercent, currentSplitValues, drawSplitValues, renderSplitLayout,
   startSplitLayout, stopSplitDrag, workspaceSplitSelection,
 };

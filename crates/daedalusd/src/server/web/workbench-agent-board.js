@@ -8,7 +8,7 @@ import {
   requireBoard, taskById,
 } from "./workbench-agent-model.js";
 import { syncWidgetActionProgress } from "./workbench-settings.js";
-import { currentSplitValues, drawSplitValues, stopSplitDrag } from "./workbench-split-layout.js";
+import { cancelTreeDrag, currentSplitValues, drawSplitValues, stopSplitDrag } from "./workbench-split-layout.js";
 import { byId, on, scrollViewportWithKey } from "./workbench-ui.js";
 import {
   actionRpc, captureConnection, dialogs, execute, focusTerminalCapture, invalidateTerminalNavigation, paneSummary,
@@ -185,6 +185,7 @@ function showAgentBoard(focus = true, snapshot = null) {
     filter: terminalReturn?.filter ?? "", details: null, resultDetail: null, operation: null, agentDrawer: null,
     plans: null, planError: "", planOverview: false, planSelection: planActions.planSelection(session.workspaceId),
   };
+  cancelTreeDrag();
   if (stopSplitDrag()) drawSplitValues(currentSplitValues());
   showWorkbenchView(true);
   byId("agent-board").removeAttribute("data-switching-workspace");

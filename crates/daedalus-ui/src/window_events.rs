@@ -198,6 +198,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 self.wheel_scroll = WheelScroll::default();
                 self.modifiers = ModifiersState::empty();
                 self.key_repeats = KeyRepeatGuard::default();
+                // Losing focus ends pointer capture without committing a task edit.
+                if self.pointer.task_preview().is_some() {
+                    self.cancel_divider_drag();
+                }
                 self.handle_left_mouse_up();
                 self.pointer.cancel_gestures();
             }
@@ -211,9 +215,23 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 } else if is_synthetic {
                     self.key_repeats.suppress(event.physical_key);
                 } else {
+                    let logical = &event.logical_key;
+                    // Option can turn a swap letter into a symbol on macOS.
+                    #[cfg(target_os = "macos")]
+                    let plain = {
+                        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+                        (self.state.active_overlay().is_none()
+                            && self.modifiers
+                                == (ModifiersState::SHIFT
+                                    | ModifiersState::SUPER
+                                    | ModifiersState::ALT))
+                            .then(|| event.key_without_modifiers())
+                    };
+                    #[cfg(target_os = "macos")]
+                    let logical = plain.as_ref().unwrap_or(logical);
                     self.key_pressed(
                         event.physical_key,
-                        &event.logical_key,
+                        logical,
                         event.text.as_deref(),
                         event.repeat,
                     );

@@ -188,6 +188,28 @@ Existing tasks keep their original layout until you make a nested split. Older c
 show a flat view and cannot change the arrangement of a nested task. Desktop shows
 up to three terminals at once. Select another terminal tab to bring it into view.
 
+### Navigate and resize task panes
+
+In the three-pane layout above, focus the left pane and move right. Focus moves
+to the pane sharing more of the edge. A tie goes to the first pane in layout
+order. At an outer edge, focus stays put. Swap exchanges the two terminals and
+keeps focus on the same terminal. Other viewers see the new arrangement and keep
+their own focus.
+
+- On desktop, press Ctrl+Shift+H, J, K or L for left, down, up or right.
+  Use Cmd in place of Ctrl on macOS. Add Alt (Option on macOS) to swap.
+  To change the letters, set `left`, `down`, `up`, `right` or their
+  `swap_left`, `swap_down`, `swap_up`, `swap_right` counterparts under
+  `[personalization.keys]` and reload the desktop configuration.
+- In the browser, open terminal preferences and assign letters to the **Focus**
+  and **Swap** directions. Press Ctrl+Shift or Cmd+Shift with the configured letter.
+- Drag a divider to give the first side 15% to 85% of that split. Release to
+  save once or press Escape during the drag to cancel. You can also focus a
+  divider (F6 on desktop, Tab in the browser) and use the arrow keys along its
+  axis. Home and End go to the limits.
+- If someone changes the layout during a drag, let the view refresh and drag
+  again. The earlier drag cannot overwrite their change.
+
 ### Paste a screenshot
 
 Choose **Paste PNG path…** on desktop or **Paste image** in the browser,

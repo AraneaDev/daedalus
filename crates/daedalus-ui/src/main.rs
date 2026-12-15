@@ -493,7 +493,11 @@ impl DaedalusApp {
                 }
                 self.request_redraw();
             }
+            UiAction::SwapDir(dir) => self.swap_direction(dir),
             UiAction::FocusDir(dir) => {
+                if self.state.task().is_some() && self.state.zoomed() {
+                    return;
+                }
                 let stacked = self
                     .compute_current_layout()
                     .is_some_and(|layout| layout.stacked);

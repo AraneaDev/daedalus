@@ -50,14 +50,7 @@ pub fn terminal_title(label: String, status: PaneStatus) -> String {
     }
 }
 
-/// Directional focus navigation across the fixed 3-pane semantic layout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FocusDirection {
-    Left,
-    Right,
-    Up,
-    Down,
-}
+pub use daedalus_proto::task_tree::Direction as FocusDirection;
 
 pub use crate::agent_preset::AgentPreset;
 
