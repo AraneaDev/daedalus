@@ -36,6 +36,7 @@ fn command(endpoint: &str, proposal: Option<&str>) -> Result<Command, String> {
         return Err("Maintenance requires a stable release.".into());
     }
     let mut cmd = Command::new("ssh");
+    daedalus_proto::hosts::scrub_credentials(cmd.as_std_mut());
     cmd.args([
         "-T",
         "-o",
