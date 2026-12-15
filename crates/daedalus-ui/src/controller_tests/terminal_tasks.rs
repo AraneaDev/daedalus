@@ -1215,7 +1215,7 @@ fn native_labels_preserve_eight_full_names_and_reject_truncated_pastes() {
         pane_id, labels: Some(sent), ..
     } if pane_id == id && sent == labels));
 }
- 
+
 #[test]
 fn peek_addresses_require_a_live_daemon_workspace_and_pane() {
     use daedalus_proto::actions_v2::{EventCursor, EventPage};
