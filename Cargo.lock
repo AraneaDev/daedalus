@@ -1001,6 +1001,7 @@ dependencies = [
 name = "daedalus-vt"
 version = "0.0.52"
 dependencies = [
+ "base64",
  "cc",
  "daedalus-proto",
  "pkg-config",

@@ -878,6 +878,7 @@ pub fn compute_board_canvas(input: &LayoutInput) -> (WorkspaceLayout, Rect) {
     let metrics = LayoutMetrics::for_scale(input.scale_factor);
     let canvas = resolve_workbench_canvas(input, &metrics);
     let layout = WorkspaceLayout {
+        banner: canvas.banner,
         sidebar: canvas.sidebar,
         sidebar_toggle: canvas.sidebar_toggle,
         stacked: canvas.stacked,

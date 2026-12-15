@@ -6,7 +6,7 @@ use super::{
 };
 use crate::layout::{NamedTab, PaneRect, TerminalTool, session_tabs, tab_label_padding};
 use crate::presentation::pane_agent_status_rect;
-use crate::renderer::agent_state_badge;
+use crate::renderer::badges::inbox_status_color;
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::PaneViewState;
 use crate::theme::Rgba;
@@ -394,9 +394,12 @@ fn pane_agent_status(
     theme: &Theme,
     scale: f32,
 ) -> Option<(Rect, &'static str, Rgba)> {
-    if pane_rect.role != PaneRole::Agent || state.zoomed() {
+    if state.zoomed() {
         return None;
     }
-    let (label, color) = agent_state_badge(pane_state?.summary.agent_state?, theme);
+    use crate::state::inbox::InboxStatus;
+    let status = InboxStatus::from_summary(&pane_state?.summary)?;
+    let label = status.header_label();
+    let color = inbox_status_color(status, theme);
     pane_agent_status_rect(pane_rect, label, scale).map(|rect| (rect, label, color))
 }

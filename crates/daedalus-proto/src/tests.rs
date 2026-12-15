@@ -651,6 +651,7 @@ async fn round_trips_v0_0_3_types_rpcs_and_events() {
         cwd: Some(PathBuf::from("/tmp/wt1")),
         last_exit_code: None,
         has_failure_trace: false,
+        program_status: None,
         tab_activity: None,
         launch_preset: None,
         session_name: None,
@@ -796,6 +797,13 @@ fn serde_defaults_preserve_backward_compatibility_for_v0_0_3_fields() {
     );
     decoded_pane.pinned = true;
     assert_eq!(decoded_pane.agent_state, None);
+    assert_eq!(decoded_pane.program_status, None);
+    assert!(
+        serde_json::to_value(&decoded_pane)
+            .unwrap()
+            .get("program_status")
+            .is_none()
+    );
     assert_eq!(decoded_pane.tab_activity, None);
     assert_eq!(decoded_pane.default_shell_fallback, None);
     assert_eq!(decoded_pane.session_name, None);

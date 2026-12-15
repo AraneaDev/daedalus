@@ -59,6 +59,10 @@ pub(super) struct PointerState {
     painted_terminal_tabs: Option<PaintedTerminalTabs>,
     painted_settings_controls: Option<PaintedSettingsControls>,
     painted_setup_controls: Option<PaintedSetupControls>,
+    pub(super) painted_alert: Option<(
+        daedalus_ui::layout::Rect,
+        daedalus_ui::state::inbox::InboxPane,
+    )>,
     pub(super) painted_inbox: Vec<(daedalus_ui::layout::Rect, uuid::Uuid)>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
 }
@@ -75,6 +79,7 @@ struct PointerHit {
     target: HitTarget,
     board_hover: Option<Action>,
     over_board_action: bool,
+    over_alert: bool,
     find_control: Option<SearchControl>,
     workspace_control: Option<WorkspaceControl>,
     viewport_available: bool,
@@ -119,6 +124,18 @@ impl DaedalusApp {
             || self.drag_worktree_scrollbar(metrics, None)
             || self.dispatch_overlay_click(metrics)
         {
+            return;
+        }
+        let (x, y) = self.pointer.position;
+        if let Some((rect, target)) = &self.pointer.painted_alert
+            && rect.contains(x, y)
+        {
+            let target = target.clone();
+            if self.state.toast.inbox_target.as_ref() == Some(&target)
+                && self.layout_for(metrics).banner == Some(*rect)
+            {
+                self.open_inbox_terminal(&target);
+            }
             return;
         }
         if self.state.focused_output_opener.take().is_some() {
@@ -431,7 +448,9 @@ impl DaedalusApp {
     fn pointer_hit(&self, layout: &WorkspaceLayout, metrics: ViewportMetrics) -> PointerHit {
         let (x, y) = self.pointer.position;
         let overlay = self.state.has_input_overlay();
-        let divider = (!self.state.zoomed() && !overlay)
+        let over_alert = self.state.toast.inbox_target.is_some()
+            && layout.banner.is_some_and(|rect| rect.contains(x, y));
+        let divider = (!self.state.zoomed() && !overlay && !over_alert)
             .then(|| divider_at(layout, x, y, metrics.scale_factor))
             .flatten()
             .map(|handle| handle.divider);
@@ -444,8 +463,10 @@ impl DaedalusApp {
             x,
             y,
         );
-        let viewport_available =
-            divider.is_none() && !overlay && !preview_at(layout, &self.state, (x, y));
+        let viewport_available = divider.is_none()
+            && !overlay
+            && !over_alert
+            && !preview_at(layout, &self.state, (x, y));
         let board_action = layout
             .agent_board
             .as_ref()
@@ -481,6 +502,7 @@ impl DaedalusApp {
             target,
             board_hover,
             over_board_action: board_action.is_some(),
+            over_alert,
             find_control,
             workspace_control,
             viewport_available,
@@ -530,6 +552,7 @@ impl DaedalusApp {
                 None if hit.find_control == Some(SearchControl::Query) => CursorIcon::Text,
                 None if hit.find_control.is_some() => CursorIcon::Pointer,
                 None if self.pointer.hovered_url.is_some()
+                    || hit.over_alert
                     || hit.over_board_action
                     || hit.workspace_control.is_some()
                     || terminal_tool.is_some_and(|tool| self.state.terminal_tool_enabled(tool)) =>

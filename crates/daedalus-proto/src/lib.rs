@@ -43,8 +43,8 @@ pub use terminal_grid::{
 pub use types::{
     AgentState, ContainerHealth, CustomAction, ExternalStatus, FailureTrace, GitWorkspaceStatus,
     GitWorktreeInfo, PaneId, PaneRole, PaneStatus, PaneSummary, PortMapping, PortSource,
-    ProjectInfo, RunnerInsight, SidebarWidget, StatusLevel, StatusProvider, WidgetConfig,
-    WorkspaceId, WorkspaceInfo, WorkspaceManifest,
+    ProgramState, ProgramStatus, ProjectInfo, RunnerInsight, SidebarWidget, StatusLevel,
+    StatusProvider, WidgetConfig, WorkspaceId, WorkspaceInfo, WorkspaceManifest,
 };
 
 #[cfg(test)]

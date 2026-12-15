@@ -327,6 +327,7 @@ impl AppState {
 
     pub fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
         let now = Instant::now();
+        self.toast.inbox_target = None;
         self.toast.current = Some((message.into(), is_error, now));
         self.toast.paused_at = (!self.workspace_banner_allowed()).then_some(now);
         self.toast.widget_level = None;
@@ -349,6 +350,7 @@ impl AppState {
             false
         };
         if now.saturating_duration_since(*created_at) >= ttl {
+            self.toast.inbox_target = None;
             self.toast.current = None;
             self.toast.widget_level = None;
             return true;

@@ -1,8 +1,8 @@
-use daedalus_proto::AgentState;
+use crate::state::inbox::InboxStatus;
 
 use super::{
-    agent_state_badge, external_status_color, sidebar_branch_badge_rect, sidebar_docker_pill_rect,
-    sidebar_external_badge_rect, status_dot_color,
+    badges::inbox_status_color, external_status_color, sidebar_branch_badge_rect,
+    sidebar_docker_pill_rect, sidebar_external_badge_rect, status_dot_color,
 };
 use crate::layout::{
     Rect, SIDEBAR_ROW_LOGICAL_HEIGHT, sidebar_failed_run_rect, sidebar_workspace_close_rect,
@@ -153,8 +153,7 @@ impl Card {
     ) -> Self {
         let activity = workspace_rail_status(state, ws);
         let dot = match activity.agent {
-            Some(AgentState::WaitingForApproval) => theme.status_busy,
-            Some(agent) => agent_state_badge(agent, theme).1,
+            Some(status) => inbox_status_color(status, theme),
             None => activity
                 .terminal
                 .map_or(theme.text_muted, |status| status_dot_color(status, theme)),
@@ -185,7 +184,7 @@ impl Card {
             location,
             condensed_title,
             dot,
-            needs_reply: activity.agent == Some(AgentState::WaitingForApproval),
+            needs_reply: activity.agent.is_some_and(InboxStatus::waiting),
             full: readable_height >= SIDEBAR_ROW_LOGICAL_HEIGHT * s,
             title_width: (rect.right() - left - 32. * s).max(1.0),
             status: activity.label,

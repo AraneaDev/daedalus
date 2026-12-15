@@ -44,6 +44,7 @@ pub(crate) fn make_pane_summary(ws_id: WorkspaceId, role: PaneRole) -> PaneSumma
         default_shell_fallback: None,
         session_name: None,
         pinned: false,
+        program_status: None,
         agent_state: None,
     }
 }

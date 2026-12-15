@@ -3,22 +3,20 @@
 
 use std::collections::HashSet;
 
-use daedalus_proto::{AgentState, ContainerHealth, GitWorkspaceStatus, PaneRole, PaneStatus};
+use crate::state::inbox::InboxStatus;
+use daedalus_proto::{ContainerHealth, GitWorkspaceStatus, PaneRole, PaneStatus};
 
 use crate::layout::overlays::sanitize_scale;
 use crate::layout::{PaneRect, Rect};
 use crate::sidebar_content::workspace_publisher_detail;
 use crate::state::{AppState, WorkspaceView};
 
-/// Reserves space for Agent status text at the end of the tab strip.
+/// Reserves space for program or agent status text at the end of the tab strip.
 pub fn pane_agent_status_rect(
     pane_rect: &PaneRect,
     label: &str,
     scale_factor: f32,
 ) -> Option<Rect> {
-    if pane_rect.role != PaneRole::Agent {
-        return None;
-    }
     let s = sanitize_scale(scale_factor);
     let header = pane_rect.tab_strip(s);
     let right_edge = header.right() - 6.0 * s;
@@ -98,7 +96,7 @@ pub fn docker_health_counts(containers: &[ContainerHealth]) -> Option<(usize, us
 
 pub struct WorkspaceRailStatus {
     pub label: String,
-    pub agent: Option<AgentState>,
+    pub agent: Option<InboxStatus>,
     pub terminal: Option<PaneStatus>,
 }
 
@@ -110,7 +108,8 @@ pub fn workspace_rail_status(state: &AppState, ws: &WorkspaceView) -> WorkspaceR
         .map(|p| p.status);
     let label = match agent {
         _ if ws.stopped => "Stopped",
-        Some(agent) => agent.rail_label(),
+        Some(InboxStatus::Agent(agent)) => agent.rail_label(),
+        Some(report) => report.label(),
         None => match terminal {
             Some(status) => status.process_label().unwrap_or("Exited"),
             None => "No Agent terminal",

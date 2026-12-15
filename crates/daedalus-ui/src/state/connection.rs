@@ -27,6 +27,9 @@ impl AppState {
     /// request and marks the connection as reconnecting.
     pub fn daemon_disconnected(&mut self) {
         self.inbox.disconnected();
+        if self.toast.inbox_target.is_some() {
+            self.toast = Default::default();
+        }
         self.agent_board.disconnected();
         self.image_preview.pending = None;
         self.pending_widget_actions.clear();

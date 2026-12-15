@@ -78,6 +78,7 @@ pub struct ImagePreviewState {
 /// The toast on screen and how long it stays.
 #[derive(Debug, Default)]
 pub struct ToastState {
+    pub inbox_target: Option<super::inbox::InboxPane>,
     pub current: Option<(String, bool, std::time::Instant)>,
     pub widget_level: Option<daedalus_proto::StatusLevel>,
     pub(super) paused_at: Option<std::time::Instant>,

@@ -100,7 +100,7 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
                 } else {
                     format!(
                         "{}. Up and Down choose an item. Enter opens it. Escape closes.",
-                        state.inbox.hint()
+                        state.inbox_hint()
                     )
                 },
             )

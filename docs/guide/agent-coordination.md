@@ -22,6 +22,67 @@ read affects only this desktop window or browser tab. Read marks survive reconne
 the daemon. Pinning a live agent makes it easier to find for everyone connected to that
 daemon. The pin lasts until the terminal exits.
 
+### Program status and alerts
+
+A command in any terminal can report its own progress through the
+[Program Status Protocol (OSC 7501)](https://www.superlogical.com/rex/docs/build/program-status).
+A program can emit these sequences as its state changes.
+
+```sh
+printf '\033]7501;state=working\007'
+printf '\033]7501;state=blocked:kind=question\007'
+printf '\033]7501;state=done\007'
+printf '\033]7501;state=clear\007'
+```
+
+A new shell prompt clears working and blocked states. Starting the next command clears
+retained completions and errors in shells with command tracking.
+
+For an interactive demonstration, run
+the following command, leave it waiting while you visit another workspace, then return to
+the terminal and press Enter.
+
+```sh
+printf '\033]7501;state=blocked:kind=question\007'; read -r answer; printf '\033]7501;state=done\007'
+```
+
+A completion stays distinct from idle. A status report never answers a prompt or approves a
+Board decision. Select a workbench alert to inspect the terminal before responding.
+
+In the browser, open **Agent inbox** and use **Blocked** and **Done** to choose which alerts
+appear. These alerts appear within the workbench and require no browser notification permission.
+On desktop, set either option to `false` in your UI's `config.toml` to mute that category.
+
+```toml
+notify_blocked = true
+notify_done = true
+```
+
+### Customize prompt detection
+
+For agents without status reports, you can replace the built-in prompt patterns for a
+specific launch command. On the daemon host, put `providers.toml` beside `config.toml`.
+The usual Linux location is `~/.config/daedalus/providers.toml`. When the daemon uses
+`DAEDALUS_CONFIG`, the file goes in the same directory as that configuration.
+
+```toml
+[[provider]]
+command = ["env", "MODE=review", "my-agent"]
+prompts = ["Proceed with this tool?", "Allow these changes?"]
+ignore = ["Example:"]
+```
+
+This example matches `/usr/bin/env MODE=review my-agent` with or without extra arguments.
+The first field matches the executable's filename. The remaining arguments must match the
+start of the argument list exactly. The first matching rule wins. Prompt matching ignores
+ASCII case. Put an ignored prefix such as `Example:` before a sample prompt to suppress
+a waiting alert for the rest of that line.
+
+Start a new Agent terminal to pick up changes. A missing or invalid file leaves the default
+detector in place. The daemon logs a warning for invalid settings. Keep the file within
+64 KiB and each prompt or ignore phrase within 384 bytes. Explicit status hooks and program
+reports take priority over text matching.
+
 ## Mission control
 
 ![Desktop Agent Board with the team, Needs you, the work columns and the conversation](../screenshots/agent-coordination.png)

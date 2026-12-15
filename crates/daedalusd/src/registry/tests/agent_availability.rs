@@ -68,6 +68,7 @@ impl AvailabilityFixture {
                 last_exit_code: None,
                 has_failure_trace: false,
                 agent_state: None,
+                program_status: None,
                 tab_activity: None,
                 launch_preset: launch_preset.map(str::to_owned),
                 session_name: None,

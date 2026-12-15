@@ -897,3 +897,84 @@ async fn shared_terminal_close_matches_existing_rpc_and_updates_workspace_state(
     let _ = shutdown.send(());
     server_task.await.unwrap().unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn program_status_wakes_background_watchers_and_survives_reconnection() {
+    use daedalus_proto::{ProgramState, ProgramStatus};
+    let dir = TempDir::new().unwrap();
+    let (sock, shutdown, server) = start_unix_test_daemon(&dir).await;
+    let mut client = IpcStream::connect(&sock).await.unwrap();
+    let ws = create_ws(&mut client, 1, "reports", dir.path()).await;
+    let script = r#"
+        read -r start
+        printf '\033]7501;state=blocked:kind=permission:msg=dG91Y2ggcHduZWQ=\007'
+        printf '\033]7501;state=blocked\033\\'
+        read -r next
+        [ "$next" = resume ] || exit 1
+        printf '\033]7501;state=working\007'
+        read -r end
+        printf '\033]7501;state=done\007'
+    "#;
+    let ResponsePayload::PaneSpawned(pane) = send_rpc(
+        &mut client,
+        2,
+        ClientMessage::SpawnPane {
+            workspace_id: ws.id,
+            role: PaneRole::Service,
+            command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+            shell: None,
+            cols: 80,
+            rows: 24,
+            env: HashMap::new(),
+        },
+    )
+    .await
+    else {
+        panic!("expected service pane")
+    };
+    let mut watcher = IpcStream::connect(&sock).await.unwrap();
+    assert_eq!(
+        send_rpc(&mut watcher, 1, ClientMessage::WatchWorkspaceMembership).await,
+        ResponsePayload::Ok
+    );
+
+    for (revision, input, state) in [
+        (1, "start", ProgramState::Blocked),
+        (2, "resume", ProgramState::Working),
+        (3, "finish", ProgramState::Done),
+    ] {
+        send_rpc(
+            &mut client,
+            revision + 2,
+            ClientMessage::SendInput {
+                pane_id: pane.id,
+                data: format!("{input}\n").into_bytes(),
+            },
+        )
+        .await;
+        super::next_event_until(&mut watcher, "missing program update", |event| {
+            matches!(event, ServerEvent::WorkspaceMembershipChanged)
+        })
+        .await;
+        let mut reconnected = IpcStream::connect(&sock).await.unwrap();
+        let ResponsePayload::Workspaces(workspaces) =
+            send_rpc(&mut reconnected, 1, ClientMessage::ListWorkspaces).await
+        else {
+            panic!("expected workspaces")
+        };
+        let summary = workspaces
+            .iter()
+            .flat_map(|w| &w.panes)
+            .find(|p| p.id == pane.id)
+            .unwrap();
+        assert_eq!(
+            summary.program_status,
+            Some(ProgramStatus { state, revision })
+        );
+        assert_eq!(summary.agent_state, None);
+    }
+    assert!(!dir.path().join("pwned").exists());
+    let _ = shutdown.send(());
+    server.await.unwrap();
+}

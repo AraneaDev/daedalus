@@ -27,6 +27,9 @@ function workspaceSplitSelection(workspace) {
 const addAgentButton = byId("terminal-add-agent");
 const liveTerminalHeader = addAgentButton.parentElement;
 const agentHeaderStates = {
+  blocked: ["Blocked", "Agent blocked", "warning"],
+  working: ["Working", "Agent working", "accent"],
+  done: ["Done", "Agent done", "success"],
   waiting_for_approval: ["Approval", "Agent waiting for approval", "warning"],
   thinking: ["Thinking", "Agent thinking", "accent"],
   idle: ["Idle", "Agent idle", "success"],
@@ -284,7 +287,8 @@ function splitPaneHeader(pane, fallback, preferences) {
 }
 
 function headerAgentState(pane) {
-  return pane?.role === "agent" && Object.hasOwn(agentHeaderStates, pane.agent_state) ? pane.agent_state : null;
+  const state = pane?.program_status?.state ?? pane?.agent_state;
+  return pane?.role === "agent" && Object.hasOwn(agentHeaderStates, state) ? state : null;
 }
 
 function updateAgentHeaderBadge(badge, state) {

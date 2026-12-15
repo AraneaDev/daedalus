@@ -353,6 +353,7 @@
     <section id="pinned-widgets" aria-label="Pinned widgets" tabindex="-1" hidden></section>
   </footer>
   <div id="workbench-notices">
+    <div id="inbox-alerts" aria-live="polite" aria-label="Pane alerts" role="region"></div>
     <p id="status" role="status" aria-live="polite" data-testid="workbench-status"></p>
     <p id="widget-action-progress" class="widget-action-progress dialog-icon" data-icon="activity" role="status"></p>
   </div>
@@ -364,6 +365,11 @@
     </header>
     <label for="inbox-query">Find a project, workspace, agent or terminal ID</label>
     <input id="inbox-query" type="search" autocomplete="off" autofocus>
+    <div id="inbox-preferences" role="group" aria-label="Pane alerts">
+      <span>Alert me here</span>
+      <label class="checkbox"><input type="checkbox" id="alert-blocked">Blocked</label>
+      <label class="checkbox"><input type="checkbox" id="alert-done">Done</label>
+    </div>
     <div id="inbox-status" role="status"></div>
     <div id="inbox-errors"></div>
     <div id="inbox-results"></div>

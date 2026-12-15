@@ -120,30 +120,32 @@ impl AppState {
     }
 
     /// Prioritizes any live agent awaiting input over the latest agent's state.
-    pub fn workspace_agent_state(&self, ws: &WorkspaceView) -> Option<AgentState> {
+    pub fn workspace_agent_state(&self, ws: &WorkspaceView) -> Option<super::inbox::InboxStatus> {
+        use super::inbox::InboxStatus;
         let mut agents = self
             .workspace_panes(ws)
             .rev()
             .filter(|pane| pane.role == PaneRole::Agent);
-        if agents.clone().any(|pane| {
-            !matches!(pane.status, PaneStatus::Exited { .. })
-                && pane.agent_state == Some(AgentState::WaitingForApproval)
-        }) {
-            return Some(AgentState::WaitingForApproval);
+        if let Some(waiting) = agents
+            .clone()
+            .filter(|pane| !matches!(pane.status, PaneStatus::Exited { .. }))
+            .filter_map(InboxStatus::from_summary)
+            .find(|status| status.waiting())
+        {
+            return Some(waiting);
         }
-        agents
-            .next()?
-            .agent_state
-            .filter(|state| *state != AgentState::WaitingForApproval)
+        InboxStatus::from_summary(agents.next()?).filter(|status| !status.waiting())
     }
 
     pub fn apply_agent_state(
         &mut self,
-        _workspace_id: WorkspaceId,
+        workspace_id: WorkspaceId,
         pane_id: PaneId,
         state: AgentState,
     ) {
-        if let Some(pane) = self.panes.get_mut(&pane_id) {
+        if let Some(pane) = self.panes.get_mut(&pane_id)
+            && pane.summary.workspace_id == workspace_id
+        {
             pane.summary.agent_state = Some(state);
         }
     }

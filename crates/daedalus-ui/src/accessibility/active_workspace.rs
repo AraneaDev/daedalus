@@ -143,9 +143,9 @@ pub(super) fn append_active_workspace(
         };
         let mut terminal = named(Role::Terminal, label);
         let mut description = status;
-        if let Some(agent) = pane.summary.agent_state {
+        if let Some(agent) = daedalus_ui::state::inbox::InboxStatus::from_summary(&pane.summary) {
             description.push_str(". ");
-            description.push_str(agent.header_description());
+            description.push_str(agent.description());
         }
         let pane_layout = layout.and_then(|layout| layout.pane(state.focused_role));
         if let Some(pane_layout) = pane_layout {

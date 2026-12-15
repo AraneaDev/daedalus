@@ -230,10 +230,11 @@ impl DaedalusApp {
         let role = self.state.focused_role;
         let focused_pane = self.state.pane_for_role(role);
         let agent_badge = |layout: &WorkspaceLayout| {
-            if self.state.zoomed() || role != PaneRole::Agent {
+            if self.state.zoomed() {
                 return None;
             }
-            let status = focused_pane?.summary.agent_state?;
+            let status =
+                daedalus_ui::state::inbox::InboxStatus::from_summary(&focused_pane?.summary)?;
             daedalus_ui::presentation::pane_agent_status_rect(
                 layout.pane(role)?,
                 status.header_label(),

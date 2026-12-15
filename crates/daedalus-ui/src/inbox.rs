@@ -156,16 +156,18 @@ impl DaedalusApp {
             return;
         };
         match target.destination {
-            Destination::Agent(ref agent)
-                if pin
-                    && self.state.inbox.pins_supported
-                    && self.state.current_inbox_pane(agent) =>
-            {
+            Destination::Agent(ref agent) if pin && self.state.can_pin_inbox_pane(agent) => {
                 self.send_command(UiCommand::SetPinned {
                     workspace_id: agent.workspace,
                     pane_id: agent.pane,
                     pinned: !self.state.panes[&agent.pane].summary.pinned,
                 });
+            }
+            Destination::Agent(ref agent) if !pin => {
+                self.state.read_inbox_pane(agent);
+                self.state.refresh_command_palette();
+                self.state.action_palette.inbox_selection_removed = false;
+                self.request_redraw();
             }
             Destination::Completion(key) if !pin => {
                 self.state.inbox.mark_read(target.workspace, key);
@@ -175,6 +177,24 @@ impl DaedalusApp {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn open_inbox_terminal(
+        &mut self,
+        agent: &daedalus_ui::state::inbox::InboxPane,
+    ) -> bool {
+        if !self.state.open_inbox_pane(agent) {
+            return false;
+        }
+        self.state.action_palette.close();
+        self.state.inbox.return_from = None;
+        self.sync_agent_board_workspace();
+        self.sync_bridge_workspace();
+        self.prepare_active_workbench_layout();
+        self.reveal_active_workspace();
+        self.schedule_resize_flush();
+        self.request_redraw();
+        true
     }
 
     pub(crate) fn open_inbox_row(&mut self, key: Uuid) {
@@ -188,15 +208,7 @@ impl DaedalusApp {
             self.state.inbox.selection = Some(target.clone());
             match &target.destination {
                 Destination::Agent(agent) => {
-                    if self.state.open_inbox_pane(agent) {
-                        self.state.action_palette.close();
-                        self.state.inbox.return_from = None;
-                        self.sync_agent_board_workspace();
-                        self.sync_bridge_workspace();
-                        self.prepare_active_workbench_layout();
-                        self.reveal_active_workspace();
-                        self.schedule_resize_flush();
-                        self.request_redraw();
+                    if self.open_inbox_terminal(agent) {
                         return;
                     }
                 }

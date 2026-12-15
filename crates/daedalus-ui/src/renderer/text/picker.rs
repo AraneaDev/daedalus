@@ -158,7 +158,7 @@ impl TextRenderer {
         let font_scale = s / self.scale_factor;
         if global {
             let (title, hint) = if state.action_palette.inbox {
-                (state.inbox.heading(), state.inbox.hint())
+                (state.inbox.heading(), state.inbox_hint())
             } else {
                 kind.labels(s < self.scale_factor)
             };

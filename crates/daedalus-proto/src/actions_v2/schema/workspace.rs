@@ -61,6 +61,15 @@ record!(PaneTabActivity {
     working_frame: Option<String>,
 });
 
+shape!(
+    ProgramState,
+    json!({"enum": ["idle", "working", "done", "blocked", "error"]})
+);
+record!(ProgramStatus {
+    state: ProgramState,
+    revision: u64,
+});
+
 record!(PaneSummary {
     id: PaneId,
     workspace_id: WorkspaceId,
@@ -75,6 +84,7 @@ record!(PaneSummary {
 } optional {
     launch_preset: String,
     tab_activity: PaneTabActivity,
+    program_status: ProgramStatus,
     session_name: String,
     default_shell_fallback: String,
     pinned: bool,

@@ -20,6 +20,7 @@ mod project_setup;
 mod recent_projects;
 mod terminal_find;
 
+mod inbox_alerts;
 mod terminal_interaction;
 mod widgets;
 
@@ -167,6 +168,7 @@ fn workspace(name: &str) -> WorkspaceInfo {
             default_shell_fallback: None,
             session_name: None,
             pinned: false,
+            program_status: None,
             agent_state: None,
         })
         .collect();

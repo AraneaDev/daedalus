@@ -2740,3 +2740,17 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 @media (max-width: 380px) {
   #workspace-views:has(#back-to-inbox:not([hidden])) button { padding-inline: var(--space-1); }
 }
+
+#inbox-preferences { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+#inbox-alerts:empty { display: none; }
+#inbox-alerts {
+  max-inline-size: 100%; max-block-size: 32vh; overflow: auto; pointer-events: auto;
+  border: 1px solid var(--control-line); border-radius: var(--radius); background: var(--panel);
+}
+#inbox-alerts > div { display: flex; gap: var(--space-1); align-items: center; padding: var(--space-1); }
+#inbox-alerts > div + div { border-block-start: 1px solid var(--line); }
+#inbox-alerts button:first-child {
+  min-inline-size: 0; flex: 1; text-align: start; white-space: normal; overflow-wrap: anywhere;
+  color: var(--accent);
+}
+#inbox-alerts [data-state="blocked"] button:first-child { color: var(--warning); }

@@ -216,6 +216,7 @@ impl PaneCommands {
                     default_shell_fallback: None,
                     pinned: output.pinned && !observed_exit,
                     agent_state,
+                    program_status: output.program_status(),
                     tab_activity,
                 });
             }
@@ -239,7 +240,7 @@ impl PaneCommands {
                     } else if let Some(detector) = output.detector.as_mut() {
                         let update =
                             detector.set_override(state, Instant::now(), Duration::from_secs(30));
-                        output.emit_agent_state(update);
+                        output.publish_status(update);
                         Ok(Some(update.is_some()))
                     } else {
                         Err(ProtoError::InvalidRequest(format!(
