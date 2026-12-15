@@ -206,6 +206,7 @@ impl SettingsDialog {
             }
             Control::ChoosePreferenceAgent(preset) => {
                 self.finish_picker_choice(Control::PreferenceAgent);
+                self.first_row = 0;
                 return SettingsAction::SetPreferenceAgent(preset);
             }
             Control::AlertPreference(control) => return SettingsAction::AlertPreference(control),
