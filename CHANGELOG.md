@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.0.53](https://github.com/AraneaDev/daedalus/compare/v0.0.52...v0.0.53) (2026-12-15)
+
+
+### Features
+
+* add a cross-workspace agent inbox and shared terminal pins ([#170](https://github.com/AraneaDev/daedalus/issues/170)) ([a711ff3](https://github.com/AraneaDev/daedalus/commit/a711ff394393f8b890a4ffec0d0aeeae90f4f48d))
+* automate runner reports and track approved helpers ([#175](https://github.com/AraneaDev/daedalus/issues/175)) ([750b8f0](https://github.com/AraneaDev/daedalus/commit/750b8f0e984dc7afbb1f1edba8b1f85a6b173be3))
+* capture desktop windows and bridge typed actions over standard streams ([#177](https://github.com/AraneaDev/daedalus/issues/177)) ([4301f3b](https://github.com/AraneaDev/daedalus/commit/4301f3b2d844607951f01343f45c8240ffa71001))
+* install verified packages and upgrade clients and live Linux runners ([#178](https://github.com/AraneaDev/daedalus/issues/178)) ([43c7e93](https://github.com/AraneaDev/daedalus/commit/43c7e9359007bbb4970b88fcc5e885c2ffd54b8b))
+* manage and switch between monitored SSH machines ([#176](https://github.com/AraneaDev/daedalus/issues/176)) ([5f08d5a](https://github.com/AraneaDev/daedalus/commit/5f08d5a932bdc61a96df152bd3977a996a4505c6))
+* organize terminals by task and personalize the workbench ([#174](https://github.com/AraneaDev/daedalus/issues/174)) ([355300e](https://github.com/AraneaDev/daedalus/commit/355300e012a1a700fcb2912e8516b8f880ba03d2))
+* recover individual terminals after a daemon restart ([#173](https://github.com/AraneaDev/daedalus/issues/173)) ([e896db4](https://github.com/AraneaDev/daedalus/commit/e896db472bf93e95580b6db74d1edf46b7276611))
+* report program status and open waiting terminals from alerts ([#171](https://github.com/AraneaDev/daedalus/issues/171)) ([6cc4192](https://github.com/AraneaDev/daedalus/commit/6cc4192729fda7e12430f74d4a8e79031a7d3e33))
+* run any saved preset in either side panel ([#172](https://github.com/AraneaDev/daedalus/issues/172)) ([befc75d](https://github.com/AraneaDev/daedalus/commit/befc75dead8c7eae3deedd3f07d52e790fde0e69))
+
+
+### Bug Fixes
+
+* **daemon:** reject stale Windows parent PIDs during workspace discovery ([#168](https://github.com/AraneaDev/daedalus/issues/168)) ([e7a1700](https://github.com/AraneaDev/daedalus/commit/e7a1700e2f2fcee137664260a88b01db0cbf5211))
+
 ## [0.0.52](https://github.com/AraneaDev/daedalus/compare/v0.0.51...v0.0.52) (2026-12-11)
 
 
