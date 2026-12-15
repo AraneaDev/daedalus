@@ -68,6 +68,8 @@ daedalus-ctl completions powershell | Out-String | Invoke-Expression
 
 ## Agent teams
 
+Run `daedalus-ctl --skill` to print the versioned setup guide and agent examples offline.
+
 Use `daedalus-ctl agent helpers --workspace ID` to list approved helpers. Filter by
 `--parent PANE_UUID` or repeat `--helper PANE_UUID`. Add `--wait SECONDS` (1 to 86400) to wait
 for the selected group, or `--json` to print the result. See
