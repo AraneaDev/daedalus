@@ -3,6 +3,16 @@ use crate::agent_preset::AgentPreset;
 use daedalus_proto::{PaneRole, WorkspaceId};
 
 impl AppState {
+    pub fn files_pane(&self) -> Option<daedalus_proto::PaneId> {
+        let id = self.focused_pane_id()?;
+        let pane = &self.panes.get(&id)?.summary;
+        (self.daemon_features.files
+            && self.connection == ConnectionState::Connected
+            && self.active_workspace_id == Some(pane.workspace_id)
+            && pane.status.process_label().is_some())
+        .then_some(id)
+    }
+
     pub fn global_palette_commands(&self) -> Vec<GlobalCommand> {
         use crate::input::UpdateCommand;
         use GlobalCommand::*;
@@ -36,6 +46,11 @@ impl AppState {
             (AddAgent, team == Some(false)),
             (StopTeam, team == Some(true)),
             (NewWorktree, connected && workspace),
+            (Files, !board && self.files_pane().is_some()),
+            (
+                Changes,
+                !board && self.daemon_features.changes && self.files_pane().is_some(),
+            ),
             (WorkspaceActions, connected && workspace),
             (
                 WorkspaceActivity,

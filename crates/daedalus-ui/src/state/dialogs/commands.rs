@@ -45,6 +45,23 @@ pub enum RecoveryChoice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileChoice {
+    Notice,
+    List(Option<String>, usize),
+    Text(usize),
+    Preview(String, usize),
+    Changes,
+    CommitMessage,
+    ReviewCommit,
+    ConfirmCommit,
+    Diff {
+        revision: String,
+        path: String,
+        section: daedalus_proto::actions_v2::DiffSection,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionAction {
     Machine {
         choice: super::MachineChoice,
@@ -94,6 +111,10 @@ pub enum SessionAction {
     },
     Recovery {
         choice: RecoveryChoice,
+        label: String,
+    },
+    Files {
+        choice: FileChoice,
         label: String,
     },
     WorkspaceActivity {
@@ -151,6 +172,7 @@ impl SessionAction {
                 label,
             } => format!("{label} · {id}"),
             Self::Machine { label, .. }
+            | Self::Files { label, .. }
             | Self::ImageReview { label, .. }
             | Self::Task { label, .. }
             | Self::Automation { label, .. }
@@ -244,6 +266,8 @@ pub enum GlobalCommand {
     WorkspaceSettings,
     WorkspaceActions,
     Recovery,
+    Files,
+    Changes,
     WorkspaceActivity,
     WorkspaceSessions,
     AddTerminal,
@@ -285,6 +309,8 @@ impl GlobalCommand {
             Self::WorkspaceSettings => "Workspace settings",
             Self::WorkspaceActions => "Workspace actions",
             Self::Recovery => "Recovery",
+            Self::Files => "Files",
+            Self::Changes => "Changes",
             Self::WorkspaceActivity => "Workspace activity",
             Self::WorkspaceSessions => "Launch or stop sessions",
             Self::AddTerminal => "Add terminal",
@@ -344,6 +370,7 @@ impl GlobalCommand {
             Self::RunTests => "run tests saved runners",
             Self::StopWorkspace => "docker compose stop containers terminals",
             Self::Recovery => "resume restore shell history",
+            Self::Changes => "git diff staged unstaged untracked",
             Self::StartWorkspace => "docker compose start containers terminals",
             _ => "",
         };
@@ -408,6 +435,8 @@ impl GlobalCommand {
             Self::WorkspaceSettings => UiAction::WorkspaceSettings,
             Self::WorkspaceActions => UiAction::OpenWorkspaceActions,
             Self::Recovery => UiAction::OpenRecovery,
+            Self::Files => UiAction::OpenFiles,
+            Self::Changes => UiAction::OpenChanges,
             Self::WorkspaceActivity => UiAction::OpenWorkspaceActivity,
             Self::WorkspaceSessions => UiAction::OpenSessions,
             Self::AddTerminal => UiAction::OpenTerminalLaunch,

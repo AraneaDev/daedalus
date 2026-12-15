@@ -352,6 +352,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
 impl DaedalusApp {
     fn after_surface_resize(&mut self) {
+        self.reflow_file_preview();
         self.sync_divider_layout();
         self.reveal_active_workspace();
         self.reveal_setup_focus();

@@ -117,6 +117,8 @@
                 <span id="terminal-agent-status" class="terminal-agent-status" role="status" aria-atomic="true" hidden></span>
               </div>
               <div id="terminal-actions" class="terminal-bar controls">
+                <button id="toggle-files" class="terminal-icon-button" type="button" title="Files" data-icon="folder"
+                  aria-expanded="false" aria-controls="review" data-agent-action="files.list" hidden><span class="sr-only">Files</span></button>
                 <button id="toggle-search" class="terminal-icon-button" type="button" title="Find" aria-expanded="false" aria-controls="search-form"><span class="sr-only">Find</span></button>
                 <button id="older-output" class="terminal-icon-button" type="button" title="Older output" data-agent-action="terminal.scrollback" data-icon="history">
                   <span class="sr-only">Older output</span>
@@ -135,6 +137,27 @@
               <button id="terminal-add-agent" class="terminal-add-agent" type="button" aria-label="Add agent"
                 aria-haspopup="dialog" title="Add agent" data-agent-action="terminal.spawn" hidden><span>Add agent</span></button>
             </header>
+            <aside id="review" aria-labelledby="files-heading" hidden>
+              <header>
+                <h3 id="files-heading" class="sr-only">Workspace review</h3>
+                <button id="files-mode" type="button" aria-pressed="true">Files</button>
+                <button id="changes-mode" type="button" data-agent-action="changes.list" aria-pressed="false" hidden>Changes</button>
+                <button id="files-up" type="button">Up</button>
+                <button id="files-follow" type="button" title="Reload the terminal’s working directory">Follow pane</button>
+                <button id="files-close" type="button" aria-label="Close workspace review">Close</button>
+              </header>
+              <bdi id="files-path" dir="ltr"></bdi>
+              <p id="files-fallback" hidden>Pane directory unavailable or outside this workspace. Showing the workspace root.</p>
+              <div id="files-list" role="group" aria-labelledby="files-path"></div>
+              <footer>
+                <span id="files-status" role="status"></span>
+                <button id="commit-review" type="button" aria-haspopup="dialog" hidden>Review commit…</button>
+                <button id="files-previous" type="button">Previous</button>
+                <button id="files-next" type="button">Next</button>
+              </footer>
+              <p id="file-status" role="status"></p>
+              <pre id="file-content" aria-label="File preview" tabindex="0" hidden></pre>
+            </aside>
             <form id="search-form" data-agent-action="terminal.search" hidden>
               <label for="search" class="sr-only">Find terminal text</label>
               <div class="controls">
@@ -437,6 +460,20 @@
         </div>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="commit-all" aria-labelledby="commit-heading">
+    <h2 id="commit-heading" class="dialog-icon" data-icon="clipboard">Commit all changes</h2>
+    <p id="commit-target"></p>
+    <p>This stages all listed files, including untracked files and deletions. It also includes unstaged edits to partially staged files. Nothing will be pushed.</p>
+    <ul id="commit-paths" aria-label="Included paths" tabindex="0"></ul>
+    <label for="commit-message">Commit message</label>
+    <textarea id="commit-message" rows="3" maxlength="4096" autofocus></textarea>
+    <p id="commit-feedback" role="status"></p>
+    <div class="dialog-actions">
+      <button type="button" data-close>Cancel</button>
+      <button id="commit-confirm" class="primary" type="button" data-agent-action="changes.commit_all" disabled>Commit all</button>
+    </div>
   </dialog>
 
   <dialog id="setup-review" aria-labelledby="review-heading">

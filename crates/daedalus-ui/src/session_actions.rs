@@ -322,6 +322,7 @@ impl DaedalusApp {
             | SessionAction::Automation { .. }
             | SessionAction::Recovery { .. }
             | SessionAction::Terminal { .. }
+            | SessionAction::Files { .. }
             | SessionAction::WorkspaceActivity { .. } => {
                 unreachable!()
             }
@@ -441,6 +442,16 @@ impl DaedalusApp {
             .and_then(|actions| actions.get(selected))
         {
             self.activate_recovery(*choice);
+            return;
+        }
+        if let Some(SessionAction::Files { choice, .. }) = self
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .and_then(|actions| actions.get(selected))
+        {
+            self.read_files(choice.clone());
             return;
         }
         if let Some(SessionAction::WorkspaceActivity { workspace, row }) = self

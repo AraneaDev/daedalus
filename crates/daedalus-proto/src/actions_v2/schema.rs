@@ -138,6 +138,27 @@ shape!(
     DefaultAgent,
     json!({"enum": DefaultAgent::ALL.map(DefaultAgent::id)})
 );
+shape!(
+    super::FileKind,
+    json!({"enum": ["file", "directory", "symlink", "other"]})
+);
+record!(super::FileEntry {
+    name: String,
+    kind: super::FileKind,
+    size: u64
+});
+record!(super::FilePage { relative: String, fallback: bool, entries: Vec<super::FileEntry>, next_offset: Option<usize> });
+record!(super::FilePreview { text: Option<String>, truncated: bool, size: u64 });
+shape!(
+    super::DiffSection,
+    json!({"enum":["staged","unstaged","untracked"]})
+);
+record!(super::LineCounts {
+    added: u64,
+    deleted: u64
+});
+record!(super::ChangedPath { conflicted:bool, path:String, old_path:Option<String>, index:String, worktree:String, staged:Option<super::LineCounts>, unstaged:Option<super::LineCounts> });
+record!(super::ChangeSet { relative:String, branch:Option<String>, head:Option<String>, revision:String, entries:Vec<super::ChangedPath> });
 shape!(BranchIntent, json!({"enum": ["create", "existing"]}));
 shape!(
     Assignment,
@@ -346,6 +367,13 @@ fn description(kind: ActionKind) -> &'static str {
         SearchPane => "Find text in viewport and scrollback",
         FailureTrace => "Read a saved runner failure trace",
         ForwardFailure => "Paste a runner failure into the selected Agent terminal",
+        ListFiles => "List a workspace directory or follow the selected terminal directory",
+        PreviewFile => "Read up to 256 KiB of a workspace text file",
+        ListChanges => "List Git changes for the selected terminal",
+        CommitAll => {
+            "Commit all reviewed changes in the selected terminal after explicit confirmation"
+        }
+        PreviewDiff => "Read up to 256 KiB of a Git diff or untracked file",
         PreviewImage => "Read a preview of a daemon workspace image",
         RunWorkspaceAction => "Run an action declared in the workspace manifest",
         GetSettings => "Read the workbench configuration and current revision",
@@ -534,6 +562,10 @@ fn output(kind: ActionKind) -> Value {
         ),
         FailureTrace => rpc("FailureTrace", Option::<FailureTrace>::shape()),
         ForwardFailure => result("forwarded", fields(json!({"exit_code": i32::shape()}))),
+        ListFiles => result("files", super::FilePage::reply_shape()),
+        ListChanges => result("changes", super::ChangeSet::reply_shape()),
+        CommitAll => result("committed", String::shape()),
+        PreviewFile | PreviewDiff => result("file_preview", super::FilePreview::reply_shape()),
         PreviewImage => rpc(
             "ImagePreview",
             fields(json!({

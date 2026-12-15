@@ -41,6 +41,66 @@ Choose **Run saved tests** in Launch or in the command palette to start a saved 
 If the workspace has more than one, **Saved runners** lists the presets by name. Use Up or Down
 to choose one and press Enter to start it.
 
+## Browse workspace files
+
+Focus a terminal. On desktop, open the command palette with **Ctrl+K** (**Cmd+K** on macOS)
+and choose **Files**. In the browser, choose **Files** in the terminal toolbar.
+The drawer opens at the terminal’s directory on the connected daemon. If that directory
+is unavailable or outside the workspace, browsing starts at the workspace root.
+
+Open a folder to list its contents or select a text file to preview it. On desktop, use
+the arrow keys and **Enter** to navigate. Folders show up to 200 entries per page.
+Use the page controls for more entries or the follow control to return to the focused
+terminal’s directory. Press **Esc** to close the drawer. Services and Runner keep their
+current terminals.
+
+Files requires a Unix daemon, including when connecting over SSH from Windows.
+Previews are read-only and show up to 256 KiB of text. Binary files have no text preview.
+Symbolic links and special files cannot be opened. Names that aren't valid UTF-8 are
+omitted. Check for sensitive content before sharing your screen.
+
+### Review Git changes
+
+Focus a terminal in a Git checkout inside the workspace. Open **Files** and select
+**Changes**, or choose **Changes** directly from the desktop command palette.
+Check the branch and repository before reviewing a path.
+A file with both staged and unstaged edits has a separate entry for each. Select a
+staged entry to compare it with the last commit, or an unstaged entry to compare
+the working copy with the index. Untracked files show their current contents.
+Resolve conflicts before previewing affected files. Unstaged symlinks and
+submodules have no preview.
+
+Refresh the list after editing or staging files. Changes checks the revision
+when you select a path. Edits made while Git generates the preview can still
+appear in it. Refresh and reselect the path if another process is editing it.
+Reviewing a diff leaves the index and working copy untouched.
+
+Diff previews show up to 256 KiB. Changes requires UTF-8 paths and a known terminal
+directory. To keep review bounded, it declines lists above 10,000 paths, Git status
+or line counts above 1 MiB per command, or more than 128 MiB of changed working
+files to check for edits.
+
+### Commit everything you reviewed
+
+Use **Commit all** only in a checkout you trust. Git runs the repository’s hooks
+and configured signing tools on the daemon host. Review all listed paths, including
+deletions and untracked files. A partially staged file contributes its entire
+working copy. Ignored untracked files stay out. Enter a message, review the list
+and confirm. This creates a local commit on the displayed branch and never pushes.
+
+On desktop, run the Unix daemon with a distinct `DAEDALUS_HUMAN_TOKEN` and give
+the desktop the same value as its `DAEDALUS_AUTH_TOKEN`. Use a local Unix socket.
+Shared and automation credentials cannot commit. In the browser, open the daemon’s
+local launch URL with its launch token. A deliberately forwarded loopback port or
+Unix socket can appear local to the daemon. Keep these endpoints and credentials
+private and avoid forwarding them when using Commit all.
+
+Use Git directly for detached HEAD, sparse checkouts, conflicts, operations in
+progress or files whose staged bytes differ from the reviewed content. A rejected
+hook leaves your previous staging intact, though hooks can edit working files.
+After a timeout or lost connection, check `git log -1` and `git status` before
+reviewing again. Neither interface automatically retries the commit.
+
 ## Workspace settings and preferences
 
 Under **Workspace settings → This workspace**, open **Workspace** to rename the workspace,

@@ -485,6 +485,9 @@ impl AppState {
         }
         self.focused_output_opener = None;
         self.image_preview.pending = None;
+        if self.action_palette.is_files() {
+            self.action_palette.close();
+        }
         self.terminal_navigation = self.terminal_navigation.wrapping_add(1);
         self.terminal_navigation
     }

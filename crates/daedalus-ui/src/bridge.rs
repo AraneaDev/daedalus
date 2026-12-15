@@ -31,8 +31,8 @@ mod widget_lane;
 mod workspace;
 
 pub use messages::{
-    AnchoredScrollback, AssignmentLaunch, DiagnosticReport, PaneSelection, SettingsPresetLaunch,
-    TerminalResizeOutcome, UiCommand, UiEvent,
+    AnchoredScrollback, AssignmentLaunch, DiagnosticReport, FileReply, PaneSelection,
+    SettingsPresetLaunch, TerminalResizeOutcome, UiCommand, UiEvent,
 };
 
 use std::path::PathBuf;
@@ -441,6 +441,7 @@ async fn handle_command(
         UiCommand::InspectSetup { .. }
         | UiCommand::InspectDiagnostics { .. }
         | UiCommand::ReadActivity { .. }
+        | UiCommand::ReadFiles { .. }
         | UiCommand::ReadWorkspaceActivity { .. }
         | UiCommand::InspectFailureTrace { .. } => {
             unreachable!("inspections use the background lane")

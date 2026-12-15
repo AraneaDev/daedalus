@@ -136,6 +136,12 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
             )
         } else if state.action_palette.is_recovery() {
             (ACTIONS,"Recovery","Use Up and Down to review saved terminals and read-only history, Enter to choose, or Escape to close.".into())
+        } else if state.action_palette.is_files() {
+            (
+                ACTIONS,
+                "Files",
+                "Use Up and Down to scroll, Enter to open, or Escape to close.".into(),
+            )
         } else if state.action_palette.is_workspace_activity() {
             (
                 ACTIONS,

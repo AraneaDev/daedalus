@@ -385,3 +385,110 @@ fn image_paste_rejects_oversized_input_and_redacts_contents_from_debug() {
     call["request"]["png"] = json!("a".repeat(1_048_576_usize.div_ceil(3) * 4 + 1));
     assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
 }
+
+#[test]
+fn phase_01_files_schema_requires_explicit_pane_and_typed_replies() {
+    use daedalus_proto::actions_v2::{catalog, reply_matches_schema};
+    let catalog = catalog();
+    for (action, relative, result) in [
+        (
+            "files.list",
+            json!(null),
+            json!({"type":"files", "value":{
+            "relative":"src","fallback":false, "next_offset":null,
+            "entries":[{"name":"lib.rs","kind":"file","size":33}]}}),
+        ),
+        (
+            "files.preview",
+            json!("src/lib.rs"),
+            json!({"type":"file_preview", "value":{
+            "text":null, "truncated":false, "size":33}}),
+        ),
+    ] {
+        let mut call = json!({"request":{"action":action,"workspace_id":Uuid::new_v4(),
+            "pane_id":Uuid::new_v4(),"relative":relative}});
+        if action == "files.list" {
+            call["request"]["offset"] = json!(0);
+        }
+        let decoded = ActionCall::from_json(call.to_string().as_bytes()).unwrap();
+        assert!(!decoded.request.mutates());
+        call["request"]["pane_id"] = json!(null);
+        assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+        let schema = &catalog
+            .iter()
+            .find(|entry| entry.id == action)
+            .unwrap()
+            .output_schema;
+        let mut reply = json!({"result":result,"cursor":{"epoch":Uuid::new_v4(),"sequence":0}});
+        assert!(reply_matches_schema(schema, &reply));
+        reply["result"]["value"] = json!({"text":"missing fields"});
+        assert!(!reply_matches_schema(schema, &reply));
+    }
+}
+
+#[test]
+fn phase_02_changes_schema() {
+    use daedalus_proto::actions_v2::{catalog, reply_matches_schema};
+    let catalog = catalog();
+    let mut request =
+        json!({"action":"changes.list", "workspace_id":Uuid::new_v4(), "pane_id":Uuid::new_v4()});
+    for (action, result) in [
+        (
+            "changes.list",
+            json!({"type":"changes","value":{"relative":"nested","branch":"main","head":null,"revision":"abc",
+        "entries":[{"conflicted":false,"path":"file","old_path":null,"index":"A","worktree":" ","staged":{"added":1,"deleted":0},"unstaged":null}]}}),
+        ),
+        (
+            "changes.diff",
+            json!({"type":"file_preview","value":{"text":"patch","size":5,"truncated":false}}),
+        ),
+    ] {
+        request["action"] = json!(action);
+        if action == "changes.diff" {
+            request["revision"] = json!("abc");
+            request["path"] = json!("file");
+            request["section"] = json!("staged");
+        }
+        let mut call = json!({"request":request});
+        assert!(
+            !ActionCall::from_json(call.to_string().as_bytes())
+                .unwrap()
+                .request
+                .mutates()
+        );
+        call["request"]["pane_id"] = json!(null);
+        assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+        let schema = &catalog
+            .iter()
+            .find(|entry| entry.id == action)
+            .unwrap()
+            .output_schema;
+        let mut reply = json!({"result":result,"cursor":{"epoch":Uuid::new_v4(),"sequence":0}});
+        assert!(reply_matches_schema(schema, &reply));
+        reply["result"]["value"] = json!({});
+        assert!(!reply_matches_schema(schema, &reply));
+    }
+    request["section"] = json!("everything");
+    assert!(ActionCall::from_json(json!({"request":request}).to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn phase_03_commit_schema() {
+    use daedalus_proto::actions_v2::{catalog, reply_matches_schema};
+    let mut call = json!({"request_id":Uuid::new_v4(),"session_id":Uuid::new_v4(),"request":{"action":"changes.commit_all","workspace_id":Uuid::new_v4(),"pane_id":Uuid::new_v4(),"revision":"abc","message":"reviewed","confirmed":true}});
+    assert!(
+        ActionCall::from_json(call.to_string().as_bytes())
+            .unwrap()
+            .request
+            .mutates()
+    );
+    call["request"].as_object_mut().unwrap().remove("confirmed");
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+    let schema = catalog()
+        .into_iter()
+        .find(|a| a.id == "changes.commit_all")
+        .unwrap()
+        .output_schema;
+    let reply = json!({"result":{"type":"committed","value":"abc"},"cursor":{"epoch":Uuid::new_v4(),"sequence":0}});
+    assert!(reply_matches_schema(&schema, &reply));
+}

@@ -37,12 +37,17 @@ All successful replies include an event cursor.
 | `automation.lifetime` | Write | `helper`, `stop_with_parent`, `workspace_id` | `automation` |
 | `automation.rule` | Write | `rule`, `workspace_id` | `automation` |
 | `automation.status` | Read | `workspace_id` | `automation` |
+| `changes.commit_all` | Write | `confirmed`, `message`, `pane_id`, `revision`, `workspace_id` | `committed` |
+| `changes.diff` | Read | `pane_id`, `path`, `revision`, `section`, `workspace_id` | `file_preview` |
+| `changes.list` | Read | `pane_id`, `workspace_id` | `changes` |
 | `client.request.status` | Read | `receipt` | `client_status` |
 | `client.sessions.list` | Read | None | `client_sessions` |
 | `clipboard.read_text` | Write | None | `client_receipt` |
 | `clipboard.write_text` | Write | `text` | `client_receipt` |
 | `file.pick_open` | Write | `kind` | `client_receipt` |
 | `file.pick_save` | Write | `basename`, `kind`, `text` | `client_receipt` |
+| `files.list` | Read | `offset`, `pane_id`, `relative` (optional), `workspace_id` | `files` |
+| `files.preview` | Read | `pane_id`, `relative`, `workspace_id` | `file_preview` |
 | `recovery.clear` | Write | `workspace_id` | `Ok` |
 | `recovery.discard` | Write | `pane_id`, `workspace_id` | `Ok` |
 | `recovery.history` | Write | `enabled`, `workspace_id` | `Ok` |

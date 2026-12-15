@@ -70,6 +70,11 @@ export function createTerminalTasks({
       const { actions } = await catalog.promise;
       if (!current(v)) return;
       v.image = actions.some(({ id }) => id === "terminal.paste_image");
+      v.commit = actions.some(({ id, available }) => id === "changes.commit_all" && available !== false);
+      v.changes = ["changes.list", "changes.diff"].every((action) =>
+        actions.some(({ id, available }) => id === action && available !== false));
+      v.files = ["files.list", "files.preview"].every((action) =>
+        actions.some(({ id, available }) => id === action && available !== false));
       if (!actions.some(({ id }) => id === "terminal.tasks")) {
         v.legacy = true;
         return;
@@ -305,6 +310,9 @@ export function createTerminalTasks({
 
   return { prepare, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
     supportsImage: () => current(view) && view.image,
+    supportsCommit: () => current(view) && view.commit,
+    supportsChanges: () => current(view) && view.changes,
+    supportsFiles: () => current(view) && view.files,
     zoomed: () => view?.zoom.has(view.tab),
     join: (base, tab, id) => save(base, (tasks) => move(tasks, id, tab)),
   };
