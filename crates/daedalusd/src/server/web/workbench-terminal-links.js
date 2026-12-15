@@ -5,6 +5,14 @@ export function safeTerminalLink(url) {
   } catch { return null; }
 }
 
+const uuid = "[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}";
+const peekPattern = new RegExp("^daedalus://peek/(" + uuid + ")/(" + uuid + ")/(" + uuid + ")$");
+
+export function peekTarget(address) {
+  const match = peekPattern.exec(address);
+  return match && { epoch: match[1], workspace: match[2], pane: match[3] };
+}
+
 function printedUrl(value) {
   if (value.length > 8192 || /\p{Cc}/u.test(value)) return null;
   const pairs = { ")": "(", "]": "[", "}": "{" };
@@ -62,11 +70,15 @@ function* printedLinksInText(text, truncated) {
     const url = printedUrl(match[0]);
     if (url) yield { start: match.index, length: url.length, link: { url } };
   }
-  if (!/\.png/i.test(text)) return;
+  if (!/\.png/i.test(text) && !text.includes("daedalus://peek/")) return;
   for (const match of text.matchAll(/\S+/g)) {
     if (truncated && match.index + match[0].length === text.length) continue;
     const leading = match[0].match(/^[([{<"'`]+/)?.[0].length ?? 0;
     const path = match[0].slice(leading).replace(/[)\]}>"'`,;:.]+$/, "");
+    if (peekTarget(path)) {
+      yield { start: match.index + leading, length: path.length, link: { url: path } };
+      continue;
+    }
     if (!validWorkspacePngPath(path) || /[:?#]/.test(path)) continue;
     yield { start: match.index + leading, length: path.length, link: { imagePath: path } };
   }
@@ -101,7 +113,7 @@ export function printedTerminalLinks(rows) {
       last++;
     } while (rows[last]?.abs_row === rows[last - 1].abs_row + 1
       && (rows[last - 1].wraps || rows[last - 1].wrap_column != null));
-    if (text.includes("http") || /\.png/i.test(text)) {
+    if (text.includes("http") || text.includes("daedalus://peek/") || /\.png/i.test(text)) {
       const final = rows[last - 1];
       for (const { start, length: linkLength, link } of printedLinksInText(text, final.wraps || final.wrap_column != null)) {
         const end = start + linkLength;

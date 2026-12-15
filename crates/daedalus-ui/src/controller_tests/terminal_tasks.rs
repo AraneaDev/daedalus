@@ -1215,3 +1215,58 @@ fn native_labels_preserve_eight_full_names_and_reject_truncated_pastes() {
         pane_id, labels: Some(sent), ..
     } if pane_id == id && sent == labels));
 }
+ 
+#[test]
+fn peek_addresses_require_a_live_daemon_workspace_and_pane() {
+    use daedalus_proto::actions_v2::{EventCursor, EventPage};
+    use daedalus_ui::state::ConnectionState;
+
+    let (mut w, ws, _) = fixture();
+    let target = ws.panes[1].id;
+    let original = w.app.state.focused_pane_id();
+    let epoch = Uuid::new_v4();
+    let address = format!("daedalus://peek/{epoch}/{}/{target}", ws.id);
+    w.app.action_feed.connection(true);
+    let UiCommand::ReadActionEvents { token, .. } = w
+        .app
+        .action_feed
+        .request(std::time::Instant::now())
+        .unwrap()
+    else {
+        panic!()
+    };
+    w.app.handle_daemon_event(UiEvent::ActionFeedPage {
+        token,
+        result: Ok(EventPage {
+            cursor: EventCursor { epoch, sequence: 1 },
+            gap: false,
+            events: vec![],
+        }),
+    });
+    for stale in [
+        format!("daedalus://peek/{}/{}/{target}", Uuid::new_v4(), ws.id),
+        format!("daedalus://peek/{epoch}/{}/{target}", WorkspaceId::new()),
+        format!("daedalus://peek/{epoch}/{}/{}", ws.id, PaneId::new()),
+        format!("{address}?input=foo"),
+    ] {
+        w.app.peek_address(&stale);
+        assert!(!w.app.state.action_palette.open);
+    }
+    w.app.state.connection = ConnectionState::Reconnecting;
+    w.app.peek_address(&address);
+    assert!(!w.app.state.action_palette.open);
+    w.app.state.connection = ConnectionState::Connected;
+    w.app.peek_address(&address);
+    let palette = &w.app.state.action_palette;
+    assert!(palette.open);
+    assert!(
+        palette
+            .session_actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|row| matches!(row,
+        SessionAction::Task { choice: TaskChoice::CopyAddress(id), .. } if *id == target))
+    );
+    assert_eq!(w.app.state.focused_pane_id(), original);
+}

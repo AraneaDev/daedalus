@@ -159,6 +159,7 @@ export function createTerminalView({
       row: focused.closest(".terminal-row")?.dataset.row,
       column: focused.dataset.column,
       href: focused.href,
+      peekAddress: focused.dataset.peekAddress,
       imagePath: focused.dataset.previewImage,
     } : null;
     const printedLinks = printedTerminalLinks(rows);
@@ -185,6 +186,7 @@ export function createTerminalView({
       const row = [...output.children].find((node) => node.dataset.row === focusedLink.row);
       const replacement = row && [...row.querySelectorAll("a")].find((link) =>
         link.href === focusedLink.href && link.dataset.column === focusedLink.column
+          && link.dataset.peekAddress === focusedLink.peekAddress
           && link.dataset.previewImage === focusedLink.imagePath);
       (replacement ?? focusFallback).focus({ preventScroll: true });
     }

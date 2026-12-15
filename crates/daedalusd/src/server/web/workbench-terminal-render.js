@@ -1,4 +1,4 @@
-import { filePngLink, safeTerminalLink } from "./workbench-terminal-links.js";
+import { filePngLink, peekTarget, safeTerminalLink } from "./workbench-terminal-links.js";
 import { element } from "./workbench-ui.js";
 
 function terminalRgb(color) {
@@ -104,7 +104,8 @@ export function cellRuns(row, cursor, highlights = [], printedLinks = []) {
 
 function runElement(run) {
   const external = run.url && safeTerminalLink(run.url);
-  const href = run.imagePath ? "#image-peek" : external;
+  const peek = run.url && peekTarget(run.url);
+  const href = peek ? "#task-preview" : run.imagePath ? "#image-peek" : external;
   const part = element(href ? "a" : "span", run.text);
   part.className = "terminal-cells";
   if (href) {
@@ -118,7 +119,11 @@ function runElement(run) {
       part.target = "_blank";
       part.rel = "noopener noreferrer";
     }
-    part.title = run.imagePath || href;
+    if (peek) {
+      part.dataset.peekAddress = run.url;
+      part.dataset.agentAction = "terminal.snapshot";
+    }
+    part.title = peek ? run.url : run.imagePath || href;
     if (run.printedLink) part.draggable = false;
   }
   if (run.width > 1) {

@@ -367,6 +367,19 @@ pane ID to `terminal.save_records`. Choose one edit per request. Set `remove` to
 false with either a `labels` array or a `kept` boolean, or send `remove: true`
 alone with the identifying fields. Refresh before retrying a stale revision.
 
+### Share a terminal address
+
+On desktop open **Tasks**, choose **Peek** for a running terminal and select
+**Copy terminal address**. In the browser select the terminal in **Organize
+terminals** and choose **Copy terminal address**. When the address appears in
+terminal output, click it in the browser or Ctrl-click it on desktop (Command-click
+on macOS) to see a read-only Peek.
+
+The address contains the daemon epoch, workspace ID and pane ID. It works only
+in that workspace on the already connected daemon. Renaming a terminal leaves
+the address valid. Closing the terminal or restarting the daemon expires it.
+Opening an address never connects to another host or sends terminal input.
+
 ### Reorder task tabs and workspaces
 
 Drag a task tab onto another tab in the same workspace to take its position.

@@ -22,6 +22,7 @@ pub struct ActionFeed {
     path: PathBuf,
     saved: StoredFeed,
     supported: bool,
+    live_epoch: Option<uuid::Uuid>,
     pending: Option<u64>,
     serial: u64,
     deadline: Instant,
@@ -37,6 +38,7 @@ impl ActionFeed {
             saved: read(&path).unwrap_or_default(),
             path,
             supported: false,
+            live_epoch: None,
             pending: None,
             serial: 0,
             deadline: Instant::now(),
@@ -44,9 +46,15 @@ impl ActionFeed {
     }
 
     pub fn connection(&mut self, supported: bool) {
+        // The persisted cursor can belong to a prior daemon at this endpoint.
+        self.live_epoch = None;
         self.supported = supported;
         self.pending = None;
         self.deadline = Instant::now();
+    }
+
+    pub fn live_epoch(&self) -> Option<uuid::Uuid> {
+        self.live_epoch
     }
 
     pub fn supported(&self) -> bool {
@@ -79,6 +87,7 @@ impl ActionFeed {
         let Ok(page) = page else {
             return false;
         };
+        self.live_epoch = Some(page.cursor.epoch);
         let changed = self.saved.cursor != Some(page.cursor) || page.gap;
         if !changed {
             return false;
@@ -183,7 +192,11 @@ mod tests {
         );
         assert!(feed.sidebar_rows(WorkspaceId::new()).is_empty());
         let mut fresh = ActionFeed::new(&profile, endpoint);
+        assert_eq!(feed.live_epoch(), Some(cursor.epoch));
+        feed.connection(false);
+        assert_eq!(feed.live_epoch(), None);
         fresh.connection(true);
+        assert_eq!(fresh.live_epoch(), None);
         let UiCommand::ReadActionEvents {
             token: pending,
             after,
