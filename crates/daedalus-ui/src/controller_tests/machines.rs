@@ -360,3 +360,212 @@ fn phase_13_unvisited_task_search_does_not_authorize_input() {
     assert!(!w.app.state.task_membership_verified(id));
     assert_eq!(w.app.state.task_views.pending, Some(first.id));
 }
+
+#[test]
+fn phase_14_host_disconnected_input() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let ws = workspace("Same");
+    let input = || UiCommand::SendInput {
+        pane_id: ws.panes[0].id,
+        data: b"one".to_vec(),
+    };
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    let local = app.machines.generation;
+    app.choose_machine(id, None, None, None);
+    let remote = app.machines.generation;
+    let (tx, rx) = channel();
+    app.bridge = Some(Box::new(move |cmd| tx.send(cmd).is_ok()));
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    app.handle_daemon_event(UiEvent::Connected);
+    assert!(app.send_command(input()));
+    app.choose_machine(Uuid::nil(), None, None, None);
+    assert_eq!(app.machines.generation, local);
+    app.route_machine_event(remote, UiEvent::Disconnected);
+    assert!(app.send_command(input()));
+    app.choose_machine(id, None, None, None);
+    assert!(!app.send_command(input()));
+    app.route_machine_event(remote, UiEvent::Connected);
+    let sent = |cmd: &UiCommand| matches!(cmd, UiCommand::SendInput { .. });
+    assert_eq!(rx.try_iter().filter(sent).count(), 1);
+    assert_eq!(w.commands.try_iter().filter(sent).count(), 1);
+}
+
+#[test]
+fn phase_14_host_reused_identity() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let ws = workspace("Same");
+    app.choose_machine(id, None, None, None);
+    let old = app.machines.generation;
+    app.handle_daemon_event(UiEvent::Connected);
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    let connection = app.machine_rows()[1].connection;
+    app.choose_machine(Uuid::nil(), None, None, None);
+    assert_eq!(app.machine_rows()[1].connection, connection);
+    let path = app.machines.profile.with_extension("hosts.json");
+    let valid = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, valid.replace("ssh://build", "ssh://other")).unwrap();
+    assert!(app.reload_machines());
+    app.choose_machine(id, None, None, None);
+    assert_ne!(app.machines.generation, old);
+    app.handle_daemon_event(UiEvent::Connected);
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    app.route_machine_event(old, UiEvent::WorkspacesLoaded(vec![]));
+    assert_eq!(app.state.active_workspace_id, Some(ws.id));
+    app.choose_machine(id, connection, Some(ws.id), Some(ws.panes[2].id));
+    assert_ne!(app.state.focused_pane_id(), Some(ws.panes[2].id));
+}
+
+#[test]
+fn phase_14_live_rail_rejects_late_replies_and_closes_only_one_host() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let mut ws = workspace("Local project");
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    let local = app.machines.generation;
+    app.choose_machine(id, None, None, None);
+    let remote = app.machines.generation;
+    let first = Uuid::new_v4();
+    app.begin_machine_connection(remote, first);
+    app.route_machine_event(first, UiEvent::Connected);
+    app.choose_machine(Uuid::nil(), None, None, None);
+    ws.name = "Remote project".into();
+    app.route_machine_event(first, UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    assert_eq!(app.state.workspaces[0].name, "Local project");
+    let target = app
+        .state
+        .machine_rail
+        .iter()
+        .find_map(|(_, target)| target.filter(|t| t.workspace == Some(ws.id)))
+        .unwrap();
+    assert_eq!(target.machine, id);
+    app.route_machine_event(first, UiEvent::Disconnected);
+    let second = Uuid::new_v4();
+    app.begin_machine_connection(remote, second);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    app.bind_machine_queue(second, tx);
+    app.route_machine_event(second, UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    app.route_machine_event(second, UiEvent::Connected);
+    app.route_machine_event(first, UiEvent::WorkspacesLoaded(vec![]));
+    app.choose_machine(id, Some(target.connection), target.workspace, None);
+    assert_eq!(app.machines.generation, local);
+    app.state.set_zoomed(false);
+    let metrics = ViewportMetrics {
+        size: (1440, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    app.pointer.painted_machines = app.layout_for(metrics).machine_rail_targets();
+    let rect = app
+        .pointer
+        .painted_machines
+        .iter()
+        .find(|(_, item)| item.workspace == Some(ws.id))
+        .unwrap()
+        .0;
+    app.handle_cursor_moved(rect.x + rect.width / 2., rect.y + rect.height / 2.);
+    app.click_at(metrics);
+    assert_eq!(app.state.workspaces[0].name, "Remote project");
+    assert_eq!(app.machines.generation, remote);
+    app.close_machine(id, remote).unwrap();
+    assert!(rx.is_closed());
+    assert_eq!(app.machines.generation, local);
+    assert!(app.state.machine_rail.is_empty());
+    assert!(app.close_machine(id, remote).is_err());
+    app.route_machine_event(second, UiEvent::Disconnected);
+    assert_eq!(app.state.connection, ConnectionState::Connected);
+}
+
+#[test]
+fn phase_14_held_enter_stays_consumed_until_release_on_live_host() {
+    use winit::keyboard::KeyCode;
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let ws = workspace("Same");
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    app.choose_machine(id, None, None, None);
+    app.handle_daemon_event(UiEvent::Connected);
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    app.set_terminal_font_preference(19.);
+    app.toggle_standard_theme();
+    app.set_default_agent_preference(AgentPreset::Shell);
+    let theme = app.theme_preference;
+    app.open_machines();
+    app.state.set_palette_query("Local · Connected".into());
+    let enter = KeyCode::Enter.into();
+    let key = Key::Named(NamedKey::Enter);
+    app.key_pressed(enter, &key, None, false);
+    assert!(app.machine_rows()[0].active);
+    assert_eq!(app.theme_preference, theme);
+    assert_eq!(app.ui_config.font_size, 19.);
+    assert_eq!(app.ui_config.default_agent, AgentPreset::Shell);
+    assert_eq!(
+        *app.bridge_default_agent.lock().unwrap(),
+        AgentPreset::Shell
+    );
+    app.key_pressed(enter, &key, None, true);
+    let sent = |cmd: &UiCommand| matches!(cmd, UiCommand::SendInput { .. });
+    assert!(!w.commands.try_iter().any(|cmd| sent(&cmd)));
+    app.key_repeats.release(enter);
+    app.key_pressed(enter, &key, None, false);
+    assert_eq!(w.commands.try_iter().filter(sent).count(), 1);
+}
+
+#[test]
+fn phase_14_accessibility_never_reuses_live_machine_controls() {
+    use accesskit::{Action, ActionRequest, TreeId};
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let ws = workspace("Same");
+    let paint = |app: &mut DaedalusApp| {
+        app.state.test_workspaces.insert(ws.id);
+        let tree =
+            accessibility::workbench_tree(&app.state, 900., 600., 1., &mut app.terminal_controls);
+        let node = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Run tests"))
+            .unwrap()
+            .0;
+        app.last_accessibility_tree = Some(tree);
+        ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            action: Action::Click,
+            data: None,
+        }
+    };
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    let local = paint(app);
+    app.choose_machine(id, None, None, None);
+    app.handle_daemon_event(UiEvent::Connected);
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    let remote = paint(app);
+    assert_eq!(
+        accessibility::action(&app.state, &local, &app.terminal_controls),
+        None
+    );
+    assert_eq!(
+        accessibility::action(&app.state, &remote, &app.terminal_controls),
+        Some(UiAction::RunTests)
+    );
+    app.choose_machine(Uuid::nil(), None, None, None);
+    assert!(app.last_accessibility_tree.is_none());
+    let current = paint(app);
+    for stale in [local, remote] {
+        assert_eq!(
+            accessibility::action(&app.state, &stale, &app.terminal_controls),
+            None
+        );
+    }
+    assert_eq!(
+        accessibility::action(&app.state, &current, &app.terminal_controls),
+        Some(UiAction::RunTests)
+    );
+}

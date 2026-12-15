@@ -146,6 +146,23 @@ the `.pkg` on macOS or the `.msi` on Windows. The platform hint uses the daemonâ
 home path when available. Confirm the OS before installing. The test checks the
 advertised action protocol and accepts older peers that omit this field.
 
+## Working on several machines
+
+Select a connected machine in **Machines** to open its live session. Open another
+machine the same way. The sidebar lists the current machine's workspaces first,
+then the other open machines and their workspaces. Select a machine name to
+resume its previous view or a workspace to go there directly. Each machine
+keeps its own terminal subscriptions, focus, previews and layout.
+
+If SSH drops during a command, select **Local** and keep working. The remote
+machine shows **Reconnecting** while its connection retries with a bounded delay.
+After it reconnects, inspect the remote terminal before resending anything.
+Queued keystrokes are discarded with the lost connection.
+
+Choose **Machines â†’ Close connection** for a saved machine to release its live
+session and return it to read-only monitoring. Closing the current connection
+returns to the primary machine. Running jobs stay on the daemon.
+
 Disable monitoring to disconnect an inactive machine. Switch to another machine
 before disabling, removing or changing the token variable of the current one.
 

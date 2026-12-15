@@ -51,7 +51,12 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
         };
         let current = if active { " · Current" } else { "" };
         machines.push(row(
-            if enabled && !active && !primary && connection.is_none() {
+            if enabled
+                && !active
+                && !primary
+                && connection.is_none()
+                && host.open_generation.is_none()
+            {
                 Choice::Test(id)
             } else if enabled {
                 open(None, None)
@@ -60,6 +65,12 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
             },
             format!("{name}{current} · {status} · {endpoint}"),
         ));
+        if !primary && let Some(generation) = host.open_generation {
+            edits.push(row(
+                Choice::Close(id, generation),
+                format!("Close connection · {name}"),
+            ));
+        }
         if !primary {
             if enabled {
                 edits.push(row(
@@ -199,6 +210,7 @@ impl DaedalusApp {
 
     fn run_machine_choice(&mut self, choice: Choice, value: String) -> Result<(), String> {
         match choice {
+            Choice::Close(id, generation) => self.close_machine(id, generation)?,
             Choice::Refresh => self.open_machines(),
             Choice::Open {
                 id,

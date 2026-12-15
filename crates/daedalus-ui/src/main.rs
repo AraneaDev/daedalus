@@ -94,6 +94,8 @@ struct Args {
 enum AppEvent {
     UpdateFinished(Result<Option<String>, String>),
     Capture(std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>),
+    Connection(uuid::Uuid, uuid::Uuid),
+    BindCommands(uuid::Uuid, tokio::sync::mpsc::UnboundedSender<UiCommand>),
     Daemon(uuid::Uuid, UiEvent),
     ActivateAlert(notifications::AlertKey),
     NotificationTestFailed,
@@ -109,18 +111,39 @@ impl From<accesskit_winit::Event> for AppEvent {
     }
 }
 
+#[derive(Clone)]
 struct EventLoopProxySink {
     generation: uuid::Uuid,
+    connection: Option<uuid::Uuid>,
     proxy: EventLoopProxy<AppEvent>,
     active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
     default_agent: Arc<std::sync::Mutex<AgentPreset>>,
 }
 
 impl UiEventSink for EventLoopProxySink {
-    fn emit(&self, event: UiEvent) {
+    fn connection_sink(&self) -> Option<Arc<dyn UiEventSink>> {
+        let connection = uuid::Uuid::new_v4();
         let _ = self
             .proxy
-            .send_event(AppEvent::Daemon(self.generation, event));
+            .send_event(AppEvent::Connection(self.generation, connection));
+        Some(Arc::new(Self {
+            connection: Some(connection),
+            ..self.clone()
+        }))
+    }
+
+    fn bind_commands(&self, queue: tokio::sync::mpsc::UnboundedSender<UiCommand>) {
+        let _ = self.proxy.send_event(AppEvent::BindCommands(
+            self.connection.unwrap_or(self.generation),
+            queue,
+        ));
+    }
+
+    fn emit(&self, event: UiEvent) {
+        let _ = self.proxy.send_event(AppEvent::Daemon(
+            self.connection.unwrap_or(self.generation),
+            event,
+        ));
     }
 
     fn active_workspace_hint(&self) -> Option<WorkspaceId> {
@@ -165,6 +188,7 @@ struct DaedalusApp {
     accessibility_active: bool,
     terminal_controls: accessibility::TerminalControls,
     last_accessibility_tree: Option<accesskit::TreeUpdate>,
+    runtime: Option<daedalus_ui::bridge::DaemonBridge>,
     bridge: Option<Box<dyn Fn(UiCommand) -> bool>>,
     bridge_active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
     bridge_default_agent: Arc<std::sync::Mutex<AgentPreset>>,
@@ -292,6 +316,7 @@ impl DaedalusApp {
             accessibility_active: false,
             terminal_controls: accessibility::TerminalControls::default(),
             last_accessibility_tree: None,
+            runtime: None,
             bridge: None,
             bridge_active_workspace: Default::default(),
             bridge_default_agent,

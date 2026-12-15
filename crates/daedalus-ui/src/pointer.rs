@@ -65,6 +65,9 @@ pub(super) struct PointerState {
         daedalus_ui::layout::Rect,
         daedalus_ui::state::inbox::InboxPane,
     )>,
+    pub(super) painted_machines:
+        Vec<(daedalus_ui::layout::Rect, daedalus_ui::machines::RailTarget)>,
+    pub(super) awaiting_paint: bool,
     pub(super) painted_rail: Vec<(
         daedalus_ui::layout::Rect,
         daedalus_ui::state::inbox::InboxPane,
@@ -129,6 +132,9 @@ impl DaedalusApp {
     }
 
     pub(super) fn click_at(&mut self, metrics: ViewportMetrics) {
+        if self.pointer.awaiting_paint {
+            return;
+        }
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_settings_scrollbar(metrics, None)
             || self.drag_setup_scrollbar(metrics, None)
@@ -148,6 +154,22 @@ impl DaedalusApp {
             {
                 self.open_inbox_terminal(&target);
             }
+            return;
+        }
+        // Resolve the row that was visible, even if an inactive session has
+        // since replaced or reordered its workspaces.
+        if let Some(&(_, target)) = self
+            .pointer
+            .painted_machines
+            .iter()
+            .find(|(rect, _)| rect.contains(x, y))
+        {
+            self.choose_machine(
+                target.machine,
+                Some(target.connection),
+                target.workspace,
+                None,
+            );
             return;
         }
         if let Some((_, target, toggle)) = self

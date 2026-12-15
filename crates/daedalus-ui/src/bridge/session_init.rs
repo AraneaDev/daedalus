@@ -25,6 +25,7 @@ pub(super) async fn initialize_session(
 
     // Accept commands while terminal state loads, but publish readiness only once
     // the connection can drain its queue.
+    sink.bind_commands(cmd_tx.clone());
     session.send_replace(Some(cmd_tx));
     sink.emit(UiEvent::AutomationCapability(
         super::automation::supported(conn).then_some(conn.session_id),

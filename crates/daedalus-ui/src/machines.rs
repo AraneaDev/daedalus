@@ -1,4 +1,4 @@
-//! Session-scoped, read-only observers for inactive machines.
+//! Generation-scoped routes for live machines and observers for unopened hosts.
 use crate::state::inbox::InboxStatus;
 pub use daedalus_proto::hosts::{MachineEndpoint, diagnose_host};
 use daedalus_proto::transport::IpcStream;
@@ -30,6 +30,47 @@ pub struct HostTarget {
     pub workspace: WorkspaceId,
     pub pane: PaneId,
     pub status: Option<InboxStatus>,
+}
+
+pub struct HostSession<'a> {
+    pub machine: Uuid,
+    pub connection: Option<Uuid>,
+    pub workspaces: &'a [WorkspaceInfo],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RouteError {
+    StaleConnection,
+    MissingPane,
+}
+
+pub fn route_command(target: HostTarget, active: &HostSession<'_>) -> Result<(), RouteError> {
+    if target.machine != active.machine || Some(target.connection) != active.connection {
+        return Err(RouteError::StaleConnection);
+    }
+    active
+        .workspaces
+        .iter()
+        .find(|ws| ws.id == target.workspace)
+        .and_then(|ws| {
+            ws.panes
+                .iter()
+                .find(|p| p.id == target.pane && p.workspace_id == ws.id)
+        })
+        .filter(|p| {
+            target
+                .status
+                .is_none_or(|status| InboxStatus::from_summary(p) == Some(status))
+        })
+        .map(|_| ())
+        .ok_or(RouteError::MissingPane)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RailTarget {
+    pub machine: Uuid,
+    pub connection: Uuid,
+    pub workspace: Option<WorkspaceId>,
 }
 
 #[derive(Debug, Clone)]

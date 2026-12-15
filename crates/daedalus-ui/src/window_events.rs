@@ -104,6 +104,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         renderer.set_spacing(prefs.cell_width, prefs.line_height);
         self.renderer = Some(renderer);
         self.start_machine_bridge();
+        self.start_monitors();
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
@@ -126,6 +127,8 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 "Desktop notifications unavailable. Check your notification settings.",
                 true,
             ),
+            AppEvent::Connection(id, connection) => self.begin_machine_connection(id, connection),
+            AppEvent::BindCommands(id, tx) => self.bind_machine_queue(id, tx),
             AppEvent::Daemon(id, event) => self.route_machine_event(id, event),
             AppEvent::Monitor(id, snapshot) => {
                 self.machine_update(id, snapshot);
@@ -152,7 +155,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         match event {
             WindowEvent::CloseRequested => {
                 // Shut down only the client bridge; leave `daedalusd` and running PTYs alive.
-                self.bridge.take();
+                self.shutdown_machines();
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
@@ -355,6 +358,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         self.flush_due_resizes(false);
         self.retry_due_snapshots(now);
 
+        let background_deadline = self.poll_background_machines(now);
         let toast_deadline = self.state.workspace_toast_deadline(TOAST_TTL);
 
         let next_deadline = match (self.pending_resize_flush_at, toast_deadline) {
@@ -366,6 +370,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
         if let Some(deadline) = next_deadline
             .into_iter()
+            .chain(background_deadline)
             .chain(self.state.task_views.refresh_at)
             .chain(
                 self.state
@@ -450,6 +455,8 @@ impl DaedalusApp {
             self.record_painted_settings_controls(metrics);
             self.record_painted_setup_controls(metrics);
             self.record_painted_inbox(metrics);
+            self.pointer.awaiting_paint = false;
+            self.pointer.painted_machines = layout.machine_rail_targets();
             self.pointer.painted_rail = layout.agent_rail_targets();
             self.pointer.painted_alert = layout.banner.zip(self.state.toast.inbox_target.clone());
             self.pointer.painted_agent_board = self
@@ -468,12 +475,10 @@ impl DaedalusApp {
         let sink = Arc::new(EventLoopProxySink {
             proxy: proxy.clone(),
             generation: self.machines.generation,
+            connection: None,
             active_workspace: Arc::clone(&self.bridge_active_workspace),
             default_agent: Arc::clone(&self.bridge_default_agent),
         });
-        let bridge = DaemonBridge::start(self.config.clone(), sink);
-
-        self.bridge = Some(Box::new(move |command| bridge.send(command)));
-        self.start_monitors();
+        self.runtime = Some(DaemonBridge::start(self.config.clone(), sink));
     }
 }
