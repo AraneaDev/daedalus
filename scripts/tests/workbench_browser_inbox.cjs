@@ -679,3 +679,24 @@ test("agent rail rejects a parked helper before switching workspaces or focusing
   assert.equal(await page.locator("#pane-id").textContent(), fixture.pane);
   assert.deepEqual(errors, []);
 });
+
+test("agent rail opens a nested task with file review immediately available", async (t) => {
+  const first = workspace(fixture.workspace, "Main", "Mercury", fixture.pane);
+  const second = workspace(spawnedPane, "Preview", "Venus", secondPane);
+  second.panes.push({ ...second.panes[0], id: replacementPane, agent_state: "idle", session_name: "Shell" });
+  const tab = { id: crypto.randomUUID(), name: "Review", panes: [secondPane, replacementPane], vertical: true, ratio: 40 };
+  const { page, errors } = await start(t, first, async (page, state) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    state.workspaces = [first, second];
+    state.files = async () => ({ relative: "", fallback: false, next_offset: null, entries: [] });
+    state.tasks = { revision: 1, tabs: [tab], names: {}, parked: [] };
+    state.trees = { [tab.id]: { split: { axis: "vertical", ratio: 40,
+      first: { leaf: secondPane }, second: { leaf: replacementPane } } } };
+  });
+  await page.locator("#agent-rail").getByRole("button", { name: /Reviewer.*Preview/ }).click();
+  await page.locator('#terminal-layout[data-tree] .tree-divider[aria-valuenow="40"]').waitFor();
+  await page.locator("#toggle-files").click();
+  await page.locator("#review").waitFor();
+  assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  assert.deepEqual(errors, []);
+});

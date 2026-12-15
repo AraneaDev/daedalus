@@ -117,19 +117,29 @@ export function createTerminalTasks({
     return catalog.promise;
   }
 
+  function features(actions) {
+    const has = (key) => actions.some(({ id, available }) => id === key && available !== false);
+    return {
+      nested: has("terminal.task_trees") && has("terminal.save_task_trees"),
+      image: has("terminal.paste_image"),
+      commit: has("changes.commit_all"),
+      changes: has("changes.list") && has("changes.diff"),
+      files: has("files.list") && has("files.preview"),
+    };
+  }
+
   // Check a destination without switching the active task view. The inbox
   // revalidates navigation and connection before installing this exact read.
   async function forSelection(id) {
     const epoch = session.daemonEpoch;
     try {
       const { actions } = await capabilities(epoch);
-      const image = actions.some(({ id }) => id === "terminal.paste_image");
-      if (!actions.some(({ id }) => id === "terminal.tasks")) return { legacy: true, image };
-      const nested = ["terminal.task_trees", "terminal.save_task_trees"].every((key) => actions.some(({ id }) => id === key));
-      const result = await read({ id, nested });
-      const tasks = nested ? result.tasks : result;
+      const supported = features(actions);
+      if (!actions.some(({ id }) => id === "terminal.tasks")) return { legacy: true, ...supported };
+      const result = await read({ id, ...supported });
+      const tasks = supported.nested ? result.tasks : result;
       const newer = session.workspaceId === id && layout()?.revision > tasks.revision;
-      return { tasks: newer ? layout() : tasks, trees: newer ? view.trees : result.trees, nested, image };
+      return { tasks: newer ? layout() : tasks, trees: newer ? view.trees : result.trees, ...supported };
     } catch (error) {
       if (catalog?.epoch === epoch) catalog = null;
       throw error;
@@ -151,13 +161,7 @@ export function createTerminalTasks({
     try {
       const { actions } = await capabilities(v.epoch);
       if (!current(v)) return;
-      v.nested = ["terminal.task_trees", "terminal.save_task_trees"].every((key) => actions.some(({ id }) => id === key));
-      v.image = actions.some(({ id }) => id === "terminal.paste_image");
-      v.commit = actions.some(({ id, available }) => id === "changes.commit_all" && available !== false);
-      v.changes = ["changes.list", "changes.diff"].every((action) =>
-        actions.some(({ id, available }) => id === action && available !== false));
-      v.files = ["files.list", "files.preview"].every((action) =>
-        actions.some(({ id, available }) => id === action && available !== false));
+      Object.assign(v, features(actions));
       if (!actions.some(({ id }) => id === "terminal.tasks")) {
         v.legacy = true;
         return;
