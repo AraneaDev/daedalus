@@ -122,3 +122,18 @@ mod tests {
         assert!(!schema::accepts_reply(&param["schema"], &value));
     }
 }
+
+#[test]
+fn discovery_excludes_nil_mutation_ids() {
+    let doc = openrpc();
+    for method in doc["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["x-mutates"] == true)
+    {
+        let id = &method["params"][0]["schema"]["properties"]["request_id"];
+        assert!(!super::schema::accepts(id, &json!(uuid::Uuid::nil())));
+        assert!(super::schema::accepts(id, &json!(uuid::Uuid::new_v4())));
+    }
+}

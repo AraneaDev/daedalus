@@ -247,3 +247,23 @@ async fn client_local_call_preserves_both_ids_and_reports_lost_acknowledgement()
     );
     assert_eq!(results[0]["error"]["data"]["error"]["code"], "ambiguous");
 }
+
+#[tokio::test]
+async fn request_ids_must_round_trip_without_numeric_precision_loss() {
+    let (_dir, mut command, _shutdown) = daemon().await;
+    let input = [
+        "18446744073709551616",
+        "18446744073709551617",
+        "3.14",
+        "18446744073709551615",
+    ]
+    .map(|id| LIST.replace("\"read\"", id))
+    .join("\n");
+    let results = exchange(&mut command, &input).await;
+    assert_eq!(results.len(), 4);
+    for response in &results[..3] {
+        assert_eq!(response["error"]["code"], -32600);
+        assert!(response["id"].is_null());
+    }
+    assert_eq!(results[3]["id"], u64::MAX);
+}

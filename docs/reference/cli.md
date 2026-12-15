@@ -262,7 +262,8 @@ Handle notifications separately from replies with an `id`. Stop with
 `{"jsonrpc":"2.0","id":4,"method":"daemon.unsubscribe"}`. On an event gap,
 refresh state and subscribe again. Closing stdin ends the bridge.
 
-A JSON-RPC `id` correlates a reply. Mutations also require a nonzero UUID
+A JSON-RPC `id` correlates a reply. Use strings or signed or unsigned 64-bit
+integers. Fractional and out-of-range numbers are rejected. Mutations also require a nonzero UUID
 in `params.call.request_id`. Keep that UUID for the same operation across a retry.
 Include `params.call.session_id` where the action requires it. The bridge
 does not run local editors, open URLs or approve operations on a person's behalf.

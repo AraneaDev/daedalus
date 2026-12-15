@@ -11,6 +11,26 @@ pub const MAX_PNG: usize = 64 * 1024 * 1024;
 pub const CAPTURE: u8 = 1;
 pub const PROBE: u8 = 0;
 
+// Bound queued writes on asynchronous named pipes, including stalled readers.
+const CHUNK: usize = 64 * 1024;
+pub async fn send_bytes(stream: &mut IpcStream, bytes: &[u8]) -> io::Result<()> {
+    for chunk in bytes.chunks(CHUNK) {
+        stream.write_all(chunk).await?;
+        stream.flush().await?;
+        if stream.read_u8().await? != 1 {
+            return Err(io::Error::other("Capture cancelled"));
+        }
+    }
+    Ok(())
+}
+pub async fn receive_bytes(stream: &mut IpcStream, bytes: &mut [u8]) -> io::Result<()> {
+    for chunk in bytes.chunks_mut(CHUNK) {
+        stream.read_exact(chunk).await?;
+        stream.write_u8(1).await?;
+    }
+    Ok(())
+}
+
 fn private_directory() -> io::Result<PathBuf> {
     #[cfg(unix)]
     let path = {
@@ -144,10 +164,20 @@ mod tests {
         let serve = |mut listener: IpcListener, window: Window| async move {
             let mut connection = listener.accept().await.unwrap();
             let response = window.accept(&mut connection).await;
+            if response.is_ok() {
+                send_bytes(&mut connection, &vec![42; CHUNK + 10])
+                    .await
+                    .unwrap();
+            }
             (listener, window, response)
         };
-        let ((listener, window, result), reply) =
-            tokio::join!(serve(listener, window), client.request(PROBE));
+        let ((listener, window, result), reply) = tokio::join!(serve(listener, window), async {
+            let mut socket = client.request(PROBE).await?;
+            let mut bytes = vec![0; CHUNK + 10];
+            receive_bytes(&mut socket, &mut bytes).await?;
+            assert!(bytes.iter().all(|b| *b == 42));
+            Ok::<_, io::Error>(socket)
+        });
         assert_eq!(result.unwrap(), PROBE);
         drop(reply.unwrap());
         client.key = Uuid::new_v4();

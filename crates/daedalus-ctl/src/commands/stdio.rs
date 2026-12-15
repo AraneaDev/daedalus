@@ -125,7 +125,7 @@ async fn handle(
     };
     let id = request.get("id");
     if request.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
-        || id.is_some_and(|id| !(id.is_string() || id.is_number() || id.is_null()))
+        || id.is_some_and(|id| !(id.is_string() || id.is_i64() || id.is_u64() || id.is_null()))
         || request
             .keys()
             .any(|key| !matches!(key.as_str(), "jsonrpc" | "method" | "params" | "id"))

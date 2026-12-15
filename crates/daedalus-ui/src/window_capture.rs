@@ -63,7 +63,14 @@ async fn serve(
 ) -> io::Result<()> {
     loop {
         let mut stream = listener.accept().await?;
-        let _ = timeout(Duration::from_secs(8), respond(window, &mut stream, proxy)).await;
+        let outcome = timeout(Duration::from_secs(8), respond(window, &mut stream, proxy)).await;
+        if !matches!(outcome, Ok(Ok(()))) {
+            #[cfg(windows)]
+            if let IpcStream::NamedPipeServer(pipe) = &stream {
+                let _ = pipe.disconnect();
+            }
+            tracing::debug!("Window capture interrupted");
+        }
     }
 }
 
@@ -94,6 +101,5 @@ async fn respond(
     };
     stream.write_u8(status).await?;
     stream.write_u32(bytes.len() as u32).await?;
-    stream.write_all(&bytes).await?;
-    stream.flush().await
+    daedalus_proto::window_capture::send_bytes(stream, &bytes).await
 }

@@ -78,8 +78,7 @@ async fn capture(window: &Window) -> Result<Vec<u8>, ClientError> {
         return Err("Window frame too large".into());
     }
     let mut data = vec![0; len];
-    stream
-        .read_exact(&mut data)
+    daedalus_proto::window_capture::receive_bytes(&mut stream, &mut data)
         .await
         .map_err(|_| "Incomplete frame. Make the window visible and retry.")?;
     if status != 0 {
