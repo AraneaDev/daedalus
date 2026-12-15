@@ -3470,3 +3470,50 @@ async fn phase_06_restore_copied_v053_state_as_dormant_offers() {
     assert_eq!(std::fs::read_to_string(original).unwrap(), legacy);
     assert!(!layouts.join("restore-next").exists());
 }
+
+#[tokio::test]
+async fn phase_06_matching_workspace_always_restores_manual_and_invalidates_old_edits() {
+    for revision in [0, 17] {
+        let temp = TempDir::new().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        let id = WorkspaceId::new();
+        let tab = uuid::Uuid::new_v4();
+        let mut state: crate::persistence::PersistedState =
+            serde_json::from_value(serde_json::json!({
+                "version": 1, "workspaces": [{
+                    "id": id, "name": "example", "root_dir": temp.path(), "slot_index": 0,
+                    "manual_launch": false,
+                    "recovery": {"tasks": {"revision": 4, "tabs": [{
+                        "id": tab, "name": "review", "panes": [], "vertical": true, "ratio": 35
+                    }], "parked": [], "names": {}}}
+                }]
+            }))
+            .unwrap();
+        store.save(&state).unwrap();
+        let tasks = &mut state.workspaces[0].recovery.tasks;
+        tasks.tabs.clear();
+        tasks.revision = revision;
+        let stale = tasks.clone();
+        store.save(&state).unwrap();
+        std::fs::write(temp.path().join("state.json.layouts/restore-next"), "1").unwrap();
+        let registry = Registry::new_with_state_store(
+            test_supervisor(),
+            ShellIntegration::prepare(temp.path()).unwrap(),
+            broadcast::channel(8).0,
+            Some(store.clone()),
+        );
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+        assert!(matches!(
+            registry.workspaces.read().await[&id].default_panes,
+            DefaultPanes::Manual
+        ));
+        assert!(store.load().unwrap().workspaces[0].manual_launch);
+        assert!(matches!(
+            registry.save_terminal_tasks(id, stale).await,
+            Err(ProtoError::InvalidRequest(_))
+        ));
+        let restored = registry.terminal_tasks(id).await.unwrap();
+        assert_eq!(restored.revision, revision + 1);
+        assert_eq!(restored.tabs[0].id, tab);
+    }
+}

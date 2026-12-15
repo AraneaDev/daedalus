@@ -110,10 +110,16 @@ impl SavedLayout {
                         relaunch_assignments: Vec::new(),
                         recovery: Recovery::default(),
                     });
+                // Even an empty layout must suppress automatic pane provisioning.
+                entry.manual_launch = true;
                 entry.name = ws.name;
                 entry.slot_index = ws.slot_index;
+                // A restore is a shared task edit. Invalidate pre-restart
+                // writes even when the previous task list was empty.
+                let mut tasks = ws.tasks;
+                tasks.revision = entry.recovery.tasks.revision.saturating_add(1);
                 entry.recovery = Recovery {
-                    tasks: ws.tasks,
+                    tasks,
                     history_enabled: false,
                     panes: ws
                         .panes
@@ -291,10 +297,15 @@ impl StateStore {
             }
         };
         let state = layout.restore(current);
+        // Rotation can prune the selected file. Retain both it and the
+        // request until the replacement state is durable.
+        if !self.save_primary(&state)? {
+            return Err(io::Error::other("could not confirm layout replacement"));
+        }
         fs::remove_file(marker)?;
         #[cfg(unix)]
         fs::File::open(&dir)?.sync_all()?;
-        self.save(&state)?;
+        self.record_layout(&state);
         tracing::info!(path = %path.display(), "restored selected layout");
         Ok(Some(state))
     }
@@ -422,5 +433,31 @@ mod tests {
         fs::write(temp.path().join("state.json.layouts"), "unrelated file").unwrap();
         store.save(&layout(1)).unwrap();
         assert_eq!(store.load_for_restore().unwrap(), Some(layout(1)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn phase_06_failed_replacement_retries_selected_layout() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        store.save(&layout(1)).unwrap();
+        store.save(&layout(2)).unwrap();
+        let marker = temp.path().join("state.json.layouts/restore-next");
+        fs::write(&marker, "1").unwrap();
+        // Keep the marker writable while denying atomic replacement of state.json.
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        if fs::write(temp.path().join("probe"), "").is_ok() {
+            // A privileged process can bypass the directory permissions.
+            fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let result = store.load_for_restore();
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        assert_eq!(store.load().unwrap(), layout(2));
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "1");
+        assert_eq!(store.load_for_restore().unwrap(), Some(layout(1)));
+        assert!(!marker.exists());
     }
 }

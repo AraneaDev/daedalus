@@ -115,8 +115,9 @@ They omit commands, conversation references and terminal output, even with recor
    layouts directory, write just its number to `restore-next`. For example,
    run `echo 7 > restore-next` to select `7.json`.
 3. Start the daemon and open **Recovery**. This replaces the workspace list
-   and recovery entries. Recording starts off. Open fresh shells individually.
-   No commands or agents restart automatically.
+   and recovery entries. Recording starts off and every restored workspace
+   uses manual launch, even if it has no saved terminals. Open fresh shells
+   individually. No commands or agents restart automatically.
 
 A failed state load blocks normal saves. The daemon log shows the recovery
 directory. With an explicit selection the daemon first preserves a corrupt
@@ -124,6 +125,8 @@ or unsupported state file as `preserved-<uuid>` in that directory. Treat this
 copy as sensitive. It can contain recorded output and stays until you delete it.
 If the selection is invalid or preservation fails, the current file stays intact.
 Stop the daemon and correct or remove `restore-next` before restarting.
+If saving the replacement fails, the daemon keeps your selection for the
+next start. Fix the write problem before retrying.
 
 ### Save terminal output
 

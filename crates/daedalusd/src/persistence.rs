@@ -236,13 +236,17 @@ impl StateStore {
     }
 
     pub fn save(&self, state: &PersistedState) -> io::Result<()> {
-        let durable = write_json_and_sync(&self.path, state)?;
-        self.durability_unconfirmed
-            .store(!durable, Ordering::Release);
-        if durable {
+        if self.save_primary(state)? {
             self.record_layout(state);
         }
         Ok(())
+    }
+
+    pub(crate) fn save_primary(&self, state: &PersistedState) -> io::Result<bool> {
+        let durable = write_json_and_sync(&self.path, state)?;
+        self.durability_unconfirmed
+            .store(!durable, Ordering::Release);
+        Ok(durable)
     }
 
     pub(crate) fn durability_confirmed(&self) -> bool {
