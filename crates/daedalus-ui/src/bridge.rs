@@ -717,6 +717,22 @@ async fn handle_command(
         UiCommand::Paste { pane_id, data } => {
             terminal::paste(conn, pane_id, data).await?;
         }
+        UiCommand::SetPinned {
+            workspace_id,
+            pane_id,
+            pinned,
+        } => {
+            if conn.supports("terminal.set_pinned") {
+                conn.action(
+                    daedalus_proto::actions_v2::ActionRequest::TerminalSetPinned {
+                        workspace_id,
+                        pane_id,
+                        pinned,
+                    },
+                )
+                .await?;
+            }
+        }
         UiCommand::ClaimTerminalSize(pane_id) => terminal::claim_resize(conn, pane_id).await?,
         UiCommand::ResizePane {
             pane_id,

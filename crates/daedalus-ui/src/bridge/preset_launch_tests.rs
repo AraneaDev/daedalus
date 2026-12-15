@@ -83,6 +83,7 @@ fn summary(workspace_id: WorkspaceId) -> PaneSummary {
         cwd: None,
         last_exit_code: None,
         has_failure_trace: false,
+        pinned: false,
         agent_state: None,
         tab_activity: None,
         launch_preset: None,

@@ -9,6 +9,7 @@ mod connection;
 mod daemon_updates;
 mod dialogs;
 mod failures;
+pub mod inbox;
 pub(crate) mod line_cursor;
 mod membership;
 mod palette;
@@ -183,6 +184,7 @@ pub struct AppState {
     /// The active theme, kept here so every reader sees the one the renderer uses.
     theme: crate::theme::ThemeName,
     pub session_names: HashMap<PaneId, String>,
+    pub inbox: inbox::Inbox,
     pub action_palette: ActionPaletteState,
     pub picker: PickerState,
     pub worktree_modal: WorktreeModalState,
@@ -296,6 +298,7 @@ impl AppState {
             reduced_motion: false,
             theme: crate::theme::ThemeName::default(),
             session_names: HashMap::new(),
+            inbox: Default::default(),
             action_palette: ActionPaletteState::default(),
             picker: PickerState::default(),
             worktree_modal: WorktreeModalState::default(),

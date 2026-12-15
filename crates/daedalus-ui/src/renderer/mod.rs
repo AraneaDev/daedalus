@@ -461,6 +461,7 @@ pub(crate) mod tests {
                 launch_preset: None,
                 default_shell_fallback: None,
                 session_name: None,
+                pinned: false,
                 agent_state: None,
             }],
             port_offset: 0,

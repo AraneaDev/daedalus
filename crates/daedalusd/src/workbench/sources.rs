@@ -299,6 +299,7 @@ mod tests {
             launch_preset: None,
             session_name: None,
             default_shell_fallback: None,
+            pinned: false,
             agent_state: None,
         };
         for (status, label) in [

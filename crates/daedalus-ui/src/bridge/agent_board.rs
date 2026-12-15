@@ -15,6 +15,8 @@ use crate::ui_commands::WorkspaceScope;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AgentBoardCheck {
+    /// Last retained event already loaded by the cross-workspace inbox.
+    pub inbox_after: Option<u64>,
     pub mode: Option<ApprovalMode>,
     pub reconnect: bool,
     pub offline_task: bool,
@@ -415,6 +417,53 @@ pub(super) struct Operation {
 }
 
 impl Operation {
+    /// The Board contains a tail of its history. Fill only a gap before
+    /// that tail, using the same read-only transport and retention as the Board.
+    async fn read_inbox_history(&self, mut after: u64) -> Result<Board, String> {
+        let mut board =
+            read_board(&self.endpoint, self.token.as_deref(), self.board.clone()).await?;
+        let Some(first) = board.recent.first().map(|event| event.sequence) else {
+            return Ok(board);
+        };
+        let mut older = vec![];
+        while after.saturating_add(1) < first && older.len() < 512 {
+            let workspace_id = self.workspace_id;
+            let message = match self.board.clone() {
+                ClientMessage::ExecuteActionV2(mut call) => {
+                    call.request = ActionRequest::AgentTimeline {
+                        workspace_id,
+                        after,
+                    };
+                    ClientMessage::ExecuteActionV2(call)
+                }
+                _ => ClientMessage::AgentBus {
+                    workspace_id,
+                    request: Request::Timeline { after },
+                },
+            };
+            let Reply::Timeline { page } =
+                read_reply(&self.endpoint, self.token.as_deref(), message, || {
+                    self.scope.is_current()
+                })
+                .await?
+            else {
+                return Err("Unexpected timeline response".into());
+            };
+            if page.cursor <= after || page.events.is_empty() {
+                break;
+            }
+            after = page.cursor;
+            older.extend(
+                page.events
+                    .into_iter()
+                    .filter(|event| event.sequence < first),
+            );
+        }
+        older.append(&mut board.recent);
+        board.recent = older;
+        Ok(board)
+    }
+
     /// The reply data needed if the task running this operation panics.
     pub(super) fn failure(&self) -> LaneFailure {
         LaneFailure::AgentBoard {
@@ -424,7 +473,7 @@ impl Operation {
         }
     }
 
-    pub(super) async fn run(self, detail: impl FnOnce(UiEvent)) -> Option<UiEvent> {
+    pub(super) async fn run(mut self, detail: impl FnOnce(UiEvent)) -> Option<UiEvent> {
         if !self.scope.is_current() {
             return None;
         }
@@ -435,7 +484,7 @@ impl Operation {
         };
         let endpoint = &self.endpoint;
         let token = self.token.as_deref();
-        if let Some(action) = self.action {
+        if let Some(action) = self.action.take() {
             if self.request.is_write() {
                 match read_board(endpoint, token, self.board.clone()).await {
                     Ok(board) => {
@@ -483,7 +532,10 @@ impl Operation {
         if !self.scope.is_current() {
             return None;
         }
-        let snapshot = read_board(endpoint, token, self.board).await;
+        let snapshot = match self.check.inbox_after {
+            Some(after) => self.read_inbox_history(after).await,
+            None => read_board(endpoint, token, self.board).await,
+        };
         Some(result_event(snapshot))
     }
 }

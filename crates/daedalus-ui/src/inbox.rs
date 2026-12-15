@@ -1,0 +1,228 @@
+//! Controller for the searchable inbox. Use the existing Board transport, with
+//! independent tickets and at most two workspaces being read at once.
+use super::DaedalusApp;
+use daedalus_proto::{WorkspaceId, actions_v2::ActionRequest, agent_bus::Request};
+use daedalus_ui::{
+    agent_board::WorkspaceScope,
+    bridge::{AgentBoardCheck, UiCommand},
+    state::{
+        ConnectionState, GlobalCommand,
+        inbox::{Destination, Target},
+    },
+};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+impl DaedalusApp {
+    pub(crate) fn open_inbox(&mut self) {
+        self.pointer.painted_inbox.clear();
+        self.state.open_action_palette();
+        let palette = &mut self.state.action_palette;
+        palette.global = true;
+        palette.inbox = true;
+        palette.query = self.state.inbox.query.clone();
+        self.state.inbox.notice = None;
+        self.state.inbox.opening = None;
+        self.state.inbox.refresh_at = None;
+        self.state.refresh_command_palette();
+        if let Some(command) = self
+            .state
+            .inbox
+            .selection
+            .as_ref()
+            .and_then(|target| self.state.inbox.command(target))
+        {
+            self.state.action_palette.select_global(&command);
+        }
+        self.poll_inbox(Instant::now());
+        self.request_redraw();
+    }
+
+    pub(crate) fn poll_inbox(&mut self, now: Instant) {
+        let inbox = &mut self.state.inbox;
+        if !self.state.action_palette.inbox
+            || self.state.connection != ConnectionState::Connected
+            || !self.state.agent_board.supported
+        {
+            inbox.refresh_at = None;
+            inbox.queue.clear();
+            inbox.opening = None;
+            return;
+        }
+        inbox.retain(&self.state.workspaces);
+        if inbox.refresh_at.is_none_or(|due| due <= now) {
+            for ws in &self.state.workspaces {
+                if !inbox.busy(ws.id) && !inbox.queue.contains(&ws.id) {
+                    inbox.queue.push_back(ws.id);
+                }
+            }
+            inbox.refresh_at = Some(now + Duration::from_secs(5));
+        }
+        while self.state.inbox.loading() < 2 {
+            let Some(id) = self.state.inbox.queue.pop_front() else {
+                break;
+            };
+            if self.state.inbox.busy(id) {
+                self.state.inbox.queue.push_front(id);
+                break;
+            }
+            self.read_inbox(id);
+        }
+    }
+
+    fn read_inbox(&mut self, workspace_id: WorkspaceId) {
+        let plans = self.state.agent_board.plans_supported;
+        let saved = self.preferences.workspace(workspace_id);
+        let ticket = self.state.inbox.begin(workspace_id, plans);
+        self.state
+            .inbox
+            .restore_dismissed_asks(workspace_id, saved.dismissed_asks);
+        let scope = WorkspaceScope::default();
+        if !self.send_command(UiCommand::AgentBoard {
+            workspace_id,
+            ticket,
+            request: Request::Board,
+            check: AgentBoardCheck {
+                inbox_after: Some(
+                    self.state
+                        .inbox
+                        .panel(workspace_id)
+                        .and_then(|panel| panel.snapshot.as_ref())
+                        .and_then(|board| board.recent.last())
+                        .map_or(0, |event| event.sequence),
+                ),
+                ..Default::default()
+            },
+            scope: scope.clone(),
+        }) {
+            self.state
+                .inbox
+                .receive_board(workspace_id, ticket, Err("Board unavailable".into()));
+        }
+        if plans
+            && !self.send_command(UiCommand::AgentPlan {
+                ticket,
+                request: ActionRequest::AgentPlanGet { workspace_id },
+                scope,
+            })
+        {
+            self.state
+                .inbox
+                .receive_plan(workspace_id, ticket, Err("Plans unavailable".into()));
+        }
+        if !self.state.inbox.busy(workspace_id) {
+            self.inbox_reply(workspace_id);
+        }
+    }
+
+    pub(crate) fn inbox_reply(&mut self, id: WorkspaceId) {
+        if !self.state.action_palette.inbox
+            || self.state.inbox.busy(id)
+            || self.state.inbox.queue.contains(&id)
+        {
+            return;
+        }
+        self.state.refresh_command_palette();
+        if self
+            .state
+            .inbox
+            .opening
+            .as_ref()
+            .is_some_and(|target| target.workspace == id)
+        {
+            let target = self.state.inbox.opening.take().unwrap();
+            if self.state.inbox.command(&target).is_some() {
+                self.open_inbox_decision(target);
+            } else {
+                self.state.inbox.notice = Some("Board item is no longer available");
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn selected_inbox_target(&self) -> Option<Target> {
+        let palette = &self.state.action_palette;
+        if palette.inbox_selection_removed {
+            return None;
+        }
+        let GlobalCommand::InboxRow(key) = palette.commands.get(palette.selected_index)? else {
+            return None;
+        };
+        self.state.inbox.target(*key)
+    }
+
+    pub(crate) fn inbox_shortcut(&mut self, pin: bool) {
+        let Some(target) = self.selected_inbox_target() else {
+            return;
+        };
+        match target.destination {
+            Destination::Agent(ref agent)
+                if pin
+                    && self.state.inbox.pins_supported
+                    && self.state.current_inbox_pane(agent) =>
+            {
+                self.send_command(UiCommand::SetPinned {
+                    workspace_id: agent.workspace,
+                    pane_id: agent.pane,
+                    pinned: !self.state.panes[&agent.pane].summary.pinned,
+                });
+            }
+            Destination::Completion(key) if !pin => {
+                self.state.inbox.mark_read(target.workspace, key);
+                self.state.refresh_command_palette();
+                self.state.action_palette.inbox_selection_removed = false;
+                self.request_redraw();
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn open_inbox_row(&mut self, key: Uuid) {
+        if !self.state.action_palette.inbox {
+            return;
+        }
+        self.state.inbox.notice = None;
+        self.state.inbox.opening = None;
+        if let Some(target) = self.state.inbox.target(key) {
+            self.state.inbox.query = self.state.action_palette.query.clone();
+            self.state.inbox.selection = Some(target.clone());
+            match &target.destination {
+                Destination::Agent(agent) => {
+                    if self.state.open_inbox_pane(agent) {
+                        self.state.action_palette.close();
+                        self.state.inbox.return_from = None;
+                        self.sync_agent_board_workspace();
+                        self.sync_bridge_workspace();
+                        self.prepare_active_workbench_layout();
+                        self.reveal_active_workspace();
+                        self.schedule_resize_flush();
+                        self.request_redraw();
+                        return;
+                    }
+                }
+                _ if self.state.agent_board.supported
+                    && self
+                        .state
+                        .workspaces
+                        .iter()
+                        .any(|ws| ws.id == target.workspace) =>
+                {
+                    // A read already in flight could predate the click. Queue a
+                    // fresh one behind it before revealing any review controls.
+                    self.state.inbox.queue.retain(|id| *id != target.workspace);
+                    self.state.inbox.queue.push_front(target.workspace);
+                    if !matches!(target.destination, Destination::Unavailable) {
+                        self.state.inbox.opening = Some(target);
+                    }
+                    self.poll_inbox(Instant::now());
+                    self.request_redraw();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.state.refresh_command_palette();
+        self.state.inbox.notice = Some("Agent is no longer available");
+        self.request_redraw();
+    }
+}

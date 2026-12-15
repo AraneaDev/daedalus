@@ -655,6 +655,7 @@ async fn round_trips_v0_0_3_types_rpcs_and_events() {
         launch_preset: None,
         session_name: None,
         default_shell_fallback: None,
+        pinned: false,
         agent_state: Some(AgentState::Thinking),
     };
 
@@ -786,6 +787,14 @@ fn serde_defaults_preserve_backward_compatibility_for_v0_0_3_fields() {
     };
     let pane_bytes = rmp_serde::to_vec_named(&legacy_pane).unwrap();
     let mut decoded_pane: PaneSummary = rmp_serde::from_slice(&pane_bytes).unwrap();
+    assert!(!decoded_pane.pinned);
+    assert!(
+        serde_json::to_value(&decoded_pane)
+            .unwrap()
+            .get("pinned")
+            .is_none()
+    );
+    decoded_pane.pinned = true;
     assert_eq!(decoded_pane.agent_state, None);
     assert_eq!(decoded_pane.tab_activity, None);
     assert_eq!(decoded_pane.default_shell_fallback, None);

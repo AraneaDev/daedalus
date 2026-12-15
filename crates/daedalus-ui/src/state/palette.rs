@@ -5,6 +5,9 @@ use daedalus_proto::{PaneRole, WorkspaceId};
 impl AppState {
     pub fn global_palette_commands(&self) -> Vec<GlobalCommand> {
         use GlobalCommand::*;
+        if self.action_palette.inbox {
+            return self.inbox.commands(&self.action_palette.query);
+        }
 
         let workspace = self.active_workspace().is_some();
         let connected = self.connection == ConnectionState::Connected;
@@ -27,6 +30,7 @@ impl AppState {
             (NewWorkspace, true),
             (WorkspaceSettings, true),
             (AgentBoard, workspace && !board),
+            (AgentInbox, connected),
             (StartTeam(team == Some(true)), team.is_some()),
             (AddAgent, team == Some(false)),
             (StopTeam, team == Some(true)),
@@ -201,6 +205,9 @@ impl AppState {
         if !self.action_palette.open || !self.action_palette.global {
             return;
         }
+        if self.action_palette.inbox {
+            self.rebuild_inbox();
+        }
         let context = (self.active_workspace_id, self.focused_pane_id());
         let commands = self.global_palette_commands();
         let palette = &mut self.action_palette;
@@ -208,8 +215,11 @@ impl AppState {
         let pane_changed = context.1 != palette.context.1;
         let selection = selected
             .filter(|command| !pane_changed || command.group() != CommandGroup::Terminal)
-            .filter(|_| context.0 == palette.context.0)
+            .filter(|_| palette.inbox || context.0 == palette.context.0)
             .and_then(|selected| commands.iter().position(|command| command == selected));
+        if palette.inbox && selected.is_some() && selection.is_none() {
+            palette.inbox_selection_removed = true;
+        }
         palette.context = context;
         palette.commands = commands;
         palette.selected_index = selection.unwrap_or_default();
@@ -249,6 +259,8 @@ impl AppState {
 
     /// Replaces the global palette query and recomputes the commands that match it.
     pub fn set_palette_query(&mut self, query: String) {
+        self.inbox.notice = None;
+        self.inbox.opening = None;
         self.action_palette.set_query(query);
         self.action_palette.commands = self.global_palette_commands();
     }
@@ -256,6 +268,8 @@ impl AppState {
     /// Appends to (or, with `None`, backspaces) the global palette query and
     /// recomputes the commands that match it.
     pub fn edit_palette_query(&mut self, append: Option<&str>) {
+        self.inbox.notice = None;
+        self.inbox.opening = None;
         self.action_palette.edit_query(append);
         self.action_palette.commands = self.global_palette_commands();
     }

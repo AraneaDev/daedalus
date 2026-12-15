@@ -106,15 +106,28 @@ impl DaedalusApp {
                 ticket,
                 result,
             } => {
-                self.receive_agent_board(workspace_id, ticket, *result);
+                if self.state.inbox.pending(workspace_id, ticket) {
+                    self.state
+                        .inbox
+                        .receive_board(workspace_id, ticket, *result);
+                    self.inbox_reply(workspace_id);
+                } else {
+                    self.receive_agent_board(workspace_id, ticket, *result);
+                }
             }
+            UiEvent::PinCapability(supported) => self.state.inbox.pins_supported = supported,
             UiEvent::AgentPlanCapability(supported) => self.on_agent_plan_capability(supported),
             UiEvent::AgentPlan {
                 workspace_id,
                 ticket,
                 result,
             } => {
-                self.receive_agent_plan(workspace_id, ticket, *result);
+                if self.state.inbox.pending(workspace_id, ticket) {
+                    self.state.inbox.receive_plan(workspace_id, ticket, *result);
+                    self.inbox_reply(workspace_id);
+                } else {
+                    self.receive_agent_plan(workspace_id, ticket, *result);
+                }
             }
             UiEvent::AgentTeam {
                 workspace_id,
@@ -472,6 +485,16 @@ impl DaedalusApp {
             .observe(event, &self.state.workspaces, &self.state.panes);
         if let Some(id) = self.history_workspace_for_event(event) {
             self.history.changed(id);
+            if self.state.action_palette.inbox
+                && matches!(
+                    event,
+                    UiEvent::AgentStateChanged { .. }
+                        | UiEvent::ServerEvent(ServerEvent::PaneExited { .. })
+                )
+                && !self.state.inbox.queue.contains(&id)
+            {
+                self.state.inbox.queue.push_back(id);
+            }
         }
         self.sync_history_visit();
         EventCtx {

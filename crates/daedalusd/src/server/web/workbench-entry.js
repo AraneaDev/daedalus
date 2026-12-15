@@ -10,6 +10,7 @@ import {
 } from "./workbench-agent-picker.js";
 import { captureBoardVisit, leaveAgentBoard, showAgentBoard, startAgentBoard } from "./workbench-agent-board.js";
 import * as tasks from "./workbench-agent-tasks.js";
+import { openInbox } from "./workbench-inbox.js";
 import * as attention from "./workbench-agent-attention.js";
 import * as drawer from "./workbench-agent-drawer.js";
 import * as operations from "./workbench-agent-operations.js";
@@ -57,5 +58,5 @@ teams.startAgentTeam(attention.forgetRequest);
 team.startTeamColumn(operations, drawer, addTerminal);
 operations.startAgentOperations(plans, conversation, attention.focusAttention);
 clipboard.startLocalClient();
-startWorkbench({ board: { captureBoardVisit, leaveAgentBoard, teamCommands: teams.teamCommands }, clipboard, coordination, settings,
+startWorkbench({ openInbox, board: { captureBoardVisit, leaveAgentBoard, teamCommands: teams.teamCommands }, clipboard, coordination, settings,
   setup: { ...setup, askWorkspace } });

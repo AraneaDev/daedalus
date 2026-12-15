@@ -341,9 +341,19 @@ impl DaedalusApp {
 
     pub(super) fn confirm_workspace_action(&mut self) {
         let selected = self.state.action_palette.selected_index;
+        if self.state.action_palette.inbox_selection_removed {
+            self.state.action_palette.inbox_selection_removed = false;
+            self.state.inbox.notice = Some("Agent is no longer available");
+            self.request_redraw();
+            return;
+        }
         if self.state.action_palette.global {
             let action = self.state.action_palette.commands.get(selected).copied();
             if let Some(action) = action {
+                if self.state.action_palette.inbox {
+                    self.handle_ui_action(action.ui_action());
+                    return;
+                }
                 let current = (self.state.active_workspace_id, self.state.focused_pane_id());
                 let available = self.state.action_palette.context == current
                     && self.state.global_palette_commands().contains(&action);

@@ -72,6 +72,7 @@ impl AvailabilityFixture {
                 launch_preset: launch_preset.map(str::to_owned),
                 session_name: None,
                 default_shell_fallback: None,
+                pinned: false,
             },
             move || {
                 read.summaries.fetch_add(1, Relaxed);
