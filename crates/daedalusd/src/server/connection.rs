@@ -119,6 +119,8 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
 
 /// State a single RPC connection carries between its requests.
 struct ConnState {
+    #[cfg(unix)]
+    upload: Option<super::machine_file::Upload>,
     registry: Arc<Registry>,
     credentials: Arc<Credentials>,
     filter: Arc<Subscription>,
@@ -180,6 +182,8 @@ pub(super) async fn handle_client(
             grant,
             local_socket,
             local_registration: None,
+            #[cfg(unix)]
+            upload: None,
         },
     );
 
@@ -251,8 +255,13 @@ async fn reader_task(
 ) {
     loop {
         // Stop intake on shutdown or subscription lag, including partial frames.
+        #[cfg(unix)]
+        let deadline = state.upload.as_ref().map(|u| u.deadline);
+        #[cfg(not(unix))]
+        let deadline: Option<Instant> = None;
         let frame = tokio::select! {
             biased;
+            _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await } }, if deadline.is_some() => break,
             _ = wait_until_set(&mut reader_shutdown) => break,
             _ = wait_until_set(&mut reader_lag) => break,
             frame = read_frame::<_, Request>(&mut reader) => frame,
@@ -316,7 +325,34 @@ async fn dispatch_connection_message(
             .registry
             .managed_runner
             .load(std::sync::atomic::Ordering::Acquire);
+    #[cfg(unix)]
+    let pending = state.upload.take();
     match payload {
+        #[cfg(unix)]
+        ClientMessage::MachineFile(request) => {
+            state.grant.require_file_owner()?;
+            if state
+                .registry
+                .managed_runner
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Err(ProtoError::Unauthorized(
+                    "Machine files unavailable.".into(),
+                ));
+            }
+            let path = state
+                .registry
+                .state_path()
+                .ok_or_else(super::machine_file::denied)?
+                .to_owned();
+            let (response, upload) = tokio::task::spawn_blocking(move || {
+                super::machine_file::execute(&path, request, pending)
+            })
+            .await
+            .map_err(|_| ProtoError::Internal("File worker failed.".into()))??;
+            state.upload = upload;
+            Ok(ResponsePayload::MachineFile(response))
+        }
         ClientMessage::Authenticate { token } => state.credentials.grant_ipc(&token).map(|grant| {
             state.grant = grant;
             ResponsePayload::Ok
@@ -560,6 +596,8 @@ mod tests {
             grant: credentials.grant_ipc(&token).unwrap(),
             local_socket: true,
             local_registration: None,
+            #[cfg(unix)]
+            upload: None,
         };
         let refused = |result: Result<ResponsePayload, ProtoError>| matches!(result, Err(ProtoError::Unauthorized(message)) if message.contains("agent token"));
         assert!(refused(

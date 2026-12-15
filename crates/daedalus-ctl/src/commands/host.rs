@@ -141,3 +141,108 @@ pub(crate) async fn execute(action: Action, profile: &Path) -> Result<(), Client
     println!("Saved {} hosts", book.hosts.len());
     Ok(())
 }
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum FileAction {
+    /// Save to a new local file and print the SHA-256 revision.
+    Read { remote: String, local: PathBuf },
+    /// Upload to a new remote file.
+    Upload { local: PathBuf, remote: String },
+    /// Replace a remote file at the revision returned by read.
+    Edit {
+        local: PathBuf,
+        remote: String,
+        #[arg(long)]
+        revision: String,
+    },
+}
+
+pub(crate) async fn transfer(
+    client: &mut crate::client::DaemonClient,
+    machine: String,
+    action: FileAction,
+) -> Result<(), ClientError> {
+    use daedalus_proto::{
+        ClientMessage, ResponsePayload,
+        machine_file::{CHUNK, LIMIT, Operation, Reply, Request},
+    };
+    use std::io::{Read, Write};
+
+    let (path, local, revision) = match action {
+        FileAction::Read { remote, local } => {
+            let response = client
+                .request(ClientMessage::MachineFile(Request {
+                    machine,
+                    path: remote,
+                    operation: Operation::Read,
+                }))
+                .await?;
+            let ResponsePayload::MachineFile(Reply::Content { bytes, revision }) = response else {
+                return Err("unexpected file response".into());
+            };
+            if bytes.len() > LIMIT || !valid_revision(&revision) {
+                return Err("invalid file response".into());
+            }
+            let mut output =
+                tempfile::NamedTempFile::new_in(local.parent().unwrap_or(Path::new(".")))?;
+            output.write_all(&bytes)?;
+            output.persist_noclobber(local)?;
+            println!("{revision}");
+            return Ok(());
+        }
+        FileAction::Upload { local, remote } => (remote, local, None),
+        FileAction::Edit {
+            local,
+            remote,
+            revision,
+        } => (remote, local, Some(revision)),
+    };
+    let mut bytes = Vec::new();
+    if !local.metadata()?.is_file() {
+        return Err("expected a regular file".into());
+    }
+    std::fs::File::open(local)?
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
+        return Err("file exceeds 2 MiB".into());
+    }
+    let request = |operation| {
+        ClientMessage::MachineFile(Request {
+            machine: machine.clone(),
+            path: path.clone(),
+            operation,
+        })
+    };
+    let steps =
+        std::iter::once(Operation::Begin { revision }).chain(bytes.chunks(CHUNK).enumerate().map(
+            |(i, part)| Operation::Append {
+                offset: (i * CHUNK) as u64,
+                bytes: part.to_vec(),
+            },
+        ));
+    for operation in steps {
+        if !matches!(
+            client.request(request(operation)).await?,
+            ResponsePayload::MachineFile(Reply::Ready)
+        ) {
+            return Err("upload refused".into());
+        }
+    }
+    let response = client
+        .request(request(Operation::Commit {
+            length: bytes.len() as u64,
+        }))
+        .await?;
+    match response {
+        ResponsePayload::MachineFile(Reply::Written { revision }) if valid_revision(&revision) => {
+            println!("{revision}");
+            Ok(())
+        }
+        _ => Err("unexpected file response".into()),
+    }
+}
+
+fn valid_revision(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}

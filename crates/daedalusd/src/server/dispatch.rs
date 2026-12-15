@@ -42,6 +42,9 @@ async fn dispatch(
                 "Worktree destinations require a local desktop connection.".into(),
             ))
         }
+        ClientMessage::MachineFile(_) => Err(ProtoError::Unauthorized(
+            "Machine files require a direct owner connection.".into(),
+        )),
         ClientMessage::RegisterDesktopClient { .. } | ClientMessage::LocalClient(_) => Err(
             ProtoError::Unauthorized("A live registered desktop connection is required.".into()),
         ),

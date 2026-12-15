@@ -80,6 +80,12 @@ enum Commands {
         #[command(subcommand)]
         action: commands::host::Action,
     },
+    /// Transfer a bounded file using a daemon owner credential and an explicit folder grant.
+    MachineFile {
+        machine: String,
+        #[command(subcommand)]
+        action: commands::host::FileAction,
+    },
     Ping,
     /// Discover or run typed workbench actions.
     Rpc {
@@ -676,6 +682,9 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
             action: commands::rpc_actions::Command::List { .. },
         } => {
             unreachable!("catalog listing exits before daemon connect")
+        }
+        Commands::MachineFile { machine, action } => {
+            commands::host::transfer(&mut client, machine, action).await?
         }
         Commands::Ping => match client.request(ClientMessage::Ping).await? {
             ResponsePayload::Pong(daedalus_proto::PongInfo {

@@ -5,6 +5,8 @@ mod dispatch;
 mod legacy_actions;
 #[cfg(target_os = "linux")]
 mod live;
+#[cfg(unix)]
+mod machine_file;
 mod outbound;
 #[cfg(unix)]
 pub mod runtime_directory;
