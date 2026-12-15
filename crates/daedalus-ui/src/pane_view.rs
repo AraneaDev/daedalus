@@ -32,6 +32,7 @@ pub struct PaneViewState {
     pending_scrollback: Option<ScrollbackRequest>,
     history_page: Option<HistoryPageBounds>,
     rendered_rows: Option<usize>,
+    rendered_cols: Option<usize>,
     live_view_start: usize,
     pub(crate) history_generation: u64,
     pub scrolled_rows: Option<Vec<GridRow>>,
@@ -40,6 +41,8 @@ pub struct PaneViewState {
     /// Newest generation stamped on any row of this pane.
     row_generation: u64,
     pub selection: Option<Selection>,
+    // Pin exactly the displayed page while live updates continue underneath.
+    copy_rows: Option<Vec<GridRow>>,
     pub agent_preset: Option<AgentPreset>,
     pub cargo_preset: Option<crate::assignments::CargoPreset>,
     pub last_failure_trace: Option<FailureTrace>,
@@ -88,12 +91,14 @@ impl PaneViewState {
             pending_scrollback: None,
             history_page: None,
             rendered_rows: None,
+            rendered_cols: None,
             live_view_start: 0,
             history_generation: 0,
             scrolled_rows: None,
             row_generations: Vec::new(),
             row_generation: 0,
             selection: None,
+            copy_rows: None,
             agent_preset: preset,
             cargo_preset,
             last_failure_trace: None,
@@ -172,6 +177,9 @@ impl PaneViewState {
         self.scroll_offset = 0;
         self.invalidate_offset_request();
         self.scrolled_rows = None;
+        if erased {
+            self.refresh_copy_page();
+        }
         self.mark_all_visible_dirty();
         erased
     }
@@ -243,6 +251,9 @@ impl PaneViewState {
             self.scrolled_rows = None;
             self.mark_all_visible_dirty();
         }
+        if erased {
+            self.refresh_copy_page();
+        }
         erased
     }
 
@@ -305,6 +316,7 @@ impl PaneViewState {
         self.set_scroll_offset(0);
         if self.live_view_start != start {
             self.live_view_start = start;
+            self.refresh_copy_page();
             self.mark_all_visible_dirty();
         }
     }
@@ -322,7 +334,17 @@ impl PaneViewState {
             .saturating_add(self.history_live_origin())
     }
 
+    pub fn set_rendered_size(&mut self, cols: u16, rows: u16) {
+        let cols = usize::from(cols.max(1));
+        let changed = self.rendered_cols.replace(cols) != Some(cols);
+        self.set_rendered_rows(rows);
+        if changed {
+            self.refresh_copy_page();
+        }
+    }
+
     pub fn set_rendered_rows(&mut self, rows: u16) {
+        let previous_rows = self.rendered_rows;
         let previous_origin = self.history_live_origin();
         self.rendered_rows = Some(usize::from(rows));
         if self.live_view_start > self.last_live_view_start() {
@@ -338,6 +360,9 @@ impl PaneViewState {
             self.invalidate_offset_request();
             self.scrolled_rows = None;
             self.mark_all_visible_dirty();
+        }
+        if previous_rows != self.rendered_rows {
+            self.refresh_copy_page();
         }
     }
 
@@ -415,11 +440,58 @@ impl PaneViewState {
         self.live_view_start = 0;
         self.history_page = if offset_from_bottom == 0 { None } else { page };
         self.scrolled_rows = (offset_from_bottom != 0).then_some(rows);
+        self.refresh_copy_page();
+        self.mark_all_visible_dirty();
+    }
+
+    pub fn in_copy_mode(&self) -> bool {
+        self.copy_rows.is_some()
+    }
+
+    pub fn begin_copy_mode(&mut self) {
+        self.copy_rows = None;
+        let mut rows = self.displayed_rows().to_vec();
+        if let Some(cols) = self.rendered_cols {
+            for line in &mut rows {
+                if crate::selection::content_end(line) > cols {
+                    // Omitted cells separate this fragment from the next row.
+                    line.wraps = false;
+                    line.wrap_column = None;
+                }
+                line.cells.truncate(cols);
+            }
+        }
+        let (row, col) = if self.follows_live() {
+            (
+                usize::from(self.cursor.row).min(rows.len().saturating_sub(1)),
+                self.cursor.col,
+            )
+        } else {
+            (0, 0)
+        };
+        let position = crate::selection::copy_position(&rows, row, col);
+        self.copy_rows = Some(rows);
+        self.selection = position.map(|pos| Selection::new(pos, pos));
+        self.mark_all_visible_dirty();
+    }
+
+    fn refresh_copy_page(&mut self) {
+        if self.in_copy_mode() {
+            self.begin_copy_mode();
+        }
+    }
+
+    pub fn leave_copy_mode(&mut self) {
+        self.copy_rows = None;
+        self.selection = None;
         self.mark_all_visible_dirty();
     }
 
     /// Returns the rows currently visible in the pane viewport (scrolled history or live viewport).
     pub fn visible_rows(&self) -> &[GridRow] {
+        if let Some(rows) = &self.copy_rows {
+            return rows;
+        }
         if self.scroll_offset > 0 {
             self.scrolled_rows.as_deref().unwrap_or_default()
         } else if self.live_view_start > 0 {
@@ -452,6 +524,7 @@ impl PaneViewState {
                 self.scroll_offset = 0;
                 self.history_page = None;
                 self.scrolled_rows = None;
+                self.refresh_copy_page();
                 self.mark_all_visible_dirty();
             }
         }

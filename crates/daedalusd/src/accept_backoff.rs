@@ -166,7 +166,13 @@ mod tests {
         let mut backoff = backoff();
         backoff.failed(&failure());
         let deadline = backoff.paused_until;
-        let _ = tokio::time::timeout(Duration::from_millis(1), backoff.wait()).await;
+        // Poll once and cancel immediately, without racing a second timer
+        // against the backoff when a busy executor wakes both at once.
+        tokio::select! {
+            biased;
+            _ = backoff.wait() => panic!("backoff completed on its first poll"),
+            _ = std::future::ready(()) => {}
+        }
         assert_eq!(backoff.paused_until, deadline);
         tokio::time::timeout(Duration::from_secs(5), backoff.wait())
             .await

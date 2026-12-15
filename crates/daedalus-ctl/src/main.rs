@@ -1,7 +1,8 @@
 mod client;
 mod commands;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::Generator;
 use client::DaemonClient;
 use daedalus_proto::{
     AgentState, ClientMessage, PaneRole, ResponsePayload, StatusLevel, default_socket_path,
@@ -56,6 +57,11 @@ fn accepts_workspace_update_and_widget_creation() {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Print a shell completion script without connecting to a daemon.
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
     /// Capture one local Daedalus window to a new PNG.
     Screenshot(commands::screenshot::Options),
     /// Manage saved SSH hosts for this profile.
@@ -330,9 +336,9 @@ enum PaneAction {
         role: RoleArg,
         #[arg(long)]
         shell: Option<String>,
-        #[arg(long, default_value_t = 120)]
+        #[arg(long, env = "DAEDALUS_HEADLESS_COLS", default_value_t = 120)]
         cols: u16,
-        #[arg(long, default_value_t = 40)]
+        #[arg(long, env = "DAEDALUS_HEADLESS_ROWS", default_value_t = 40)]
         rows: u16,
         #[arg(long = "env")]
         env: Vec<String>,
@@ -354,6 +360,35 @@ enum PaneAction {
         pane_id: Uuid,
         cols: u16,
         rows: u16,
+    },
+    /// Print the live terminal dimensions, cursor and retained history length.
+    Geometry {
+        pane_id: Uuid,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print visible rows (default) or a bounded page above the viewport.
+    Read {
+        pane_id: Uuid,
+        #[arg(long, conflicts_with = "scrollback")]
+        visible: bool,
+        /// Number of history rows to read, newest page first.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
+        scrollback: Option<u16>,
+        /// Skip this many history rows immediately above the viewport.
+        #[arg(long, requires = "scrollback")]
+        offset: Option<usize>,
+    },
+    /// Print the neighboring pane ID. Each viewer keeps its own focus.
+    Focus(commands::pane::Target),
+    /// Exchange two neighboring panes in a shared task.
+    Swap(commands::pane::Target),
+    /// Set the left or top share of the specified divider (15–85 percent).
+    Divider {
+        #[command(flatten)]
+        target: commands::pane::Target,
+        #[arg(value_parser = clap::value_parser!(u16).range(15..=85))]
+        percent: u16,
     },
     Snapshot {
         pane_id: Uuid,
@@ -461,6 +496,23 @@ async fn cli_main() -> std::process::ExitCode {
 async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> {
     if dae {
         commands::agent_bus::pane_from_env()?;
+    }
+    if let Commands::Completions { shell } = cli.command {
+        let mut command = Cli::command().bin_name("daedalus-ctl");
+        command.build();
+        let mut stdout = std::io::stdout().lock();
+        if shell == clap_complete::Shell::Bash {
+            use std::io::Write;
+            // clap_complete 4.6.12 encodes the binary's hyphen differently
+            // in Bash case labels and in the matching command variable.
+            let mut script = Vec::new();
+            shell.try_generate(&command, &mut script)?;
+            let bash = String::from_utf8(script)?.replace("daedalus__subcmd__ctl", "daedalus__ctl");
+            stdout.write_all(bash.as_bytes())?;
+        } else {
+            shell.try_generate(&command, &mut stdout)?;
+        }
+        return Ok(());
     }
     let profile = cli
         .config
@@ -576,7 +628,8 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         Commands::Events { pane, json } => {
             commands::diagnostics::events(&mut client, pane, json).await?
         }
-        Commands::Screenshot(_)
+        Commands::Completions { .. }
+        | Commands::Screenshot(_)
         | Commands::Rpc {
             action: commands::rpc_actions::Command::Openrpc,
         } => unreachable!("local commands exit before daemon connect"),

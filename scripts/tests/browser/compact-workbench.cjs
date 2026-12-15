@@ -53,7 +53,7 @@ test("a workbench notice leaves the short Agent Board draft actions visible", as
   await page.setViewportSize({ width: 320, height: 262 });
   await page.getByRole("button", { name: "Terminal actions", exact: true }).tap();
   const menu = page.getByRole("dialog", { name: "Terminal actions", exact: true });
-  await menu.getByRole("button", { name: "Paste from clipboard", exact: true }).tap();
+  await menu.getByRole("button", { name: "Paste clipboard text", exact: true }).tap();
   const notice = page.getByTestId("workbench-status");
   await notice.getByText(/^Clipboard access was denied/).waitFor();
   await page.getByRole("button", { name: "Agent Board", exact: true }).tap();

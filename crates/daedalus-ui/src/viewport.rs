@@ -442,7 +442,7 @@ impl DaedalusApp {
                 continue;
             };
             if let Some(pane) = self.state.panes.get_mut(&pane_id) {
-                pane.set_rendered_rows(pane_rect.rows);
+                pane.set_rendered_size(pane_rect.cols, pane_rect.rows);
             }
             self.request_scrollback_if_needed(pane_id);
             desired.push((pane_id, (pane_rect.cols.max(1), pane_rect.rows.max(1))));

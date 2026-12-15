@@ -42,12 +42,13 @@ export function createTerminalMenu({
     menuSelection = text === null ? null : { text, isCurrent: menuNavigation };
     byId("copy-selection").disabled = !menuSelection;
     const exited = typeof pane.status !== "string";
-    byId("interrupt").disabled = exited;
+    const inputBlocked = exited || terminalInput.isCopyMode();
+    byId("interrupt").disabled = inputBlocked;
     byId("paste-image").hidden = !supportsImage() || exited;
-    byId("paste-clipboard").disabled = exited;
+    byId("paste-clipboard").disabled = inputBlocked;
     byId("replace-agent").hidden = pane.role !== "agent";
     byId("show-failure").hidden = pane.role !== "runner";
-    byId("terminal-input-form").hidden = exited;
+    byId("terminal-input-form").hidden = inputBlocked;
     byId("terminal-input-status").textContent = "";
     for (const row of terminalMenuTools) {
       const tool = byId(row.dataset.terminalTool);

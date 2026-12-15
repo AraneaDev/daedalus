@@ -6,7 +6,7 @@ use daedalus_ui::{
 };
 use std::{io::Read, path::Path, sync::Arc};
 
-const MAX_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_BYTES: u64 = 1024 * 1024;
 
 // Review a bounded, immutable copy. The daemon fully decodes it before writing or pasting.
 fn read_png(path: &Path) -> Result<Vec<u8>, &'static str> {
@@ -44,15 +44,6 @@ impl DaedalusApp {
     }
 
     pub(super) fn review_terminal_image(&mut self, pane: PaneId, navigation: u64, path: &Path) {
-        let Some(session) = self.state.daemon_features.image_session else {
-            return;
-        };
-        let Some(ws) = self.state.active_workspace() else {
-            return;
-        };
-        let Some(terminal_name) = self.state.terminal_label(pane) else {
-            return;
-        };
         let png = match read_png(path) {
             Ok(bytes) => bytes,
             Err(message) => {
@@ -61,6 +52,20 @@ impl DaedalusApp {
             }
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.review_png(pane, navigation, &name, png);
+    }
+
+    pub(super) fn review_png(&mut self, pane: PaneId, navigation: u64, name: &str, png: Vec<u8>) {
+        let Some(session) = self.state.daemon_features.image_session else {
+            self.show_toast("Image paste is unavailable for this terminal.", true);
+            return;
+        };
+        let Some(ws) = self.state.active_workspace() else {
+            return;
+        };
+        let Some(terminal_name) = self.state.terminal_label(pane) else {
+            return;
+        };
         let host = self.state.remote_host.as_deref().unwrap_or("local daemon");
         let choices = [
             (Some(false), "Cancel".into()),
@@ -84,6 +89,7 @@ impl DaedalusApp {
         ];
         let upload = ImageUpload {
             workspace: ws.id,
+            remote_host: self.state.remote_host.clone(),
             workspace_name: ws.name.clone(),
             terminal_name,
             session,
@@ -124,6 +130,7 @@ impl DaedalusApp {
         }
         let pane_id = upload.pane;
         if self.state.terminal_input_notice().is_some()
+            || self.state.remote_host != upload.remote_host
             || self.state.connection != ConnectionState::Connected
             || self.state.daemon_features.image_session != Some(upload.session)
             || !self

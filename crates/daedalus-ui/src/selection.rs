@@ -71,6 +71,48 @@ impl Selection {
     }
 }
 
+/// Select and move by rendered grapheme cells, skipping wide continuations
+/// and padding beyond a soft wrap. Positions follow the displayed row order.
+pub fn copy_position(rows: &[GridRow], row: usize, col: u16) -> Option<CellPos> {
+    let line = rows.get(row)?;
+    let end = content_end(line).saturating_sub(1);
+    let mut col = usize::from(col).min(end);
+    while col > 0 && line.cells[col].width == 0 {
+        col -= 1;
+    }
+    Some(CellPos::new(col as u16, line.abs_row))
+}
+
+pub fn move_copy_edge(rows: &[GridRow], head: CellPos, key: winit::keyboard::NamedKey) -> CellPos {
+    use winit::keyboard::NamedKey;
+    let Some(index) = rows.iter().position(|row| row.abs_row == head.abs_row) else {
+        return head;
+    };
+    let (row, col) = match key {
+        NamedKey::Home => (index, 0),
+        NamedKey::End => (index, u16::MAX),
+        NamedKey::ArrowUp => (index.saturating_sub(1), head.col),
+        NamedKey::ArrowDown => (index + 1, head.col),
+        NamedKey::ArrowLeft if head.col > 0 => (index, head.col - 1),
+        NamedKey::ArrowLeft if index > 0 => (index - 1, u16::MAX),
+        NamedKey::ArrowRight => {
+            let row = &rows[index];
+            let next = usize::from(head.col)
+                + row
+                    .cells
+                    .get(usize::from(head.col))
+                    .map_or(1, |cell| usize::from(cell.width.max(1)));
+            if next < content_end(row) {
+                (index, next as u16)
+            } else {
+                (index + 1, 0)
+            }
+        }
+        _ => return head,
+    };
+    copy_position(rows, row, col).unwrap_or(head)
+}
+
 /// Normalizes a `Selection` into `(start, end)` ordered by `(abs_row, col)`.
 #[cfg(test)]
 pub fn normalize_selection(selection: &Selection) -> (CellPos, CellPos) {

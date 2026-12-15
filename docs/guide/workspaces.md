@@ -326,10 +326,14 @@ their own focus.
 
 ### Paste a screenshot
 
-Choose **Paste PNG path…** on desktop or **Paste image** in the browser,
-select a PNG up to 1 MiB and check the workspace and terminal
-before confirming. The daemon validates the PNG, saves it on its own machine and pastes
-the file path without pressing Enter. Review the input before submitting it.
+Copy a screenshot, focus the terminal and paste. The desktop app converts clipboard
+images to PNG. In the browser, use Ctrl+V or Command+V for a PNG. The **Paste clipboard text**
+menu action only sends text. You can also choose **Paste PNG path…**
+on desktop or **Paste image** in the browser to select a file. The PNG limit is 1 MiB.
+Check the host, workspace and terminal before confirming. If the destination
+changes, paste again to review the new target. The daemon validates the PNG,
+saves it on its own machine and pastes the file path without pressing Enter.
+Review the input before submitting it.
 If you disconnect after confirming, check the terminal before trying again. A fully
 received upload can finish even if you missed the reply.
 

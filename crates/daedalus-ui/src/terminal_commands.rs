@@ -175,13 +175,22 @@ impl DaedalusApp {
     }
 
     pub(super) fn paste_clipboard_to_focused(&mut self) {
-        if self.focused_input_pane_id().is_some()
-            && let Some(text) = self.clipboard_text()
-        {
-            self.send_focused_terminal_input(|pane_id| UiCommand::Paste {
-                pane_id,
-                data: text.into_bytes(),
-            });
+        use super::clipboard::TerminalClipboard;
+        let Some(pane) = self.focused_input_pane_id() else {
+            return;
+        };
+        match self.read_terminal_clipboard() {
+            Ok(TerminalClipboard::Png(png)) => {
+                self.review_png(pane, self.state.terminal_navigation(), "Clipboard PNG", png);
+            }
+            Ok(TerminalClipboard::Text(text)) if !text.is_empty() => {
+                self.send_focused_terminal_input(|pane_id| UiCommand::Paste {
+                    pane_id,
+                    data: text.into_bytes(),
+                });
+            }
+            Ok(_) => {}
+            Err(error) => self.show_toast(error, true),
         }
     }
 
@@ -262,10 +271,9 @@ impl DaedalusApp {
             return None;
         }
         self.state.focused_pane_id().filter(|id| {
-            self.state
-                .panes
-                .get(id)
-                .is_some_and(|pane| !matches!(pane.summary.status, PaneStatus::Exited { .. }))
+            self.state.panes.get(id).is_some_and(|pane| {
+                !pane.in_copy_mode() && !matches!(pane.summary.status, PaneStatus::Exited { .. })
+            })
         })
     }
 

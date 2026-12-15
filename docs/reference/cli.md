@@ -31,6 +31,41 @@ jq -cn --arg root_dir "$PWD" \
 For a direct TCP connection, pass an absolute path on the daemon host to commands that select
 a workspace by directory. Commands that accept a workspace ID can use it without a local path.
 
+## Shell completions
+
+Generate completions locally with `daedalus-ctl completions <shell>`. This works
+without a running daemon. Regenerate saved scripts after upgrading the CLI.
+
+For Bash, save the script and add the `source` line to `~/.bashrc`.
+
+```bash
+daedalus-ctl completions bash > ~/.daedalus-completion.bash
+source ~/.daedalus-completion.bash
+```
+
+For Zsh, save the function and add its directory to `fpath` before running
+`compinit` in `~/.zshrc`.
+
+```zsh
+mkdir -p ~/.zfunc
+daedalus-ctl completions zsh > ~/.zfunc/_daedalus-ctl
+fpath=(~/.zfunc $fpath)
+autoload -Uz compinit && compinit
+```
+
+For Fish, save the script in the user completions directory.
+
+```fish
+mkdir -p ~/.config/fish/completions
+daedalus-ctl completions fish > ~/.config/fish/completions/daedalus-ctl.fish
+```
+
+For PowerShell, add this line to `$PROFILE`.
+
+```powershell
+daedalus-ctl completions powershell | Out-String | Invoke-Expression
+```
+
 ## Agent teams
 
 Use `daedalus-ctl agent helpers --workspace ID` to list approved helpers. Filter by
@@ -164,6 +199,43 @@ approval prompts are off.
 lead       Claude · opus  online  active 4s ago   nudges on  role Lead
 builder-1  Codex · gpt-6.2-sol  online  active 12s ago  nudges on  role Builder  branch team/builder-1  auto-approve
 ```
+
+## Read and arrange terminal panes
+
+Use the pane IDs from `daedalus-ctl workspace list --json`. A new `pane spawn`
+starts at 120 columns by 40 rows. Set `DAEDALUS_HEADLESS_COLS` and
+`DAEDALUS_HEADLESS_ROWS` to change those defaults. Explicit `--cols` and
+`--rows` take precedence. These settings apply only when spawning a pane.
+Reading or arranging panes leaves resize ownership with the attached viewer.
+
+```sh
+daedalus-ctl pane geometry "$PANE_ID" --json
+daedalus-ctl pane read "$PANE_ID" --visible
+daedalus-ctl pane read "$PANE_ID" --scrollback 50 --offset 10
+```
+
+Geometry reports the live grid dimensions, zero-based cursor position and
+retained history length. By default, `pane read` prints the visible rows.
+`--scrollback` requests 1–256 rows above the viewport in reading order.
+The offset skips the most recent history rows and defaults to zero.
+
+For panes in a shared task, use `left`, `right`, `up` or `down`. Focus prints
+the neighboring pane ID for the caller. Each desktop or browser viewer keeps
+its own focus. Parked and unavailable panes are skipped.
+
+```sh
+next=$(daedalus-ctl pane focus "$WORKSPACE_ID" "$PANE_ID" right)
+daedalus-ctl pane read "$next"
+revision=$(daedalus-ctl pane divider "$WORKSPACE_ID" "$PANE_ID" right 60)
+daedalus-ctl pane swap "$WORKSPACE_ID" "$PANE_ID" right --revision "$revision"
+```
+
+The divider percentage sets the left or top share of the split between the
+two panes and accepts 15–85. Swap exchanges the panes while retaining the
+split proportions. Both edits print the new shared task revision. Pass
+`--revision` to focus, swap or divider to require a specific revision.
+If another viewer saves a change during an edit, inspect the layout again
+with `terminal.task_trees` before retrying.
 
 ## Typed workbench actions
 

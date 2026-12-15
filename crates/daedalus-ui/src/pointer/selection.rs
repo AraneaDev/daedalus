@@ -52,6 +52,14 @@ impl PointerState {
         rendered_rows: u16,
         now: Instant,
     ) {
+        if pane.in_copy_mode() {
+            if let Some(position) =
+                daedalus_ui::selection::copy_position(pane.displayed_rows(), usize::from(row), col)
+            {
+                pane.selection = Some(Selection::new(position, position));
+            }
+            return;
+        }
         let surface = SelectionSurface::of(pane);
         let rows = pane.displayed_rows();
         let rows = &rows[..rows.len().min(usize::from(rendered_rows))];

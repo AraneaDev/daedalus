@@ -316,6 +316,25 @@ impl PaneGrid<'_> {
     fn cursor(&self, quads: &mut Vec<QuadInstance>, pane: &PaneViewState, is_focused: bool) {
         let vp = self.pane_rect.viewport;
         let (cell_w, cell_h) = self.cell_size;
+        if pane.in_copy_mode() {
+            if let Some(sel) = pane.selection
+                && let Some(row) = self
+                    .rows
+                    .iter()
+                    .position(|row| row.abs_row == sel.head.abs_row)
+                && sel.head.col < self.pane_rect.cols
+            {
+                let x = vp.x + f32::from(sel.head.col) * cell_w;
+                let y = vp.y + row as f32 * cell_h;
+                push_rect_border(
+                    quads,
+                    Rect::new(x, y, cell_w, cell_h),
+                    self.border_w,
+                    self.theme.cursor_bg,
+                );
+            }
+            return;
+        }
         if pane.cursor.visible
             && !matches!(pane.summary.status, PaneStatus::Exited { .. })
             && pane.follows_live()

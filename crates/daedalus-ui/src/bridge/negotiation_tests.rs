@@ -1249,6 +1249,7 @@ async fn terminal_image_bridge_rejects_reconnect_and_sends_only_one_typed_paste(
     let pane_id = PaneId::new();
     let cmd = |session| {
         UiCommand::PasteImage(Arc::new(crate::state::ImageUpload {
+            remote_host: None,
             session,
             workspace: workspace_id,
             pane: pane_id,

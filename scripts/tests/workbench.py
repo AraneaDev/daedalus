@@ -438,11 +438,21 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
         if capture_scrolled:
             capture_window(ui, directory, "desktop-setup-review-scrolled.png")
         ui.click_control("Command details")
+        # X sync only flushes input. Wait for the app to collapse the editor
+        # before resizing moves the disclosure away from the click.
+        ui.wait_absent("Coding agent command")
     finally:
         ui.window.configure(
             x=original.x, y=original.y, width=original.width, height=original.height
         )
         ui.screen.sync()
+    until(
+        "restored Setup Review",
+        lambda: (
+            ui.control_center("Review setup", button=False)
+            == (original.x + original.width // 2, original.y + original.height // 2)
+        ),
+    )
 
 
 def exercise(binaries, scratch, screen):
@@ -533,6 +543,7 @@ def exercise(binaries, scratch, screen):
             until(
                 "tool installation", lambda: os.access(scratch / "bin/codex", os.X_OK)
             )
+            ui.wait_control("Installer finished. Tool availability refreshed.")
             ui.wait_absent("Install here")
             ui.click_control("Install project dependencies", prefix=True)
             until("project dependencies", lambda: (project / "node_modules").is_dir())

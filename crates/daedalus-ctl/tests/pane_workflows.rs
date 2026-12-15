@@ -1,0 +1,216 @@
+#![cfg(unix)]
+use daedalusd::{
+    server::DaemonServer,
+    supervisor::{IsolationMode, Supervisor},
+};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use tempfile::TempDir;
+use tokio::{process::Command, sync::oneshot};
+use uuid::Uuid;
+
+struct App {
+    dir: TempDir,
+    socket: PathBuf,
+    stop: oneshot::Sender<()>,
+    server: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl App {
+    async fn start() -> (Self, String) {
+        let dir = TempDir::new().unwrap();
+        let socket = dir.path().join("cli.sock");
+        let daemon = DaemonServer::bind_with_supervisor(
+            socket.clone(),
+            dir.path().join("runtime"),
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+        )
+        .await
+        .unwrap();
+        let (stop, done) = oneshot::channel();
+        let server = tokio::spawn(daemon.serve(async {
+            let _ = done.await;
+        }));
+        let app = Self {
+            dir,
+            socket,
+            stop,
+            server,
+        };
+        let workspace = app
+            .run(&[
+                "workspace",
+                "create",
+                "Panes",
+                "--dir",
+                app.dir.path().to_str().unwrap(),
+            ])
+            .await;
+        (app, workspace)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"));
+        cmd.arg("--socket")
+            .arg(&self.socket)
+            .args(args)
+            .env_remove("DAEDALUS_AUTH_TOKEN")
+            .env("DAEDALUS_HEADLESS_COLS", "87")
+            .env("DAEDALUS_HEADLESS_ROWS", "3");
+        cmd
+    }
+
+    async fn run(&self, args: &[&str]) -> String {
+        let result = self.command(args).output().await.unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?} {} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    }
+
+    async fn rpc(&self, request: Value, session: Uuid) -> Value {
+        let path = self.dir.path().join("request.json");
+        std::fs::write(
+            &path,
+            json!({"request_id":Uuid::new_v4(),"session_id":session,"request":request}).to_string(),
+        )
+        .unwrap();
+        let result: Value = serde_json::from_str(
+            &self
+                .run(&["rpc", "run", "--file", path.to_str().unwrap()])
+                .await,
+        )
+        .unwrap();
+        result["result"]["value"].clone()
+    }
+
+    async fn finish(self) {
+        self.stop.send(()).unwrap();
+        self.server.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn headless_defaults_only_apply_at_spawn_and_history_excludes_viewport() {
+    let (app, ws) = App::start().await;
+    let pane = app
+        .run(&[
+            "pane",
+            "spawn",
+            &ws,
+            "--cols",
+            "79",
+            "--",
+            "sh",
+            "-c",
+            "printf 'old1\\nold2\\nlive1\\nlive2\\nlive3'; exec cat",
+        ])
+        .await;
+    let geometry = ["pane", "geometry", &pane, "--json"];
+    let info: Value = serde_json::from_str(&app.run(&geometry).await).unwrap();
+    assert_eq!(info["cols"], 79);
+    assert_eq!(info["rows"], 3);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while app.run(&["pane", "read", &pane, "--visible"]).await != "live1\nlive2\nlive3" {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("child output should reach the viewport");
+    assert_eq!(
+        app.run(&["pane", "read", &pane, "--scrollback", "10"])
+            .await,
+        "old1\nold2"
+    );
+    assert_eq!(
+        app.run(&["pane", "read", &pane, "--scrollback", "1", "--offset", "1"])
+            .await,
+        "old1"
+    );
+    assert_eq!(
+        app.run(&["pane", "read", &pane, "--scrollback", "5", "--offset", "2"])
+            .await,
+        ""
+    );
+    let viewer = Uuid::new_v4();
+    app.rpc(
+        json!({"action":"terminal.take_resize_ownership","pane_id":pane}),
+        viewer,
+    )
+    .await;
+    app.rpc(
+        json!({"action":"terminal.resize","pane_id":pane,"cols":98,"rows":9}),
+        viewer,
+    )
+    .await;
+    let info: Value = serde_json::from_str(&app.run(&geometry).await).unwrap();
+    assert_eq!(info["cols"], 98);
+    assert_eq!(info["rows"], 9);
+    app.run(&["pane", "read", &pane]).await;
+    let updates = app
+        .rpc(json!({"action":"terminal.updates","pane_id":pane}), viewer)
+        .await;
+    assert_eq!(updates["resize_owner"], viewer.to_string());
+    assert_eq!(updates["snapshot"]["cols"], 98);
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn mixed_task_navigation_and_edits_reject_stale_targets() {
+    let (app, ws) = App::start().await;
+    let spawn = ["pane", "spawn", &ws, "--", "cat"];
+    let a = app.run(&spawn).await;
+    let b = app.run(&spawn).await;
+    let c = app.run(&spawn).await;
+    let tab = Uuid::new_v4().to_string();
+    let session = Uuid::new_v4();
+    let layout = json!({
+        "tasks": {
+            "revision": 0, "parked": [], "names": {},
+            "tabs": [{"id": tab, "name": "Build", "panes": [a,b,c], "vertical": false, "ratio": 40}]
+        },
+        "trees": {(tab.clone()): {"split": {
+            "axis": "horizontal", "ratio": 40, "first": {"leaf": a},
+            "second": {"split": {
+                "axis": "vertical", "ratio": 50, "first": {"leaf": b}, "second": {"leaf": c}
+            }}
+        }}}
+    });
+    app.rpc(
+        json!({"action":"terminal.save_task_trees","workspace_id":ws,"layout":layout}),
+        session,
+    )
+    .await;
+    assert_eq!(app.run(&["pane", "focus", &ws, &a, "right"]).await, b);
+    app.run(&["pane", "divider", &ws, &b, "down", "35", "--revision", "1"])
+        .await;
+    assert_eq!(app.run(&["pane", "focus", &ws, &a, "right"]).await, c);
+    let swap = ["pane", "swap", &ws, &c, "up", "--revision", "1"];
+    assert!(!app.command(&swap).output().await.unwrap().status.success());
+    app.run(&swap[..5]).await;
+    let read = json!({"action":"terminal.task_trees","workspace_id":ws});
+    let result = app.rpc(read.clone(), session).await;
+    assert_eq!(result["tasks"]["tabs"][0]["panes"], json!([a, c, b]));
+    assert_eq!(
+        result["trees"][&tab]["split"]["second"]["split"]["ratio"],
+        35
+    );
+    assert_eq!(result["tasks"]["revision"], 3);
+    app.run(&["pane", "close", &c]).await;
+    assert!(
+        !app.command(&swap[..5])
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(
+        app.rpc(read, session).await["tasks"]["tabs"][0]["panes"],
+        json!([a, b])
+    );
+    app.finish().await;
+}
