@@ -281,7 +281,7 @@ impl Registry {
             return Err(rejected_snapshot(store.path()));
         }
         let path = store.path().to_path_buf();
-        let loaded = tokio::task::spawn_blocking(move || store.load_snapshot())
+        let loaded = tokio::task::spawn_blocking(move || store.load_for_restore())
             .await
             .map_err(io::Error::other)
             .and_then(|result| result);
@@ -298,7 +298,11 @@ impl Registry {
                 mode.reject(&self.snapshot_rejected);
                 Err(io::Error::new(
                     err.kind(),
-                    format!("failed to load {}: {err}", path.display()),
+                    format!(
+                        "failed to load {}: {err}. Layout recovery directory: {}",
+                        path.display(),
+                        crate::snapshots::directory(&path).display()
+                    ),
                 ))
             }
         }

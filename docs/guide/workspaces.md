@@ -100,6 +100,31 @@ terminal consumes its saved entry, so copy any history you want to keep first.
 - **Discard** removes that saved entry and its history. Closing a live terminal or
   deliberately stopping the workspace also removes the corresponding recovery entries.
 
+### Restore an earlier layout
+
+The daemon keeps the 12 most recent distinct layouts next to its state file.
+On Linux, look in `$XDG_STATE_HOME/daedalus/state.json.layouts` or
+`~/.local/state/daedalus/state.json.layouts`. If you set `DAEDALUS_STATE_FILE`,
+append `.layouts` to that filename. The highest numbered JSON file is the newest.
+These files contain workspace and task layout, names, roles, IDs and directories.
+They omit commands, conversation references and terminal output, even with recording on.
+
+1. Stop the daemon. Make a private copy of the current state file if you want
+   to keep its recovery entries or recorded output.
+2. Inspect the numbered files and choose the arrangement you want. In the
+   layouts directory, write just its number to `restore-next`. For example,
+   run `echo 7 > restore-next` to select `7.json`.
+3. Start the daemon and open **Recovery**. This replaces the workspace list
+   and recovery entries. Recording starts off. Open fresh shells individually.
+   No commands or agents restart automatically.
+
+A failed state load blocks normal saves. The daemon log shows the recovery
+directory. With an explicit selection the daemon first preserves a corrupt
+or unsupported state file as `preserved-<uuid>` in that directory. Treat this
+copy as sensitive. It can contain recorded output and stays until you delete it.
+If the selection is invalid or preservation fails, the current file stays intact.
+Stop the daemon and correct or remove `restore-next` before restarting.
+
 ### Save terminal output
 
 History recording is off by default. Enable it in **Recovery** for each workspace where you

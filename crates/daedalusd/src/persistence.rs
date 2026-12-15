@@ -239,6 +239,9 @@ impl StateStore {
         let durable = write_json_and_sync(&self.path, state)?;
         self.durability_unconfirmed
             .store(!durable, Ordering::Release);
+        if durable {
+            self.record_layout(state);
+        }
         Ok(())
     }
 
@@ -251,7 +254,7 @@ pub(crate) fn write_json_atomic(path: &Path, value: &impl Serialize) -> io::Resu
     write_json_and_sync(path, value).map(|_| ())
 }
 
-fn write_json_and_sync(path: &Path, value: &impl Serialize) -> io::Result<bool> {
+pub(crate) fn write_json_and_sync(path: &Path, value: &impl Serialize) -> io::Result<bool> {
     let mut bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| io::Error::other(format!("failed to serialize {}: {e}", path.display())))?;
     bytes.push(b'\n');
@@ -263,7 +266,7 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// A successful replacement can be visible even when the directory sync fails.
-fn replace_bytes_and_sync(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+pub(crate) fn replace_bytes_and_sync(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     let parent = parent_directory(path);
     // Open before the commit so permission errors leave the old file in place.
     #[cfg(unix)]
@@ -495,12 +498,13 @@ mod tests {
         assert_eq!(store1.load().unwrap(), state);
 
         // No stray .tmp files left behind
-        let entries: Vec<_> = fs::read_dir(&existing_parent)
+        let mut entries: Vec<_> = fs::read_dir(&existing_parent)
             .unwrap()
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(entries, vec!["state.json"]);
+        entries.sort();
+        assert_eq!(entries, vec!["state.json", "state.json.layouts"]);
 
         // Newly created parent directory receives 0o700
         let created_parent = dir.path().join("newly_created");

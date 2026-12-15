@@ -3398,3 +3398,75 @@ async fn persistence_saves_on_create_close_and_restores_dormant_skipping_deleted
     let after_close = StateStore::new(state_path).load().unwrap();
     assert!(after_close.workspaces.is_empty());
 }
+
+#[tokio::test]
+async fn phase_06_restore_copied_v053_state_as_dormant_offers() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("checkout");
+    std::fs::create_dir(&root).unwrap();
+    let path = dir.path().join("state.json");
+    let original = dir.path().join("v053.json");
+    let id = WorkspaceId::new();
+    let pane = daedalus_proto::PaneId::new();
+    let task = uuid::Uuid::new_v4();
+    let legacy = serde_json::json!({
+        "version": 1, "workspaces": [{
+            "id": id, "name": "example", "root_dir": root, "slot_index": 0,
+            "agent_preset": "private-preset",
+            "recovery": {
+                "history_enabled": true,
+                "panes": [{
+                    "id": pane, "name": "review", "role": "agent", "cwd": root,
+                    "history": "private-output", "resume": {"Codex": uuid::Uuid::new_v4()}
+                }],
+                "tasks": {"revision": 3, "tabs": [{
+                    "id": task, "name": "review", "panes": [pane], "vertical": true, "ratio": 35
+                }], "parked": [], "names": {}}
+            }
+        }]
+    })
+    .to_string();
+    std::fs::write(&original, &legacy).unwrap();
+    std::fs::copy(&original, &path).unwrap();
+    let store = StateStore::new(path.clone());
+    let open = || {
+        Registry::new_with_state_store(
+            test_supervisor(),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            broadcast::channel(8).0,
+            Some(store.clone()),
+        )
+    };
+    let registry = open();
+    assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+    drop(registry);
+    let layouts = dir.path().join("state.json.layouts");
+    let first = std::fs::read_to_string(layouts.join("1.json")).unwrap();
+    for excluded in [
+        "private-output",
+        "private-preset",
+        "Codex",
+        "history",
+        "resume",
+    ] {
+        assert!(!first.contains(excluded));
+    }
+    store.save(&Default::default()).unwrap();
+    std::fs::write(&path, "broken").unwrap();
+    std::fs::write(layouts.join("restore-next"), "1").unwrap();
+    let registry = open();
+    assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+    assert!(registry.workspaces.read().await[&id].pane_ids.is_empty());
+    let offers = registry.recovery_list(id).await.unwrap();
+    assert!(!offers.history_enabled);
+    assert_eq!(offers.entries.len(), 1);
+    assert_eq!(offers.entries[0].pane_id, pane);
+    assert_eq!(offers.entries[0].cwd, root.to_string_lossy());
+    assert!(offers.entries[0].resume.is_none());
+    let tabs = registry.terminal_tasks(id).await.unwrap().tabs;
+    assert_eq!(tabs[0].id, task);
+    assert_eq!(tabs[0].panes, [pane]);
+    assert_eq!(tabs[0].ratio, 35);
+    assert_eq!(std::fs::read_to_string(original).unwrap(), legacy);
+    assert!(!layouts.join("restore-next").exists());
+}

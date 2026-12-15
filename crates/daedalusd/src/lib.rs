@@ -20,6 +20,7 @@ pub mod runtime_monitor;
 pub mod server;
 mod setup;
 pub mod shell_integration;
+mod snapshots;
 pub mod supervisor;
 mod terminal_wire;
 mod watch_flag;

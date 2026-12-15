@@ -1,0 +1,426 @@
+//! Layout history is a separate allowlist. It must never serialize a whole
+//! Recovery or PersistedState, even when terminal recording is enabled.
+use crate::file_read::open_regular_file;
+use crate::persistence::{
+    PersistedState, PersistedWorkspace, StateStore, replace_bytes_and_sync, write_json_and_sync,
+};
+use crate::recovery::{Recovery, SavedPane};
+use daedalus_proto::{PaneId, PaneRole, WorkspaceId, actions_v2::TerminalTasks};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{self, ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+const KEEP: usize = 12;
+const VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct SavedLayout {
+    version: u32,
+    project_order: Vec<PathBuf>,
+    workspaces: Vec<LayoutWorkspace>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct LayoutWorkspace {
+    id: WorkspaceId,
+    name: String,
+    root_dir: PathBuf,
+    registered_checkout_root: Option<PathBuf>,
+    slot_index: u16,
+    tasks: TerminalTasks,
+    panes: Vec<LayoutPane>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct LayoutPane {
+    id: PaneId,
+    role: PaneRole,
+    cwd: PathBuf,
+    name: String,
+    assignment_id: Option<String>,
+}
+
+impl SavedLayout {
+    fn project(state: &PersistedState) -> Self {
+        let workspaces = state
+            .workspaces
+            .iter()
+            .map(|ws| {
+                let mut tasks = ws.recovery.tasks.clone();
+                tasks.revision = 0;
+                LayoutWorkspace {
+                    id: ws.id,
+                    name: ws.name.clone(),
+                    root_dir: ws.root_dir.clone(),
+                    registered_checkout_root: ws.registered_checkout_root.clone(),
+                    slot_index: ws.slot_index,
+                    tasks,
+                    panes: ws
+                        .recovery
+                        .panes
+                        .iter()
+                        .map(|pane| LayoutPane {
+                            id: pane.id,
+                            role: pane.role,
+                            cwd: pane.cwd.clone(),
+                            name: pane.name.clone(),
+                            assignment_id: pane.assignment_id.clone(),
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        Self {
+            version: VERSION,
+            project_order: state.project_order.clone(),
+            workspaces,
+        }
+    }
+
+    fn restore(self, mut state: PersistedState) -> PersistedState {
+        state.project_order = self.project_order;
+        let mut previous = std::mem::take(&mut state.workspaces);
+        state.workspaces = self
+            .workspaces
+            .into_iter()
+            .map(|ws| {
+                // Keep unrelated settings for a matching registration only.
+                let mut entry = previous
+                    .iter()
+                    .position(|old| old.id == ws.id && old.root_dir == ws.root_dir)
+                    .map(|index| previous.swap_remove(index))
+                    .unwrap_or_else(|| PersistedWorkspace {
+                        id: ws.id,
+                        name: String::new(),
+                        root_dir: ws.root_dir,
+                        awaiting_checkout_target: ws.registered_checkout_root.is_some(),
+                        registered_checkout_root: ws.registered_checkout_root,
+                        slot_index: ws.slot_index,
+                        manual_launch: true,
+                        agent_preset: None,
+                        compose_project_name: None,
+                        compose_project_override: None,
+                        compose_requires_caller_environment: false,
+                        stopped: false,
+                        relaunch_assignments: Vec::new(),
+                        recovery: Recovery::default(),
+                    });
+                entry.name = ws.name;
+                entry.slot_index = ws.slot_index;
+                entry.recovery = Recovery {
+                    tasks: ws.tasks,
+                    history_enabled: false,
+                    panes: ws
+                        .panes
+                        .into_iter()
+                        .map(|pane| SavedPane {
+                            id: pane.id,
+                            role: pane.role,
+                            cwd: pane.cwd,
+                            name: pane.name,
+                            assignment_id: pane.assignment_id,
+                            history: String::new(),
+                            resume: None,
+                            excluded: false,
+                            captured: None,
+                            resumed: false,
+                        })
+                        .collect(),
+                };
+                entry
+            })
+            .collect();
+        state.workspace_setups.retain(|setup| {
+            state
+                .workspaces
+                .iter()
+                .any(|ws| ws.id == setup.workspace_id)
+        });
+        crate::recovery::normalize(&mut state.workspaces);
+        state
+    }
+}
+
+pub(crate) fn directory(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".layouts");
+    name.into()
+}
+
+fn private_directory(dir: &Path) -> io::Result<bool> {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_dir() {
+        return Err(io::Error::other("expected a layout directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::other("layout directory must be private (0700)"));
+        }
+    }
+    Ok(true)
+}
+
+fn read_layout(path: &Path) -> io::Result<SavedLayout> {
+    let layout: SavedLayout =
+        serde_json::from_reader(io::BufReader::new(open_regular_file(path)?))?;
+    if layout.version != VERSION {
+        return Err(io::Error::other("unsupported layout version"));
+    }
+    Ok(layout)
+}
+
+fn save_layout_generation(dir: &Path, layout: &SavedLayout) -> io::Result<()> {
+    let mut files = Vec::new();
+    if private_directory(dir)? {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(number) = name
+                .to_str()
+                .and_then(|s| s.strip_suffix(".json"))
+                .and_then(|s| s.parse::<u64>().ok())
+                && name == format!("{number}.json").as_str()
+                && entry.file_type()?.is_file()
+            {
+                files.push((number, entry.path()));
+            }
+        }
+    }
+    files.sort_unstable_by_key(|(number, _)| std::cmp::Reverse(*number));
+    let mut keep = 0;
+    let mut prune = Vec::new();
+    for (index, (_, path)) in files.iter().enumerate() {
+        let Ok(old) = read_layout(path) else { continue };
+        if old == *layout {
+            if index == 0 {
+                return Ok(());
+            }
+            prune.push(path);
+        } else {
+            keep += 1;
+            if keep >= KEEP {
+                prune.push(path);
+            }
+        }
+    }
+    let next = files
+        .first()
+        .map_or(0, |(number, _)| *number)
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("layout generation number exhausted"))?;
+    if !write_json_and_sync(&dir.join(format!("{next}.json")), layout)? {
+        return Err(io::Error::other("layout directory sync failed"));
+    }
+    for path in prune {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+impl StateStore {
+    pub(crate) fn record_layout(&self, state: &PersistedState) {
+        let dir = directory(self.path());
+        if let Err(error) = save_layout_generation(&dir, &SavedLayout::project(state)) {
+            tracing::warn!(path = %dir.display(), %error, "could not save layout history");
+        }
+    }
+
+    /// Only startup may consume an offline selection. Ordinary reads never replace state.
+    pub(crate) fn load_for_restore(&self) -> io::Result<Option<PersistedState>> {
+        let dir = directory(self.path());
+        let marker = dir.join("restore-next");
+        let selected = match private_directory(&dir).and_then(|exists| {
+            if exists {
+                marker.try_exists()
+            } else {
+                Ok(false)
+            }
+        }) {
+            Ok(selected) => selected,
+            Err(error) => {
+                tracing::warn!(path = %dir.display(), %error, "layout history unavailable");
+                return self.load_snapshot();
+            }
+        };
+        if !selected {
+            let state = self.load_snapshot()?;
+            if let Some(state) = &state {
+                self.record_layout(state);
+            }
+            return Ok(state);
+        }
+        let mut selection = String::new();
+        open_regular_file(&marker)?
+            .take(64)
+            .read_to_string(&mut selection)?;
+        if selection.len() == 64 {
+            return Err(io::Error::other("layout selection too long"));
+        }
+        let number = selection
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| io::Error::other("expected a layout number in restore-next"))?;
+        let path = dir.join(format!("{number}.json"));
+        let layout = read_layout(&path).map_err(|err| {
+            io::Error::new(err.kind(), format!("cannot read {}: {err}", path.display()))
+        })?;
+        let current = match self.load_snapshot() {
+            Ok(state) => state.unwrap_or_default(),
+            Err(_) => {
+                let backup = dir.join(format!("preserved-{}", Uuid::new_v4()));
+                let mut bytes = Vec::new();
+                open_regular_file(self.path())?.read_to_end(&mut bytes)?;
+                if !replace_bytes_and_sync(&backup, &bytes)? {
+                    return Err(io::Error::other(
+                        "could not confirm preservation of original state",
+                    ));
+                }
+                tracing::warn!(path = %backup.display(), "preserved rejected state before layout recovery");
+                PersistedState::default()
+            }
+        };
+        let state = layout.restore(current);
+        fs::remove_file(marker)?;
+        #[cfg(unix)]
+        fs::File::open(&dir)?.sync_all()?;
+        self.save(&state)?;
+        tracing::info!(path = %path.display(), "restored selected layout");
+        Ok(Some(state))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::persistence::{PersistedState, StateStore};
+    use std::fs;
+
+    fn layout(index: usize) -> PersistedState {
+        PersistedState {
+            project_order: vec![std::env::temp_dir().join(index.to_string())],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn phase_06_generation_corrupt_latest() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        let dir = temp.path().join("state.json.layouts");
+        store.save(&layout(1)).unwrap();
+        store.save(&layout(2)).unwrap();
+        fs::write(store.path(), b"broken").unwrap();
+        assert!(store.load().is_err());
+        fs::write(dir.join("restore-next"), "1\n").unwrap();
+        assert_eq!(store.load_for_restore().unwrap(), Some(layout(1)));
+        assert_eq!(store.load().unwrap(), layout(1));
+        assert!(
+            fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .any(|e| fs::read(e.path()).is_ok_and(|bytes| bytes == b"broken"))
+        );
+    }
+
+    #[test]
+    fn phase_06_generation_write_failed() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        let dir = temp.path().join("state.json.layouts");
+        for index in 1..=12 {
+            store.save(&layout(index)).unwrap();
+        }
+        let latest = dir.join("12.json");
+        let before = fs::read(&latest).unwrap();
+        fs::create_dir(dir.join("13.json")).unwrap();
+        store.save(&layout(13)).unwrap();
+        assert_eq!(fs::read(latest).unwrap(), before);
+        assert!(dir.join("1.json").exists());
+    }
+
+    #[test]
+    fn phase_06_generation_retention_and_permissions() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        let dir = temp.path().join("state.json.layouts");
+        for index in (1..=13).chain([13, 12]) {
+            store.save(&layout(index)).unwrap();
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 12);
+        assert!(!dir.join("1.json").exists());
+        assert!(!dir.join("12.json").exists());
+        assert!(dir.join("14.json").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(dir.join("14.json"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn phase_06_failed_preservation_prevents_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        let dir = temp.path().join("state.json.layouts");
+        store.save(&layout(1)).unwrap();
+        fs::remove_file(store.path()).unwrap();
+        fs::create_dir(store.path()).unwrap();
+        fs::write(dir.join("restore-next"), "1").unwrap();
+        assert!(store.load_for_restore().is_err());
+        assert!(store.path().is_dir());
+        assert!(dir.join("restore-next").exists());
+    }
+
+    #[test]
+    fn phase_06_bad_selection_does_not_consume_newer_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        let dir = temp.path().join("state.json.layouts");
+        store.save(&layout(1)).unwrap();
+        let newer = br#"{"version":99}"#;
+        fs::write(store.path(), newer).unwrap();
+        for selection in ["../state.json", "999"] {
+            fs::write(dir.join("restore-next"), selection).unwrap();
+            assert!(store.load_for_restore().is_err());
+            assert_eq!(fs::read(store.path()).unwrap(), newer);
+        }
+        fs::write(dir.join("restore-next"), "1").unwrap();
+        assert_eq!(store.load_for_restore().unwrap(), Some(layout(1)));
+        assert!(
+            fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .any(|e| fs::read(e.path()).is_ok_and(|bytes| bytes == newer))
+        );
+    }
+
+    #[test]
+    fn phase_06_history_failure_does_not_disable_healthy_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        fs::write(temp.path().join("state.json.layouts"), "unrelated file").unwrap();
+        store.save(&layout(1)).unwrap();
+        assert_eq!(store.load_for_restore().unwrap(), Some(layout(1)));
+    }
+}
