@@ -3,6 +3,23 @@ use daedalus_proto::AgentState;
 use provider::Provider;
 use std::time::{Duration, Instant};
 
+/// Explain detection without echoing launch arguments or executing the provider.
+pub fn explain_provider(argv: &[String]) -> String {
+    let prompts = Provider::load(argv).map_or_else(
+        || "Generic prompts (no matching rule)".into(),
+        |rule| rule.explanation(),
+    );
+    let role = daedalus_proto::PaneRole::Agent;
+    let recovery = if crate::recovery::Session::recognize(role, Some(argv)).is_some() {
+        "explicit session UUID"
+    } else if session_provider(role, Some(argv)).is_some() {
+        "requires a SessionStart report"
+    } else {
+        "fresh shell only"
+    };
+    format!("{prompts}. Agent recovery requires confirmation. Source: {recovery}.")
+}
+
 /// Only a direct agent executable gets a launch-scoped hook credential.
 /// Never infer the provider or session from rendered text or prompt rules.
 pub(crate) fn session_provider(

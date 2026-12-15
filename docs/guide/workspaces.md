@@ -162,12 +162,38 @@ under **Previous output**, above the **Terminal restarted** divider.
 - **Resume** appears for a recognized agent session. Check the provider and session ID
   and confirm that conversation, even with recording off. Daedalus recognizes
   direct launches with a specific UUID, such as `codex resume <uuid>`,
-  `claude --session-id <uuid>` or `claude --resume <uuid>`. The provider must still have
+  `claude --session-id <uuid>`, `claude --resume <uuid>` or `agy --conversation <uuid>`.
+  The provider must still have
   that conversation. A fresh shell is available without resuming an agent.
 - **Discard** removes that saved entry and its history. Closing a live terminal or
   deliberately stopping the workspace also removes the corresponding recovery entries.
 
 ### Connect ordinary agent launches
+
+On Linux or macOS keep [the hook manager][hook-manager] and
+[the reporting script][session-report] together in a trusted, permanent directory.
+Run the following there using your daemon’s actual events socket. For Claude Code
+use `claude` and `"$HOME/.claude/settings.json"` in place of the Codex arguments.
+
+```sh
+settings="$HOME/.codex/hooks.json"
+socket="$XDG_RUNTIME_DIR/daedalus/events.sock"
+python3 -I provider_hooks.py install codex --settings "$settings" --socket "$socket"
+python3 -I provider_hooks.py status codex --settings "$settings" --socket "$socket"
+```
+
+Replace `status` with `remove` to uninstall. Use the same interpreter, script
+location and socket. The manager checks for its exact SessionStart entry, keeps
+other hooks and refuses ambiguous JSON or symlinks. Status checks configuration
+only. Complete any hook approval in the provider and start a new Agent pane.
+Remove the old entry before moving the scripts or changing sockets.
+
+Agy supports a direct local launch with a UUID and a single conversation selector
+(`--conversation`, `--resume` or `-r`). Plain Agy, latest-session shortcuts,
+remote projects, extra arguments and shell presets provide no verified Agy ID.
+They offer a fresh shell. Daedalus never infers an ID from screen output.
+
+#### Manual hook setup
 
 To make **Resume** available after launching plain `codex` or `claude`, configure
 a **SessionStart** command hook in [Codex](https://developers.openai.com/codex/hooks/)
@@ -200,8 +226,8 @@ available. Session references work independently of output recording.
 
 After restarting the daemon, open **Recovery**, inspect the provider, UUID
 and folder, then select **Resume** and confirm. Daedalus runs only
-`codex resume <uuid>` or `claude --resume <uuid>`. If the provider no longer
-has the conversation and exits with an error, refresh to open a fresh shell.
+`codex resume <uuid>`, `claude --resume <uuid>` or `agy --conversation <uuid>`.
+If the provider no longer has the conversation and exits with an error, refresh to open a fresh shell.
 
 ### Restore an earlier layout
 
@@ -592,6 +618,7 @@ reported by the remote daemon.
 
 See [keyboard shortcuts](../reference/shortcuts.md) for navigation and terminal controls.
 
+[hook-manager]: https://github.com/AraneaDev/daedalus/blob/master/scripts/provider_hooks.py
 [session-report]: https://github.com/AraneaDev/daedalus/blob/master/scripts/report-agent-session.py
 
 ## Customize labels and the window title

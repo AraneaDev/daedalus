@@ -114,6 +114,16 @@ the OS or your desktop blocks focus requests, check the in-app alert and agent r
 
 ### Customize prompt detection
 
+Claude Code, Codex and Agy have built-in prompt rules for direct launches.
+Run `daedalusd --explain-provider agy` on the daemon host to see which rules and
+recovery method apply. Supply the executable and arguments as you would at launch.
+The command exits without starting the provider or printing its arguments. Avoid
+secrets in arguments because your shell can save the command.
+
+Daedalus checks local rules first, then built-in rules, then generic prompts for
+unknown executables. A matching local rule replaces all prompt phrases for that
+launch. It cannot grant a session credential or change which program Resume runs.
+
 For agents without status reports, you can replace the built-in prompt patterns for a
 specific launch command. On the daemon host, put `providers.toml` beside `config.toml`.
 The usual Linux location is `~/.config/daedalus/providers.toml`. When the daemon uses
