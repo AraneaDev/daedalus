@@ -38,6 +38,8 @@ FRAMED_ACTIONS = {
     "terminal.new_shell",
     "terminal.paste_image",
     "terminal.save_tasks",
+    "terminal.task_trees",
+    "terminal.save_task_trees",
     "terminal.tasks",
     "terminal.resize",
     "terminal.set_pinned",

@@ -2890,3 +2890,4 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #files-list button:is(:hover, [aria-current]) { background: var(--tint); color: var(--accent); }
 #files-list small { margin-inline-start: auto; flex: none; font-variant-numeric: tabular-nums; }
 #file-content { flex-grow: 2; margin: 0; padding: var(--space-2); white-space: pre; tab-size: 4; color: var(--terminal-text); }
+#terminal-layout[data-tree] { gap: var(--split-gutter); }

@@ -108,6 +108,19 @@ record!(HistoryPageBounds {
     newer_offset: usize,
 });
 
+shape!(
+    crate::task_tree::SplitNode,
+    json!({
+        "$anchor":"taskSplitNode",
+        "description":"Up to 16 split levels. Leaves must match the tab panes in depth-first order.",
+        "anyOf":[fields(json!({"leaf":PaneId::shape()})),fields(json!({"split":fields(json!({
+            "axis":{"enum":["horizontal","vertical"]},
+            "ratio":{"type":"integer","minimum":15,"maximum":85},
+            "first":{"$ref":"#taskSplitNode"},
+            "second":{"$ref":"#taskSplitNode"}
+        }))}))]
+    })
+);
 shape!(bool, json!({"type": "boolean"}));
 shape!(String, json!({"type": "string"}));
 shape!(PathBuf, String::shape());
@@ -257,8 +270,16 @@ pub(super) fn definition(kind: ActionKind, mut request: Value) -> ActionDefiniti
             "description":"Base64 PNG, at most 1 MiB before encoding."
         });
     }
-    if kind == ActionKind::TerminalSaveTasks {
-        let tabs = &mut request["properties"]["tasks"]["properties"]["tabs"];
+    if matches!(
+        kind,
+        ActionKind::TerminalSaveTasks | ActionKind::TerminalSaveTaskTrees
+    ) {
+        let properties = if kind == ActionKind::TerminalSaveTaskTrees {
+            &mut request["properties"]["layout"]["properties"]
+        } else {
+            &mut request["properties"]
+        };
+        let tabs = &mut properties["tasks"]["properties"]["tabs"];
         tabs["maxItems"] = json!(128);
         let ratio = &mut tabs["items"]["properties"]["ratio"];
         ratio["minimum"] = json!(15);
@@ -351,6 +372,10 @@ fn description(kind: ActionKind) -> &'static str {
         AutomationStatus => "Read live workspace rules, outcomes and approved helpers",
         AutomationRule => "Set or disable a built-in automation rule for specific terminals",
         AutomationLifetime => "Choose whether an approved helper stops when its parent exits",
+        TerminalTaskTrees => "Read shared terminal tasks and nested splits",
+        TerminalSaveTaskTrees => {
+            "Save terminal tasks and nested splits against the current revision"
+        }
         TerminalTasks => "Read shared terminal task tabs and parked terminals",
         TerminalSaveTasks => "Save terminal task tabs against the current revision",
         TerminalNewShell => "Open a fresh shell beside a live terminal or in a selected directory",
@@ -580,6 +605,9 @@ fn output(kind: ActionKind) -> Value {
         AutomationStatus | AutomationRule | AutomationLifetime => {
             result("automation", super::AutomationState::reply_shape())
         }
+        TerminalTaskTrees | TerminalSaveTaskTrees => {
+            result("task_trees", crate::task_tree::TaskLayout::reply_shape())
+        }
         TerminalTasks | TerminalSaveTasks => result("tasks", super::TerminalTasks::reply_shape()),
         RecoveryGroup => result("recovered", Vec::<super::RecoveryOutcome>::reply_shape()),
         RecoveryList => result("recovery", super::RecoveryState::reply_shape()),
@@ -671,6 +699,14 @@ pub(super) fn accepts_reply(shape: &Value, value: &Value) -> bool {
 }
 
 fn matches_value(shape: &Value, value: &Value, check_formats: bool) -> bool {
+    if shape["$ref"] == "#taskSplitNode" {
+        static NODE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+        return matches_value(
+            NODE.get_or_init(crate::task_tree::SplitNode::shape),
+            value,
+            check_formats,
+        );
+    }
     if shape["not"].get("const") == Some(value) {
         return false;
     }

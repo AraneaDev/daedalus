@@ -73,6 +73,7 @@ pub(super) async fn execute(
     } else {
         None
     };
+    let mut refresh = None;
     let result =
         split_rpc_error(conn.action(RecoveryList { workspace_id }).await)?.and_then(|value| {
             match value {
@@ -91,20 +92,34 @@ pub(super) async fn execute(
                                 .find(|id| !tasks.parked.contains(id))
                                 .map(|id| {
                                     let task = tasks.tabs.iter().find(|tab| tab.panes.contains(id));
-                                    (task.map(|tab| tab.id), Some(*id))
+                                    super::TaskSelection::Focus(task.map(|tab| tab.id), Some(*id))
                                 });
-                        sink.emit(UiEvent::TerminalTasks {
-                            workspace_id,
-                            navigation,
-                            select,
-                            result: Ok(tasks.clone()),
-                        });
+                        if super::tasks::trees_supported(conn) {
+                            refresh = Some(select);
+                        } else {
+                            sink.emit(UiEvent::TerminalTasks {
+                                workspace_id,
+                                navigation,
+                                select,
+                                result: Ok(tasks.clone()),
+                            });
+                        }
                     }
                     Ok(state)
                 }
                 _ => Err("Unexpected recovery response.".into()),
             }
         });
+    if let Some(select) = refresh {
+        super::tasks::execute(
+            conn,
+            sink,
+            TerminalTaskTrees { workspace_id },
+            navigation,
+            select,
+        )
+        .await?;
+    }
     sink.emit(UiEvent::Recovery {
         workspace_id,
         session,

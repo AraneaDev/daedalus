@@ -617,6 +617,7 @@ const { closingWorkspace, confirmWorkspaceClose, updateWorkspaceCloseReview } = 
   workspaceLabel,
 });
 const terminalTasks = createTerminalTasks({
+  captureTerminalNavigation,
   session, request, execute, actionRpc, announce, labeledPanes, setPane, showDialog, inDialog, focusTerminalCapture,
   render: () => renderWorkspace(session.activeWorkspace),
 });

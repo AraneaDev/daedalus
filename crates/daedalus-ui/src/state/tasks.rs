@@ -15,6 +15,8 @@ const POSITIONS: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::
 #[derive(Default, Debug)]
 pub struct TaskViews {
     pub supported: bool,
+    pub trees_supported: bool,
+    pub trees: HashMap<WorkspaceId, daedalus_proto::task_tree::Trees>,
     pub refresh_at: Option<Instant>,
     pub pending: Option<WorkspaceId>,
     pub shared: HashMap<WorkspaceId, TerminalTasks>,
@@ -68,6 +70,13 @@ impl AppState {
     pub fn task(&self) -> Option<&TerminalTask> {
         let id = self.task_views.selected.get(&self.active_workspace_id?)?;
         self.tasks()?.tabs.iter().find(|tab| tab.id == *id)
+    }
+
+    pub fn task_tree(&self) -> Option<&daedalus_proto::task_tree::SplitNode> {
+        self.task_views
+            .trees
+            .get(&self.active_workspace_id?)?
+            .get(&self.task()?.id.to_string())
     }
 
     pub fn task_zoomed(&self) -> Option<bool> {
@@ -189,6 +198,33 @@ impl AppState {
         true
     }
 
+    pub fn reveal_saved_split(&mut self, task: Uuid, focus: Option<PaneId>, other: Option<PaneId>) {
+        if self.task().map(|tab| tab.id) != Some(task) || self.focused_pane_id() != focus {
+            return;
+        }
+        if let (Some(focus), Some(other)) = (focus, other) {
+            // A nested split always places its new sibling immediately after
+            // the focused leaf. Slide the window only as far as necessary.
+            let index = {
+                let mut members = self.task_members();
+                let Some(index) = members.position(|id| id == focus) else {
+                    return;
+                };
+                if members.next() != Some(other) {
+                    return;
+                }
+                index
+            };
+            let ws = self.active_workspace_id.expect("selected task");
+            let view = self.task_views.views.entry((ws, task)).or_default();
+            view.start = view.start.clamp(index.saturating_sub(1), index);
+            self.focused_role = POSITIONS[index - view.start];
+        }
+        if self.zoomed() {
+            self.toggle_zoom();
+        }
+    }
+
     pub fn switch_task(&mut self, target: Option<Uuid>) {
         let Some(ws) = self.active_workspace_id else {
             return;
@@ -275,6 +311,8 @@ pub enum TaskChoice {
     Prompt(TaskPrompt),
     Apply(TaskPrompt),
     Split(bool),
+    Nest(PaneId, PaneId, daedalus_proto::task_tree::Axis),
+    Flatten,
     Swap(PaneId, PaneId),
     Move(PaneId, Option<Uuid>),
     Park(PaneId),

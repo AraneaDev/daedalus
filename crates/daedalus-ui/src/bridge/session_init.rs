@@ -45,6 +45,9 @@ pub(super) async fn initialize_session(
         .iter()
         .all(|id| conn.supports(id)),
     ));
+    sink.emit(UiEvent::TaskTreesCapability(super::tasks::trees_supported(
+        conn,
+    )));
     capabilities.emit(sink.as_ref());
     sink.emit(UiEvent::TerminalResizeOwnershipCapability(
         conn.supports("terminal.take_resize_ownership"),

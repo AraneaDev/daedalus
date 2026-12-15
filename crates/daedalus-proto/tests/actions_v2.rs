@@ -502,3 +502,34 @@ fn phase_03_commit_schema() {
     let reply = json!({"result":{"type":"committed","value":"abc"},"cursor":{"epoch":Uuid::new_v4(),"sequence":0}});
     assert!(reply_matches_schema(&schema, &reply));
 }
+
+#[test]
+fn phase_09_tree_json_schema_validates_child_nodes() {
+    let key = Uuid::new_v4().to_string();
+    let panes = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let mut call = json!({
+        "request_id":Uuid::new_v4(),
+        "request":{"action":"terminal.save_task_trees","workspace_id":Uuid::new_v4(),"layout":{
+            "tasks":{"revision":0,"parked":[],"names":{},"tabs":[{
+                "id":key,"name":"Build","panes":panes,"vertical":false,"ratio":37
+            }]},
+            "trees":{(key.clone()):{"split":{"axis":"horizontal","ratio":37,
+                "first":{"leaf":panes[0]},"second":{"split":{"axis":"vertical","ratio":85,
+                "first":{"leaf":panes[1]},"second":{"leaf":panes[2]}}}}}}
+        }}
+    });
+    let accepted =
+        |value: &serde_json::Value| ActionCall::from_json(value.to_string().as_bytes()).is_ok();
+    assert!(accepted(&call));
+    for (field, invalid) in [
+        ("ratio", json!(14)),
+        ("axis", json!("diagonal")),
+        ("zoom", json!(true)),
+    ] {
+        let mut bad = call.clone();
+        bad["request"]["layout"]["trees"][&key]["split"]["second"]["split"][field] = invalid;
+        assert!(!accepted(&bad));
+    }
+    call["request_id"] = json!(null);
+    assert!(!accepted(&call));
+}

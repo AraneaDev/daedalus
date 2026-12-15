@@ -370,3 +370,8 @@ record!(HelperLink {
 });
 
 record!(AutomationState { rules: Vec<AutomationRule>, reports: Vec<AutomationReport>, helpers: Vec<HelperLink>, });
+
+record!(crate::task_tree::TaskLayout {
+    tasks: TerminalTasks,
+    trees: crate::task_tree::Trees,
+});

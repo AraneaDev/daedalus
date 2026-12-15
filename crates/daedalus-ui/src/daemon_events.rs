@@ -198,6 +198,18 @@ impl DaedalusApp {
                     }
                 }
             }
+            UiEvent::TaskTreesCapability(supported) => {
+                self.state.task_views.trees_supported = supported;
+                if !supported {
+                    self.state.task_views.trees.clear();
+                }
+            }
+            UiEvent::TerminalTaskTrees {
+                workspace_id,
+                navigation,
+                select,
+                layout,
+            } => self.receive_layout(workspace_id, navigation, select, Ok(layout)),
             UiEvent::TasksCapability(supported) => {
                 if !supported {
                     self.state.task_views = Default::default();

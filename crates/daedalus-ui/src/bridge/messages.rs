@@ -45,6 +45,17 @@ pub enum FileReply {
     Preview(daedalus_proto::actions_v2::FilePreview),
 }
 
+/// Viewer-local action to apply only after a successful, still-current reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskSelection {
+    Focus(Option<uuid::Uuid>, Option<PaneId>),
+    RevealSplit {
+        task: uuid::Uuid,
+        focus: Option<PaneId>,
+        other: Option<PaneId>,
+    },
+}
+
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
@@ -52,7 +63,7 @@ pub enum UiCommand {
     TerminalTasks {
         request: Box<daedalus_proto::actions_v2::ActionRequest>,
         navigation: u64,
-        select: Option<(Option<uuid::Uuid>, Option<PaneId>)>,
+        select: Option<TaskSelection>,
     },
     Automation {
         request: Box<daedalus_proto::actions_v2::ActionRequest>,
@@ -397,10 +408,17 @@ pub enum UiEvent {
         result: Result<(), String>,
     },
     TasksCapability(bool),
+    TaskTreesCapability(bool),
+    TerminalTaskTrees {
+        workspace_id: WorkspaceId,
+        navigation: u64,
+        select: Option<TaskSelection>,
+        layout: daedalus_proto::task_tree::TaskLayout,
+    },
     TerminalTasks {
         workspace_id: WorkspaceId,
         navigation: u64,
-        select: Option<(Option<uuid::Uuid>, Option<PaneId>)>,
+        select: Option<TaskSelection>,
         result: Result<daedalus_proto::actions_v2::TerminalTasks, String>,
     },
     TaskShell {
