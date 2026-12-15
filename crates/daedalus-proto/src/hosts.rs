@@ -19,7 +19,10 @@ pub const TOKEN_ENV_PREFIX: &str = "DAEDALUS_HOST_TOKEN_";
 
 /// Both the SSH client and external editors must run without daemon credentials.
 pub fn scrub_credentials(command: &mut std::process::Command) {
-    command.env_remove("DAEDALUS_AUTH_TOKEN");
+    command
+        .env_remove("DAEDALUS_AUTH_TOKEN")
+        .env_remove("DAEDALUS_HUMAN_TOKEN")
+        .env_remove("DAEDALUS_AUTOMATION_TOKEN");
     for (key, _) in std::env::vars_os() {
         if key
             .as_encoded_bytes()

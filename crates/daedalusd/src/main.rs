@@ -22,6 +22,9 @@ struct Args {
     /// Serve an isolated local namespace with a private generated credential.
     #[arg(long)]
     server: Option<String>,
+    /// Correlate a CLI launch with the instance that acquired the lock.
+    #[arg(long, hide = true, requires = "server")]
+    server_instance: Option<uuid::Uuid>,
     /// Linux only. Keep a single Runner alive across daemon upgrades in a private socket directory.
     #[cfg(target_os = "linux")]
     #[arg(long, num_args=1.., trailing_var_arg=false, allow_hyphen_values=true)]
@@ -71,7 +74,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("named servers require their own paths and credentials".into());
         }
-        instance = Some(named_server::Instance::acquire(&server)?);
+        instance = Some(named_server::Instance::acquire(
+            &server,
+            args.server_instance,
+        )?);
         args.auth_token = Some(server.token()?);
         args.socket = Some(server.socket_path());
         args.runtime_dir = Some(server.runtime_dir());

@@ -290,8 +290,8 @@ daedalus-ctl --host lab --server blue ping
 daedalus-ctl --host lab server stop blue
 ```
 
-Use a Unix SSH host with noninteractive SSH access, both executables on its
-PATH, and Unix socket forwarding enabled. Named commands use the saved SSH
-destination and port. The remote CLI resolves the socket and passes its own
-credential over SSH for RPC forwarding. The saved host socket and token stay
+Use a Unix SSH host with noninteractive SSH access and both executables on its
+PATH. Named commands use the saved SSH destination and port. The remote CLI
+authenticates locally and relays RPC over the same SSH session. The named
+credential stays on the remote host. The saved host socket and token stay
 unchanged. A missing server fails without connecting to the default daemon.

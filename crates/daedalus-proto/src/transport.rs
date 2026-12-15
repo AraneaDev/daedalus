@@ -119,7 +119,9 @@ impl TransportProcess {
 }
 
 impl IpcStream {
-    pub(crate) fn from_process(mut child: tokio::process::Child) -> Self {
+    /// Own a newly spawned transport with piped stdin and stdout.
+    /// Panics if the process has no PID or either pipe is missing.
+    pub fn from_process(mut child: tokio::process::Child) -> Self {
         let (cancel, closed) = tokio::sync::oneshot::channel();
         let process = TransportProcess {
             id: child.id().expect("newly spawned child"),

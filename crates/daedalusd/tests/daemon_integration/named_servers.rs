@@ -4,8 +4,9 @@ use tokio::process::Child;
 
 async fn start(root: &Path, name: &str) -> (Child, IpcStream, PathBuf) {
     let dir = root.join("daedalus").join(format!("server-{name}"));
+    let launch = uuid::Uuid::new_v4().to_string();
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_daedalusd"))
-        .args(["--server", name])
+        .args(["--server", name, "--server-instance", &launch])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", root)
@@ -26,6 +27,7 @@ async fn start(root: &Path, name: &str) -> (Child, IpcStream, PathBuf) {
     })
     .await
     .unwrap();
+    assert_eq!(fs::read_to_string(dir.join("instance")).unwrap(), launch);
     let token = fs::read_to_string(dir.join("token")).unwrap();
     assert_eq!(
         send_rpc(&mut stream, 1, ClientMessage::Authenticate { token }).await,

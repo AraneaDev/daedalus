@@ -11,7 +11,7 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    pub(crate) fn acquire(server: &NamedServer) -> io::Result<Self> {
+    pub(crate) fn acquire(server: &NamedServer, launch: Option<Uuid>) -> io::Result<Self> {
         #[cfg(unix)]
         {
             let uid = nix::unistd::Uid::effective().as_raw();
@@ -31,7 +31,7 @@ impl Instance {
             .write(true)
             .open(server.runtime_dir().join("instance.lock"))?;
         lock.try_lock().map_err(io::Error::from)?;
-        let id = Uuid::new_v4();
+        let id = launch.unwrap_or_else(Uuid::new_v4);
         let mut instance = tempfile::NamedTempFile::new_in(server.runtime_dir())?;
         write!(instance, "{id}")?;
         instance.persist(server.runtime_dir().join("instance"))?;

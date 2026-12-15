@@ -1,7 +1,7 @@
 use crate::client::{ClientError, DaemonClient};
 use daedalus_proto::{ClientMessage, NamedServer, ResponsePayload, remote::SshTarget};
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
@@ -19,14 +19,15 @@ pub(crate) enum Action {
     Stop { name: String },
     /// Internal SSH handoff. Never include a credential in command arguments.
     #[command(hide = true)]
-    Resolve { name: String },
+    Relay { name: String },
 }
 
 fn remote_command(
     target: &SshTarget,
     action: &Action,
 ) -> Result<tokio::process::Command, ClientError> {
-    let mut cmd = tokio::process::Command::new("ssh");
+    let mut cmd = std::process::Command::new("ssh");
+    daedalus_proto::hosts::scrub_credentials(&mut cmd);
     cmd.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
     if let Some(port) = target.port {
         cmd.arg("-p").arg(port.to_string());
@@ -41,72 +42,100 @@ fn remote_command(
         Action::Create { name } => Some(("create", name)),
         Action::Connect { name } => Some(("connect", name)),
         Action::Stop { name } => Some(("stop", name)),
-        Action::Resolve { name } => Some(("resolve", name)),
+        Action::Relay { name } => Some(("relay", name)),
     };
     if let Some((verb, name)) = pair {
         cmd.arg(verb).arg(NamedServer::new(name)?.name());
     } else {
         cmd.arg("list");
     }
+    let mut cmd = tokio::process::Command::from(cmd);
     cmd.stdin(Stdio::null()).kill_on_drop(true);
     Ok(cmd)
 }
 
-pub(crate) async fn resolve(
+async fn local_client(server: &NamedServer) -> Result<DaemonClient, ClientError> {
+    DaemonClient::connect_with_auth(&server.socket_path(), Some(&server.token()?)).await
+}
+
+pub(crate) async fn connect(
     name: &str,
     host: Option<&str>,
     profile: &Path,
-) -> Result<(PathBuf, Option<String>), ClientError> {
+) -> Result<DaemonClient, ClientError> {
     let server = NamedServer::new(name)?;
-    let Some(alias) = host else {
-        return Ok((server.socket_path(), Some(server.token()?)));
-    };
-    let endpoint = super::host::lookup(profile, alias)?.endpoint;
-    let target = SshTarget::parse(&endpoint)?;
-    let mut command = remote_command(&target, &Action::Resolve { name: name.into() })?;
-    let result = timeout(Duration::from_secs(20), command.output()).await??;
-    if !result.status.success() {
-        return Err("cannot resolve named server over SSH".into());
+    timeout(Duration::from_secs(20), async {
+        let Some(alias) = host else {
+            return local_client(&server).await;
+        };
+        let target = SshTarget::parse(&super::host::lookup(profile, alias)?.endpoint)?;
+        let mut command = remote_command(&target, &Action::Relay { name: name.into() })?;
+        let child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut client = DaemonClient::from_ssh_relay(child);
+        // Verify the authenticated relay before sending the user's command.
+        version(&mut client).await?;
+        Ok(client)
+    })
+    .await?
+}
+
+async fn version(client: &mut DaemonClient) -> Result<String, ClientError> {
+    match client.request(ClientMessage::Ping).await? {
+        ResponsePayload::Pong(info) => Ok(info.version),
+        _ => Err("expected a daemon pong".into()),
     }
-    let (path, token): (String, Uuid) =
-        serde_json::from_slice(&result.stdout).map_err(|_| "invalid SSH server response")?;
-    if !path.starts_with('/')
-        || path.contains(['?', ':', '%'])
-        || !path.ends_with(&format!("/server-{name}/rpc.sock"))
-    {
-        return Err("invalid remote server socket".into());
-    }
-    let authority = endpoint["ssh://".len()..]
-        .split(['/', '?'])
-        .next()
-        .unwrap_or_default();
-    let socket = format!("ssh://{authority}{path}");
-    SshTarget::parse(&socket)?;
-    Ok((socket.into(), Some(token.to_string())))
 }
 
 async fn ping(server: &NamedServer) -> Result<String, ClientError> {
-    check_endpoint(
-        &server.socket_path(),
-        Some(&server.token()?),
-        Duration::from_secs(3),
-    )
-    .await
-}
-
-async fn check_endpoint(
-    socket: &Path,
-    token: Option<&str>,
-    deadline: Duration,
-) -> Result<String, ClientError> {
-    timeout(deadline, async {
-        let mut client = DaemonClient::connect_with_auth(socket, token).await?;
-        match client.request(ClientMessage::Ping).await? {
-            ResponsePayload::Pong(info) => Ok(info.version),
-            _ => Err("expected a daemon pong".into()),
-        }
+    timeout(Duration::from_secs(3), async {
+        version(&mut local_client(server).await?).await
     })
     .await?
+}
+
+// Authenticate on the SSH host and relay the same open stream. A second SSH
+// login could land on another machine even when the alias is unchanged.
+async fn relay(server: &NamedServer) -> Result<(), ClientError> {
+    use std::io::{IsTerminal, Read};
+    use tokio::io::AsyncWriteExt;
+    if std::io::stdin().is_terminal() || std::io::stdout().is_terminal() {
+        return Err("SSH pipes required".into());
+    }
+    let client = timeout(Duration::from_secs(10), local_client(server)).await??;
+    let (mut reader, mut writer) = tokio::io::split(client.into_stream());
+    // A blocked stdin read must not hold the Tokio runtime open on daemon EOF.
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    std::thread::Builder::new()
+        .name("server-stdin".into())
+        .spawn(move || {
+            let mut input = std::io::stdin().lock();
+            let mut buf = [0; 16384];
+            loop {
+                let count = match input.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                if tx.blocking_send(buf[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+        })?;
+    let mut output = tokio::io::stdout();
+    tokio::select! {
+        result = tokio::io::copy(&mut reader, &mut output) => { result?; }
+        result = async {
+            while let Some(bytes) = rx.recv().await {
+                writer.write_all(&bytes).await?;
+            }
+            writer.shutdown().await
+        } => result?,
+    }
+    Ok(())
 }
 
 async fn create(server: &NamedServer) -> Result<(), ClientError> {
@@ -115,13 +144,17 @@ async fn create(server: &NamedServer) -> Result<(), ClientError> {
     }
     let executable = std::env::current_exe()?
         .with_file_name(format!("daedalusd{}", std::env::consts::EXE_SUFFIX));
-    let mut command = tokio::process::Command::new(if executable.is_file() {
+    let mut command = std::process::Command::new(if executable.is_file() {
         executable
     } else {
         "daedalusd".into()
     });
+    daedalus_proto::hosts::scrub_credentials(&mut command);
+    let mut command = tokio::process::Command::from(command);
+    let launch = Uuid::new_v4().to_string();
+    let instance = server.runtime_dir().join("instance");
     command
-        .args(["--server", server.name()])
+        .args(["--server", server.name(), "--server-instance", &launch])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -130,9 +163,6 @@ async fn create(server: &NamedServer) -> Result<(), ClientError> {
         "DAEDALUS_EVENTS_SOCKET",
         "DAEDALUS_RUNTIME_DIR",
         "DAEDALUS_STATE_FILE",
-        "DAEDALUS_AUTH_TOKEN",
-        "DAEDALUS_HUMAN_TOKEN",
-        "DAEDALUS_AUTOMATION_TOKEN",
         "DAEDALUS_PANE_ID",
         "DAEDALUS_WORKSPACE_ID",
         "DAEDALUS_PANE_ROLE",
@@ -142,7 +172,7 @@ async fn create(server: &NamedServer) -> Result<(), ClientError> {
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn()?;
-    timeout(Duration::from_secs(15), async {
+    let startup = timeout(Duration::from_secs(15), async {
         loop {
             if child.try_wait()?.is_some() {
                 return Err::<(), ClientError>(
@@ -150,14 +180,23 @@ async fn create(server: &NamedServer) -> Result<(), ClientError> {
                         .into(),
                 );
             }
-            if ping(server).await.is_ok() && child.try_wait()?.is_none() {
+            if fs::read_to_string(&instance).is_ok_and(|id| id == launch)
+                && ping(server).await.is_ok()
+                && child.try_wait()?.is_none()
+            {
                 return Ok(());
             }
             sleep(Duration::from_millis(100)).await;
         }
     })
     .await
-    .map_err(|_| "daemon startup timed out, check server list")??;
+    .unwrap_or_else(|_| Err("daemon startup timed out".into()));
+    if let Err(error) = startup {
+        if child.try_wait()?.is_none() {
+            child.kill().await?;
+        }
+        return Err(error);
+    }
     println!("{} started", server.name());
     Ok(())
 }
@@ -188,14 +227,7 @@ pub(crate) async fn execute(
     profile: &Path,
 ) -> Result<(), ClientError> {
     if let Some(alias) = host {
-        if let Action::Connect { name } = &action {
-            let (socket, token) = resolve(name, host, profile).await?;
-            let version =
-                check_endpoint(&socket, token.as_deref(), Duration::from_secs(15)).await?;
-            println!("{name} daedalusd v{version}");
-            return Ok(());
-        }
-        if matches!(action, Action::Resolve { .. }) {
+        if matches!(action, Action::Relay { .. }) {
             return Err("local operation required".into());
         }
         let target = SshTarget::parse(&super::host::lookup(profile, alias)?.endpoint)?;
@@ -238,18 +270,7 @@ pub(crate) async fn execute(
             let version = ping(&NamedServer::new(&name)?).await?;
             println!("{name} daedalusd v{version}");
         }
-        Action::Resolve { name } => {
-            use std::io::IsTerminal;
-            if std::io::stdout().is_terminal() {
-                return Err("SSH pipe required".into());
-            }
-            let server = NamedServer::new(&name)?;
-            ping(&server).await?;
-            println!(
-                "{}",
-                serde_json::to_string(&(server.socket_path(), server.token()?))?
-            );
-        }
+        Action::Relay { name } => relay(&NamedServer::new(&name)?).await?,
     }
     Ok(())
 }

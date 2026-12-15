@@ -556,10 +556,12 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         .config
         .unwrap_or_else(daedalus_proto::default_config_file_path);
     if (cli.server.is_some() || matches!(cli.command, Commands::Server { .. }))
-        && cli
+        && (cli
             .auth_token
             .as_deref()
             .is_some_and(|token| token.starts_with("dagent."))
+            || std::env::var_os("DAEDALUS_AUTH_TOKEN")
+                .is_some_and(|token| token.as_encoded_bytes().starts_with(b"dagent.")))
     {
         return Err("named server management requires an unscoped shell".into());
     }
@@ -600,7 +602,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         }
         return commands::host::execute(action, &profile).await;
     }
-    if let Some(name) = cli.server {
+    if cli.server.is_some() {
         if matches!(cli.command, Commands::Agent(_))
             && ["DAEDALUS_PANE_ID", "DAEDALUS_WORKSPACE_ID"]
                 .iter()
@@ -608,11 +610,8 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         {
             return Err("agent --server requires an unscoped shell".into());
         }
-        let (endpoint, token) =
-            commands::server::resolve(&name, cli.host.as_deref(), &profile).await?;
-        cli.socket = Some(endpoint);
-        cli.auth_token = token;
-    } else if let Some(name) = cli.host {
+        cli.auth_token = None;
+    } else if let Some(name) = &cli.host {
         if dae || matches!(cli.command, Commands::Service { .. }) {
             return Err("this command does not accept --host".into());
         }
@@ -629,7 +628,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
                     .into(),
             );
         }
-        let (endpoint, token) = commands::host::resolve(&profile, &name)?;
+        let (endpoint, token) = commands::host::resolve(&profile, name)?;
         cli.socket = Some(endpoint);
         cli.auth_token = token;
     }
@@ -654,7 +653,11 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         return commands::rpc_actions::print_catalog(version);
     }
 
-    let mut client = DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?;
+    let mut client = if let Some(name) = cli.server {
+        commands::server::connect(&name, cli.host.as_deref(), &profile).await?
+    } else {
+        DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?
+    };
 
     match cli.command {
         Commands::Rpc {
