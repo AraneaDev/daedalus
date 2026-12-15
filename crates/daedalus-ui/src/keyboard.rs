@@ -135,7 +135,17 @@ impl DaedalusApp {
         let shortcut = if activate_find_control {
             Some(UiAction::SearchActivateControl)
         } else {
-            terminal_shortcut
+            overlay
+                .is_none()
+                .then(|| {
+                    self.ui_config.personalization.shortcut(
+                        logical_key,
+                        self.modifiers,
+                        cfg!(target_os = "macos"),
+                    )
+                })
+                .flatten()
+                .or(terminal_shortcut)
         };
         let action = shortcut.unwrap_or_else(|| {
             let modes = self

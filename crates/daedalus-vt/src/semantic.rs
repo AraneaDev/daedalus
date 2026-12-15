@@ -76,6 +76,7 @@ pub struct CommandTracker {
     engine: Box<dyn VtEngine>,
     status: PaneStatus,
     cwd: Option<PathBuf>,
+    cwd_host: String,
     last_exit_code: Option<i32>,
     last_failure_trace: Option<FailureTrace>,
     prompt_input_start: Option<(u64, u16)>,
@@ -94,6 +95,7 @@ impl CommandTracker {
             engine,
             status: PaneStatus::Starting,
             cwd: None,
+            cwd_host: String::new(),
             last_exit_code: None,
             last_failure_trace: None,
             prompt_input_start: None,
@@ -172,7 +174,8 @@ impl CommandTracker {
                     activity.attention_seq = activity.attention_seq.saturating_add(1);
                 }
                 SemanticEvent::TerminalReply(bytes) => outcome.terminal_replies.extend(bytes),
-                SemanticEvent::CwdChanged(path) => {
+                SemanticEvent::CwdChanged { host, path } => {
+                    self.cwd_host = host;
                     self.cwd = Some(path);
                     outcome.status_changed.push((self.status, self.cwd.clone()));
                 }
@@ -245,6 +248,12 @@ impl CommandTracker {
 
     pub fn status(&self) -> PaneStatus {
         self.status
+    }
+
+    /// The OSC 7 authority belongs to the same report as `cwd`. An empty
+    /// authority denotes a local file URI.
+    pub fn cwd_host(&self) -> &str {
+        &self.cwd_host
     }
 
     pub fn cwd(&self) -> Option<&PathBuf> {

@@ -76,10 +76,13 @@ All successful replies include an event cursor.
 | `terminal.failure_trace` | Read | `pane_id` | `FailureTrace` |
 | `terminal.forward_failure` | Write | `agent_pane_id`, `runner_pane_id` | `forwarded` |
 | `terminal.input` | Write | `pane_id`, `submit`, `text` | `Ok` |
+| `terminal.new_shell` | Write | `cols`, `cwd` (optional), `rows`, `sibling` (optional), `workspace_id` | `PaneSpawned` |
 | `terminal.paste` | Write | `pane_id`, `text` | `Ok` |
+| `terminal.paste_image` | Write | `pane_id`, `png`, `workspace_id` | `Ok` |
 | `terminal.preview_image` | Read | `path`, `workspace_id` | `ImagePreview` |
 | `terminal.replace_agent` | Write | `cols`, `command` (optional), `old_pane_id` (optional), `rows`, `workspace_id` | `PaneSpawned` |
 | `terminal.resize` | Write | `cols`, `pane_id`, `rows` | `Ok` |
+| `terminal.save_tasks` | Write | `tasks`, `workspace_id` | `tasks` |
 | `terminal.scrollback` | Read | `count`, `offset_from_bottom`, `pane_id` | `ScrollbackRows` |
 | `terminal.scrollback_at` | Read | `abs_row`, `count`, `history_generation`, `pane_id` | `ScrollbackAt` |
 | `terminal.search` | Read | `case_sensitive`, `pane_id`, `query` | `SearchMatches` |
@@ -88,6 +91,7 @@ All successful replies include an event cursor.
 | `terminal.snapshot` | Read | `pane_id` | `Snapshot` |
 | `terminal.spawn` | Write | `cols`, `command` (optional), `env`, `role`, `rows`, `shell` (optional), `workspace_id` | `PaneSpawned` |
 | `terminal.take_resize_ownership` | Write | `pane_id` | `resize_owner` |
+| `terminal.tasks` | Read | `workspace_id` | `tasks` |
 | `terminal.updates` | Read | `after` (optional), `pane_id` | `terminal` |
 | `widget.activate` | Write | `action_id` (optional), `cols`, `revision`, `rows`, `widget`, `workspace_id` | `WidgetAction` |
 | `widget.create` | Write | `revision`, `widget`, `workspace_id` | `Workbench` or `WorkbenchConflict` |

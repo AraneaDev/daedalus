@@ -1,3 +1,4 @@
+import { startPersonalization } from "./workbench-personalization.js";
 import { byId, on, setValue, storageGet, storageSet, valueOf } from "./workbench-ui.js";
 
 function readBrowserPreference(key, fallback) {
@@ -38,6 +39,7 @@ function startBrowserPreferences({ setTheme, scheduleResize }) {
   }
 
   syncBrowserPreferences();
+  startPersonalization({ setTheme, scheduleResize });
   on("preference-theme", "change", () => setTheme(valueOf("preference-theme")));
   on("preference-agent", "change", () => writeBrowserPreference("default-agent", valueOf("preference-agent")));
   on("preference-font", "input", ({ currentTarget }) => saveBrowserFont(currentTarget.valueAsNumber));

@@ -54,7 +54,7 @@ export function createFailureView({
       }
       showTerminalSurface();
       setPane(runner);
-      await showFailure(from);
+      if (paneId() === runner) await showFailure(from);
       return;
     }
     showTerminalSurface();
@@ -70,7 +70,7 @@ export function createFailureView({
       return;
     }
     setPane(runner);
-    await showFailure();
+    if (paneId() === runner) await showFailure();
   }
   async function showFailure(from) {
     const dialog = byId("failure-dialog");

@@ -4,7 +4,7 @@ const knownReads = new Set([
   "recovery.list", "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
   "client.sessions.list", "client.request.status",
   "worktree.list", "setup.inspect",
-  "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.scrollback_at", "terminal.search",
+  "terminal.tasks", "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.scrollback_at", "terminal.search",
   "terminal.failure_trace", "terminal.preview_image",
   "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
   "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
@@ -38,7 +38,7 @@ export function createTransport({ session, sessionId, reconcile }) {
     if (!session.token) throw new Error("Open the workbench link printed by the daemon to connect.");
     const headers = { Authorization: "Bearer " + session.token };
     const options = { headers, signal: AbortSignal.timeout(mutates ? 120000 : 6000) };
-    const workbenchData = /^\/api\/v2\/actions\/(?:settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
+    const workbenchData = /^\/api\/v2\/actions\/(?:terminal\.(?:tasks|save_tasks)$|settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
     if (payload) {
       options.method = "POST";
       headers["Content-Type"] = "application/json";

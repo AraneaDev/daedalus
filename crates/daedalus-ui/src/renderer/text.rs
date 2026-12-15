@@ -309,6 +309,7 @@ pub struct TextRenderer {
     font_size_logical: f32,
     font_size_px: f32,
     line_height_px: f32,
+    spacing: (f32, f32),
     cell_w: f32,
     cell_h: f32,
     pane_buffers: HashMap<PaneId, CachedPaneRows>,
@@ -380,6 +381,7 @@ impl TextRenderer {
             font_size_logical: clamped_logical,
             font_size_px: clamped_logical * s,
             line_height_px: line_height_logical * s,
+            spacing: (1., 1.),
             cell_w,
             cell_h,
             pane_buffers: HashMap::new(),
@@ -415,14 +417,29 @@ impl TextRenderer {
             return false;
         }
         self.font_size_logical = clamped;
+        self.remeasure()
+    }
+
+    pub(super) fn set_spacing(&mut self, width: f32, height: f32) -> bool {
+        if self.spacing == (width, height) {
+            return false;
+        }
+        self.spacing = (width, height);
+        self.remeasure()
+    }
+
+    fn remeasure(&mut self) -> bool {
+        let clamped = self.font_size_logical;
         self.font_size_px = clamped * self.scale_factor;
-        self.line_height_px = line_height_for_font_size(clamped) * self.scale_factor;
+        self.line_height_px =
+            line_height_for_font_size(clamped) * self.scale_factor * self.spacing.1;
         let (cw, ch) = measure_cell_size_for_font(
             &mut self.font_system,
             self.mono_family_name.as_deref(),
             clamped,
             self.scale_factor,
         );
+        let (cw, ch) = (cw * self.spacing.0, ch * self.spacing.1);
         let metrics_changed = (cw - self.cell_w).abs() > 1e-4 || (ch - self.cell_h).abs() > 1e-4;
         self.cell_w = cw;
         self.cell_h = ch;
@@ -441,17 +458,7 @@ impl TextRenderer {
         let s = sanitize_scale(scale_factor);
         if (s - self.scale_factor).abs() > 1e-4 {
             self.scale_factor = s;
-            self.font_size_px = self.font_size_logical * s;
-            self.line_height_px = line_height_for_font_size(self.font_size_logical) * s;
-            let (cw, ch) = measure_cell_size_for_font(
-                &mut self.font_system,
-                self.mono_family_name.as_deref(),
-                self.font_size_logical,
-                s,
-            );
-            self.cell_w = cw;
-            self.cell_h = ch;
-            self.pane_buffers.clear();
+            self.remeasure();
         }
     }
 
@@ -575,6 +582,10 @@ impl TextRenderer {
                 .as_deref()
                 .map_or(Family::Monospace, Family::Name);
 
+            // Cosmic Text expresses letter spacing in ems. Keep shaped rows
+            // aligned with the adjusted grid used for selection and hit-testing.
+            let extra = (self.cell_w - self.cell_w / self.spacing.0) / self.font_size_px;
+            let attrs = Attrs::new().family(family).letter_spacing(extra);
             if needs_full_rebuild {
                 for (row_idx, grid_row) in visible_rows.iter().take(row_count).enumerate() {
                     shape_terminal_row(
@@ -583,7 +594,7 @@ impl TextRenderer {
                         grid_row,
                         metrics,
                         viewport_width,
-                        family,
+                        &attrs,
                         theme,
                     );
                 }
@@ -597,7 +608,7 @@ impl TextRenderer {
                             &visible_rows[row_idx],
                             metrics,
                             viewport_width,
-                            family,
+                            &attrs,
                             theme,
                         );
                     }
@@ -1147,7 +1158,7 @@ fn shape_terminal_row(
     row: &GridRow,
     metrics: Metrics,
     viewport_width: f32,
-    family: Family<'_>,
+    attrs: &Attrs<'_>,
     theme: &Theme,
 ) {
     buffer.set_metrics(metrics);
@@ -1158,16 +1169,14 @@ fn shape_terminal_row(
     );
 
     let spans = build_row_spans(row, theme);
-    let default_attrs = Attrs::new()
-        .family(family)
-        .color(theme.text_primary.to_glyphon_color());
+    let default_attrs = attrs.clone().color(theme.text_primary.to_glyphon_color());
 
     if spans.is_empty() {
         buffer.set_text("", &default_attrs, Shaping::Advanced, None);
     } else {
         buffer.set_rich_text(
             spans.iter().map(|span| {
-                let mut attrs = Attrs::new().family(family).color(span.color);
+                let mut attrs = attrs.clone().color(span.color);
                 if span.bold {
                     attrs = attrs.weight(Weight::BOLD);
                 }

@@ -16,6 +16,12 @@ impl AppState {
         if self.connection != ConnectionState::Connected || self.pane_id_at(role).is_some() {
             return None;
         }
+        if self.task().is_some() && self.task_positions().is_empty() {
+            return Some((
+                "No visible terminals in this task",
+                Some("Open Tasks to start a shell or restore a parked terminal."),
+            ));
+        }
         if self.panel_preset(role).is_some() {
             return Some(if self.panel_assignment(role).is_some() {
                 (
@@ -91,6 +97,7 @@ impl AppState {
             self.close_search();
         }
         self.focused_role = role;
+        self.confirm_terminal_focus();
     }
 
     pub fn focused_divider(&self) -> Option<crate::layout::types::Divider> {
@@ -109,7 +116,7 @@ impl AppState {
 
     /// True when the focused role fills the workspace instead of the split view.
     pub fn zoomed(&self) -> bool {
-        self.zoomed
+        self.task_zoomed().unwrap_or(self.zoomed)
     }
 
     pub fn set_zoomed(&mut self, zoomed: bool) {
@@ -117,19 +124,44 @@ impl AppState {
     }
 
     pub fn toggle_zoom(&mut self) {
-        self.zoomed = !self.zoomed;
+        if let Some(id) = self.task().map(|tab| tab.id) {
+            self.toggle_task_zoom(id);
+        } else {
+            self.zoomed = !self.zoomed;
+        }
     }
 
     /// Repeating a role shortcut visits each live terminal assigned to that role.
     pub fn focus_role_shortcut(&mut self, role: PaneRole) {
         self.advance_terminal_navigation();
         self.terminal_tab_scroll = None;
+        if self.task().is_some() {
+            let choices: Vec<_> = self
+                .active_workspace()
+                .into_iter()
+                .flat_map(|ws| self.visible_terminal_tabs(ws))
+                .filter(|(id, _)| self.panes[id].summary.role == role)
+                .map(|(id, _)| id)
+                .collect();
+            if !choices.is_empty() {
+                let index = choices
+                    .iter()
+                    .position(|id| Some(*id) == self.focused_pane_id())
+                    .map_or(0, |i| (i + 1) % choices.len());
+                self.select_position(role, choices[index]);
+                self.confirm_terminal_focus();
+            }
+            self.close_search();
+            return;
+        }
         let current = self.pane_id_for_role(role);
         let target = if self.focused_process_role() == role
             && let Some(ws) = self.active_workspace()
             && let Some(current) = current
         {
-            let mut candidates = self.workspace_panes(ws).filter(|pane| pane.role == role);
+            let mut candidates = self
+                .workspace_panes(ws)
+                .filter(|pane| pane.role == role && self.available_in_default(ws, pane.id));
             let first = candidates.clone().next().map(|pane| pane.id);
             candidates.find(|pane| pane.id == current);
             candidates.next().map(|pane| pane.id).or(first)
@@ -138,6 +170,7 @@ impl AppState {
         };
         if let Some(id) = target {
             self.select_position(role, id);
+            self.confirm_terminal_focus();
         } else if !self.custom_panels() {
             self.focused_role = role;
         }
@@ -147,24 +180,44 @@ impl AppState {
     /// Moves focus directionally across the fixed 3-pane semantic layout:
     /// `Agent` (left) <-> `Service` (right-top) / `Runner` (right-bottom).
     pub fn focus_direction(&mut self, dir: FocusDirection, stacked: bool) -> PaneRole {
-        let next = match (self.focused_role, dir) {
-            (PaneRole::Agent, FocusDirection::Down) if stacked => PaneRole::Service,
-            (PaneRole::Service, FocusDirection::Up) if stacked => PaneRole::Agent,
-            (PaneRole::Agent, FocusDirection::Right) if !stacked => PaneRole::Service,
-            (PaneRole::Service, FocusDirection::Left)
-            | (PaneRole::Runner, FocusDirection::Left)
-                if !stacked =>
-            {
-                PaneRole::Agent
+        let next = if let Some(task) = self.task() {
+            let positions = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
+            let index = positions
+                .iter()
+                .position(|p| *p == self.focused_role)
+                .unwrap_or_default();
+            let step = match (task.vertical, dir) {
+                (true, FocusDirection::Down) | (false, FocusDirection::Right) => 1,
+                (true, FocusDirection::Up) | (false, FocusDirection::Left) => -1,
+                _ => 0,
+            };
+            let next = index.saturating_add_signed(step);
+            if next < self.task_positions().len() {
+                positions[next]
+            } else {
+                self.focused_role
             }
-            (PaneRole::Service, FocusDirection::Down) => PaneRole::Runner,
-            (PaneRole::Runner, FocusDirection::Up) => PaneRole::Service,
-            (role, _) => role,
+        } else {
+            match (self.focused_role, dir) {
+                (PaneRole::Agent, FocusDirection::Down) if stacked => PaneRole::Service,
+                (PaneRole::Service, FocusDirection::Up) if stacked => PaneRole::Agent,
+                (PaneRole::Agent, FocusDirection::Right) if !stacked => PaneRole::Service,
+                (PaneRole::Service, FocusDirection::Left)
+                | (PaneRole::Runner, FocusDirection::Left)
+                    if !stacked =>
+                {
+                    PaneRole::Agent
+                }
+                (PaneRole::Service, FocusDirection::Down) => PaneRole::Runner,
+                (PaneRole::Runner, FocusDirection::Up) => PaneRole::Service,
+                (role, _) => role,
+            }
         };
         if next != self.focused_role {
             self.advance_terminal_navigation();
+            self.focused_role = next;
+            self.confirm_terminal_focus();
         }
-        self.focused_role = next;
         next
     }
 
@@ -180,7 +233,14 @@ impl AppState {
         .filter_map(|position| self.pane_at(position))
         .find(|pane| pane.summary.role == role)
         .map(|pane| pane.summary.id)
-        .or_else(|| self.pane_id_in_workspace(self.active_workspace()?, role))
+        .or_else(|| {
+            if self.task().is_some() {
+                self.task_members()
+                    .find(|id| self.panes[id].summary.role == role)
+            } else {
+                self.pane_id_in_workspace(self.active_workspace()?, role)
+            }
+        })
     }
 
     pub(super) fn pane_id_in_workspace(
@@ -189,15 +249,15 @@ impl AppState {
         role: PaneRole,
     ) -> Option<PaneId> {
         if let Some(id) = self.selected_panes.get(&(ws.id, role))
-            && self
-                .workspace_panes(ws)
-                .any(|pane| pane.id == *id && pane.role == role)
+            && self.workspace_panes(ws).any(|pane| {
+                pane.id == *id && pane.role == role && self.available_in_default(ws, *id)
+            })
         {
             return Some(*id);
         }
         self.workspace_panes(ws)
             .rev()
-            .find(|pane| pane.role == role)
+            .find(|pane| pane.role == role && self.available_in_default(ws, pane.id))
             .map(|pane| pane.id)
     }
 
@@ -234,7 +294,12 @@ impl AppState {
                 let ordinal = ordinals.entry(base).or_insert(0usize);
                 *ordinal += 1;
                 let name = self
-                    .session_name(pane.id)
+                    .task_views
+                    .shared
+                    .get(&ws.id)
+                    .and_then(|tasks| tasks.names.get(&pane.id.to_string()))
+                    .map(String::as_str)
+                    .or_else(|| self.session_name(pane.id))
                     .map(str::to_owned)
                     .unwrap_or_else(|| {
                         if totals[base] > 1 {
@@ -303,7 +368,23 @@ impl AppState {
         if self.terminal_close_modal.target == Some(id) {
             self.terminal_close_modal.close();
         }
-        let focused = self.focused_pane_id() == Some(id);
+        let previous = self.focused_pane_id();
+        let focused = previous == Some(id);
+        let in_task = self.task().is_some();
+        let visible = self
+            .active_workspace()
+            .filter(|_| focused && self.zoomed() && !in_task)
+            .map(|ws| self.visible_terminal_tabs(ws))
+            .unwrap_or_default();
+        let adjacent = visible
+            .iter()
+            .position(|(pane, _)| *pane == id)
+            .and_then(|i| {
+                visible
+                    .get(i + 1)
+                    .or_else(|| i.checked_sub(1).and_then(|n| visible.get(n)))
+            })
+            .map(|(pane, _)| *pane);
         self.session_names.remove(&id);
         self.panes.remove(&id);
         self.selected_panes.retain(|_, pane| *pane != id);
@@ -314,34 +395,35 @@ impl AppState {
         {
             self.close_search();
         }
-        let mut adjacent = None;
         for ws in &mut self.workspaces {
             if let Some(index) = ws.panes.iter().position(|pane| *pane == id) {
                 ws.panes.remove(index);
-                if focused && self.zoomed {
-                    // Keep the next tab under the same pointer; at the end, step left.
-                    adjacent = ws
-                        .panes
-                        .get(index)
-                        .or_else(|| ws.panes.last())
-                        .and_then(|id| self.panes.get(id))
-                        .map(|pane| (ws.id, pane.summary.role, pane.summary.id));
-                }
                 break;
             }
         }
-        if let Some((workspace, role, pane)) = adjacent {
-            self.select_session_automatically(workspace, role, pane);
+        if in_task && !focused {
+            self.restore_panel_focus(previous);
+        } else if let Some(pane) = adjacent.and_then(|id| self.panes.get(&id)) {
+            self.select_session_automatically(
+                pane.summary.workspace_id,
+                pane.summary.role,
+                pane.summary.id,
+            );
         } else if focused {
             self.focus_available_session();
         }
     }
 
     pub(super) fn focus_available_session(&mut self) {
+        if self.task().is_some() {
+            self.restore_task_focus();
+            return;
+        }
         if self.focused_pane_id().is_none()
-            && let Some(pane) = self
-                .active_workspace()
-                .and_then(|ws| self.workspace_panes(ws).next())
+            && let Some(pane) = self.active_workspace().and_then(|ws| {
+                self.workspace_panes(ws)
+                    .find(|p| self.available_in_default(ws, p.id))
+            })
         {
             self.select_position(pane.role, pane.id);
         }
@@ -354,6 +436,9 @@ impl AppState {
     pub fn select_session(&mut self, workspace: WorkspaceId, role: PaneRole, pane: PaneId) {
         self.advance_terminal_navigation();
         self.select_session_automatically(workspace, role, pane);
+        if self.active_workspace_id == Some(workspace) && self.focused_pane_id() == Some(pane) {
+            self.confirm_terminal_focus();
+        }
     }
 
     pub fn select_session_automatically(
@@ -412,7 +497,7 @@ impl AppState {
         Some(TerminalTabScope {
             workspace: self.active_workspace_id?,
             pane: self.focused_pane_id()?,
-            zoomed: self.zoomed,
+            zoomed: self.zoomed(),
         })
     }
 

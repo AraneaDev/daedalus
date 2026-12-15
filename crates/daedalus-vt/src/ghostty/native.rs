@@ -86,7 +86,10 @@ extern "C" fn dd_ghostty_event(
             .ok()
             .and_then(parse_osc7_file_uri)
         {
-            Some(path) => SemanticEvent::CwdChanged(path),
+            Some((host, path)) => SemanticEvent::CwdChanged {
+                host: host.to_owned(),
+                path,
+            },
             None => return,
         },
         2 => SemanticEvent::PromptStart,

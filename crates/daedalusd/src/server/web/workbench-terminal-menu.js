@@ -1,7 +1,7 @@
 import { byId, on } from "./workbench-ui.js";
 
 export function createTerminalMenu({
-  paneId, workspaceId, workspaceGeneration, activeWorkspace, features, announce, capture, captureTerminalNavigation, execute, followLiveForInput, inDialog, labeledPanes, navigateChoiceRows, paneSummary, pollTerminal, refreshWorkspace, selectedTerminalText, showDialog, swapDialog, terminal, terminalInput,
+  supportsImage, paneId, workspaceId, workspaceGeneration, activeWorkspace, features, announce, capture, captureTerminalNavigation, execute, followLiveForInput, inDialog, labeledPanes, navigateChoiceRows, paneSummary, pollTerminal, refreshWorkspace, selectedTerminalText, showDialog, swapDialog, terminal, terminalInput,
 }) {
   let menuPane;
   let menuNavigation;
@@ -43,6 +43,7 @@ export function createTerminalMenu({
     byId("copy-selection").disabled = !menuSelection;
     const exited = typeof pane.status !== "string";
     byId("interrupt").disabled = exited;
+    byId("paste-image").hidden = !supportsImage() || exited;
     byId("paste-clipboard").disabled = exited;
     byId("replace-agent").hidden = pane.role !== "agent";
     byId("show-failure").hidden = pane.role !== "runner";

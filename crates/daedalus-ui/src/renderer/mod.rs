@@ -231,6 +231,10 @@ impl GpuRenderer {
         })
     }
 
+    pub fn set_spacing(&mut self, width: f32, height: f32) -> bool {
+        self.text_renderer.set_spacing(width, height)
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
     }

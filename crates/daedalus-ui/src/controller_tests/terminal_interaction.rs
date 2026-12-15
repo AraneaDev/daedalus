@@ -1252,3 +1252,44 @@ fn inbox_removed_selection_cannot_activate_a_replacement() {
     assert!(w.app.state.action_palette.inbox);
     assert!(w.idle());
 }
+
+#[test]
+fn personalization_applies_swapped_shortcuts_only_outside_overlays() {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    let mut w = Workbench::new();
+    w.app
+        .state
+        .set_workspaces(vec![workspace("Personal settings")]);
+    w.app
+        .ui_config
+        .personalization
+        .reload("[personalization.keys]\nzoom='F'\nfind='Z'")
+        .unwrap();
+    let primary = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    w.app.modifiers = primary | ModifiersState::SHIFT;
+    let press = |w: &mut Workbench, code, letter: &str| {
+        w.app.key_pressed(
+            PhysicalKey::Code(code),
+            &Key::Character(letter.into()),
+            None,
+            false,
+        );
+    };
+    w.app.prepare_active_workbench_layout();
+    let before = w.app.state.zoomed();
+    press(&mut w, KeyCode::KeyF, "F");
+    assert_ne!(w.app.state.zoomed(), before);
+    assert!(w.app.state.active_overlay().is_none());
+    press(&mut w, KeyCode::KeyZ, "Z");
+    assert!(matches!(
+        w.app.state.active_overlay(),
+        Some(daedalus_ui::state::ActiveOverlay::Search)
+    ));
+    press(&mut w, KeyCode::KeyF, "F");
+    assert_ne!(w.app.state.zoomed(), before);
+}

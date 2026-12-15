@@ -6,6 +6,7 @@ mod sidebar;
 mod splits;
 mod state_ext;
 mod tabs;
+mod tasks;
 pub mod types;
 
 pub use hit_test::{HitTarget, hit_test};
@@ -150,6 +151,8 @@ pub struct ImageTabLayout {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorkspaceLayout {
     pub workspace_header: Option<Rect>,
+    pub task_tabs: Vec<tasks::TaskTab>,
+    pub task_split: bool,
     pub empty_workspace_header: bool,
     pub agent_board: Option<crate::agent_board::BoardLayout>,
     pub insight_rows: Vec<(PaneRole, Rect)>,
@@ -848,6 +851,8 @@ pub fn compute_terminal_layout(
 
     WorkspaceLayout {
         workspace_header: None,
+        task_tabs: Vec::new(),
+        task_split: false,
         empty_workspace_header: false,
         agent_board: None,
         insight_rows: Vec::new(),

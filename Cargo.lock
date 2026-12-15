@@ -973,6 +973,7 @@ dependencies = [
  "accesskit",
  "accesskit_winit",
  "arboard",
+ "base64",
  "bytemuck",
  "clap",
  "daedalus-proto",
@@ -1013,6 +1014,7 @@ dependencies = [
 name = "daedalusd"
 version = "0.0.52"
 dependencies = [
+ "base64",
  "bollard",
  "clap",
  "daedalus-proto",
