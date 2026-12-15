@@ -7,7 +7,7 @@
 use super::{ProtoError, Registry, WorkspaceId};
 use crate::agent_bus::brief::{Roster, RosterMember, brief_for};
 use crate::agent_bus::{TeamOp, TeamOpReply};
-use crate::agent_teams::launch::{launch, reparses_command_line};
+use crate::agent_teams::launch::{launch, reparses_command_line, role_launch};
 use crate::agent_teams::store::TeamWorktree;
 use crate::agent_teams::worktrees::create_team_worktree;
 use crate::worktree::CreatedWorktree;
@@ -407,6 +407,25 @@ impl Registry {
             Place::Shared => None,
         };
         let name = &spec.name;
+        let brief = brief_for(roster, name);
+        let plan =
+            if let Some(role) = role_launch(spec, workspace.manifest.as_ref(), brief.clone())? {
+                role
+            } else {
+                let mut plan = launch(spec, workspace.manifest.as_ref(), brief.clone(), true);
+                // A command line parsed again, by `cmd.exe` for a `.cmd` or `.bat` client or by a
+                // wrapper such as `cmd /c`, gets its brief typed instead.
+                if cfg!(windows)
+                    && reparses_command_line(
+                        &plan.argv,
+                        workspace.path.as_deref(),
+                        workspace.pathext.as_deref(),
+                    )
+                {
+                    plan = launch(spec, workspace.manifest.as_ref(), brief, false);
+                }
+                plan
+            };
         // A participant of this name may be on the board already, offline: the join below
         // reconnects it, and a rollback must leave it there.
         let created = !self
@@ -439,19 +458,6 @@ impl Registry {
             }
         };
 
-        let brief = brief_for(roster, name);
-        let mut plan = launch(spec, workspace.manifest.as_ref(), brief.clone(), true);
-        // A command line parsed again, by `cmd.exe` for a `.cmd` or `.bat` client or by a
-        // wrapper such as `cmd /c`, gets its brief typed instead.
-        if cfg!(windows)
-            && reparses_command_line(
-                &plan.argv,
-                workspace.path.as_deref(),
-                workspace.pathext.as_deref(),
-            )
-        {
-            plan = launch(spec, workspace.manifest.as_ref(), brief, false);
-        }
         let (cols, rows) = size;
         let pane = match self.spawn_agent_pane(id, &plan, cwd, cols, rows).await {
             Ok(summary) => summary.id,

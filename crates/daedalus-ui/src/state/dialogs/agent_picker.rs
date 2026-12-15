@@ -5,6 +5,7 @@ use daedalus_proto::{Assignment, PaneId, WorkspaceId};
 pub enum AgentPickerChoice {
     Preset(AgentPreset),
     Custom,
+    Program(Assignment),
     Saved(Assignment),
     ReplaceFocused {
         pane: PaneId,
@@ -18,6 +19,7 @@ impl AgentPickerChoice {
         match self {
             Self::Preset(preset) => preset.label().into(),
             Self::Custom => "Custom command".into(),
+            Self::Program(assignment) => assignment.name.clone(),
             Self::Saved(assignment) => format!("{} · Saved", assignment.name),
             Self::ReplaceFocused { name, .. } => format!("Replace focused terminal · {name}"),
         }
@@ -83,6 +85,11 @@ impl PickerState {
             self.choices
                 .extend(assignments.into_iter().map(AgentPickerChoice::Saved));
         }
+    }
+
+    pub fn add_programs(&mut self, programs: Vec<Assignment>) {
+        self.choices
+            .extend(programs.into_iter().map(AgentPickerChoice::Program));
     }
 
     pub fn offer_focused_replacement(&mut self, pane: PaneId, navigation: u64, name: String) {
@@ -166,7 +173,7 @@ mod tests {
         picker.move_down();
         assert_eq!(picker.selected_preset(), AgentPreset::Claude);
         assert_eq!(picker.selected_preset().short_name(), "claude");
-        assert_eq!(picker.selected_preset().label(), "claude — Claude Code");
+        assert_eq!(picker.selected_preset().label(), "C · claude — Claude Code");
 
         assert_eq!(
             AgentPreset::from_cli_name("CODEX"),

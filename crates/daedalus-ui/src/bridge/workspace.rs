@@ -289,7 +289,7 @@ pub(super) async fn replace_agent(
         AgentReplacement::Preset(preset) => {
             (preset.command(), Some(preset), preset.short_name().into())
         }
-        AgentReplacement::Saved(assignment) => {
+        AgentReplacement::Program(assignment) | AgentReplacement::Saved(assignment) => {
             let use_shell = assignment.argv.is_empty() || assignment.uses_default_shell();
             (
                 (!use_shell).then_some(assignment.argv),

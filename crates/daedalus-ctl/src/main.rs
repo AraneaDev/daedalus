@@ -331,6 +331,9 @@ impl From<RoleArg> for PaneRole {
 #[derive(Debug, Subcommand)]
 enum PaneAction {
     Spawn {
+        /// Select a built-in or project program by name or alias.
+        #[arg(long, conflicts_with_all = ["command", "shell"])]
+        program: Option<String>,
         workspace_id: Uuid,
         #[arg(long, value_enum, default_value_t = RoleArg::Agent)]
         role: RoleArg,

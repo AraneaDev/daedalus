@@ -1479,15 +1479,23 @@ fn browser_agent_tables_match_the_default_agent_list() {
     );
     assert_eq!(
         browser_label_table("/workbench-settings-launch.js", "executablePresetNames"),
-        names(&DefaultAgent::DETECTION_ORDER)
+        names(&DefaultAgent::PROGRAMS)
     );
-    let mut presets = browser_string_list("/workbench-pane-form.js", "agentPresetIds");
-    presets.sort();
-    let mut ids = DefaultAgent::ALL
-        .map(|agent| agent.id().to_owned())
-        .to_vec();
-    ids.sort();
-    assert_eq!(presets, ids);
+    let (_, bytes) = super::assets::find("/workbench-pane-form.js").unwrap();
+    let source = std::str::from_utf8(bytes).unwrap();
+    let table = source
+        .split_once("const agentPrograms = ")
+        .unwrap()
+        .1
+        .split_once(';')
+        .unwrap()
+        .0;
+    let programs: serde_json::Value = serde_json::from_str(table).unwrap();
+    let expected = std::iter::once(DefaultAgent::Shell)
+        .chain(DefaultAgent::PROGRAMS)
+        .map(|agent| serde_json::json!([agent.id(), agent.icon(), agent.aliases(), agent.argv()]))
+        .collect::<Vec<_>>();
+    assert_eq!(programs, serde_json::Value::Array(expected));
 }
 
 #[test]
