@@ -597,6 +597,15 @@ async fn daemon_bridge_handles_mid_session_disconnect_and_reconnects_cleanly() {
 
 #[tokio::test]
 async fn daemon_bridge_activates_dormant_workspace_with_manifest_and_searches_scrollback() {
+    restart_manifest_workspace(false).await;
+}
+
+#[tokio::test]
+async fn daemon_bridge_keeps_recoverable_manifest_terminals_dormant() {
+    restart_manifest_workspace(true).await;
+}
+
+async fn restart_manifest_workspace(with_recovery: bool) {
     let dir = TempDir::new().unwrap();
     let ws_dir = dir.path().join("project");
     std::fs::create_dir_all(&ws_dir).unwrap();
@@ -671,6 +680,15 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
         handle1.await.unwrap();
     }
 
+    if !with_recovery {
+        // Simulate the format written before per-terminal recovery existed.
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
+        let workspace = state["workspaces"][0].as_object_mut().unwrap();
+        assert!(workspace.remove("recovery").is_some());
+        std::fs::write(&state_file, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+
     // Start DaemonServer 2 which restores the workspace as dormant (`panes: []`).
     let srv2 = DaemonServer::bind_with_options(
         sock.clone(),
@@ -733,7 +751,7 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
     let mut runner_pane_id = None;
     let mut spawned_count = 0usize;
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !ensured || spawned_count < 3 {
+        while !ensured || (!with_recovery && spawned_count < 3) {
             match evt_rx.recv().await.expect("event channel closed") {
                 UiEvent::PaneSpawned { summary, .. } => {
                     spawned_count += 1;
@@ -753,6 +771,17 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
     })
     .await
     .expect("timed out waiting for EnsureWorkspacePanes");
+
+    if with_recovery {
+        // EnsureWorkspacePanes runs on activation. It must not replay the runner.
+        assert_eq!(spawned_count, 0);
+        tokio::task::spawn_blocking(move || bridge2.shutdown())
+            .await
+            .unwrap();
+        let _ = tx2.send(());
+        handle2.await.unwrap();
+        return;
+    }
 
     let runner_id = runner_pane_id.expect("runner pane must be spawned");
 

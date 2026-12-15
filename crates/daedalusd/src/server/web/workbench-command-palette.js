@@ -50,9 +50,9 @@ export function createCommandPalette({
     const containers = containerCount === 1 ? "1 running container" : containerCount + " running containers";
     byId("stop-workspace-heading").textContent =
       "Stop " + workspaceLabel(workspace, [...sidebarWorkspaces().values()]) + "?";
-    const kept = "Containers and volumes are kept. Start workspace brings them back.";
+    const kept = "Containers and volumes are kept. Stop deletes recovery entries and saved history.";
     byId("stop-workspace-summary").textContent = !workspace.compose_project_name
-      ? (count ? "This stops " + terminals + ". Start workspace brings them back." : "Start workspace brings it back.")
+      ? (count ? "This stops " + terminals + ". Stop deletes recovery entries and saved history." : "Stop deletes recovery entries and saved history.")
       : count ? "This stops " + terminals + " and runs docker compose stop. " + kept
         : "This runs docker compose stop for " + containers + ". " + kept;
     byId("stop-workspace-status").textContent = "";

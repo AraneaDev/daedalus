@@ -155,7 +155,61 @@ async fn execute_domain(
     session: Option<uuid::Uuid>,
     origin: ActionOrigin,
 ) -> Result<(ActionValue, Option<WorkspaceId>, bool), ProtoError> {
+    if matches!(
+        request,
+        ActionRequest::RecoveryList { .. }
+            | ActionRequest::RecoveryOpen { .. }
+            | ActionRequest::RecoveryDiscard { .. }
+            | ActionRequest::RecoveryHistory { .. }
+            | ActionRequest::RecoveryClear { .. }
+    ) && !is_person(origin)
+    {
+        return Err(ProtoError::Unauthorized(
+            "Only the person can access terminal recovery.".into(),
+        ));
+    }
     match request {
+        ActionRequest::RecoveryList { workspace_id } => Ok((
+            ActionValue::Recovery(registry.recovery_list(workspace_id).await?),
+            Some(workspace_id),
+            false,
+        )),
+        ActionRequest::RecoveryOpen {
+            workspace_id,
+            pane_id,
+            resume,
+            cols,
+            rows,
+        } => {
+            let pane = registry
+                .recovery_open(workspace_id, pane_id, resume, cols, rows)
+                .await?;
+            Ok((
+                ResponsePayload::PaneSpawned(pane).into(),
+                Some(workspace_id),
+                true,
+            ))
+        }
+        ActionRequest::RecoveryDiscard {
+            workspace_id,
+            pane_id,
+        } => {
+            registry.recovery_discard(workspace_id, pane_id).await?;
+            Ok((ResponsePayload::Ok.into(), Some(workspace_id), true))
+        }
+        ActionRequest::RecoveryHistory {
+            workspace_id,
+            enabled,
+        } => {
+            let changed = registry
+                .recovery_history(workspace_id, Some(enabled))
+                .await?;
+            Ok((ResponsePayload::Ok.into(), Some(workspace_id), changed))
+        }
+        ActionRequest::RecoveryClear { workspace_id } => {
+            let changed = registry.recovery_history(workspace_id, None).await?;
+            Ok((ResponsePayload::Ok.into(), Some(workspace_id), changed))
+        }
         ActionRequest::TerminalSetPinned {
             workspace_id,
             pane_id,
@@ -874,3 +928,6 @@ mod tests {
         registry.close_all().await;
     }
 }
+
+#[cfg(all(test, unix))]
+mod recovery_tests;

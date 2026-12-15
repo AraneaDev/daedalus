@@ -13,6 +13,7 @@ mod negotiation_tests;
 #[cfg(test)]
 mod preset_launch_tests;
 mod recent_projects;
+mod recovery;
 mod repo_status_lane;
 #[cfg(test)]
 mod repo_status_lane_tests;
@@ -606,6 +607,11 @@ async fn handle_command(
         } => {
             workspace::stop_workspace(conn, sink, workspace_id, session).await?;
         }
+        UiCommand::Recovery {
+            request,
+            session,
+            navigation,
+        } => recovery::execute(conn, sink, *request, session, navigation).await?,
         UiCommand::StartWorkspace {
             workspace_id,
             default_agent,

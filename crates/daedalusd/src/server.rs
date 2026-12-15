@@ -320,6 +320,18 @@ impl DaemonServer {
         connection_limit: usize,
     ) -> std::io::Result<()> {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let recovery = {
+            let registry = self.registry.clone();
+            let mut stop = shutdown_rx.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = wait_until_set(&mut stop) => break,
+                        _ = tokio::time::sleep(Duration::from_secs(15)) => registry.refresh_recovery().await,
+                    }
+                }
+            })
+        };
         let mut monitor_handle = Some(runtime_monitor::spawn_runtime_monitor(
             Arc::clone(&self.registry),
             shutdown_rx.clone(),
@@ -412,6 +424,7 @@ impl DaemonServer {
             report_task_exit("rpc_client", TaskKind::Client, Phase::Shutdown, result);
         }
         for (name, handle) in [
+            ("recovery", Some(recovery)),
             ("runtime_monitor", monitor_handle),
             ("widget_scheduler", widgets),
             ("agent_nudger", nudger),

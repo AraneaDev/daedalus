@@ -34,6 +34,7 @@ mod agent_board;
 
 mod coverage_paths;
 mod membership;
+mod recovery;
 
 mod sessions;
 mod settings_workflows;

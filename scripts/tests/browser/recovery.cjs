@@ -1,0 +1,165 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { afterBrowserReply, fixture, rpc, secondPane, spawnedPane, start, userWorkspace, uuid } = require("./fixture.cjs");
+
+const commands = ["recovery.list", "recovery.open", "recovery.discard", "recovery.history", "recovery.clear"];
+const hostile = "<img src=x onerror=alert(1)>\nprivate output";
+const agent = { pane_id: fixture.pane, role: "agent", name: "Review", cwd: "/project/sub", available: true,
+  resume: "Codex · " + secondPane, history: hostile + "\n".repeat(36) };
+const service = { pane_id: secondPane, role: "service", name: "Service", cwd: "/missing", available: false,
+  resume: null, history: "" };
+const target = (action, fields = {}) => ({ action, workspace_id: fixture.workspace, ...fields });
+const control = (parent, name) => parent.getByRole("button", { name, exact: true });
+
+async function recovery(t, enabled = true) {
+  const requests = [];
+  const saved = { history_enabled: enabled, entries: [{ ...agent, history: enabled ? hostile : "" }, service] };
+  const result = await start(t, { ...userWorkspace, panes: [], default_panes_pending: true }, async (page, state) => {
+    state.actions = commands;
+    await page.route("**/api/v2/actions", (route) =>
+      route.fulfill({ json: { version: 2, actions: state.actions.map((id) => ({ id })) } }));
+    await page.route("**/api/v2/actions/recovery.*", async (route) => {
+      const call = route.request().postDataJSON();
+      requests.push(call);
+      const data = call.request;
+      const send = (result) => route.fulfill({ json: { result, cursor: fixture.cursor } });
+      if (data.action === "recovery.list") {
+        await state.pause;
+        return send({ type: "recovery", value: saved });
+      }
+      if (data.action === "recovery.history") saved.history_enabled = data.enabled;
+      if (data.action === "recovery.clear" || !saved.history_enabled) {
+        saved.entries = saved.entries.map((entry) => ({ ...entry, history: "" }));
+      }
+      if (data.pane_id) {
+        const offer = saved.entries.find((entry) => entry.pane_id === data.pane_id);
+        if (!offer || state.failResume && data.resume) {
+          return route.fulfill({ status: 400, json: { error: { message: offer ? "Resume failed" : "Already recovered" } } });
+        }
+        saved.entries = saved.entries.filter((entry) => entry !== offer);
+        if (data.action === "recovery.open") {
+          const pane = { ...userWorkspace.panes[0], id: spawnedPane, cwd: offer.cwd };
+          state.workspace = { ...state.workspace, panes: [pane] };
+          return send(rpc("PaneSpawned", pane));
+        }
+      }
+      return send({ type: "rpc", value: "Ok" });
+    });
+  });
+  const { page } = result;
+  await page.locator("#empty-recovery").waitFor();
+  const dialog = page.getByRole("dialog", { name: "Recovery" });
+  return { ...result, requests, saved, dialog, review: dialog.locator("section").filter({ hasText: "Review" }) };
+}
+
+test("recovery.list and recovery.open restore only the selected dormant terminal", async (t) => {
+  const { page, calls, requests, dialog, review, errors } = await recovery(t);
+  assert.deepEqual(requests, []);
+  await page.locator("#empty-recovery").click();
+  await review.getByText("Saved history (read-only)").click();
+  assert.equal(await review.locator("pre").textContent(), hostile);
+  assert.equal(await review.locator("img").count(), 0);
+  assert.match(await review.innerText(), /Review · Agent[\s\S]*\/project\/sub[\s\S]*Codex · aaaaaaaa/);
+  const missing = dialog.locator("section").filter({ hasText: "Directory unavailable" });
+  assert.equal(await missing.getByRole("heading").innerText(), "Service · " + secondPane.slice(0, 8));
+  assert.match(await missing.innerText(), /\/missing/);
+  assert.deepEqual(await missing.getByRole("button").allTextContents(), ["Discard"]);
+  assert(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  assert.deepEqual(requests.map(({ request }) => request), [target("recovery.list")]);
+  assert.equal(requests[0].request_id, null);
+  assert(!calls.some(({ request }) => ["workspace.start", "workspace.provision", "terminal.spawn"].includes(request.action)));
+  await control(review, "Resume session").click();
+  assert.equal(requests.length, 1);
+  await control(review, "Confirm").click();
+  await dialog.getByText("Terminal opened.").waitFor();
+  assert.deepEqual(requests[1].request, target("recovery.open", { pane_id: agent.pane_id, resume: true, cols: 120, rows: 40 }));
+  assert.match(requests[1].request_id, uuid);
+  assert.equal(requests[0].session_id, requests[1].session_id);
+  assert.deepEqual(requests[2].request, target("recovery.list"));
+  assert.equal(await review.count(), 0);
+  await page.keyboard.press("Escape");
+  await page.locator("#screen").getByText("Started runner output", { exact: false }).first().waitFor();
+  assert(!calls.some(({ request }) => ["terminal.input", "terminal.send_bytes", "terminal.paste"].includes(request.action)));
+  await page.locator("#workspace-actions").click();
+  await page.locator("#open-recovery").click();
+  await missing.waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("recovery.history, recovery.clear and recovery.discard require explicit choices", async (t) => {
+  const { page, requests, saved, dialog, review, state, errors } = await recovery(t, false);
+  await page.locator("#empty-recovery").click();
+  await control(dialog, "Record history").click();
+  await dialog.getByText(/Save terminal output/).waitFor();
+  assert(await control(dialog, "Cancel").evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Enter");
+  assert.equal(requests.length, 1);
+  await control(dialog, "Record history").click();
+  await control(dialog, "Confirm").click();
+  await control(dialog, "Stop recording").waitFor();
+  saved.entries[0].history = hostile;
+  await control(dialog, "Refresh").click();
+  await review.locator("details").waitFor();
+  for (const label of ["Clear history", "Stop recording", "Discard"]) {
+    const parent = label === "Discard" ? review : dialog;
+    const before = requests.length;
+    await control(parent, label).click();
+    await control(parent, "Cancel").click();
+    assert.equal(requests.length, before);
+    await control(parent, label).click();
+    await control(parent, "Confirm").click();
+    await control(dialog, "Refresh").waitFor();
+    assert.equal(await dialog.locator("details").count(), 0);
+  }
+  assert.equal(await review.count(), 0);
+  const writes = requests.filter(({ request_id }) => request_id !== null);
+  assert.deepEqual(writes.map(({ request }) => request), [target("recovery.history", { enabled: true }),
+    target("recovery.clear"), target("recovery.history", { enabled: false }), target("recovery.discard", { pane_id: agent.pane_id })]);
+  assert.equal(new Set(writes.map(({ request_id }) => request_id)).size, 4);
+  state.workspace = { ...state.workspace, id: spawnedPane, name: "Other" };
+  await page.evaluate(() => refreshWorkspace(true));
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(errors, []);
+});
+
+test("recovery ignores stale workspace replies and unavailable actions", async (t) => {
+  const { page, requests, saved, dialog, review, state, errors } = await recovery(t);
+  state.actions = [];
+  await page.locator("#empty-recovery").click();
+  await dialog.getByText("This daemon does not support recovery.").waitFor();
+  assert.deepEqual(requests, []);
+  await page.keyboard.press("Escape");
+  state.actions = commands;
+  await page.locator("#empty-recovery").click();
+  await review.waitFor();
+  saved.entries = [];
+  await control(review, "Open fresh shell").click();
+  await control(review, "Confirm").click();
+  await dialog.getByText("Already recovered").waitFor();
+  assert.equal(await review.count(), 0);
+  saved.entries = [agent];
+  let release;
+  state.pause = new Promise((resolve) => { release = resolve; });
+  const response = page.waitForResponse("**/api/v2/actions/recovery.list");
+  await control(dialog, "Refresh").click();
+  state.workspace = { ...state.workspace, id: spawnedPane, name: "Other" };
+  await page.evaluate(() => refreshWorkspace(true));
+  release();
+  await afterBrowserReply(page, await response);
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#recovery-content").textContent(), "");
+  assert.equal(requests.filter(({ request_id }) => request_id).length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test("a failed agent resume still offers an explicit fresh shell", async (t) => {
+  const { page, state, dialog, review, requests } = await recovery(t, false);
+  state.failResume = true;
+  await page.locator("#empty-recovery").click();
+  await control(review, "Resume session").click();
+  await dialog.getByText("Resume failed").waitFor();
+  assert.deepEqual(state.workspace.panes, []);
+  await control(review, "Open fresh shell").click();
+  await dialog.getByText("Terminal opened.").waitFor();
+  assert.deepEqual(requests[3].request, target("recovery.open", { pane_id: agent.pane_id, resume: false, cols: 120, rows: 40 }));
+});

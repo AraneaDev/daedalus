@@ -11,8 +11,8 @@ pub use agent_picker::{AgentPickerChoice, PickerState};
 pub use close_terminal::CloseTerminalModalState;
 pub use close_workspace::{CloseWorkspaceControl, CloseWorkspaceModalState};
 pub use commands::{
-    AgentReplacement, CommandGroup, GlobalCommand, SessionAction, TerminalMenuAction,
-    WorkspaceLaunchAction,
+    AgentReplacement, CommandGroup, GlobalCommand, RecoveryChoice, SessionAction,
+    TerminalMenuAction, WorkspaceLaunchAction,
 };
 pub use stop_workspace::StopWorkspaceModalState;
 pub use worktree::{WorktreeControl, WorktreeModalState};

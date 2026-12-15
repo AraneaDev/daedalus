@@ -14,6 +14,7 @@ pub mod pane_actor;
 pub mod persistence;
 mod preview;
 mod process;
+mod recovery;
 pub mod registry;
 pub mod runtime_monitor;
 pub mod server;

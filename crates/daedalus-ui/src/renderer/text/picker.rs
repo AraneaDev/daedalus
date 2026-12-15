@@ -39,6 +39,7 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
         SessionAction::ViewFailure(..) => WorkbenchIcon::Warning,
         SessionAction::Terminal { action, .. } => terminal_menu_icon(*action),
         SessionAction::Workspace { action, .. } => match action {
+            WorkspaceLaunchAction::Recovery => WorkbenchIcon::History,
             WorkspaceLaunchAction::Sessions => WorkbenchIcon::Split,
             WorkspaceLaunchAction::AddTerminal => WorkbenchIcon::Add,
             WorkspaceLaunchAction::RunTests
@@ -52,6 +53,7 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
             | WorkspaceLaunchAction::Activity => WorkbenchIcon::Activity,
             WorkspaceLaunchAction::Close => WorkbenchIcon::Close,
         },
+        SessionAction::Recovery { .. } => WorkbenchIcon::History,
         SessionAction::WorkspaceActivity { row, .. } => match row {
             crate::state::WorkspaceActivityRow::Refresh { .. } => WorkbenchIcon::Refresh,
             _ => WorkbenchIcon::History,
@@ -69,6 +71,7 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),
         GlobalCommand::AddTerminal => Some(WorkbenchIcon::Add),
         GlobalCommand::WorkspaceActions => Some(WorkbenchIcon::Launch),
+        GlobalCommand::Recovery => Some(WorkbenchIcon::History),
         GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
         GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
         GlobalCommand::WorkspaceSessions | GlobalCommand::ToggleTerminalLayout => {
@@ -109,6 +112,8 @@ fn picker_kind(state: &AppState, global: bool, palette: bool) -> PickerKind {
         PickerKind::Global
     } else if state.action_palette.is_replace_agent_picker() {
         PickerKind::ReplacePreset
+    } else if state.action_palette.is_recovery() {
+        PickerKind::Recovery
     } else if state.action_palette.is_workspace_activity() {
         PickerKind::WorkspaceActivity
     } else if state.action_palette.is_saved_runner_picker() {
@@ -172,6 +177,10 @@ impl TextRenderer {
             self.push_palette_query(state, theme, layout.query(), hint, s, font_scale);
         } else {
             let impact = sessions.and_then(|rows| match rows.first()? {
+                SessionAction::Recovery {
+                    choice: crate::state::RecoveryChoice::HistoryBack(_),
+                    ..
+                } => Some("Read-only history · ↑↓ scroll · Esc".into()),
                 SessionAction::ReplaceAgent { pane, .. } => {
                     state.terminal_replacement_impact(*pane)
                 }
@@ -271,7 +280,10 @@ impl TextRenderer {
                 global_command_icon(commands[idx])
             } else if matches!(
                 session_action,
-                Some(SessionAction::WorkspaceActivity {
+                Some(SessionAction::Recovery {
+                    choice: crate::state::RecoveryChoice::Notice,
+                    ..
+                }) | Some(SessionAction::WorkspaceActivity {
                     row: crate::state::WorkspaceActivityRow::Notice(_),
                     ..
                 })
@@ -285,6 +297,16 @@ impl TextRenderer {
                 }))
             };
             let destructive = terminal_action == Some(TerminalMenuAction::Close)
+                || matches!(
+                    session_action,
+                    Some(SessionAction::Recovery {
+                        choice: crate::state::RecoveryChoice::ConfirmClear
+                            | crate::state::RecoveryChoice::ConfirmOpen { .. }
+                            | crate::state::RecoveryChoice::ConfirmDiscard(_)
+                            | crate::state::RecoveryChoice::ConfirmRecord(false),
+                        ..
+                    })
+                )
                 || command.is_some_and(|command| command.confirmation_description().is_some());
             let ink = if destructive {
                 theme.status_err

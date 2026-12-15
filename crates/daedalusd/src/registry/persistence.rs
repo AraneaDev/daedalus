@@ -317,6 +317,113 @@ impl Registry {
         }
     }
 
+    /// Reserve the replacement identity on disk before a recovery can start a
+    /// process. Hold the writer gate through installation, so rollback cannot
+    /// overwrite another snapshot. The old offer stays in memory until success.
+    pub(super) async fn commit_recovery_launch(
+        &self,
+        launch: super::panes::PaneLaunch,
+        old_id: daedalus_proto::PaneId,
+    ) -> Result<daedalus_proto::PaneSummary, ProtoError> {
+        crate::pane_actor::native_terminal_grid_dimensions(launch.cols, launch.rows)?;
+        let store = self
+            .state_store
+            .clone()
+            .ok_or_else(|| ProtoError::IoError("Recovery requires a private state file.".into()))?;
+        let mut mode = self.persist_lock.clone().lock_owned().await;
+        let mut state = self.persistence_snapshot().await;
+        let previous = state.clone();
+        let target = state
+            .workspaces
+            .iter_mut()
+            .find(|ws| ws.id == launch.workspace_id)
+            .ok_or(ProtoError::WorkspaceNotFound(launch.workspace_id))?;
+        let pane = target
+            .recovery
+            .panes
+            .iter_mut()
+            .find(|pane| pane.id == old_id)
+            .ok_or(ProtoError::PaneNotFound(old_id))?;
+        pane.id = launch.pane_id;
+        pane.history.clear();
+        if launch.command.is_none() {
+            pane.resume = None;
+        }
+        let rejected = self.snapshot_rejected.clone();
+        let (mode, store) = tokio::task::spawn_blocking(move || {
+            write_snapshot(&store, &mut mode, &rejected, &state).map_err(|error| {
+                ProtoError::IoError(format!("Failed to save terminal recovery: {error}"))
+            })?;
+            Ok::<_, ProtoError>((mode, store))
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(format!("Recovery save failed: {error}")))??;
+
+        let result = if store.durability_confirmed() {
+            self.install_without_save(launch).await
+        } else {
+            Err(ProtoError::IoError(
+                "Could not confirm terminal recovery was saved.".into(),
+            ))
+        };
+        if let Err(error) = result {
+            return tokio::task::spawn_blocking(move || {
+                let _guard = mode;
+                Err(match store.save(&previous) {
+                    Ok(()) => error,
+                    Err(rollback) => ProtoError::IoError(format!(
+                        "{error}. Could not restore the previous recovery snapshot: {rollback}"
+                    )),
+                })
+            })
+            .await
+            .map_err(|error| ProtoError::Internal(format!("Recovery rollback failed: {error}")))?;
+        }
+        result
+    }
+
+    /// Publish the edit only after the private snapshot is replaced. The caller
+    /// holds the lifecycle lock, and the write guard excludes a concurrent capture.
+    pub(super) async fn edit_recovery(
+        &self,
+        id: WorkspaceId,
+        edit: impl FnOnce(&mut crate::recovery::Recovery, &[daedalus_proto::PaneId]),
+    ) -> Result<bool, ProtoError> {
+        let mut mode = self.persist_lock.clone().lock_owned().await;
+        let mut state = self.persistence_snapshot().await;
+        let mut workspaces = self.workspaces.clone().write_owned().await;
+        let ws = workspaces
+            .get(&id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?;
+        let mut recovery = ws.recovery.clone();
+        edit(&mut recovery, &ws.pane_ids);
+        if recovery == ws.recovery {
+            return Ok(false);
+        }
+        let target = state
+            .workspaces
+            .iter_mut()
+            .find(|ws| ws.id == id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?;
+        target.recovery = recovery.clone();
+        let store = self.state_store.clone();
+        let rejected = self.snapshot_rejected.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(store) = store {
+                write_snapshot(&store, &mut mode, &rejected, &state).map_err(|error| {
+                    ProtoError::IoError(format!("Failed to save terminal recovery: {error}"))
+                })?;
+            }
+            workspaces
+                .get_mut(&id)
+                .ok_or(ProtoError::WorkspaceNotFound(id))?
+                .recovery = recovery;
+            Ok(true)
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(format!("Recovery save failed: {error}")))?
+    }
+
     pub(super) async fn persist_project_setup(
         &self,
         root_dir: PathBuf,
