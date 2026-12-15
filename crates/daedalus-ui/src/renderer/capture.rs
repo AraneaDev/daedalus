@@ -128,7 +128,7 @@ impl Pixels {
             let pixels = &padded[..row.len()];
             let rgba = if self.bgra {
                 row.copy_from_slice(pixels);
-                for pixel in row.chunks_exact_mut(4) {
+                for pixel in row.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
                 &row[..]
