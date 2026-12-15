@@ -29,6 +29,8 @@ pub struct UiConfig {
     pub default_agent: AgentPreset,
     pub theme: ThemeName,
     pub notification_ping: bool,
+    pub notify_blocked: bool,
+    pub notify_done: bool,
     pub reduced_motion: bool,
     pub editor: Option<String>,
 }
@@ -41,6 +43,8 @@ impl Default for UiConfig {
             default_agent: AgentPreset::Shell,
             theme: ThemeName::DaedalusDark,
             notification_ping: false,
+            notify_blocked: true,
+            notify_done: true,
             reduced_motion: false,
             editor: None,
         }
@@ -59,6 +63,8 @@ struct RawUiConfig {
     theme: Option<String>,
     #[serde(default)]
     notification_ping: bool,
+    notify_blocked: Option<bool>,
+    notify_done: Option<bool>,
     #[serde(default)]
     reduced_motion: bool,
     #[serde(default)]
@@ -117,6 +123,8 @@ impl UiConfig {
             default_agent,
             theme,
             notification_ping: raw.notification_ping,
+            notify_blocked: raw.notify_blocked.unwrap_or(defaults.notify_blocked),
+            notify_done: raw.notify_done.unwrap_or(defaults.notify_done),
             reduced_motion: raw.reduced_motion,
             editor: normalize_non_empty(raw.editor),
         })

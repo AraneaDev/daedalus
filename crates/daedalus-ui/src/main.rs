@@ -314,7 +314,8 @@ impl DaedalusApp {
     }
 
     fn expire_toast_if_due(&mut self, now: Instant) {
-        if self.state.update_workspace_toast(now, TOAST_TTL) {
+        let changed = self.state.update_workspace_toast(now, TOAST_TTL);
+        if self.state.show_next_inbox_alert() || changed {
             self.request_redraw();
         }
     }

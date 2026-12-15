@@ -1,11 +1,14 @@
 //! Viewer-local, cross-workspace inbox. The visible Board has its own lifecycle.
 //! A palette row gets a stable opaque handle while its exact target remains present.
+mod alerts;
+
 use super::{AppState, ConnectionState, GlobalCommand, WorkspaceView};
 use crate::agent_board::{AgentBoard, AttentionTarget};
 use daedalus_proto::{
     AgentState, PaneId, PaneRole, PaneStatus, WorkspaceId,
     agent_bus::{Board, EventKind, Outcome},
     agent_plan,
+    types::{ProgramState, ProgramStatus},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -18,7 +21,84 @@ pub struct InboxPane {
     pub generation: u64,
     pub workspace: WorkspaceId,
     pub pane: PaneId,
-    pub state: AgentState,
+    pub role: PaneRole,
+    pub status: InboxStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InboxStatus {
+    Agent(AgentState),
+    Report(ProgramStatus),
+}
+
+impl InboxStatus {
+    pub fn from_summary(pane: &daedalus_proto::PaneSummary) -> Option<Self> {
+        if let Some(report) = pane.program_status {
+            if matches!(pane.status, PaneStatus::Exited { .. })
+                && !matches!(report.state, ProgramState::Done | ProgramState::Error)
+            {
+                return None;
+            }
+            return Some(Self::Report(report));
+        }
+        (pane.role == PaneRole::Agent).then_some(Self::Agent(pane.agent_state?))
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Report(report) => match report.state {
+                ProgramState::Blocked => "Blocked",
+                ProgramState::Working => "Working",
+                ProgramState::Done => "Done",
+                ProgramState::Idle => "Idle",
+                ProgramState::Error => "Error",
+            },
+            Self::Agent(AgentState::Thinking) => "Working",
+            Self::Agent(AgentState::WaitingForApproval) => "Waiting for approval",
+            Self::Agent(other) => other.header_label(),
+        }
+    }
+
+    pub fn header_label(self) -> &'static str {
+        match self {
+            Self::Agent(state) => state.header_label(),
+            Self::Report(_) => self.label(),
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Agent(state) => state.header_description(),
+            Self::Report(_) => self.label(),
+        }
+    }
+
+    pub fn waiting(self) -> bool {
+        matches!(
+            self,
+            Self::Agent(AgentState::WaitingForApproval)
+                | Self::Report(ProgramStatus {
+                    state: ProgramState::Blocked,
+                    ..
+                })
+        )
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Report(report) => match report.state {
+                ProgramState::Blocked => 0,
+                ProgramState::Error => 1,
+                ProgramState::Done => 2,
+                ProgramState::Working => 3,
+                ProgramState::Idle => 4,
+            },
+            Self::Agent(AgentState::WaitingForApproval) => 0,
+            Self::Agent(AgentState::Error) => 1,
+            Self::Agent(AgentState::Thinking) => 3,
+            Self::Agent(AgentState::Idle) => 4,
+        }
+    }
 }
 
 pub type Receipt = (u64, Uuid);
@@ -67,6 +147,7 @@ impl Snapshot {
 pub struct Inbox {
     generation: u64,
     rows: Vec<Row>,
+    alerts: alerts::Alerts,
     snapshots: HashMap<WorkspaceId, Snapshot>,
     pub queue: VecDeque<WorkspaceId>,
     pub refresh_at: Option<Instant>,
@@ -88,6 +169,7 @@ impl Inbox {
             snapshot.plan_ticket = None;
         }
         *self = Self {
+            alerts: self.alerts.disconnected(),
             snapshots: std::mem::take(&mut self.snapshots),
             generation: self.generation.wrapping_add(1),
             query: std::mem::take(&mut self.query),
@@ -247,13 +329,6 @@ impl Inbox {
             "Agent inbox"
         })
     }
-    pub fn hint(&self) -> &'static str {
-        if self.pins_supported {
-            "Search agents · Ctrl+P pin · Ctrl+R mark read"
-        } else {
-            "Search agents · Ctrl+R mark read"
-        }
-    }
 }
 
 fn completions(board: &Board) -> impl Iterator<Item = (Receipt, &str, &str)> {
@@ -272,24 +347,40 @@ fn completions(board: &Board) -> impl Iterator<Item = (Receipt, &str, &str)> {
         })
 }
 
-fn rank(state: AgentState) -> u8 {
-    match state {
-        AgentState::WaitingForApproval => 0,
-        AgentState::Error => 1,
-        AgentState::Thinking => 3,
-        AgentState::Idle => 4,
-    }
-}
-
 impl AppState {
+    pub fn can_pin_inbox_pane(&self, pane: &InboxPane) -> bool {
+        self.inbox.pins_supported
+            && self.current_inbox_pane(pane)
+            && !matches!(
+                self.panes[&pane.pane].summary.status,
+                PaneStatus::Exited { .. }
+            )
+    }
+
+    pub fn inbox_hint(&self) -> &'static str {
+        let palette = &self.action_palette;
+        if !palette.inbox_selection_removed
+            && let Some(GlobalCommand::InboxRow(key)) = palette.commands.get(palette.selected_index)
+            && let Some(Target {
+                destination: Destination::Agent(pane),
+                ..
+            }) = self.inbox.target(*key)
+            && self.can_pin_inbox_pane(&pane)
+        {
+            "Search agents · Ctrl+P pin · Ctrl+R mark read"
+        } else {
+            "Search agents · Ctrl+R mark read"
+        }
+    }
+
     fn agents<'a>(&'a self, ws: &'a WorkspaceView) -> impl Iterator<Item = InboxPane> + 'a {
         self.workspace_panes(ws).filter_map(|pane| {
             if self.connection != ConnectionState::Connected
                 || pane.workspace_id != ws.id
                 || !ws.panes.contains(&pane.id)
                 || !self.panes.contains_key(&pane.id)
-                || pane.role != PaneRole::Agent
-                || matches!(pane.status, PaneStatus::Exited { .. })
+                || (matches!(pane.status, PaneStatus::Exited { .. })
+                    && pane.program_status.is_none())
             {
                 return None;
             }
@@ -297,7 +388,8 @@ impl AppState {
                 generation: self.inbox.generation,
                 workspace: ws.id,
                 pane: pane.id,
-                state: pane.agent_state?,
+                role: pane.role,
+                status: InboxStatus::from_summary(pane)?,
             })
         })
     }
@@ -307,9 +399,9 @@ impl AppState {
             .workspaces_in_sidebar_order()
             .into_iter()
             .flat_map(|ws| self.agents(ws))
-            .filter(|agent| rank(agent.state) < 2)
+            .filter(|agent| agent.status.rank() < 2)
             .collect();
-        rows.sort_by_key(|agent| (rank(agent.state), !self.panes[&agent.pane].summary.pinned));
+        rows.sort_by_key(|agent| (agent.status.rank(), !self.panes[&agent.pane].summary.pinned));
         rows
     }
 
@@ -326,7 +418,11 @@ impl AppState {
         }
         self.clear_divider_focus();
         self.select_workspace(target.workspace);
-        self.select_session(target.workspace, PaneRole::Agent, target.pane);
+        self.select_session(target.workspace, target.role, target.pane);
+        if self.focused_pane_id() != Some(target.pane) || !self.current_inbox_pane(target) {
+            return false;
+        }
+        self.read_inbox_pane(target);
         self.agent_board.visible = Some(false);
         self.image_preview.current = None;
         true
@@ -385,13 +481,12 @@ impl AppState {
             let labels: HashMap<_, _> = self.terminal_tabs(ws).into_iter().collect();
             for agent in self.agents(ws) {
                 let pane = agent.pane;
-                let reason = match agent.state {
-                    AgentState::Thinking => "Working",
-                    AgentState::WaitingForApproval => "Waiting for approval",
-                    other => other.header_label(),
-                };
+                if self.inbox.alerts.is_read(&agent) {
+                    continue;
+                }
+                let reason = agent.status.label();
                 let title = format!("{} · {reason}", labels[&pane]);
-                let order = rank(agent.state);
+                let order = agent.status.rank();
                 add(Destination::Agent(agent), order, title, Some(pane));
             }
             let Some(snapshot) = self.inbox.snapshots.get(&ws.id) else {

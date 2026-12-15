@@ -15,6 +15,20 @@ pub fn agent_state_badge(state: AgentState, theme: &Theme) -> (&'static str, Rgb
     (state.header_label(), color)
 }
 
+pub(super) fn inbox_status_color(status: crate::state::inbox::InboxStatus, theme: &Theme) -> Rgba {
+    use crate::state::inbox::InboxStatus;
+    use daedalus_proto::ProgramState;
+    match status {
+        InboxStatus::Agent(state) => agent_state_badge(state, theme).1,
+        InboxStatus::Report(report) => match report.state {
+            ProgramState::Blocked => theme.status_busy,
+            ProgramState::Working => theme.border_focused,
+            ProgramState::Error => theme.status_err,
+            ProgramState::Done | ProgramState::Idle => theme.status_ok,
+        },
+    }
+}
+
 pub(super) fn sidebar_branch_badge_rect(row_rect: Rect, scale_factor: f32) -> Rect {
     let s = sanitize_scale(scale_factor);
     let left = row_rect.x + 49. * s;

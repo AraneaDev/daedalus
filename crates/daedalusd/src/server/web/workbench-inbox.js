@@ -2,10 +2,11 @@ import { attentionItems, openAttention } from "./workbench-agent-attention.js";
 import { currentBoardView, showAgentBoard } from "./workbench-agent-board.js";
 import { boardEvents, emptyEventPage } from "./workbench-agent-model.js";
 import { openResultDetails } from "./workbench-agent-conversation.js";
+import { clearAlerts, dismissAlert, syncAlerts } from "./workbench-inbox-alerts.js";
 import { button, byId, element, on, stableList, storageGet, storageSet } from "./workbench-ui.js";
 import { workspaceGroups, workspaceLabel } from "./workbench-workspace-rail-model.js";
 import {
-  captureConnection, execute, focusTerminalCapture, labeledPanes, refreshWorkspace, request, rpc,
+  announce, captureConnection, captureTerminalNavigation, execute, focusTerminalCapture, labeledPanes, refreshWorkspace, request, rpc,
   selectInboxWorkspace, session, showDialog, sidebarWorkspaces,
 } from "./workbench.js";
 
@@ -50,11 +51,34 @@ function saveReceipts() {
   storageSet(sessionStorage, receiptKey, JSON.stringify([...viewed]));
 }
 
+// A manual override can hide a report without superseding it. Pane receipts
+// follow the live pane and revision, independently of Board history scans.
+function pruneReceipts(entries, retainedBoardKeys = null) {
+  if (!viewed.size) return;
+  const workspaces = new Map(entries.map((workspace) => [workspace.id, workspace]));
+  const before = viewed.size;
+  for (const [key, workspace] of viewed) {
+    const entry = workspaces.get(workspace);
+    let target;
+    try { target = JSON.parse(key); } catch { /* Discard malformed keys. */ }
+    if (!entry || !Array.isArray(target) || target[0] !== workspace) {
+      viewed.delete(key);
+    } else if (target[1] === "pane") {
+      const pane = entry.panes.find(({ id }) => id === target[2]);
+      if (!pane || (pane.program_status?.state === "done" && pane.program_status.revision > target[4])) viewed.delete(key);
+    } else if (retainedBoardKeys && boards.get(workspace)?.historyLoaded && !retainedBoardKeys.has(key)) {
+      viewed.delete(key);
+    }
+  }
+  if (viewed.size !== before) saveReceipts();
+}
+
 function markRead(item) {
   if (selected === item.key) {
     clearedBy = "read";
     selected = null;
   }
+  dismissAlert(item.key);
   viewed.set(item.key, item.workspace);
   saveReceipts();
 }
@@ -92,15 +116,19 @@ async function snapshot(workspace, connection) {
 }
 
 function paneItem(pane, label) {
-  if (pane.role !== "agent" || typeof pane.status !== "string" || pane.status === "exited") return null;
-  const state = pane.agent_state;
+  const report = pane.program_status;
+  const exited = typeof pane.status !== "string" || pane.status === "exited";
+  if (exited && !["done", "error"].includes(report?.state)) return null;
+  if (!report && pane.role !== "agent") return null;
+  const state = report?.state ?? pane.agent_state;
   if (!state) return null;
-  const [rank, reason] = {
-    waiting_for_approval: [0, "Waiting for approval"], error: [1, "Error"],
-    thinking: [3, "Working"], idle: [4, "Idle"],
+  const [rank, reason, alert] = {
+    waiting_for_approval: [0, "Waiting for approval", "blocked"], blocked: [0, "Blocked", "blocked"],
+    error: [1, "Error"], done: [2, "Done", "done"],
+    thinking: [3, "Working"], working: [3, "Working"], idle: [4, "Idle"],
   }[state] ?? [4, "Idle"];
-  return { kind: "pane", rank, label, reason, pane: pane.id,
-    key: JSON.stringify([pane.workspace_id, "pane", pane.id, state]) };
+  return { kind: "pane", rank, label, reason, alert, exited, pane: pane.id, revision: report?.revision,
+    key: JSON.stringify([pane.workspace_id, "pane", pane.id, state, report?.revision]) };
 }
 
 function boardItems(view) {
@@ -115,10 +143,14 @@ function boardItems(view) {
   return items;
 }
 
-function rows() {
+function inboxWorkspaces() {
+  return [...sidebarWorkspaces().values()].map((workspace) =>
+    workspace.id === session.activeWorkspace?.id ? session.activeWorkspace : workspace);
+}
+
+function rows({ alertsOnly = false, entries = inboxWorkspaces() } = {}) {
   if (membership === null) return [];
-  const entries = [...sidebarWorkspaces().values()];
-  const filter = query.value.trim().toLowerCase();
+  const filter = alertsOnly ? "" : query.value.trim().toLowerCase();
   const result = [];
   for (const [project, group] of workspaceGroups(entries)) {
     for (const workspace of group) {
@@ -126,8 +158,15 @@ function rows() {
       const source = [project || location, workspaceLabel(workspace, entries)].filter(Boolean).join(" · ");
       const panes = labeledPanes(workspace.panes).filter(([pane]) => pane.workspace_id === workspace.id);
       const items = panes.map(([pane, label]) => paneItem(pane, label)).filter(Boolean);
-      for (const item of [...(boards.get(workspace.id)?.items ?? []), ...items]) {
-        if (item.kind === "completion" && viewed.has(item.key)) continue;
+      if (alertsOnly) {
+        for (const item of items) {
+          if (item.alert) result.push({ ...item, workspace: workspace.id, source, connection: captureConnection() });
+        }
+        continue;
+      }
+      items.unshift(...(boards.get(workspace.id)?.items ?? []));
+      for (const item of items) {
+        if (viewed.has(item.key)) continue;
         const terminal = panes.find(([pane]) => pane.id === item.pane);
         const search = [source, location, item.label, item.reason, terminal?.[1], item.pane].join(" ");
         if (!search.toLowerCase().includes(filter)) continue;
@@ -149,17 +188,17 @@ function renderRow(item, index) {
   open.append(element("small", item.source), element("strong", item.label), element("span", item.reason));
   if (item.pane) open.title = item.pane;
   row.append(open);
-  if (item.kind === "completion") {
+  if (item.kind === "completion" || item.alert === "done") {
     row.append(button("Mark read", () => {
       if (!current(item)) return;
       markRead(item);
       render();
     }));
   }
-  if (canPin && item.kind === "pane") {
+  if (canPin && item.kind === "pane" && !item.exited) {
     row.append(button(item.pinned ? "Unpin" : "Pin", () => void pin(item), "terminal.set_pinned"));
   }
-  if (row.children.length > 1) row.lastElementChild.setAttribute("aria-describedby", open.id);
+  for (const action of [...row.children].slice(1)) action.setAttribute("aria-describedby", open.id);
   return row;
 }
 
@@ -224,28 +263,38 @@ function review(item, view) {
   }
 }
 
-async function activate(item) {
+async function activate(item, alertCurrent) {
   if (dialog.dataset.busy) return;
   dialog.dataset.busy = "true";
   const ticket = visit;
+  const navigation = captureTerminalNavigation(session.workspaceId);
+  const valid = () => alertCurrent ? alertCurrent() && navigation() && !document.querySelector("dialog[open]") &&
+    item.connection === captureConnection() : current(item);
   try {
-    if (!current(item)) throw new Error(unavailable);
+    if (!valid()) throw new Error(unavailable);
     const workspace = await read("workspace.state", item.workspace, "WorkspaceResolved", item.connection);
     if (workspace.id !== item.workspace) throw new Error(unavailable);
     const view = item.kind === "pane" ? null : await snapshot(workspace, item.connection);
     const matches = view ? view.state && boardItems(view).some(({ key, pane }) => key === item.key && pane === item.pane)
       : workspace.panes.some((pane) => pane.workspace_id === workspace.id && paneItem(pane)?.key === item.key);
-    if (!matches || ticket !== visit || !current(item) || !sidebarWorkspaces().has(item.workspace)) {
+    if (!matches || ticket !== visit || !valid() || !sidebarWorkspaces().has(item.workspace)) {
       throw new Error(unavailable);
     }
     selected = item.key;
-    dialog.close();
+    if (dialog.open) dialog.close();
     byId("workspace-views").append(back);
     selectInboxWorkspace(workspace, view ? null : item.pane);
     if (view) review(item, view);
-    else focusTerminalCapture();
+    else {
+      if (item.alert === "done") markRead(item);
+      else dismissAlert(item.key);
+      focusTerminalCapture();
+    }
   } catch {
-    if (dialog.open) {
+    if (alertCurrent) {
+      announce("This pane or its status is no longer available.", true);
+      void refreshWorkspace(true);
+    } else if (dialog.open) {
       loseSelection();
       if (ticket === visit) void refreshWorkspace(true).then(() => scan());
     }
@@ -296,11 +345,7 @@ async function scanBoards(pass) {
   if (!valid()) return;
   canPin = supported;
   const retained = new Set([...boards.values()].flatMap(({ items }) => items.map(({ key }) => key)));
-  for (const [key, workspace] of viewed) {
-    const board = boards.get(workspace);
-    if (!sidebarWorkspaces().has(workspace) || (board?.historyLoaded && !retained.has(key))) viewed.delete(key);
-  }
-  saveReceipts();
+  pruneReceipts(inboxWorkspaces(), retained);
   render();
 }
 
@@ -342,7 +387,8 @@ dialog.addEventListener("keydown", (event) => {
 document.addEventListener("workbench:workspace", () => {
   // Board availability also changes without an agent/team action, for
   // example when a terminal exits or starts waiting for approval.
-  const signature = JSON.stringify([...sidebarWorkspaces().values()].map(({ id, panes }) =>
+  const entries = inboxWorkspaces();
+  const signature = JSON.stringify(entries.map(({ id, panes }) =>
     [id, panes.filter((pane) => pane.role === "agent").map((pane) =>
       [pane.id, pane.agent_state, typeof pane.status === "string" && pane.status !== "exited"])]));
   if (membership !== signature) {
@@ -350,6 +396,8 @@ document.addEventListener("workbench:workspace", () => {
     for (const id of boards.keys()) if (!sidebarWorkspaces().has(id)) boards.delete(id);
     void scan();
   }
+  pruneReceipts(entries);
+  syncAlerts(entries, rows({ alertsOnly: true, entries }).filter((item) => !viewed.has(item.key)), activate);
   render();
 });
 document.addEventListener("workbench:events", ({ detail }) => {
@@ -364,6 +412,7 @@ document.addEventListener("workbench:connection", () => {
   ++visit;
   membership = null;
   boards.clear();
+  clearAlerts();
   canPin = false;
   render();
 });

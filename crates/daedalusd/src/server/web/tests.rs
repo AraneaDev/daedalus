@@ -1730,17 +1730,26 @@ fn browser_agent_status_tables_match_the_agent_states() {
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     let header = browser_array_table("/workbench-split-layout.js", "agentHeaderStates");
-    assert_eq!(
-        first(header.clone(), 0),
-        serde_label_table(&AgentState::ALL, AgentState::header_label)
-    );
-    assert_eq!(
-        first(header, 1),
-        serde_label_table(&AgentState::ALL, AgentState::header_description)
-    );
+    let mut labels = serde_label_table(&AgentState::ALL, AgentState::header_label);
+    let mut descriptions = serde_label_table(&AgentState::ALL, AgentState::header_description);
+    let mut rail = serde_label_table(&AgentState::ALL, AgentState::rail_label);
+    // Idle and error have the same presentation for inferred and reported states.
+    use daedalus_proto::ProgramState;
+    for (state, label, description) in [
+        (ProgramState::Blocked, "Blocked", "Agent blocked"),
+        (ProgramState::Working, "Working", "Agent working"),
+        (ProgramState::Done, "Done", "Agent done"),
+    ] {
+        let key = serde_json::to_value(state).unwrap();
+        let key = key.as_str().unwrap();
+        labels.insert(key.into(), label.into());
+        descriptions.insert(key.into(), description.into());
+        rail.insert(key.into(), label.into());
+    }
+    assert_eq!(first(header.clone(), 0), labels);
+    assert_eq!(first(header, 1), descriptions);
 
     // The rail table also holds the process words shown when an Agent reports no state.
-    let mut rail = serde_label_table(&AgentState::ALL, AgentState::rail_label);
     for status in [PaneStatus::Starting, PaneStatus::Busy, PaneStatus::Idle] {
         let key = serde_json::to_value(status).unwrap();
         let key = key.as_str().unwrap().to_owned();

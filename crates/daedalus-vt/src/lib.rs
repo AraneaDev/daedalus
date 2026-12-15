@@ -1,6 +1,7 @@
 pub mod builtin;
 #[cfg(feature = "ghostty-vt")]
 pub mod ghostty;
+mod program_status;
 mod runner;
 mod search;
 pub mod semantic;

@@ -515,8 +515,8 @@ impl Registry {
             spawned.launch_preset = manifest_preset.map(str::to_owned);
         }
 
-        let runner_launch = command
-            .filter(|_| role == PaneRole::Runner)
+        let command_launch = command
+            .filter(|_| matches!(role, PaneRole::Runner | PaneRole::Agent))
             .map(|argv| (argv, root_dir));
         let handle = PaneHandle::spawn_journaled(
             workspace_id,
@@ -527,7 +527,7 @@ impl Registry {
             spawned,
             self.event_tx.clone(),
             journal,
-            runner_launch,
+            command_launch,
             (role == PaneRole::Runner).then(|| self.runner_completions.clone()),
         )
         .with_assignment(assignment);

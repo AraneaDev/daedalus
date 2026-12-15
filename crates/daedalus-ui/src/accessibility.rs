@@ -1596,6 +1596,7 @@ mod tests {
             default_shell_fallback: None,
             session_name: None,
             pinned: false,
+            program_status: None,
             agent_state: Some(AgentState::WaitingForApproval),
         };
         state.set_workspaces(vec![WorkspaceInfo {

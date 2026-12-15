@@ -1145,12 +1145,12 @@ fn a_waiting_agent_has_priority_in_its_background_workspace() {
     state.apply_agent_state(id, waiting, AgentState::WaitingForApproval);
     assert_eq!(
         state.workspace_agent_state(&state.workspaces[1]),
-        Some(AgentState::WaitingForApproval)
+        Some(inbox::InboxStatus::Agent(AgentState::WaitingForApproval))
     );
     state.panes.get_mut(&waiting).unwrap().summary.status = PaneStatus::Exited { code: None };
     assert_eq!(
         state.workspace_agent_state(&state.workspaces[1]),
-        Some(AgentState::Thinking)
+        Some(inbox::InboxStatus::Agent(AgentState::Thinking))
     );
 }
 
@@ -1178,7 +1178,7 @@ fn agent_state_and_workspace_runtime_updates_sync_state() {
     );
     assert_eq!(
         state.workspace_agent_state(state.active_workspace().unwrap()),
-        Some(AgentState::WaitingForApproval)
+        Some(inbox::InboxStatus::Agent(AgentState::WaitingForApproval))
     );
 
     let gs = GitWorkspaceStatus {

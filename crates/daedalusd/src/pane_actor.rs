@@ -291,7 +291,7 @@ impl PaneHandle {
         spawned: SpawnedPty,
         event_tx: EventPublisher,
         journal: crate::journal::Journal,
-        runner_launch: Option<(Vec<String>, PathBuf)>,
+        command_launch: Option<(Vec<String>, PathBuf)>,
         runner_completions: Option<Arc<RunnerCompletions>>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
@@ -343,8 +343,11 @@ impl PaneHandle {
             journal,
         );
         output.runner_completions = runner_completions;
+        if let (Some(detector), Some((argv, _))) = (&mut output.detector, &command_launch) {
+            detector.configure(argv);
+        }
         if direct && role == PaneRole::Runner {
-            let (command, cwd) = runner_launch
+            let (command, cwd) = command_launch
                 .map(|(argv, cwd)| (Some(argv.join(" ")), Some(cwd)))
                 .unwrap_or_default();
             output.direct_runner = Some(DirectRunner { command, cwd });
@@ -728,7 +731,7 @@ async fn run_pane_actor(
                 }
                 if let Some(detector) = output.detector.as_mut() {
                     let state = detector.observe_tick(Instant::now());
-                    output.emit_agent_state(state);
+                    output.publish_status(state);
                 }
             }
             _ = async {

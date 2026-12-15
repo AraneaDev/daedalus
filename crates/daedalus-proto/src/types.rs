@@ -231,6 +231,25 @@ impl fmt::Display for AgentState {
     }
 }
 
+/// A program's explicit OSC 7501 state, independent of the PTY process lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramState {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProgramStatus {
+    pub state: ProgramState,
+    /// Identifies a program's state transition. Uncovering a previously hidden
+    /// report restores its original revision.
+    pub revision: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneSummary {
     pub id: PaneId,
@@ -244,6 +263,8 @@ pub struct PaneSummary {
     pub has_failure_trace: bool,
     #[serde(default)]
     pub agent_state: Option<AgentState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_status: Option<ProgramStatus>,
     /// Compact activity for Agent tabs, without sending grid contents or terminal titles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_activity: Option<PaneTabActivity>,
