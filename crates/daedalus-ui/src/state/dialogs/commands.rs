@@ -476,6 +476,7 @@ fn team_action(action: TeamAction) -> UiAction {
 }
 
 pub struct ImageUpload {
+    pub remote_host: Option<String>,
     pub workspace: WorkspaceId,
     pub pane: PaneId,
     pub workspace_name: String,

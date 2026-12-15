@@ -307,6 +307,20 @@ fn terminal_paste_image_confirms_exact_target_and_rejects_stale_navigation() {
     let confirm = rows.len() - 1;
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert!(w.idle());
+    w.app.state.remote_host = Some("ssh-build".into());
+    w.app.review_png(
+        pane,
+        w.app.state.terminal_navigation(),
+        "Clipboard PNG",
+        png.clone(),
+    );
+    let rows = w.app.state.action_palette.session_actions.as_ref().unwrap();
+    assert!(rows.iter().any(|r| r.label() == "Host · ssh-build"));
+    assert!(rows.iter().any(|r| r.label() == pane.to_string()));
+    assert!(w.idle());
+    w.app.state.remote_host = Some("ssh-other".into());
+    w.app.confirm_terminal_image(confirm);
+    assert!(w.idle());
     review(&mut w);
     std::fs::write(&path, b"replaced").unwrap();
     w.app.confirm_terminal_image(confirm);

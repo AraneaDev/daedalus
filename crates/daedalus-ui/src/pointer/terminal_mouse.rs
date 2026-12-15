@@ -73,7 +73,8 @@ fn terminal_mouse_report(
 }
 
 fn live_terminal_modes(pane: &PaneViewState) -> Option<TerminalModes> {
-    (pane.follows_live()
+    (!pane.in_copy_mode()
+        && pane.follows_live()
         && pane.requested_scroll_offset == 0
         && !matches!(pane.summary.status, PaneStatus::Exited { .. }))
     .then_some(pane.terminal_modes)
@@ -185,6 +186,7 @@ impl DaedalusApp {
         if let Some(press) = self.pointer.terminal_press.take()
             && let Some(pane) = self.state.panes.get(&press.pane_id)
             && !matches!(pane.summary.status, PaneStatus::Exited { .. })
+            && !pane.in_copy_mode()
             && pane.terminal_modes.mouse != MouseTracking::Off
             && pane.terminal_modes.sgr_mouse == press.modes.sgr_mouse
             && let Some(data) = terminal_mouse_report(

@@ -480,7 +480,7 @@ test("Terminal actions share toolbar shortcuts and keyboard navigation", async (
   assert(await focused(action("Find")));
   for (const [label, icon] of [
     ["Find", "search"], ["Older output", "history"], ["Take control of size", "take-size"],
-    ["Interrupt process", "interrupt"], ["Copy selection", "copy"], ["Paste from clipboard", "clipboard"],
+    ["Interrupt process", "interrupt"], ["Copy selection", "copy"], ["Paste clipboard text", "clipboard"],
     ["Replace agent", "settings"], ["Close terminal", "close"],
   ]) {
     const row = action(label);

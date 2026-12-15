@@ -63,6 +63,11 @@ impl DaedalusApp {
             return;
         }
         let overlay = self.state.active_overlay();
+        if overlay.is_none() && self.copy_mode_key(logical_key, repeat) {
+            self.key_repeats.suppress(physical_key);
+            self.request_redraw();
+            return;
+        }
         if overlay.is_none()
             && self.state.image_preview_selected()
             && logical_key == &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
@@ -214,6 +219,73 @@ impl DaedalusApp {
         });
         let action = self.key_repeats.press(physical_key, repeat, action);
         self.handle_ui_action(action);
+    }
+
+    fn copy_mode_key(&mut self, key: &Key, repeat: bool) -> bool {
+        use daedalus_ui::selection::{Selection, copy_position, move_copy_edge};
+        use winit::keyboard::NamedKey;
+        if self.state.image_preview_selected()
+            || self.state.agent_board.focused.is_some()
+            || self.state.recap.keyboard_row.is_some()
+            || self.state.focused_divider().is_some()
+        {
+            return false;
+        }
+        let Some(pane) = self
+            .state
+            .focused_pane_id()
+            .and_then(|id| self.state.panes.get_mut(&id))
+        else {
+            return false;
+        };
+        let shortcut = (self.modifiers.control_key() || self.modifiers.super_key())
+            && !self.modifiers.alt_key();
+        let space = matches!(key, Key::Named(NamedKey::Space))
+            || matches!(key, Key::Character(c) if c==" ");
+        if !pane.in_copy_mode() {
+            if !shortcut || !space || !self.modifiers.shift_key() {
+                return false;
+            }
+            if !repeat && !pane.displayed_rows().is_empty() {
+                pane.begin_copy_mode();
+                self.invalidate_input();
+                self.show_toast("Copy mode · Arrows move · Space anchors · Tab swaps ends · Enter copies · Esc exits", false);
+            }
+            return true;
+        }
+        let letter = |letter: &str| {
+            shortcut && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case(letter))
+        };
+        if key == &Key::Named(NamedKey::Escape) {
+            pane.leave_copy_mode();
+            self.invalidate_input();
+            self.show_toast("Left copy mode", false);
+        } else if key == &Key::Named(NamedKey::Enter) || letter("c") {
+            if !repeat {
+                self.copy_focused_selection();
+            }
+        } else if key == &Key::Named(NamedKey::PageUp) {
+            self.handle_terminal_action(UiAction::ScrollPageUp);
+        } else if key == &Key::Named(NamedKey::PageDown) {
+            self.handle_terminal_action(UiAction::ScrollPageDown);
+        } else if let Some(mut selection) = pane.selection {
+            let rows = pane.displayed_rows();
+            if letter("a") {
+                if let Some(first) = copy_position(rows, 0, 0)
+                    && let Some(last) = copy_position(rows, rows.len() - 1, u16::MAX)
+                {
+                    selection = Selection::new(first, last);
+                }
+            } else if space {
+                selection.anchor = selection.head;
+            } else if key == &Key::Named(NamedKey::Tab) && !repeat {
+                std::mem::swap(&mut selection.anchor, &mut selection.head);
+            } else if let Key::Named(key) = key {
+                selection.head = move_copy_edge(rows, selection.head, *key);
+            }
+            pane.selection = Some(selection);
+        }
+        true
     }
 
     pub(super) fn commit_text(&mut self, text: String) {

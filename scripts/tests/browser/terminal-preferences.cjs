@@ -128,3 +128,54 @@ for (const width of [320, 1440]) {
     assert.deepEqual(errors, []);
   });
 }
+
+test("clipboard PNG reviews the host and pane, blocks stale focus and sends only on confirmation", async (t) => {
+  const { page, calls, errors } = await start(t, userWorkspace, (_, state) => {
+    state.tasks = { revision: 1, tabs: [], names: {}, parked: [] };
+    state.images = true;
+  });
+  await page.waitForSelector("#task-shell");
+  const paste = (size = 0) => page.locator("#terminal-capture").evaluate((node, [bytes, size]) => {
+    node.focus();
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "never send this");
+    clipboardData.items.add(new File([new Uint8Array(size || bytes)], "image.png", { type: "image/png" }));
+    node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+  }, [[...png], size]);
+  const writes = () => calls.filter(({ request }) => ["terminal.paste", "terminal.paste_image", "terminal.input"].includes(request.action));
+  await paste();
+  assert(await page.isVisible("#image-upload"));
+  const label = await page.textContent("#image-target");
+  assert(label.includes(new URL(page.url()).host) && label.includes(fixture.pane));
+  await page.evaluate(([other, id]) => { setPane(other); setPane(id); }, [secondPane, fixture.pane]);
+  await page.click("#image-upload-confirm");
+  await page.locator("#image-upload-status").getByText(/changed/).waitFor();
+  await page.keyboard.press("Escape");
+  await paste(1048577);
+  await page.click("#image-upload-confirm");
+  await page.locator("#image-upload-status").getByText(/1 MiB/).waitFor();
+  await page.keyboard.press("Escape");
+  await paste();
+  assert.equal(writes().length, 0);
+  await page.click("#image-upload-confirm");
+  await page.locator("#image-upload").waitFor({ state: "hidden" });
+  assert.deepEqual(writes().map(({ request }) => request), [{ action: "terminal.paste_image", workspace_id: fixture.workspace,
+    pane_id: fixture.pane, png: png.toString("base64") }]);
+  assert.deepEqual(errors, []);
+});
+
+test("copy mode blocks terminal menu input including image uploads", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.tasks = { revision: 1, tabs: [], names: {}, parked: [] };
+    state.images = true;
+  });
+  await page.waitForSelector("#screen > *");
+  await page.locator("#terminal-capture").focus();
+  await page.keyboard.press("Control+Shift+Space");
+  await page.click("#terminal-tools");
+  assert(await page.isHidden("#paste-image"));
+  assert(await page.isDisabled("#paste-clipboard"));
+  assert(await page.isDisabled("#interrupt"));
+  assert(await page.isHidden("#terminal-input-form"));
+  assert(!calls.some(({ request }) => request.action === "terminal.paste_image"));
+});
