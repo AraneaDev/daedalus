@@ -410,6 +410,7 @@ impl DaedalusApp {
             self.record_painted_settings_controls(metrics);
             self.record_painted_setup_controls(metrics);
             self.record_painted_inbox(metrics);
+            self.pointer.painted_rail = layout.agent_rail_targets();
             self.pointer.painted_alert = layout.banner.zip(self.state.toast.inbox_target.clone());
             self.pointer.painted_agent_board = self
                 .state

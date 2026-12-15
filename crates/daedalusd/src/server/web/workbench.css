@@ -2734,6 +2734,17 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   #workspace-close-options > .checkbox { min-height: var(--control-touch-height); }
 }
 
+#agent-rail { padding: var(--space-2); border-top: 1px solid var(--line); }
+#agent-rail h2 { font-size: 12px; color: var(--muted); margin: 0 0 var(--space-1); }
+#agent-groups button {
+  display: block; width: 100%; padding: var(--space-1); text-align: left;
+  border: none; background: transparent; overflow-wrap: anywhere; font-size: 13px;
+}
+#agent-groups button:hover { background: var(--tint); }
+#agent-groups button::before { content: none; }
+#agent-groups small { display: block; color: var(--muted); }
+#agent-groups [aria-expanded] ~ button { padding-inline-start: var(--space-3); }
+#agent-groups [data-urgent] { color: var(--warning); }
 #agent-inbox[open] { display: flex; flex-direction: column; gap: var(--space-2); overflow: hidden; }
 #agent-inbox > header { margin: 0; }
 #inbox-status, #inbox-errors { color: var(--muted); overflow-wrap: anywhere; }

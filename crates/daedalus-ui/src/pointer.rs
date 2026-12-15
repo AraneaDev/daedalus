@@ -63,6 +63,11 @@ pub(super) struct PointerState {
         daedalus_ui::layout::Rect,
         daedalus_ui::state::inbox::InboxPane,
     )>,
+    pub(super) painted_rail: Vec<(
+        daedalus_ui::layout::Rect,
+        daedalus_ui::state::inbox::InboxPane,
+        bool,
+    )>,
     pub(super) painted_inbox: Vec<(daedalus_ui::layout::Rect, uuid::Uuid)>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
 }
@@ -135,6 +140,23 @@ impl DaedalusApp {
                 && self.layout_for(metrics).banner == Some(*rect)
             {
                 self.open_inbox_terminal(&target);
+            }
+            return;
+        }
+        if let Some((_, target, toggle)) = self
+            .pointer
+            .painted_rail
+            .iter()
+            .find(|(rect, ..)| rect.contains(x, y))
+            .cloned()
+        {
+            if toggle {
+                if self.state.current_inbox_pane(&target) {
+                    self.state.inbox.toggle_team(target.workspace, target.pane);
+                    self.request_redraw();
+                }
+            } else if !self.open_inbox_terminal(&target) {
+                self.show_toast("Agent is no longer available.", true);
             }
             return;
         }

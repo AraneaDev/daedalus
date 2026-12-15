@@ -229,7 +229,22 @@ impl DaedalusApp {
                 session,
                 connection,
                 result,
-            } => self.receive_automation(workspace_id, session, connection, result),
+            } => {
+                if session == crate::inbox::RAIL_SESSION {
+                    if self.state.daemon_features.automation == Some(connection) {
+                        self.state.inbox.receive_helpers(
+                            workspace_id,
+                            result.map(|state| state.helpers).unwrap_or_default(),
+                        );
+                        if self.state.action_palette.inbox {
+                            self.state.refresh_command_palette();
+                        }
+                        self.request_redraw();
+                    }
+                } else {
+                    self.receive_automation(workspace_id, session, connection, result);
+                }
+            }
             UiEvent::RecoveryCapability(supported) => {
                 self.state.daemon_features.recovery = supported
             }

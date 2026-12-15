@@ -580,3 +580,61 @@ test("inbox opens the exact assigned side terminal with a matching agent name", 
   await poll(() => calls.some(({ request }) => request.action === "terminal.input"));
   assert.equal(calls.find(({ request }) => request.action === "terminal.input")?.request.pane_id, spawnedPane);
 });
+
+test("collapsed agent rail opens the blocked helper and leaves unrelated results unread", async (t) => {
+  const team = workspace(fixture.workspace, "Main", "Mercury", fixture.pane);
+  team.panes[0].agent_state = "thinking";
+  team.panes.push({ ...team.panes[0], id: secondPane, agent_state: "waiting_for_approval" });
+  const { page, errors, calls } = await start(t, team, async (page, state) => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    state.board.participants = [{ name: "Scout", pane: secondPane, online: true }];
+    state.board.tasks = [{ id: replacementPane, from: "Lead", to: "Scout", goal: "Inspect release", claimed: true }];
+    state.board.recent = [{ kind: "task_finished", sequence: 3, task: spawnedPane, name: "Other",
+      outcome: "completed", result: "Other result", at_ms: Date.now() }];
+    await page.route("**/api/v2/actions", (route) =>
+      route.fulfill({ json: { version: 2, actions: [{ id: "agent.board" }, { id: "automation.status" }] } }));
+    const helpers = [{ parent: fixture.pane, parent_name: "Lead", helper: secondPane, name: "Scout" }];
+    await page.route("**/api/v2/actions/automation.status", (route) =>
+      route.fulfill({ json: { result: { type: "automation", value: { helpers } }, cursor: fixture.cursor } }));
+  });
+  const rail = page.locator("#agent-rail");
+  await rail.locator("[aria-expanded=true]").click();
+  assert.match(await rail.locator("[aria-expanded=false]").innerText(), /1 unseen/);
+  await rail.getByRole("button", { name: /Scout/ }).click();
+  await page.waitForFunction((id) => document.getElementById("pane-id").textContent === id, secondPane);
+  assert(!calls.some(({ request }) => request.action === "terminal.input"));
+  await page.locator("#terminal-capture:focus").waitFor();
+  await page.keyboard.press("y");
+  await poll(() => calls.some(({ request }) => request.action === "terminal.input"));
+  assert.equal(calls.find(({ request }) => request.action === "terminal.input").request.pane_id, secondPane);
+  await open(page);
+  await page.locator("#inbox-query").fill("Inspect release");
+  assert.equal(await page.locator("#inbox-results article").count(), 1);
+  await page.locator("#inbox-query").fill("");
+  await page.locator("#inbox-results [data-kind=completion]").getByText("Other result").waitFor();
+  const other = await page.context().browser().newPage();
+  await other.goto(new URL(page.url()).origin + "/#" + "b".repeat(32));
+  await open(other);
+  await other.locator("#inbox-results [data-kind=completion]").getByText("Other result").waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("agent rail preserves orphans and breaks helper cycles without duplicating panes", async (t) => {
+  const team = workspace(fixture.workspace, "Main", "Mercury", fixture.pane);
+  team.panes.push({ ...team.panes[0], id: secondPane }, { ...team.panes[0], id: spawnedPane });
+  const { page, errors } = await start(t, team, async (page) => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await page.route("**/api/v2/actions", (route) =>
+      route.fulfill({ json: { version: 2, actions: [{ id: "automation.status" }] } }));
+    const helpers = [{ parent: replacementPane, helper: fixture.pane, name: "Orphan" },
+      { parent: spawnedPane, helper: secondPane, name: "Agent A" },
+      { parent: secondPane, helper: spawnedPane, name: "Agent B" }];
+    await page.route("**/api/v2/actions/automation.status", (route) =>
+      route.fulfill({ json: { result: { type: "automation", value: { helpers } }, cursor: fixture.cursor } }));
+  });
+  const rail = page.locator("#agent-rail");
+  await rail.getByText(/Orphan/).waitFor();
+  assert.equal(await rail.locator("button:not([aria-expanded])").count(), 3);
+  assert.equal(await rail.locator("[aria-expanded]").count(), 1);
+  assert.deepEqual(errors, []);
+});
