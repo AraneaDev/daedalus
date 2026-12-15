@@ -1,6 +1,6 @@
 use super::{RunnerCompletions, WriteRequest};
 use crate::agent_detector::AgentStateDetector;
-use crate::event_broadcast::EventPublisher;
+use crate::event_broadcast::{EventPublisher, Observation};
 use crate::terminal_wire::{MAX_GRID_ROW_BYTES, bound_viewport};
 use daedalus_proto::actions_v2::TerminalUpdate;
 use daedalus_proto::{
@@ -52,6 +52,7 @@ pub(super) struct PaneOutput {
     pub(super) pane_id: PaneId,
     pub(super) tracker: CommandTracker,
     pub(super) detector: Option<AgentStateDetector>,
+    last_program_revision: u64,
     announced_program: Option<daedalus_proto::ProgramStatus>,
     seq: u64,
     pub(super) dirty: bool,
@@ -123,6 +124,7 @@ impl PaneOutput {
                 tracker
             },
             detector: (role == PaneRole::Agent).then(AgentStateDetector::new),
+            last_program_revision: 0,
             announced_program: None,
             seq: 0,
             dirty: false,
@@ -154,6 +156,14 @@ impl PaneOutput {
     pub(super) fn publish_status(&mut self, state: Option<AgentState>) {
         let program = self.program_status();
         if self.announced_program != program || (state.is_some() && program.is_none()) {
+            // Uncovering an earlier report must not run a rule a second time.
+            if let Some(status) = program
+                && status.revision > self.last_program_revision
+            {
+                self.last_program_revision = status.revision;
+                self.events
+                    .observe(Observation::Program(self.pane_id, status.state));
+            }
             self.announced_program = program;
             let _ = self.events.send(ServerEvent::WorkspaceMembershipChanged);
         }
@@ -261,7 +271,19 @@ impl PaneOutput {
                 cwd,
             });
         }
-        for (command, exit_code, has_failure_trace) in outcome.command_finished {
+        let mut commands = outcome.command_finished.into_iter().peekable();
+        while let Some((command, exit_code, has_failure_trace)) = commands.next() {
+            if self.role == PaneRole::Runner && exit_code != 0 {
+                // A batch exposes only its final trace. Never forward a later
+                // command's output on behalf of an earlier failure.
+                let trace = if commands.peek().is_none() {
+                    self.tracker.last_failure_trace().cloned().map(Arc::new)
+                } else {
+                    None
+                };
+                self.events
+                    .observe(Observation::Failure(self.pane_id, trace));
+            }
             self.journal.record(daedalus_proto::ActivityKind::Command {
                 pane_id: self.pane_id,
                 role: self.role,
@@ -457,6 +479,10 @@ impl PaneOutput {
                 git_diff_stat: None,
                 runner_assignment: None,
             });
+            self.events.observe(Observation::Failure(
+                self.pane_id,
+                self.direct_failure.clone().map(Arc::new),
+            ));
             let _ = self.events.send(ServerEvent::CommandFinished {
                 pane_id: self.pane_id,
                 command: None,

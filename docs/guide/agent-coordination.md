@@ -1,5 +1,8 @@
 # Agent coordination
 
+See the [agent manual](./agent-manual.md) for an issue-to-review walkthrough,
+automation rules and helper lifetimes.
+
 In the browser, open **Agent Board** next to **Terminals** in the Workbench header. On desktop,
 open it from the toolbar or press **Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) from a terminal.
 The board shows one screen for the workspace: who is on the team and what each agent is doing,

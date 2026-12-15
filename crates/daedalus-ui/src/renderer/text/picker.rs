@@ -42,6 +42,7 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
         SessionAction::ViewFailure(..) => WorkbenchIcon::Warning,
         SessionAction::Terminal { action, .. } => terminal_menu_icon(*action),
         SessionAction::Workspace { action, .. } => match action {
+            WorkspaceLaunchAction::Automation => WorkbenchIcon::Branch,
             WorkspaceLaunchAction::Recovery => WorkbenchIcon::History,
             WorkspaceLaunchAction::Tasks | WorkspaceLaunchAction::Sessions => WorkbenchIcon::Split,
             WorkspaceLaunchAction::AddTerminal => WorkbenchIcon::Add,
@@ -56,6 +57,7 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
             | WorkspaceLaunchAction::Activity => WorkbenchIcon::Activity,
             WorkspaceLaunchAction::Close => WorkbenchIcon::Close,
         },
+        SessionAction::Automation { .. } => WorkbenchIcon::Branch,
         SessionAction::Recovery { .. } => WorkbenchIcon::History,
         SessionAction::WorkspaceActivity { row, .. } => match row {
             crate::state::WorkspaceActivityRow::Refresh { .. } => WorkbenchIcon::Refresh,
@@ -119,6 +121,8 @@ fn picker_kind(state: &AppState, global: bool, palette: bool) -> PickerKind {
         PickerKind::PasteImage
     } else if state.action_palette.is_replace_agent_picker() {
         PickerKind::ReplacePreset
+    } else if state.action_palette.is_automation() {
+        PickerKind::Automation
     } else if state.action_palette.is_recovery() {
         PickerKind::Recovery
     } else if state.action_palette.is_workspace_activity() {
@@ -297,7 +301,10 @@ impl TextRenderer {
                             choice: crate::state::tasks::TaskChoice::Output,
                             ..
                         }
-                ) | Some(SessionAction::Recovery {
+                ) | Some(SessionAction::Automation {
+                    choice: crate::state::AutomationChoice::Notice,
+                    ..
+                }) | Some(SessionAction::Recovery {
                     choice: crate::state::RecoveryChoice::Notice,
                     ..
                 }) | Some(SessionAction::WorkspaceActivity {
@@ -316,7 +323,10 @@ impl TextRenderer {
             let destructive = terminal_action == Some(TerminalMenuAction::Close)
                 || matches!(
                     session_action,
-                    Some(SessionAction::Recovery {
+                    Some(SessionAction::Automation {
+                        choice: crate::state::AutomationChoice::Lifetime(_, true),
+                        ..
+                    }) | Some(SessionAction::Recovery {
                         choice: crate::state::RecoveryChoice::ConfirmClear
                             | crate::state::RecoveryChoice::ConfirmOpen { .. }
                             | crate::state::RecoveryChoice::ConfirmDiscard(_)

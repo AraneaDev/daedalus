@@ -1,7 +1,7 @@
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 
 const knownReads = new Set([
-  "recovery.list", "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
+  "automation.status", "recovery.list", "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
   "client.sessions.list", "client.request.status",
   "worktree.list", "setup.inspect",
   "terminal.tasks", "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.scrollback_at", "terminal.search",

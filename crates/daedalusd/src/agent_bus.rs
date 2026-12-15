@@ -226,7 +226,7 @@ impl Store {
     ) -> Result<(TeamOpReply, Option<Feed>), ProtoError> {
         self.transact(id, |state| {
             let mut next = state.clone();
-            let (reply, changed) = next.team_write(op)?;
+            let (reply, changed) = next.team_write(op, panes)?;
             let feed = changed.then(|| next.feed(state.sequence, panes));
             Ok(((reply, feed), changed.then_some(next)))
         })
@@ -1010,6 +1010,72 @@ mod tests {
             },
         );
         assert_eq!(read_inbox(&reopened, workspace, &panes, "worker"), 1);
+    }
+
+    #[test]
+    fn helper_mail_is_pane_bound_across_reconnect_and_never_queues_a_nudge() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(Some(directory.path().to_owned()));
+        let id = WorkspaceId::new();
+        let [parent, replacement, peer] = [PaneId::new(), PaneId::new(), PaneId::new()];
+        let panes = agent_panes(&[parent, peer], &[]);
+        store
+            .apply_with(id, join("lead", parent, None, None), &panes)
+            .unwrap();
+        store
+            .apply_with(id, join("peer", peer, None, None), &panes)
+            .unwrap();
+        let (_, feed) = store
+            .transact_team(
+                id,
+                TeamOp::HelperReport {
+                    parent,
+                    to: "lead".into(),
+                    text: "Helper docs exited.".into(),
+                },
+                &panes,
+            )
+            .unwrap();
+        assert!(feed.unwrap().events.is_empty());
+        let inbox = |store: &Store, panes: &PaneAvailability| {
+            let Reply::Inbox { messages, .. } = store
+                .apply_with(
+                    id,
+                    Request::Inbox {
+                        name: "lead".into(),
+                        after: 0,
+                    },
+                    panes,
+                )
+                .unwrap()
+            else {
+                panic!("expected inbox")
+            };
+            messages.events
+        };
+        assert_eq!(inbox(&store, &panes).len(), 1);
+        store
+            .apply_with(
+                id,
+                Request::Send {
+                    from: "peer".into(),
+                    to: "lead".into(),
+                    text: "Ordinary mail".into(),
+                },
+                &panes,
+            )
+            .unwrap();
+        let reopened = Store::new(Some(directory.path().to_owned()));
+        let panes = agent_panes(&[replacement, peer], &[]);
+        reopened
+            .apply_with(id, join("lead", replacement, None, None), &panes)
+            .unwrap();
+        let mail = inbox(&reopened, &panes);
+        assert_eq!(mail.len(), 1);
+        assert!(
+            matches!(&mail[0].kind, daedalus_proto::agent_bus::EventKind::Message { text, .. } if text == "Ordinary mail")
+        );
+        assert_eq!(read_inbox(&reopened, id, &panes, "lead"), 1);
     }
 
     #[test]

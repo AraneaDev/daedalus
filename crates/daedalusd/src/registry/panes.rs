@@ -681,7 +681,15 @@ impl Registry {
 
     pub async fn close_pane(&self, pane_id: PaneId) -> Result<(), ProtoError> {
         let workspace_id = self.get_pane(pane_id).await?.workspace_id();
-        let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
+        let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
+        self.close_pane_locked(pane_id, lifecycle).await
+    }
+
+    pub(super) async fn close_pane_locked(
+        &self,
+        pane_id: PaneId,
+        _lifecycle: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<(), ProtoError> {
         let handle = self
             .panes
             .write()

@@ -367,6 +367,7 @@ pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId
             | Action::AgentSelectOrchestrator { workspace_id, .. }
             | Action::AgentList { workspace_id }
             | Action::AgentBoard { workspace_id }
+            | Action::AutomationStatus { workspace_id }
             | Action::AgentPlanGet { workspace_id }
             | Action::AgentPlanApply { workspace_id, .. }
             | Action::AgentDispatch { workspace_id, .. }

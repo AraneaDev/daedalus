@@ -82,6 +82,13 @@ impl ActionPaletteState {
         )
     }
 
+    pub fn is_automation(&self) -> bool {
+        matches!(
+            self.session_actions.as_deref(),
+            Some([SessionAction::Automation { .. }, ..])
+        )
+    }
+
     pub fn is_recovery(&self) -> bool {
         matches!(
             self.session_actions.as_deref(),

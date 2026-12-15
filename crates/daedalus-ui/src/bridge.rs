@@ -1,5 +1,6 @@
 mod agent_board;
 pub use agent_board::AgentBoardCheck;
+mod automation;
 mod background_rpc;
 mod image_requests;
 mod inspection;
@@ -640,6 +641,11 @@ async fn handle_command(
             navigation,
             select,
         } => tasks::execute(conn, sink, *request, navigation, select).await?,
+        UiCommand::Automation {
+            request,
+            session,
+            connection,
+        } => automation::execute(conn, sink, *request, session, connection).await?,
         UiCommand::Recovery {
             request,
             session,

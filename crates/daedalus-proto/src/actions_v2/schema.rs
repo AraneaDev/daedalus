@@ -321,6 +321,9 @@ fn description(kind: ActionKind) -> &'static str {
         RecoveryDiscard => "Forget a dormant terminal and its history (person only)",
         RecoveryHistory => "Enable or disable workspace history recording (person only)",
         RecoveryClear => "Clear saved terminal history for the workspace (person only)",
+        AutomationStatus => "Read live workspace rules, outcomes and approved helpers",
+        AutomationRule => "Set or disable a built-in automation rule for specific terminals",
+        AutomationLifetime => "Choose whether an approved helper stops when its parent exits",
         TerminalTasks => "Read shared terminal task tabs and parked terminals",
         TerminalSaveTasks => "Save terminal task tabs against the current revision",
         TerminalNewShell => "Open a fresh shell beside a live terminal or in a selected directory",
@@ -536,6 +539,9 @@ fn output(kind: ActionKind) -> Value {
                     "description": "RGBA bytes in row order, four bytes per pixel."}
             })),
         ),
+        AutomationStatus | AutomationRule | AutomationLifetime => {
+            result("automation", super::AutomationState::reply_shape())
+        }
         TerminalTasks | TerminalSaveTasks => result("tasks", super::TerminalTasks::reply_shape()),
         RecoveryList => result("recovery", super::RecoveryState::reply_shape()),
         TerminalNewShell | RecoveryOpen | Install | LaunchAssignment | LaunchRunner | SpawnPane
