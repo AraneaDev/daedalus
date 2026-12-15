@@ -10,6 +10,8 @@ pub(crate) const HISTORY_TOTAL: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recovery {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) trees: daedalus_proto::task_tree::Trees,
     #[serde(default, skip_serializing_if = "empty_tasks")]
     pub(crate) tasks: daedalus_proto::actions_v2::TerminalTasks,
     #[serde(default)]
@@ -24,7 +26,10 @@ fn empty_tasks(tasks: &daedalus_proto::actions_v2::TerminalTasks) -> bool {
 
 impl Recovery {
     pub(crate) fn empty(&self) -> bool {
-        !self.history_enabled && self.panes.is_empty() && empty_tasks(&self.tasks)
+        !self.history_enabled
+            && self.trees.is_empty()
+            && self.panes.is_empty()
+            && empty_tasks(&self.tasks)
     }
 
     pub(crate) fn remove(&mut self, id: PaneId) {
@@ -43,6 +48,11 @@ pub(crate) struct SavedPane {
     pub resume: Option<Session>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub history: String,
+    /// Previous daemon's read-only preview. Never sent to a PTY or saved again.
+    #[serde(skip)]
+    pub previous: String,
+    #[serde(skip)]
+    pub reporter: Option<(&'static str, Uuid)>,
     // Clearing or disabling recording must not recapture the same screen.
     #[serde(skip)]
     pub excluded: bool,
@@ -53,10 +63,44 @@ pub(crate) struct SavedPane {
     pub resumed: bool,
 }
 
+impl SavedPane {
+    /// A failed resume can leave two screens. Reserve the joining newline
+    /// before the viewer replaces that pane with a fresh shell.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.previous.len()
+            + self.history.len()
+            + usize::from(!self.previous.is_empty() && !self.history.is_empty())
+    }
+
+    pub(crate) fn take_preview(&mut self) -> String {
+        if self.previous.is_empty() {
+            return std::mem::take(&mut self.history);
+        }
+        let mut preview = std::mem::take(&mut self.previous);
+        if !self.history.is_empty() {
+            preview.push('\n');
+            preview.push_str(&self.history);
+        }
+        preview
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Session {
     Claude(Uuid),
     Codex(Uuid),
+}
+
+pub(crate) fn validated_resume(provider: &str, session: &str) -> Option<Session> {
+    let uuid = Uuid::parse_str(session).ok()?;
+    if uuid.is_nil() || !uuid.to_string().eq_ignore_ascii_case(session) {
+        return None;
+    }
+    match provider {
+        "codex" => Some(Session::Codex(uuid)),
+        "claude" => Some(Session::Claude(uuid)),
+        _ => None,
+    }
 }
 
 impl Session {
@@ -67,8 +111,8 @@ impl Session {
         let (program, args) = argv?.split_first()?;
         let program = Path::new(program).file_name()?.to_str()?;
         let program = program.strip_suffix(".exe").unwrap_or(program);
-        let (provider, id): (fn(Uuid) -> Self, _) = match (program, args) {
-            ("codex", [verb, id, ..]) if verb == "resume" => (Self::Codex, id.as_str()),
+        let id = match (program, args) {
+            ("codex", [verb, id, ..]) if verb == "resume" => id.as_str(),
             ("claude", args) => {
                 let mut flags = args
                     .iter()
@@ -91,19 +135,24 @@ impl Session {
                 if flags.next().is_some() {
                     return None;
                 }
-                let id = match flag.split_once('=') {
+                match flag.split_once('=') {
                     Some(("--resume" | "--session-id", id)) => id,
                     None if matches!(flag.as_str(), "--resume" | "--session-id") => {
                         args.get(index + 1)?
                     }
                     _ => return None,
-                };
-                (Self::Claude, id)
+                }
             }
             _ => return None,
         };
-        let uuid = Uuid::parse_str(id).ok()?;
-        (!uuid.is_nil() && uuid.to_string().eq_ignore_ascii_case(id)).then(|| provider(uuid))
+        validated_resume(program, id)
+    }
+
+    pub(crate) fn provider(self) -> &'static str {
+        match self {
+            Self::Codex(_) => "codex",
+            Self::Claude(_) => "claude",
+        }
     }
 
     pub(crate) fn label(self) -> String {
@@ -124,6 +173,25 @@ impl Session {
 pub(crate) fn plain(c: char) -> bool {
     !c.is_control()
         && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Prefer the most recent output when the two screens together hit a cap.
+pub(crate) fn trim_previous(previous: &mut String, current: &str, budget: &mut usize) {
+    let rows = 256usize.saturating_sub(current.lines().count());
+    if let Some((index, _)) = previous.rmatch_indices('\n').nth(rows.saturating_sub(1)) {
+        previous.drain(..=index);
+    }
+    if rows == 0 {
+        previous.clear();
+    }
+    let separator = usize::from(!current.is_empty());
+    let mut available = (*budget)
+        .min(HISTORY_PER_PANE.saturating_sub(current.len()))
+        .saturating_sub(separator);
+    limit_history(previous, &mut available);
+    if !previous.is_empty() {
+        *budget -= previous.len() + separator;
+    }
 }
 
 pub(crate) fn limit_history(text: &mut String, remaining: &mut usize) {
@@ -218,6 +286,29 @@ mod tests {
         ] {
             assert!(recognize(&args).is_none());
         }
+    }
+
+    #[test]
+    fn phase_08_previous_shares_history_limits_with_live_output() {
+        let mut previous = "old\n".repeat(255) + "last";
+        let mut budget = 32;
+        trim_previous(&mut previous, &"current\n".repeat(255), &mut budget);
+        assert_eq!(previous, "last");
+        assert_eq!(budget, 27);
+        trim_previous(
+            &mut previous,
+            &"x".repeat(HISTORY_PER_PANE - 2),
+            &mut budget,
+        );
+        assert_eq!(previous, "t");
+        trim_previous(&mut previous, &"x\n".repeat(256), &mut budget);
+        assert!(previous.is_empty());
+        assert_eq!(budget, 25);
+        previous = "earlier".into();
+        budget = 3;
+        trim_previous(&mut previous, "later", &mut budget);
+        assert_eq!(previous, "er");
+        assert_eq!(budget, 0);
     }
 
     #[test]

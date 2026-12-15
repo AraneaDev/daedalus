@@ -1,3 +1,4 @@
+mod review;
 use crate::registry::{Registry, WorktreeRemoval};
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::{
@@ -158,6 +159,7 @@ async fn execute_domain(
     if matches!(
         request,
         ActionRequest::RecoveryList { .. }
+            | ActionRequest::RecoveryGroup { .. }
             | ActionRequest::RecoveryOpen { .. }
             | ActionRequest::RecoveryDiscard { .. }
             | ActionRequest::RecoveryHistory { .. }
@@ -169,6 +171,93 @@ async fn execute_domain(
         ));
     }
     match request {
+        ActionRequest::CommitAll {
+            workspace_id,
+            pane_id,
+            revision,
+            message,
+            confirmed,
+        } => {
+            if !matches!(
+                origin,
+                ActionOrigin::Http | ActionOrigin::HumanAuthenticated
+            ) || session.is_none()
+                || !confirmed
+            {
+                return Err(ProtoError::Unauthorized(
+                    "Commit all requires a local human session and explicit confirmation.".into(),
+                ));
+            }
+            let value =
+                review::commit(registry, workspace_id, pane_id, &revision, &message).await?;
+            Ok((value, Some(workspace_id), true))
+        }
+        ActionRequest::ListChanges {
+            workspace_id,
+            pane_id,
+        } => {
+            let value = review::read(
+                registry,
+                origin,
+                workspace_id,
+                pane_id,
+                review::Read::Changes,
+            )
+            .await?;
+            Ok((value, Some(workspace_id), false))
+        }
+        ActionRequest::PreviewDiff {
+            workspace_id,
+            pane_id,
+            revision,
+            path,
+            section,
+        } => {
+            let value = review::read(
+                registry,
+                origin,
+                workspace_id,
+                pane_id,
+                review::Read::Diff {
+                    revision,
+                    path,
+                    section,
+                },
+            )
+            .await?;
+            Ok((value, Some(workspace_id), false))
+        }
+        ActionRequest::ListFiles {
+            workspace_id,
+            pane_id,
+            relative,
+            offset,
+        } => {
+            let value = review::read(
+                registry,
+                origin,
+                workspace_id,
+                pane_id,
+                review::Read::List { relative, offset },
+            )
+            .await?;
+            Ok((value, Some(workspace_id), false))
+        }
+        ActionRequest::PreviewFile {
+            workspace_id,
+            pane_id,
+            relative,
+        } => {
+            let value = review::read(
+                registry,
+                origin,
+                workspace_id,
+                pane_id,
+                review::Read::Preview(relative),
+            )
+            .await?;
+            Ok((value, Some(workspace_id), false))
+        }
         ActionRequest::AutomationStatus { workspace_id } => Ok((
             ActionValue::Automation(registry.automation_status(workspace_id).await?),
             Some(workspace_id),
@@ -197,6 +286,24 @@ async fn execute_domain(
                 Some(workspace_id),
                 true,
             ))
+        }
+        ActionRequest::TerminalTaskTrees { workspace_id } => {
+            require_terminal_person(origin)?;
+            Ok((
+                ActionValue::TaskTrees(registry.terminal_task_trees(workspace_id).await?),
+                Some(workspace_id),
+                false,
+            ))
+        }
+        ActionRequest::TerminalSaveTaskTrees {
+            workspace_id,
+            layout,
+        } => {
+            require_terminal_person(origin)?;
+            let saved = registry
+                .save_task_layout(workspace_id, layout.tasks, Some(layout.trees))
+                .await?;
+            Ok((ActionValue::TaskTrees(saved), Some(workspace_id), true))
         }
         ActionRequest::TerminalTasks { workspace_id } => {
             require_terminal_person(origin)?;
@@ -245,6 +352,22 @@ async fn execute_domain(
             Some(workspace_id),
             false,
         )),
+        ActionRequest::RecoveryGroup {
+            workspace_id,
+            selected,
+            cols,
+            rows,
+        } => {
+            let outcomes = registry
+                .recovery_group(workspace_id, selected, cols, rows)
+                .await?;
+            let changed = outcomes.iter().any(|outcome| outcome.pane.is_some());
+            Ok((
+                ActionValue::Recovered(outcomes),
+                Some(workspace_id),
+                changed,
+            ))
+        }
         ActionRequest::RecoveryOpen {
             workspace_id,
             pane_id,
@@ -597,6 +720,63 @@ mod tests {
     use daedalus_proto::agent_bus::Request;
     use daedalus_proto::agent_plan::Command;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn phase_01_files_require_owner_and_live_pane() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = Registry::new(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            tokio::sync::broadcast::channel(8).0,
+        );
+        let workspace_id = WorkspaceId::new();
+        let pane_id = daedalus_proto::PaneId::new();
+        for request in [
+            ActionRequest::ListChanges {
+                workspace_id,
+                pane_id,
+            },
+            ActionRequest::PreviewDiff {
+                workspace_id,
+                pane_id,
+                revision: "abc".into(),
+                path: "secret".into(),
+                section: daedalus_proto::actions_v2::DiffSection::Untracked,
+            },
+            ActionRequest::ListFiles {
+                workspace_id,
+                pane_id,
+                relative: None,
+                offset: 0,
+            },
+            ActionRequest::PreviewFile {
+                workspace_id,
+                pane_id,
+                relative: "secret".into(),
+            },
+        ] {
+            let call = ActionCall {
+                request,
+                session_id: None,
+                request_id: None,
+            };
+            assert!(matches!(
+                execute(
+                    &registry,
+                    call.clone(),
+                    ActionOrigin::AutomationAuthenticated
+                )
+                .await,
+                Err(ProtoError::Unauthorized(_))
+            ));
+            assert_eq!(
+                execute(&registry, call, ActionOrigin::Http)
+                    .await
+                    .unwrap_err(),
+                ProtoError::PaneNotFound(pane_id)
+            );
+        }
+    }
 
     #[tokio::test]
     async fn force_without_remove_leaves_legacy_workspace_registered() {

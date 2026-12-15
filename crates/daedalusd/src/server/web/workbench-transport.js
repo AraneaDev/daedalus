@@ -4,8 +4,8 @@ const knownReads = new Set([
   "automation.status", "recovery.list", "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
   "client.sessions.list", "client.request.status",
   "worktree.list", "setup.inspect",
-  "terminal.tasks", "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.scrollback_at", "terminal.search",
-  "terminal.failure_trace", "terminal.preview_image",
+  "terminal.task_trees", "terminal.tasks", "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.scrollback_at", "terminal.search",
+  "terminal.failure_trace", "terminal.preview_image", "files.list", "files.preview", "changes.list", "changes.diff",
   "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
   "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
   "agent.list", "agent.board", "agent.inbox", "agent.timeline", "agent.plan.get", "workspace.activity", "team.worktrees", "team.shapes",
@@ -37,8 +37,9 @@ export function createTransport({ session, sessionId, reconcile }) {
   async function request(path, payload, mutates = false) {
     if (!session.token) throw new Error("Open the workbench link printed by the daemon to connect.");
     const headers = { Authorization: "Bearer " + session.token };
-    const options = { headers, signal: AbortSignal.timeout(mutates ? 120000 : 6000) };
-    const workbenchData = /^\/api\/v2\/actions\/(?:terminal\.(?:tasks|save_tasks)$|settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
+    const readTimeout = path.startsWith("/api/v2/actions/changes.") ? 30000 : 6000;
+    const options = { headers, signal: AbortSignal.timeout(mutates ? 120000 : readTimeout) };
+    const workbenchData = /^\/api\/v2\/actions\/(?:terminal\.(?:save_)?(?:tasks|task_trees)$|settings\.|widget\.|sharing\.|workspace\.inspect$)/.test(path);
     if (payload) {
       options.method = "POST";
       headers["Content-Type"] = "application/json";

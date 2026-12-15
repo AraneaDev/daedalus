@@ -10,6 +10,7 @@ pub enum MachineChoice {
         workspace: Option<WorkspaceId>,
         pane: Option<PaneId>,
     },
+    Close(Uuid, Uuid),
     Refresh,
     Add,
     Import,
@@ -22,6 +23,8 @@ pub enum MachineChoice {
     Rename(Uuid),
     SaveName(Uuid),
     Test(Uuid),
+    TokenVariable(Uuid),
+    SaveTokenVariable(Uuid),
     Review {
         id: Uuid,
         enabled: bool,

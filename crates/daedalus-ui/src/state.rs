@@ -27,9 +27,9 @@ pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentPickerChoice, AgentReplacement, AutomationChoice,
     CloseTerminalModalState, CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup,
-    GlobalCommand, ImageUpload, MachineChoice, MachinePicker, PickerState, RecoveryChoice,
-    RuleKind, SessionAction, StopWorkspaceModalState, TerminalMenuAction, WorkspaceLaunchAction,
-    WorktreeControl, WorktreeModalState,
+    FileChoice, GlobalCommand, ImageUpload, MachineChoice, MachinePicker, PickerState,
+    RecoveryChoice, RuleKind, SessionAction, StopWorkspaceModalState, TerminalMenuAction,
+    WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
 pub use search::{SearchControl, SearchState};
 pub use view::{
@@ -50,14 +50,7 @@ pub fn terminal_title(label: String, status: PaneStatus) -> String {
     }
 }
 
-/// Directional focus navigation across the fixed 3-pane semantic layout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FocusDirection {
-    Left,
-    Right,
-    Up,
-    Down,
-}
+pub use daedalus_proto::task_tree::Direction as FocusDirection;
 
 pub use crate::agent_preset::AgentPreset;
 
@@ -172,6 +165,7 @@ pub struct AppState {
     pub daemon_features: DaemonFeatures,
     pub(crate) focused_divider: Option<crate::layout::types::Divider>,
     pub focused_output_opener: Option<OutputOpener>,
+    pub machine_rail: Vec<(String, Option<crate::machines::RailTarget>)>,
     pub sidebar: SidebarView,
     zoomed: bool,
     pub remote_host: Option<String>,
@@ -284,6 +278,7 @@ impl AppState {
             daemon_features: DaemonFeatures::default(),
             focused_divider: None,
             focused_output_opener: None,
+            machine_rail: Vec::new(),
             sidebar: SidebarView::default(),
             workspace_focus: HashMap::new(),
             selected_panes: HashMap::new(),

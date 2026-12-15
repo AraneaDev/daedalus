@@ -62,6 +62,7 @@ impl AppState {
         }
         self.task_views.verified.clear();
         self.task_views.supported = false;
+        self.task_views.trees_supported = false;
         self.task_views.pending = None;
         self.task_views.refresh_at = None;
         if self.action_palette.task_picker.is_some() {
@@ -70,6 +71,12 @@ impl AppState {
         self.daemon_features.recovery = false;
         self.daemon_features.automation = None;
         if self.action_palette.is_recovery() || self.action_palette.is_automation() {
+            self.action_palette.close();
+        }
+        self.daemon_features.files = false;
+        self.daemon_features.changes = false;
+        self.daemon_features.commit_all = false;
+        if self.action_palette.is_files() {
             self.action_palette.close();
         }
         self.daemon_features.workspace_activity = false;

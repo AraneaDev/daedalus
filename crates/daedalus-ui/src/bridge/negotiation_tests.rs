@@ -223,6 +223,39 @@ async fn handshake<P: serde::Serialize + Send + Sync + 'static>(
     (conn, ui_rx, emitted, task, seen, events)
 }
 
+#[tokio::test]
+async fn phase_12_host_protocol_change_before_activation_blocks_session() {
+    let (client, server) = ipc_pair().await;
+    let mut response = pong(true);
+    let ResponsePayload::Pong(ref mut info) = response else {
+        unreachable!()
+    };
+    info.action_api_version = Some(99);
+    let (_task, mut seen, _events) = fake_daemon(server, response);
+    let (ui_tx, _ui_rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(ui_tx));
+    let mut conn = RpcConnection::new(client, Arc::clone(&sink));
+    let (session, keep) = watch::channel(None);
+    let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+    let mut bootstrapped = false;
+    let result = tokio::time::timeout(
+        WAIT,
+        initialize_session(
+            &mut conn,
+            &config(),
+            &sink,
+            &mut bootstrapped,
+            &session,
+            cmd_tx,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_err());
+    assert!(keep.borrow().is_none());
+    assert_eq!(drain(&mut seen), vec![ClientMessage::Ping]);
+}
+
 fn drain(seen: &mut mpsc::UnboundedReceiver<ClientMessage>) -> Vec<ClientMessage> {
     let mut all = Vec::new();
     while let Ok(message) = seen.try_recv() {
@@ -1172,6 +1205,8 @@ async fn recovery_rejected_resume_refreshes_without_automatic_retry() {
                         sequence: 2,
                     },
                     result: ActionValue::Recovery(RecoveryState {
+                        reopened: None,
+                        tasks: None,
                         entries: vec![],
                         history_enabled: false,
                     }),

@@ -386,6 +386,10 @@ impl Registry {
         self.client_local.register_browser(session_id, clipboard)
     }
 
+    pub(crate) fn browser_connected(&self, session_id: uuid::Uuid) -> bool {
+        self.client_local.browser_connected(session_id)
+    }
+
     pub(crate) fn client_local_unavailable(
         &self,
         session_id: uuid::Uuid,

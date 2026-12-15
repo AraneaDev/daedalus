@@ -15,11 +15,14 @@ use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SidebarRow {
+    Machine(String, crate::machines::RailTarget),
     Workspace(usize),
     Repository(String),
     Heading(String),
     Detail(String, Option<StatusLevel>),
     RailActions,
+    AgentTeam(crate::state::inbox::InboxPane, String, bool),
+    Agent(crate::state::inbox::InboxPane, String, String),
     Recap(crate::recap::RecapEntry),
     Disclosure(SidebarPanel, bool),
     PanelLine(SidebarPanel, String, Option<StatusLevel>),
@@ -45,12 +48,13 @@ impl SidebarRow {
                             }
                     })
             }
-            Self::Repository(_) => 24.,
+            Self::Machine(..) | Self::Repository(_) => 24.,
             Self::Heading(_) => 20.,
             Self::Detail(..) => 16.,
             Self::RailActions => SIDEBAR_NEW_BTN_LOGICAL_HEIGHT,
             Self::Recap(_) | Self::PanelLine(..) => 17.,
-            Self::Disclosure(..) => 27.,
+            Self::AgentTeam(..) | Self::Disclosure(..) => 27.,
+            Self::Agent(..) => 36.,
         }) * scale
     }
 }
@@ -200,7 +204,7 @@ impl SidebarContent {
         scale: f32,
     ) -> Self {
         Self::layout(
-            Self::workspace_rows(workspaces),
+            Self::workspace_rows(workspaces, repository_groups(workspaces)),
             workspaces,
             sidebar,
             scroll,
@@ -209,9 +213,43 @@ impl SidebarContent {
     }
 
     pub fn for_workbench(state: &AppState, sidebar: Rect, scale: f32, recent: Vec<String>) -> Self {
-        let mut rows = Self::workspace_rows(&state.workspaces);
+        let mut rows = Self::workspace_rows(&state.workspaces, state.sidebar_groups());
+        if !state.machine_rail.is_empty() {
+            rows.insert(0, SidebarRow::Heading(state.inbox.machine_name.clone()));
+            rows.extend(
+                state
+                    .machine_rail
+                    .iter()
+                    .map(|(name, target)| match target {
+                        Some(target) => SidebarRow::Machine(name.clone(), *target),
+                        None => SidebarRow::Heading(name.clone()),
+                    }),
+            );
+        }
         if let Some(workspace) = state.active_workspace() {
             rows.push(SidebarRow::RailActions);
+            let groups = state.agent_rail();
+            if !groups.is_empty() {
+                rows.push(SidebarRow::Heading("Agents".into()));
+            }
+            for group in groups {
+                if group.rows.len() > 1 {
+                    rows.push(SidebarRow::AgentTeam(
+                        group.root.target.clone(),
+                        format!("{} unseen · {}", group.unseen, group.root.name),
+                        !group.collapsed,
+                    ));
+                }
+                for agent in group.visible() {
+                    let star = if agent.pinned { "★ " } else { "" };
+                    let status = agent.target.status.header_label();
+                    rows.push(SidebarRow::Agent(
+                        agent.target.clone(),
+                        format!("{status} · {star}{}", agent.name),
+                        agent.detail.clone(),
+                    ));
+                }
+            }
             Self::append_services(&mut rows, workspace, state.connection);
             let recap = state.recap_rows(workspace);
             let recap_label = if recap.iter().any(|entry| entry.pane.is_some()) {
@@ -339,8 +377,10 @@ impl SidebarContent {
         }
     }
 
-    fn workspace_rows(workspaces: &[WorkspaceView]) -> Vec<SidebarRow> {
-        let groups = repository_groups(workspaces);
+    fn workspace_rows(
+        workspaces: &[WorkspaceView],
+        groups: Vec<(Option<&Path>, Vec<usize>)>,
+    ) -> Vec<SidebarRow> {
         let mut suffix_counts = HashMap::new();
         for path in groups.iter().filter_map(|(path, _)| *path) {
             for suffix in path_suffixes(path) {

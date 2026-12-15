@@ -202,7 +202,7 @@ impl DaedalusApp {
                 Rect::new(0., header, width, task_height),
                 scale_factor,
             );
-            layout.place_task_panes(&self.state, &input);
+            layout.place_task_panes(&self.state, &input, self.pointer.task_preview());
         }
         layout.persistence_notice = notice;
         if header > 0. {
@@ -221,6 +221,13 @@ impl DaedalusApp {
             .flatten()
             {
                 shift(rect);
+            }
+            for handle in &mut layout.task_dividers {
+                shift(&mut handle.bounds);
+                if !handle.divider.is_column() {
+                    handle.origin += content_top;
+                    handle.center += content_top;
+                }
             }
             for pane in &mut layout.panes {
                 shift(&mut pane.outer);

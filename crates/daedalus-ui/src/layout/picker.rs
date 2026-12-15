@@ -137,7 +137,7 @@ pub fn action_palette_choices_layout(
 ) -> ChoicePickerLayout {
     let palette = &state.action_palette;
     if !palette.global {
-        return choice_picker_layout(
+        let mut layout = choice_picker_layout(
             width,
             height,
             scale,
@@ -145,6 +145,13 @@ pub fn action_palette_choices_layout(
             palette.selected_index,
             palette.has_query(),
         );
+        if palette.is_files() {
+            layout.modal.width = (680. * layout.unit).min(width.max(0.));
+            layout.modal.x = (width - layout.modal.width).max(0.);
+            layout.modal.y = 0.;
+            layout.modal.height = height.max(0.);
+        }
+        return layout;
     }
     let mut rows = Vec::new();
     let mut last_group = None;

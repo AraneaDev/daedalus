@@ -31,8 +31,8 @@ mod widget_lane;
 mod workspace;
 
 pub use messages::{
-    AnchoredScrollback, AssignmentLaunch, DiagnosticReport, PaneSelection, SettingsPresetLaunch,
-    TerminalResizeOutcome, UiCommand, UiEvent,
+    AnchoredScrollback, AssignmentLaunch, DiagnosticReport, FileReply, PaneSelection,
+    SettingsPresetLaunch, TaskSelection, TerminalResizeOutcome, UiCommand, UiEvent,
 };
 
 use std::path::PathBuf;
@@ -40,7 +40,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub(crate) use background_rpc::exchange;
 use daedalus_proto::{ClientMessage, PaneId, ProtoError, ResponsePayload, WorkspaceId};
 use launch::{
     connect_endpoint, daemon_startup_error, should_auto_spawn_daemon, spawn_daemon_detached,
@@ -68,6 +67,15 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 /// in the GUI binary and by an async channel in headless integration tests).
 pub trait UiEventSink: Send + Sync + 'static {
     fn emit(&self, event: UiEvent);
+
+    /// A desktop transport gets its own reply address, even on reconnect.
+    fn connection_sink(&self) -> Option<Arc<dyn UiEventSink>> {
+        None
+    }
+
+    /// Publish the exact queue before hydration. Desktop callbacks must never
+    /// follow the bridge's watch receiver into a replacement connection.
+    fn bind_commands(&self, _queue: mpsc::UnboundedSender<UiCommand>) {}
 
     fn active_workspace_hint(&self) -> Option<WorkspaceId> {
         None
@@ -196,6 +204,7 @@ async fn run_bridge(
         match connect_endpoint(&config.socket_path).await {
             Ok((stream, tunnel)) => {
                 reconnect.on_connected();
+                let sink = sink.connection_sink().unwrap_or_else(|| Arc::clone(&sink));
                 let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
                 conn.session_id = session_id;
                 conn.resize_claims = Arc::clone(&resize_claims);
@@ -441,6 +450,7 @@ async fn handle_command(
         UiCommand::InspectSetup { .. }
         | UiCommand::InspectDiagnostics { .. }
         | UiCommand::ReadActivity { .. }
+        | UiCommand::ReadFiles { .. }
         | UiCommand::ReadWorkspaceActivity { .. }
         | UiCommand::InspectFailureTrace { .. } => {
             unreachable!("inspections use the background lane")

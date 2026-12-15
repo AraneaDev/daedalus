@@ -1,17 +1,48 @@
 //! Plain layout enums that `state` stores. A leaf module: it imports nothing from the
 //! rest of daedalus-ui, so `state` can name these types without depending on `layout`.
 
+use daedalus_proto::task_tree::{Axis, MAX_DEPTH};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SplitPath {
+    steps: [bool; MAX_DEPTH],
+    depth: usize,
+}
+
+impl SplitPath {
+    pub(super) fn child(mut self, second: bool) -> Self {
+        self.steps[self.depth] = second;
+        self.depth += 1;
+        self
+    }
+    pub fn steps(&self) -> &[bool] {
+        &self.steps[..self.depth]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Divider {
     Column,
     RightRow,
     UpperRow,
     LowerRow,
+    Task {
+        task: uuid::Uuid,
+        axis: Axis,
+        path: SplitPath,
+    },
 }
 
 impl Divider {
     pub fn is_column(self) -> bool {
-        self == Self::Column
+        matches!(
+            self,
+            Self::Column
+                | Self::Task {
+                    axis: Axis::Horizontal,
+                    ..
+                }
+        )
     }
 }
 

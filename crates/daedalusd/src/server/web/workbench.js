@@ -16,6 +16,7 @@ import {
 } from "./workbench-workspace-rail-model.js";
 import { createPickers } from "./workbench-pickers.js";
 import { createSession } from "./workbench-session.js";
+import { createReview } from "./workbench-review.js";
 import { startImageUpload } from "./workbench-image-upload.js";
 import { createImagePreview, imageTabId } from "./workbench-image-preview.js";
 import { createTerminalFind } from "./workbench-terminal-find.js";
@@ -155,13 +156,14 @@ function switchWorkspace(id) {
 
 // Publish the snapshot checked by the inbox without a second switch that could
 // fall back to another workspace or the first pane while the request is in flight.
-async function selectInboxWorkspace(workspace, pane) {
+async function selectInboxWorkspace(workspace, pane, prepared) {
   showTerminalSurface();
   switchWorkspace(workspace.id);
   const generation = session.workspaceGeneration;
   const epoch = session.daemonEpoch;
   const selection = terminal.paneSelection;
-  await terminalTasks.prepare(workspace);
+  if (pane) terminalTasks.installSelection(workspace, prepared);
+  else await terminalTasks.prepare(workspace);
   if (generation !== session.workspaceGeneration || epoch !== session.daemonEpoch ||
       selection !== terminal.paneSelection || workspace.id !== session.workspaceId) return false;
   workspacePublishedSequence = ++workspaceReadSequence;
@@ -337,6 +339,7 @@ function renderWorkspace(workspace) {
     const fallback = workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null;
     setPane(terminalTasks.fallback(fallback), { automatic: true });
   }
+  review.sync();
   terminalTasks.drawTabs();
   renderTerminalTabs(workspace);
   updateInputAvailability();
@@ -495,6 +498,7 @@ function setPane(id, { automatic = false } = {}) {
   const imageTab = imagePreview.tab();
   if (!id || (imageTab && imageTab.workspace !== session.workspaceId)) imagePreview.discardTab();
   session.selectPane(id);
+  review.sync();
   byId("case-sensitive").checked = savedCaseSensitive(session.workspaceId);
   updateInputAvailability();
   if (session.paneId && session.workspaceId) storageSet(localStorage, "daedalus.browser.pane." + session.workspaceId, session.paneId);
@@ -613,6 +617,7 @@ const { closingWorkspace, confirmWorkspaceClose, updateWorkspaceCloseReview } = 
   workspaceLabel,
 });
 const terminalTasks = createTerminalTasks({
+  captureTerminalNavigation,
   session, request, execute, actionRpc, announce, labeledPanes, setPane, showDialog, inDialog, focusTerminalCapture,
   render: () => renderWorkspace(session.activeWorkspace),
 });
@@ -689,6 +694,7 @@ const { inspectWorkspaceFailure, showFailure } = createFailureView({
   terminal,
   workspaceRunner,
 });
+const review = createReview({ session, execute, showDialog, supportsCommit: terminalTasks.supportsCommit, supportsFiles: terminalTasks.supportsFiles, supportsChanges: terminalTasks.supportsChanges });
 const imagePreview = createImagePreview({
   currentPane: () => session.paneId,
   currentWorkspace: () => session.activeWorkspace,

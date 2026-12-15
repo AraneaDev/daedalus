@@ -153,6 +153,7 @@ pub struct WorkspaceLayout {
     pub workspace_header: Option<Rect>,
     pub task_tabs: Vec<tasks::TaskTab>,
     pub task_split: bool,
+    pub task_dividers: Vec<DividerGeometry>,
     pub empty_workspace_header: bool,
     pub agent_board: Option<crate::agent_board::BoardLayout>,
     pub insight_rows: Vec<(PaneRole, Rect)>,
@@ -216,6 +217,43 @@ pub fn persistence_notice_rect(available: Rect, scale: f32, warning: &str) -> Re
 }
 
 impl WorkspaceLayout {
+    /// Retain the identity painted under the pointer across asynchronous
+    /// status updates, regrouping and workspace reordering.
+    pub fn machine_rail_targets(&self) -> Vec<(Rect, crate::machines::RailTarget)> {
+        let Some(list) = self.sidebar_content.as_ref() else {
+            return Vec::new();
+        };
+        list.rows[list.visible.clone()]
+            .iter()
+            .zip(&list.rects)
+            .filter_map(|(row, rect)| {
+                let crate::sidebar_content::SidebarRow::Machine(_, target) = row else {
+                    return None;
+                };
+                Some((rect.intersection(list.viewport)?, *target))
+            })
+            .collect()
+    }
+
+    pub fn agent_rail_targets(&self) -> Vec<(Rect, crate::state::inbox::InboxPane, bool)> {
+        use crate::sidebar_content::SidebarRow;
+        let Some(list) = self.sidebar_content.as_ref() else {
+            return Vec::new();
+        };
+        list.rows[list.visible.clone()]
+            .iter()
+            .zip(&list.rects)
+            .filter_map(|(row, rect)| {
+                let bounds = rect.intersection(list.viewport)?;
+                match row {
+                    SidebarRow::AgentTeam(target, ..) => Some((bounds, target.clone(), true)),
+                    SidebarRow::Agent(target, ..) => Some((bounds, target.clone(), false)),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     pub fn set_terminal_tools(
         &mut self,
         role: PaneRole,
@@ -853,6 +891,7 @@ pub fn compute_terminal_layout(
         workspace_header: None,
         task_tabs: Vec::new(),
         task_split: false,
+        task_dividers: Vec::new(),
         empty_workspace_header: false,
         agent_board: None,
         insight_rows: Vec::new(),

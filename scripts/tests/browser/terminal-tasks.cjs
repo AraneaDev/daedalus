@@ -39,6 +39,7 @@ test("terminal tasks move rename swap split peek park and restore by pane ID", a
   const divider = page.locator('#terminal-divider[aria-orientation="horizontal"]');
   await divider.press("ArrowDown");
   await poll(() => state.tasks.tabs[0].ratio === 53);
+  await page.locator('#terminal-divider[aria-valuenow="53"]').waitFor();
   await organize(page);
   await page.fill("#task-search", secondPane);
   await page.click("#task-peek");
@@ -202,4 +203,263 @@ test("remote parking retires trusted IME text before focus changes", async (t) =
   await page.keyboard.press("a");
   assert.notEqual(await page.evaluate(() => document.activeElement.id), "terminal-capture");
   assert(!calls.some(({ request }) => request.action === "terminal.input"));
+});
+
+test("nested task splits persist mixed axes and restore parked panes", async (t) => {
+  const ids = [fixture.pane, secondPane, replacementPane, installerPane];
+  const tab = task(ids);
+  const { page, state, errors } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [tab] };
+      state.trees = {};
+    });
+  const edit = async (id, command) => {
+    await organize(page);
+    await select(page, id);
+    await page.click("#task-" + command);
+    await page.locator("#terminal-organizer").waitFor({ state: "hidden" });
+  };
+  await edit(secondPane, "open");
+  await page.locator("#toggle-split").press("Enter");
+  await page.locator("#organize-terminals").focus();
+  assert.equal(await page.locator("#split-terminals").isVisible(), false);
+  await edit(replacementPane, "below");
+  assert.equal(await page.locator("#split-terminals").isVisible(), true);
+  await active(page, secondPane);
+  const mixed = async () => {
+    await page.locator('[data-task-count="4"]').waitFor();
+    const [left, top, bottom] = await Promise.all(ids.slice(0, 3).map((id) =>
+      page.locator('#terminals [aria-current="true"]').getAttribute("data-id").then((focused) =>
+        page.locator(id === focused ? "#terminal-area" : '[data-pane="' + id + '"]').boundingBox())));
+    assert(left.x < top.x && top.x === bottom.x && top.y < bottom.y && left.height > top.height);
+  };
+  await mixed();
+  const saved = structuredClone(state.trees);
+  await page.reload();
+  await mixed();
+  await edit(replacementPane, "park");
+  await page.locator('[data-task-count="3"]').waitFor();
+  await edit(replacementPane, "park");
+  await mixed();
+  assert.deepEqual(state.trees, saved);
+  await edit(secondPane, "flatten");
+  assert.deepEqual(state.trees, {});
+  assert.deepEqual(errors, []);
+});
+
+test("a rejected nested split keeps the initiating terminal zoomed", async (t) => {
+  const ids = [fixture.pane, secondPane];
+  const { page, state } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [task(ids)] };
+      state.trees = {};
+    });
+  await active(page, fixture.pane);
+  await page.locator("#toggle-split").press("Enter");
+  await page.locator("#organize-terminals").press("Enter");
+  await select(page, secondPane);
+  await page.route("**/api/v2/actions/terminal.save_task_trees", async (route) => {
+    state.tasks = { ...state.tasks, revision: state.tasks.revision + 1 };
+    await route.continue();
+  });
+  await page.click("#task-right");
+  await page.locator("#task-status").getByText(/changed/).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#split-terminals").isVisible(), false);
+  await active(page, fixture.pane);
+});
+
+test("Escape restores the flat task divider before pointer release", async (t) => {
+  const tab = task([fixture.pane, secondPane]);
+  const { page, calls, errors } = await launch(t, { ...empty(), tabs: [tab] });
+  const divider = page.locator('#terminal-divider[data-split-key="taskWidth"]');
+  await divider.waitFor();
+  const box = await divider.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 120, box.y + box.height / 2);
+  assert.notEqual(await divider.getAttribute("aria-valuenow"), "50");
+  await page.keyboard.press("Escape");
+  assert.equal(await divider.getAttribute("aria-valuenow"), "50");
+  await page.mouse.up();
+  assert(!calls.some(({ request }) => request.action.startsWith("terminal.save_task")));
+  assert.deepEqual(errors, []);
+});
+
+function navigationKeys(page) {
+  return page.addInitScript(() => localStorage.setItem("daedalus.browser.personal-terminal", JSON.stringify({
+    height: 1, width: 1, scroll: 1, sound: "ping", palette: null,
+    keys: { commands: "k", find: "f", close: "x", zoom: "", actions: "", focusRight: "h", swapUp: "u", swapRight: "r", swapLeft: "l" },
+  })));
+}
+
+test("flat task navigation stops at the third displayed pane", async (t) => {
+  const ids = [fixture.pane, secondPane, replacementPane, spawnedPane];
+  const { page, state, errors } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [task(ids)] };
+      await navigationKeys(page);
+    });
+  await page.locator('#terminal-layout[data-task-count="3"]').waitFor();
+  await page.locator("#terminal-capture").focus();
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[1]);
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[2]);
+  await page.keyboard.press("Control+Shift+R");
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[2]);
+  await page.keyboard.press("Control+Shift+L");
+  await poll(() => state.tasks.revision === 2);
+  assert.deepEqual(state.tasks.tabs[0].panes, [ids[0], ids[2], ids[1], ids[3]]);
+  assert.deepEqual(errors, []);
+});
+
+async function nestedTask(t, ratio) {
+  const ids = [fixture.pane, secondPane, replacementPane];
+  const tab = task(ids);
+  const { page, state, errors, calls } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [tab] };
+      state.trees = { [tab.id]: { split: { axis: "horizontal", ratio: 50, first: { leaf: ids[0] },
+        second: { split: { axis: "vertical", ratio, first: { leaf: ids[1] }, second: { leaf: ids[2] } } } } } };
+      await navigationKeys(page);
+    });
+  await page.locator("#terminal-layout[data-tree] .tree-divider").first().waitFor();
+  await active(page, ids[0]);
+  return { page, state, errors, calls, ids, tab };
+}
+
+test("equal logical edges use traversal order despite a subpixel offset", async (t) => {
+  const { page, ids, errors } = await nestedTask(t, 50);
+  await page.locator('.split-pane[data-pane="' + ids[1] + '"]').evaluate((card) => card.style.translate = "0.5px");
+  await page.locator("#terminal-capture").focus();
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[1]);
+  assert.deepEqual(errors, []);
+});
+
+test("nested task keyboard focus swap and revision checked divider drags", async (t) => {
+  const { page, state, errors, calls, ids, tab } = await nestedTask(t, 35);
+  await page.locator("#terminal-capture").focus();
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[2]);
+  await page.keyboard.press("Control+Shift+H");
+  await active(page, ids[2]);
+  await page.keyboard.press("Control+Shift+U");
+  await poll(() => state.tasks.revision === 2);
+  assert.deepEqual(state.tasks.tabs[0].panes, [ids[0], ids[2], ids[1]]);
+  await page.waitForFunction((id) => {
+    const lower = document.querySelector('.split-pane[data-pane="' + id + '"]');
+    return lower && document.getElementById("terminal-area").getBoundingClientRect().top < lower.getBoundingClientRect().top;
+  }, ids[1]);
+  const divider = page.locator('.tree-divider[aria-orientation="horizontal"]');
+  async function drag(y) {
+    const box = await divider.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, y);
+  }
+  await drag(0);
+  await page.mouse.up();
+  await poll(() => state.tasks.revision === 3);
+  assert.equal(state.trees[tab.id].split.second.split.ratio, 15);
+  assert.equal(state.trees[tab.id].split.ratio, 50);
+  await page.locator('.tree-divider[aria-valuenow="15"]').waitFor();
+  await page.locator("#terminal-capture").focus();
+  await drag(895);
+  await page.keyboard.down("Escape");
+  await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
+  await page.mouse.up();
+  await drag(895);
+  state.tasks = { ...state.tasks, revision: 4 };
+  state.trees[tab.id].split.second.split.ratio = 67;
+  await page.mouse.up();
+  await page.locator('.tree-divider[aria-valuenow="67"]').waitFor();
+  await drag(0);
+  await page.evaluate(() => document.getElementById("open-board").click());
+  await page.locator("#agent-board").waitFor();
+  assert.equal(await divider.evaluate((node) => node.style.translate), "");
+  await page.mouse.up();
+  assert.equal(calls.filter(({ request }) => request.action === "terminal.save_task_trees").length, 3);
+  assert(!calls.some(({ request }) => request.action === "terminal.input"));
+  assert.deepEqual(errors, []);
+});
+
+test("overflowing task tabs reorder without changing focused terminal", async (t) => {
+  const tabs = Array.from({ length: 14 }, (_, i) => ({ ...task(i ? [] : [fixture.pane]), name: "Long task number " + i }));
+  const { page, state, errors } = await launch(t, { ...empty(), tabs });
+  const button = (n) => page.locator('#task-tabs [data-id="' + tabs[n].id + '"]');
+  await page.selectOption("#task-overflow", tabs[13].id);
+  await button(13).press("Alt+Shift+ArrowLeft");
+  await poll(() => state.tasks.tabs[12].id === tabs[13].id);
+  await page.selectOption("#task-overflow", tabs[0].id);
+  await active(page, fixture.pane);
+  await button(0).dragTo(button(2), { targetPosition: { x: 2, y: 8 } });
+  await poll(() => state.tasks.tabs[1].id === tabs[0].id);
+  await active(page, fixture.pane);
+  await page.reload();
+  await active(page, fixture.pane);
+  assert.equal(await page.locator("#task-tabs button").nth(2).getAttribute("data-id"), tabs[0].id);
+  assert.deepEqual(errors, []);
+});
+
+test("task tab focus survives remote reordering and a conflicting keyboard move", async (t) => {
+  const first = task([fixture.pane]);
+  const second = task([secondPane]);
+  const { page, state, errors } = await launch(t, { ...empty(), tabs: [first, second] });
+  await active(page, fixture.pane);
+  const button = page.locator('#task-tabs [data-id="' + second.id + '"]');
+  await button.focus();
+  state.tasks = { ...state.tasks, revision: 2, tabs: [second, first] };
+  state.eventGap = true;
+  await page.locator('#task-tabs button:nth-child(2)[data-id="' + second.id + '"]').waitFor();
+  assert(await button.evaluate((node) => node === document.activeElement));
+
+  await page.route("**/api/v2/actions/terminal.save_tasks", async (route) => {
+    state.tasks = { ...state.tasks, revision: 3, tabs: [first, second] };
+    await route.continue();
+  }, { times: 1 });
+  await page.keyboard.press("Alt+Shift+ArrowRight");
+  await page.locator('#task-tabs button:nth-child(3)[data-id="' + second.id + '"]').waitFor();
+  assert(await button.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press("Alt+Shift+ArrowLeft");
+  await poll(() => state.tasks.revision === 4 && state.tasks.tabs[0].id === second.id);
+  await active(page, fixture.pane);
+  assert.deepEqual(errors, []);
+});
+
+test("nested task edits round-trip exact u64 revisions from reads and saves", async (t) => {
+  const sent = [];
+  const { page, errors } = await start(t, userWorkspace, async (page, state) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    state.tasks = { ...empty(), tabs: [task([fixture.pane])] };
+    state.trees = {};
+    let revision = 9007199254740993n;
+    await page.route(/actions\/terminal\.(save_)?task_trees$/, async (route) => {
+      const request = route.request();
+      if (request.postDataJSON().request.layout) {
+        sent.push(request.postData());
+        state.tasks = request.postDataJSON().request.layout.tasks;
+        revision += 2n;
+      }
+      const result = { type: "task_trees", value: { tasks: state.tasks, trees: {} } };
+      const body = JSON.stringify({ cursor: fixture.cursor, result }).replace(/"revision":\d+/, `"revision":${revision}`);
+      await route.fulfill({ contentType: "application/json", body });
+    });
+  });
+  for (const name of ["Build", "Deploy"]) {
+    await organize(page);
+    await page.fill("#task-current-name", name);
+    await page.click("#task-rename");
+    await page.getByRole("button", { name, exact: true }).waitFor();
+  }
+  assert.match(sent[0], /"revision":9007199254740993\b/);
+  assert.match(sent[1], /"revision":9007199254740995\b/);
+  assert.deepEqual(errors, []);
 });

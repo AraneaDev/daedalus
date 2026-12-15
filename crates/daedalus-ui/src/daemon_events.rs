@@ -36,7 +36,7 @@ impl DaedalusApp {
         }
         self.state.connection = ConnectionState::Connected;
         if self.state.workspace_list_loaded {
-            self.state.observe_inbox_alerts(&self.ui_config);
+            self.observe_inbox_alerts();
         }
         if previous != ConnectionState::Connected {
             self.run_pane_search();
@@ -198,6 +198,18 @@ impl DaedalusApp {
                     }
                 }
             }
+            UiEvent::TaskTreesCapability(supported) => {
+                self.state.task_views.trees_supported = supported;
+                if !supported {
+                    self.state.task_views.trees.clear();
+                }
+            }
+            UiEvent::TerminalTaskTrees {
+                workspace_id,
+                navigation,
+                select,
+                layout,
+            } => self.receive_layout(workspace_id, navigation, select, Ok(layout)),
             UiEvent::TasksCapability(supported) => {
                 if !supported {
                     self.state.task_views = Default::default();
@@ -229,7 +241,22 @@ impl DaedalusApp {
                 session,
                 connection,
                 result,
-            } => self.receive_automation(workspace_id, session, connection, result),
+            } => {
+                if session == crate::inbox::RAIL_SESSION {
+                    if self.state.daemon_features.automation == Some(connection) {
+                        self.state.inbox.receive_helpers(
+                            workspace_id,
+                            result.map(|state| state.helpers).unwrap_or_default(),
+                        );
+                        if self.state.action_palette.inbox {
+                            self.state.refresh_command_palette();
+                        }
+                        self.request_redraw();
+                    }
+                } else {
+                    self.receive_automation(workspace_id, session, connection, result);
+                }
+            }
             UiEvent::RecoveryCapability(supported) => {
                 self.state.daemon_features.recovery = supported
             }
@@ -239,6 +266,12 @@ impl DaedalusApp {
                 result,
                 notice,
             } => self.receive_recovery(workspace_id, session, result, notice),
+            UiEvent::ChangesCapability(supported) => self.state.daemon_features.changes = supported,
+            UiEvent::CommitCapability(supported) => {
+                self.state.daemon_features.commit_all = supported
+            }
+            UiEvent::FilesCapability(supported) => self.state.daemon_features.files = supported,
+            UiEvent::FilesRead { ticket, result } => self.receive_files(ticket, result),
             UiEvent::JournalCapability(supported) => {
                 self.history.connection(supported);
                 self.state.daemon_features.workspace_activity = supported;
@@ -588,6 +621,7 @@ impl DaedalusApp {
             self.run_pane_search();
         }
         self.state.recap.select(self.state.active_workspace_id);
+        self.close_stale_files();
         self.state.refresh_stop_workspace_modal();
         if ctx.previous_workspace != self.state.active_workspace_id {
             self.cancel_divider_drag();
@@ -750,7 +784,7 @@ impl DaedalusApp {
                 self.state.register_pane_preserving_tab(summary);
             }
         }
-        self.state.observe_inbox_alerts(&self.ui_config);
+        self.observe_inbox_alerts();
         self.schedule_resize_flush();
     }
 
@@ -760,7 +794,7 @@ impl DaedalusApp {
         self.live_snapshot_retries.remove(&pane_id);
         self.setup_installer_finished(pane_id, None);
         self.state.remove_session(pane_id);
-        self.state.observe_inbox_alerts(&self.ui_config);
+        self.observe_inbox_alerts();
         if let Some(daedalus_ui::agent_board::Action::Attention(target)) =
             &self.state.agent_board.focused
             && target.resolve(&self.state).is_none()
@@ -805,7 +839,7 @@ impl DaedalusApp {
         self.restore_session_names(&workspaces);
         let previous_navigation = self.state.terminal_navigation();
         self.state.set_workspaces(workspaces);
-        self.state.observe_inbox_alerts(&self.ui_config);
+        self.observe_inbox_alerts();
         self.resize_requests
             .retain(|pane_id, _| self.state.panes.contains_key(pane_id));
         self.deferred_snapshot_needed
@@ -889,7 +923,7 @@ impl DaedalusApp {
             window.request_user_attention(Some(winit::window::UserAttentionType::Informational));
         }
         if let Some((id, code)) = ended {
-            self.state.observe_inbox_alerts(&self.ui_config);
+            self.observe_inbox_alerts();
             self.setup_installer_finished(id, code);
         }
         if let Some(pane_id) = changed_pane {

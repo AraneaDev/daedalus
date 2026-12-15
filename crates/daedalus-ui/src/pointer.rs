@@ -1,4 +1,5 @@
 mod dividers;
+mod ordering;
 mod overlays;
 mod painted;
 mod scrollbars;
@@ -39,6 +40,7 @@ pub(super) struct PointerState {
     inside_window: bool,
     pub(super) splits: PaneSplits,
     pub(super) hovered_url: Option<String>,
+    order_drag: Option<ordering::OrderDrag>,
     divider_drag: Option<DividerDrag>,
     board_scroll_drag: Option<(BoardScrollRegion, f32)>,
     settings_scroll_drag: Option<(u64, f32)>,
@@ -62,6 +64,14 @@ pub(super) struct PointerState {
     pub(super) painted_alert: Option<(
         daedalus_ui::layout::Rect,
         daedalus_ui::state::inbox::InboxPane,
+    )>,
+    pub(super) painted_machines:
+        Vec<(daedalus_ui::layout::Rect, daedalus_ui::machines::RailTarget)>,
+    pub(super) awaiting_paint: bool,
+    pub(super) painted_rail: Vec<(
+        daedalus_ui::layout::Rect,
+        daedalus_ui::state::inbox::InboxPane,
+        bool,
     )>,
     pub(super) painted_inbox: Vec<(daedalus_ui::layout::Rect, uuid::Uuid)>,
     pub(super) painted_agent_board: Option<(WorkspaceId, daedalus_ui::agent_board::BoardLayout)>,
@@ -90,7 +100,12 @@ impl PointerState {
         self.divider_drag.is_some()
     }
 
+    pub(super) fn cancel_order_drag(&mut self) -> bool {
+        self.order_drag.take().is_some()
+    }
+
     pub(super) fn end_drag(&mut self) {
+        self.order_drag = None;
         self.divider_drag = None;
         self.drag_anchor = None;
         self.settings_scroll_drag = None;
@@ -117,6 +132,9 @@ impl DaedalusApp {
     }
 
     pub(super) fn click_at(&mut self, metrics: ViewportMetrics) {
+        if self.pointer.awaiting_paint {
+            return;
+        }
         self.pointer.retire_selection_gestures(&self.state);
         if self.drag_settings_scrollbar(metrics, None)
             || self.drag_setup_scrollbar(metrics, None)
@@ -135,6 +153,39 @@ impl DaedalusApp {
                 && self.layout_for(metrics).banner == Some(*rect)
             {
                 self.open_inbox_terminal(&target);
+            }
+            return;
+        }
+        // Resolve the row that was visible, even if an inactive session has
+        // since replaced or reordered its workspaces.
+        if let Some(&(_, target)) = self
+            .pointer
+            .painted_machines
+            .iter()
+            .find(|(rect, _)| rect.contains(x, y))
+        {
+            self.choose_machine(
+                target.machine,
+                Some(target.connection),
+                target.workspace,
+                None,
+            );
+            return;
+        }
+        if let Some((_, target, toggle)) = self
+            .pointer
+            .painted_rail
+            .iter()
+            .find(|(rect, ..)| rect.contains(x, y))
+            .cloned()
+        {
+            if toggle {
+                if self.state.current_inbox_pane(&target) {
+                    self.state.inbox.toggle_team(target.workspace, target.pane);
+                    self.request_redraw();
+                }
+            } else if !self.open_inbox_terminal(&target) {
+                self.show_toast("Agent is no longer available.", true);
             }
             return;
         }
@@ -188,7 +239,9 @@ impl DaedalusApp {
             return;
         }
 
-        self.activate_hit_target(&layout, target);
+        if !self.begin_order_drag(target, metrics) {
+            self.activate_hit_target(&layout, target);
+        }
     }
 
     fn handle_viewport_controls(&mut self, layout: &WorkspaceLayout, scale: f32) -> bool {
@@ -222,9 +275,7 @@ impl DaedalusApp {
             && let Some(handle) = divider_at(layout, x, y, scale)
         {
             self.focus_divider(Some(handle.divider));
-            self.claim_visible_terminal_sizes();
-            let initial = self.pointer.splits.fraction(handle.divider);
-            self.pointer.divider_drag = Some(DividerDrag::new(handle, workspace, x, y, initial));
+            self.begin_divider(handle, workspace, x, y);
             return true;
         }
         self.focus_recap(None);
@@ -334,6 +385,8 @@ impl DaedalusApp {
 
     pub(super) fn handle_left_mouse_up(&mut self) {
         self.pointer.board_scroll_drag = None;
+        self.finish_order_drag();
+        self.finish_task_drag();
         let resized = self
             .pointer
             .divider_drag
@@ -379,6 +432,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn leave_pointer(&mut self) {
+        self.pointer.order_drag = None;
         self.pointer.inside_window = false;
         self.update_link_hover(None);
         self.update_board_action_hover(None);

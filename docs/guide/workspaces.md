@@ -41,6 +41,66 @@ Choose **Run saved tests** in Launch or in the command palette to start a saved 
 If the workspace has more than one, **Saved runners** lists the presets by name. Use Up or Down
 to choose one and press Enter to start it.
 
+## Browse workspace files
+
+Focus a terminal. On desktop, open the command palette with **Ctrl+K** (**Cmd+K** on macOS)
+and choose **Files**. In the browser, choose **Files** in the terminal toolbar.
+The drawer opens at the terminal’s directory on the connected daemon. If that directory
+is unavailable or outside the workspace, browsing starts at the workspace root.
+
+Open a folder to list its contents or select a text file to preview it. On desktop, use
+the arrow keys and **Enter** to navigate. Folders show up to 200 entries per page.
+Use the page controls for more entries or the follow control to return to the focused
+terminal’s directory. Press **Esc** to close the drawer. Services and Runner keep their
+current terminals.
+
+Files requires a Unix daemon, including when connecting over SSH from Windows.
+Previews are read-only and show up to 256 KiB of text. Binary files have no text preview.
+Symbolic links and special files cannot be opened. Names that aren't valid UTF-8 are
+omitted. Check for sensitive content before sharing your screen.
+
+### Review Git changes
+
+Focus a terminal in a Git checkout inside the workspace. Open **Files** and select
+**Changes**, or choose **Changes** directly from the desktop command palette.
+Check the branch and repository before reviewing a path.
+A file with both staged and unstaged edits has a separate entry for each. Select a
+staged entry to compare it with the last commit, or an unstaged entry to compare
+the working copy with the index. Untracked files show their current contents.
+Resolve conflicts before previewing affected files. Unstaged symlinks and
+submodules have no preview.
+
+Refresh the list after editing or staging files. Changes checks the revision
+when you select a path. Edits made while Git generates the preview can still
+appear in it. Refresh and reselect the path if another process is editing it.
+Reviewing a diff leaves the index and working copy untouched.
+
+Diff previews show up to 256 KiB. Changes requires UTF-8 paths and a known terminal
+directory. To keep review bounded, it declines lists above 10,000 paths, Git status
+or line counts above 1 MiB per command, or more than 128 MiB of changed working
+files to check for edits.
+
+### Commit everything you reviewed
+
+Use **Commit all** only in a checkout you trust. Git runs the repository’s hooks
+and configured signing tools on the daemon host. Review all listed paths, including
+deletions and untracked files. A partially staged file contributes its entire
+working copy. Ignored untracked files stay out. Enter a message, review the list
+and confirm. This creates a local commit on the displayed branch and never pushes.
+
+On desktop, run the Unix daemon with a distinct `DAEDALUS_HUMAN_TOKEN` and give
+the desktop the same value as its `DAEDALUS_AUTH_TOKEN`. Use a local Unix socket.
+Shared and automation credentials cannot commit. In the browser, open the daemon’s
+local launch URL with its launch token. A deliberately forwarded loopback port or
+Unix socket can appear local to the daemon. Keep these endpoints and credentials
+private and avoid forwarding them when using Commit all.
+
+Use Git directly for detached HEAD, sparse checkouts, conflicts, operations in
+progress or files whose staged bytes differ from the reviewed content. A rejected
+hook leaves your previous staging intact, though hooks can edit working files.
+After a timeout or lost connection, check `git log -1` and `git status` before
+reviewing again. Neither interface automatically retries the commit.
+
 ## Workspace settings and preferences
 
 Under **Workspace settings → This workspace**, open **Workspace** to rename the workspace,
@@ -87,18 +147,89 @@ and recent workspace actions with their actors. **Copy diagnostics** copies the 
 After a daemon restart, open **Recovery** from Launch on desktop or Workspace actions
 in the browser. The workspace stays dormant until you choose what to open. You can
 inspect a saved terminal’s directory and any recorded output before deciding. Opening a
-terminal consumes its saved entry, so copy any history you want to keep first.
+terminal consumes its saved entry. Recorded output remains available in **Recovery**
+under **Previous output**, above the **Terminal restarted** divider.
 
 - **Open fresh shell** starts a new shell in the saved directory with the original role.
   Previously running commands, services and agents stay stopped. A missing directory
   must be restored before opening the shell. Refresh the list after restoring it.
+- **Review task** lists the saved terminals in a task, including parked terminals
+  and unavailable directories. Choose **Open task shells** to start a fresh shell
+  for each listed terminal. This keeps the task layout and parking and leaves
+  services and agents stopped. Check the
+  result beside each terminal ID. If a folder is missing, restore it, refresh and
+  review the task again. Only the remaining entries appear for retry.
 - **Resume** appears for a recognized agent session. Check the provider and session ID
-  before choosing it. Only the selected conversation is requested. Daedalus recognizes
+  and confirm that conversation, even with recording off. Daedalus recognizes
   direct launches with a specific UUID, such as `codex resume <uuid>`,
   `claude --session-id <uuid>` or `claude --resume <uuid>`. The provider must still have
   that conversation. A fresh shell is available without resuming an agent.
 - **Discard** removes that saved entry and its history. Closing a live terminal or
   deliberately stopping the workspace also removes the corresponding recovery entries.
+
+### Connect ordinary agent launches
+
+To make **Resume** available after launching plain `codex` or `claude`, configure
+a **SessionStart** command hook in [Codex](https://developers.openai.com/codex/hooks/)
+or [Claude Code](https://code.claude.com/docs/en/hooks). Use a trusted copy of
+[the reporting script][session-report] and the daemon’s
+local events socket. For example, merge this into the provider’s hook settings
+on Linux, substituting your absolute paths. For Claude Code change `codex` to
+`claude`. On Windows use the daemon’s local events named pipe.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{
+      "matcher": "startup|resume",
+      "hooks": [{
+        "type": "command",
+        "command": "python3 -I /opt/daedalus/report-agent-session.py codex /run/user/1000/daedalus/events.sock"
+      }]
+    }]
+  }
+}
+```
+
+Launch the executable directly in an Agent pane. The script forwards the
+provider’s session UUID with the pane and workspace IDs and a one-use launch
+token. Keep that token private. Processes inside the agent pane can inherit
+it. Daedalus accepts the first matching report while the pane is live.
+Wrappers, missing reports and non-UUID identifiers leave only a fresh shell
+available. Session references work independently of output recording.
+
+After restarting the daemon, open **Recovery**, inspect the provider, UUID
+and folder, then select **Resume** and confirm. Daedalus runs only
+`codex resume <uuid>` or `claude --resume <uuid>`. If the provider no longer
+has the conversation and exits with an error, refresh to open a fresh shell.
+
+### Restore an earlier layout
+
+The daemon keeps the 12 most recent distinct layouts next to its state file.
+On Linux, look in `$XDG_STATE_HOME/daedalus/state.json.layouts` or
+`~/.local/state/daedalus/state.json.layouts`. If you set `DAEDALUS_STATE_FILE`,
+append `.layouts` to that filename. The highest numbered JSON file is the newest.
+These files contain workspace and task layout, names, roles, IDs and directories.
+They omit commands, conversation references and terminal output, even with recording on.
+
+1. Stop the daemon. Make a private copy of the current state file if you want
+   to keep its recovery entries or recorded output.
+2. Inspect the numbered files and choose the arrangement you want. In the
+   layouts directory, write just its number to `restore-next`. For example,
+   run `echo 7 > restore-next` to select `7.json`.
+3. Start the daemon and open **Recovery**. This replaces the workspace list
+   and recovery entries. Recording starts off and every restored workspace
+   uses manual launch, even if it has no saved terminals. Open fresh shells
+   individually. No commands or agents restart automatically.
+
+A failed state load blocks normal saves. The daemon log shows the recovery
+directory. With an explicit selection the daemon first preserves a corrupt
+or unsupported state file as `preserved-<uuid>` in that directory. Treat this
+copy as sensitive. It can contain recorded output and stays until you delete it.
+If the selection is invalid or preservation fails, the current file stays intact.
+Stop the daemon and correct or remove `restore-next` before restarting.
+If saving the replacement fails, the daemon keeps your selection for the
+next start. Fix the write problem before retrying.
 
 ### Save terminal output
 
@@ -109,7 +240,10 @@ daemon's state files may be able to read it.
 The daemon saves recent rendered text about every 15 seconds and on normal shutdown.
 It keeps up to 256 rows and 16 KiB per terminal, with a 256 KiB limit across workspaces.
 After a crash the latest output or directory change may be missing.
-Saved history is read-only. Opening a shell never sends the saved text to it.
+Saved history is read-only. Opening a shell or agent never sends the saved text to it.
+After reopening, the previous preview stays in daemon memory until the next
+restart or terminal close. New output displaces the oldest preview rows
+within the same limits. Only the new terminal’s output is saved for the next restart.
 
 **Clear history** removes saved output and stops recording already-open terminals until
 they are relaunched. Turn recording off to remove saved output and stop recording future
@@ -137,6 +271,58 @@ launch settings.
   repeat your change against the latest layout.
 - After a daemon restart, use recovery to reopen terminals in their saved positions.
   Parking does not keep processes alive across a restart.
+
+### Reorder task tabs and workspaces
+
+Drag a task tab onto another tab in the same workspace to take its position.
+The **Workspace** tab stays first. If a task is out of view, select it from
+**Tasks ▾** on desktop or the **All task tabs** list in the browser. Move it
+with Alt+Shift+Left or Alt+Shift+Right. On desktop the shortcut moves the
+selected task. In the browser, focus the tab first. Reopen the workspace to
+see the saved order. Other viewers see the new order and keep their own focus.
+
+Drag a workspace row onto another row in the same repository group, or use
+Alt+Shift+Up and Alt+Shift+Down. On desktop this moves the active workspace.
+In the browser, focus the row first. This order lasts for your desktop or
+browser session and leaves other viewers’ sidebars unchanged.
+
+### Stack two terminals on the right
+
+1. Move three terminals into one task and arrange them side by side. Focus the middle terminal.
+2. On desktop, open **Tasks ▾** and choose **Split below** with the third terminal’s name.
+   In the browser, open **Organize**, select the third terminal and choose **Split below**.
+   The first terminal stays on the left. The other two share the right side.
+3. To divide a pane side by side, focus it and use **Split right** with another terminal
+   from the same task. Parking a terminal temporarily gives its space to its sibling.
+4. Reconnect and select the task to see the same layout. After a daemon restart, reopen
+   the task’s terminals together from recovery. Use **Flatten task splits** on desktop
+   or **Flatten** in the browser to return to a single row or column.
+
+Existing tasks keep their original layout until you make a nested split. Older clients
+show a flat view and cannot change the arrangement of a nested task. Desktop shows
+up to three terminals at once. Select another terminal tab to bring it into view.
+
+### Navigate and resize task panes
+
+In the three-pane layout above, focus the left pane and move right. Focus moves
+to the pane sharing more of the edge. A tie goes to the first pane in layout
+order. At an outer edge, focus stays put. Swap exchanges the two terminals and
+keeps focus on the same terminal. Other viewers see the new arrangement and keep
+their own focus.
+
+- On desktop, press Ctrl+Shift+H, J, K or L for left, down, up or right.
+  Use Cmd in place of Ctrl on macOS. Add Alt (Option on macOS) to swap.
+  To change the letters, set `left`, `down`, `up`, `right` or their
+  `swap_left`, `swap_down`, `swap_up`, `swap_right` counterparts under
+  `[personalization.keys]` and reload the desktop configuration.
+- In the browser, open terminal preferences and assign letters to the **Focus**
+  and **Swap** directions. Press Ctrl+Shift or Cmd+Shift with the configured letter.
+- Drag a divider to give the first side 15% to 85% of that split. Release to
+  save once or press Escape during the drag to cancel. You can also focus a
+  divider (F6 on desktop, Tab in the browser) and use the arrow keys along its
+  axis. Home and End go to the limits.
+- If someone changes the layout during a drag, let the view refresh and drag
+  again. The earlier drag cannot overwrite their change.
 
 ### Paste a screenshot
 
@@ -288,3 +474,5 @@ press Enter. From the CLI, use `daedalus-ctl action list --workspace <uuid>` or
 reported by the remote daemon.
 
 See [keyboard shortcuts](../reference/shortcuts.md) for navigation and terminal controls.
+
+[session-report]: https://github.com/AraneaDev/daedalus/blob/master/scripts/report-agent-session.py

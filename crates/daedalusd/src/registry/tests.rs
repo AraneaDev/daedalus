@@ -3398,3 +3398,122 @@ async fn persistence_saves_on_create_close_and_restores_dormant_skipping_deleted
     let after_close = StateStore::new(state_path).load().unwrap();
     assert!(after_close.workspaces.is_empty());
 }
+
+#[tokio::test]
+async fn phase_06_restore_copied_v053_state_as_dormant_offers() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("checkout");
+    std::fs::create_dir(&root).unwrap();
+    let path = dir.path().join("state.json");
+    let original = dir.path().join("v053.json");
+    let id = WorkspaceId::new();
+    let pane = daedalus_proto::PaneId::new();
+    let task = uuid::Uuid::new_v4();
+    let legacy = serde_json::json!({
+        "version": 1, "workspaces": [{
+            "id": id, "name": "example", "root_dir": root, "slot_index": 0,
+            "agent_preset": "private-preset",
+            "recovery": {
+                "history_enabled": true,
+                "panes": [{
+                    "id": pane, "name": "review", "role": "agent", "cwd": root,
+                    "history": "private-output", "resume": {"Codex": uuid::Uuid::new_v4()}
+                }],
+                "tasks": {"revision": 3, "tabs": [{
+                    "id": task, "name": "review", "panes": [pane], "vertical": true, "ratio": 35
+                }], "parked": [], "names": {}}
+            }
+        }]
+    })
+    .to_string();
+    std::fs::write(&original, &legacy).unwrap();
+    std::fs::copy(&original, &path).unwrap();
+    let store = StateStore::new(path.clone());
+    let open = || {
+        Registry::new_with_state_store(
+            test_supervisor(),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            broadcast::channel(8).0,
+            Some(store.clone()),
+        )
+    };
+    let registry = open();
+    assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+    drop(registry);
+    let layouts = dir.path().join("state.json.layouts");
+    let first = std::fs::read_to_string(layouts.join("1.json")).unwrap();
+    for excluded in [
+        "private-output",
+        "private-preset",
+        "Codex",
+        "history",
+        "resume",
+    ] {
+        assert!(!first.contains(excluded));
+    }
+    store.save(&Default::default()).unwrap();
+    std::fs::write(&path, "broken").unwrap();
+    std::fs::write(layouts.join("restore-next"), "1").unwrap();
+    let registry = open();
+    assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+    assert!(registry.workspaces.read().await[&id].pane_ids.is_empty());
+    let offers = registry.recovery_list(id).await.unwrap();
+    assert!(!offers.history_enabled);
+    assert_eq!(offers.entries.len(), 1);
+    assert_eq!(offers.entries[0].pane_id, pane);
+    assert_eq!(offers.entries[0].cwd, root.to_string_lossy());
+    assert!(offers.entries[0].resume.is_none());
+    let tabs = registry.terminal_tasks(id).await.unwrap().tabs;
+    assert_eq!(tabs[0].id, task);
+    assert_eq!(tabs[0].panes, [pane]);
+    assert_eq!(tabs[0].ratio, 35);
+    assert_eq!(std::fs::read_to_string(original).unwrap(), legacy);
+    assert!(!layouts.join("restore-next").exists());
+}
+
+#[tokio::test]
+async fn phase_06_matching_workspace_always_restores_manual_and_invalidates_old_edits() {
+    for revision in [0, 17] {
+        let temp = TempDir::new().unwrap();
+        let store = StateStore::new(temp.path().join("state.json"));
+        let id = WorkspaceId::new();
+        let tab = uuid::Uuid::new_v4();
+        let mut state: crate::persistence::PersistedState =
+            serde_json::from_value(serde_json::json!({
+                "version": 1, "workspaces": [{
+                    "id": id, "name": "example", "root_dir": temp.path(), "slot_index": 0,
+                    "manual_launch": false,
+                    "recovery": {"tasks": {"revision": 4, "tabs": [{
+                        "id": tab, "name": "review", "panes": [], "vertical": true, "ratio": 35
+                    }], "parked": [], "names": {}}}
+                }]
+            }))
+            .unwrap();
+        store.save(&state).unwrap();
+        let tasks = &mut state.workspaces[0].recovery.tasks;
+        tasks.tabs.clear();
+        tasks.revision = revision;
+        let stale = tasks.clone();
+        store.save(&state).unwrap();
+        std::fs::write(temp.path().join("state.json.layouts/restore-next"), "1").unwrap();
+        let registry = Registry::new_with_state_store(
+            test_supervisor(),
+            ShellIntegration::prepare(temp.path()).unwrap(),
+            broadcast::channel(8).0,
+            Some(store.clone()),
+        );
+        assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+        assert!(matches!(
+            registry.workspaces.read().await[&id].default_panes,
+            DefaultPanes::Manual
+        ));
+        assert!(store.load().unwrap().workspaces[0].manual_launch);
+        assert!(matches!(
+            registry.save_terminal_tasks(id, stale).await,
+            Err(ProtoError::InvalidRequest(_))
+        ));
+        let restored = registry.terminal_tasks(id).await.unwrap();
+        assert_eq!(restored.revision, revision + 1);
+        assert_eq!(restored.tabs[0].id, tab);
+    }
+}

@@ -322,6 +322,19 @@ impl Routes {
             .path()
             .trim_start_matches("/api/v2/actions/")
             .to_owned();
+        if action_id == "changes.commit_all"
+            && (origin != ActionOrigin::Http
+                || request
+                    .headers()
+                    .get(header::ORIGIN)
+                    .is_none_or(|value| value != self.origin.as_str()))
+        {
+            return error(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "Commit all requires the local workbench and its launch token.",
+            );
+        }
         let body = match read_json_body(
             request,
             MAX_V2_ACTION_BYTES,
@@ -339,10 +352,23 @@ impl Routes {
     }
 
     async fn execute_v2(&self, call: ActionCall, origin: ActionOrigin) -> Response<Full<Bytes>> {
+        let committing = call.request.id() == "changes.commit_all";
+        if committing
+            && call
+                .session_id
+                .is_none_or(|id| !self.registry.browser_connected(id))
+        {
+            return error(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "Commit all requires a connected workbench tab.",
+            );
+        }
         let mutates = call.request.mutates();
         let registry = Arc::clone(&self.registry);
         self.action_response(
             mutates,
+            committing,
             async move { actions::execute(&registry, call, origin).await },
             |reply| json!(reply),
         )
@@ -354,6 +380,7 @@ impl Routes {
         let registry = Arc::clone(&self.registry);
         self.action_response(
             mutates,
+            false,
             async move { registry.execute_action_from(action, origin).await },
             |reply| json!({"result": reply}),
         )
@@ -363,6 +390,7 @@ impl Routes {
     async fn action_response<T: Send + 'static>(
         &self,
         mutates: bool,
+        committing: bool,
         execute: impl Future<Output = Result<T, ProtoError>> + Send + 'static,
         encode: impl FnOnce(T) -> Value,
     ) -> Response<Full<Bytes>> {
@@ -400,7 +428,15 @@ impl Routes {
                 error(
                     status,
                     error_code(&failure),
-                    "The daemon could not execute the action. Refresh the workspace and retry.",
+                    match &failure {
+                        ProtoError::InvalidRequest(detail) if committing => detail,
+                        _ if committing => {
+                            "Commit could not be confirmed. Check Git status and history."
+                        }
+                        _ => {
+                            "The daemon could not execute the action. Refresh the workspace and retry."
+                        }
+                    },
                 )
             }
         }
