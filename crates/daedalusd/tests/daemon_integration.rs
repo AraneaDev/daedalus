@@ -542,6 +542,38 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
         panic!("expected live Runner pane")
     };
     let pane_id = pane.id;
+    // A plain /bin/sh has no OSC 7 integration. Require the PTY to report
+    // its physical directory instead of depending on Linux's /proc fallback.
+    assert_eq!(
+        call(Action::TerminalInput {
+            pane_id,
+            text: r#"printf '\033]7;file://localhost%s\007' "$(pwd -P)""#.into(),
+            submit: true,
+        })
+        .await,
+        ActionValue::from(ResponsePayload::Ok)
+    );
+    let physical = project.canonicalize().unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let ActionValue::Workspace(state) =
+                call(Action::InspectWorkspace { workspace_id }).await
+            else {
+                panic!("expected inspected workspace");
+            };
+            if state
+                .workspace
+                .panes
+                .iter()
+                .any(|p| p.id == pane_id && p.cwd.as_ref() == Some(&physical))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("runner did not report its workspace directory");
     let ActionValue::Files(page) = call(Action::ListFiles {
         workspace_id,
         pane_id,

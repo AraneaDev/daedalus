@@ -172,7 +172,7 @@ under **Previous output**, above the **Terminal restarted** divider.
 To make **Resume** available after launching plain `codex` or `claude`, configure
 a **SessionStart** command hook in [Codex](https://developers.openai.com/codex/hooks/)
 or [Claude Code](https://code.claude.com/docs/en/hooks). Use a trusted copy of
-[the reporting script](../../scripts/report-agent-session.py) and the daemon’s
+[the reporting script][session-report] and the daemon’s
 local events socket. For example, merge this into the provider’s hook settings
 on Linux, substituting your absolute paths. For Claude Code change `codex` to
 `claude`. On Windows use the daemon’s local events named pipe.
@@ -474,3 +474,5 @@ press Enter. From the CLI, use `daedalus-ctl action list --workspace <uuid>` or
 reported by the remote daemon.
 
 See [keyboard shortcuts](../reference/shortcuts.md) for navigation and terminal controls.
+
+[session-report]: https://github.com/AraneaDev/daedalus/blob/master/scripts/report-agent-session.py
