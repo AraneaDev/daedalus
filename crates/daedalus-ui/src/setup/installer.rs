@@ -98,7 +98,7 @@ impl DaedalusApp {
         self.schedule_resize_flush();
     }
 
-    pub(crate) fn reconcile_setup_installer(&mut self) {
+    pub(crate) fn reconcile_setup_installer(&mut self, previous_navigation: u64) {
         let workspace_id = self.setup.workspace_id();
         let recovery = self
             .setup
@@ -117,6 +117,14 @@ impl DaedalusApp {
                     .insert(pane, "Setup installer".into());
             }
             Some(InstallerRecovery::Finished(pane, code)) => {
+                // Losing the installer during reconnect invalidates pending input.
+                // Keep its review current only if the user had not navigated away.
+                if self.setup.installer.navigation == Some(previous_navigation)
+                    && self.state.active_workspace_id == workspace_id
+                    && !self.state.panes.contains_key(&pane)
+                {
+                    self.setup.installer.navigation = Some(self.state.terminal_navigation());
+                }
                 self.setup_installer_finished(pane, code)
             }
             None => {}

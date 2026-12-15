@@ -47,6 +47,9 @@ impl DividerGeometry {
 impl WorkspaceLayout {
     /// Shared divider hit regions and visible grips, based on the final pane geometry.
     pub fn dividers(&self, scale: f32) -> Vec<DividerGeometry> {
+        if self.task_split {
+            return Vec::new();
+        }
         let [agent, service, runner] = self.panes.as_slice() else {
             return Vec::new();
         };

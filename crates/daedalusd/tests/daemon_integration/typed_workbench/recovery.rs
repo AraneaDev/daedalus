@@ -1,7 +1,7 @@
 use super::*;
 use daedalus_proto::actions_v2::RecoveryState;
 
-async fn restart(daemon: TypedFixture) -> TypedFixture {
+pub(super) async fn restart(daemon: TypedFixture) -> TypedFixture {
     drop(daemon.client);
     daemon.shutdown.send(()).unwrap();
     daemon.task.await.unwrap().unwrap();

@@ -14,6 +14,23 @@ impl TextRenderer {
         let Some(header) = layout.workspace_header else {
             return;
         };
+        for tab in &layout.task_tabs {
+            self.push_chrome_line(ChromeLineSpec {
+                text: &tab.label,
+                left: tab.rect.x + 10. * s,
+                top: tab.rect.y + (tab.rect.height - 18. * s) / 2.,
+                max_w: (tab.rect.width - 20. * s).max(0.),
+                bounds: tab.rect,
+                font_size_logical: 13.,
+                line_height_logical: 18.,
+                color: if tab.selected {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                },
+                bold: tab.selected,
+            });
+        }
         let toolbar = layout.workspace_toolbar(s);
         let workspace = state.active_workspace();
         let title = toolbar.as_ref().map_or(

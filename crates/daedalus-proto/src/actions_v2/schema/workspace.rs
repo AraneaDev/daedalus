@@ -1,4 +1,5 @@
 use super::super::{RecoveryEntry, RecoveryState};
+use super::super::{TerminalTask, TerminalTasks};
 use super::{Shape, fields, json, object};
 use crate::{RecentProject, SetupInspection, terminal_grid::*, types::*};
 use std::{
@@ -326,4 +327,18 @@ record!(RecoveryEntry {
     available: bool,
     history: String,
     resume: Option<String>,
+});
+
+record!(TerminalTasks {
+    revision: u64,
+    tabs: Vec<TerminalTask>,
+    parked: Vec<PaneId>,
+    names: BTreeMap<String,String>,
+});
+record!(TerminalTask {
+    id: uuid::Uuid,
+    name: String,
+    panes: Vec<PaneId>,
+    vertical: bool,
+    ratio: u16,
 });

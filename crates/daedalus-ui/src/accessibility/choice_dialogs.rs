@@ -82,7 +82,7 @@ impl ChoiceControls {
             self.query = None;
             self.close = Some(next_control_group(serial));
         }
-        if global && self.query.is_none() {
+        if !is_picker && state.action_palette.has_query() && self.query.is_none() {
             self.query = Some((next_control_group(serial), next_control_group(serial)));
         }
         let changed = self.scope != scope
@@ -155,7 +155,10 @@ impl ChoiceControls {
             dialog.push_child(close_id);
             nodes.push((close_id, close));
         }
-        if global && let Some((query_id, text_id)) = self.query {
+        if !is_picker
+            && state.action_palette.has_query()
+            && let Some((query_id, text_id)) = self.query
+        {
             let query = state.action_palette.query.as_str();
             let rect = bounds(layout.query());
             let mut run = text_run(query);
@@ -166,7 +169,9 @@ impl ChoiceControls {
             };
             let mut input = named(
                 Role::SearchInput,
-                if state.action_palette.inbox {
+                if let Some(task) = &state.action_palette.task_picker {
+                    task.labels().1
+                } else if state.action_palette.inbox {
                     "Search agents"
                 } else {
                     "Search commands"
@@ -230,7 +235,13 @@ impl ChoiceControls {
             };
             let read_only = matches!(
                 choice,
-                Choice::Session(SessionAction::Recovery {
+                Choice::Session(
+                    SessionAction::ImageReview { confirm: None, .. }
+                        | SessionAction::Task {
+                            choice: daedalus_ui::state::tasks::TaskChoice::Output,
+                            ..
+                        }
+                ) | Choice::Session(SessionAction::Recovery {
                     choice: daedalus_ui::state::RecoveryChoice::Notice,
                     ..
                 })
@@ -286,7 +297,7 @@ impl ChoiceControls {
         }
         dialog.push_child(list_id);
         nodes.push((list_id, list));
-        if global && state.action_palette.query_focused {
+        if !is_picker && state.action_palette.has_query() && state.action_palette.query_focused {
             return self.query.map_or(id, |(query, _)| query);
         }
         self.rows.get(selected).map_or(id, |(node, _)| *node)
@@ -302,7 +313,7 @@ impl ChoiceControls {
                 Scope::Action(..) => UiAction::ActionPaletteCancel,
             });
         }
-        if state.action_palette.global
+        if state.action_palette.has_query()
             && self
                 .query
                 .is_some_and(|(query, _)| query == request.target_node)

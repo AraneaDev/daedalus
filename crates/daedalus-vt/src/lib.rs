@@ -60,7 +60,7 @@ pub enum SemanticEvent {
     Title(String),
     Attention,
     TerminalReply(Vec<u8>),
-    CwdChanged(PathBuf),
+    CwdChanged { host: String, path: PathBuf },
     PromptStart,
     CommandInputStart,
     CommandExecuted,
@@ -643,7 +643,10 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                SemanticEvent::CwdChanged(PathBuf::from("/home/tim/my repo")),
+                SemanticEvent::CwdChanged {
+                    host: "host".into(),
+                    path: PathBuf::from("/home/tim/my repo")
+                },
                 SemanticEvent::PromptStart,
                 SemanticEvent::CommandInputStart,
                 SemanticEvent::CommandExecuted,
@@ -656,19 +659,19 @@ mod tests {
     fn parses_osc7_windows_drive_and_unix_uris() {
         assert_eq!(
             builtin::parse_osc7_file_uri("file://WINHOST/C:/Users/tim/project"),
-            Some(PathBuf::from("C:/Users/tim/project"))
+            Some(("WINHOST", PathBuf::from("C:/Users/tim/project")))
         );
         assert_eq!(
             builtin::parse_osc7_file_uri("file://WINHOST/C:"),
-            Some(PathBuf::from("C:"))
+            Some(("WINHOST", PathBuf::from("C:")))
         );
         assert_eq!(
             builtin::parse_osc7_file_uri("file://WINHOST/C%3A/Users/tim/my%20project"),
-            Some(PathBuf::from("C:/Users/tim/my project"))
+            Some(("WINHOST", PathBuf::from("C:/Users/tim/my project")))
         );
         assert_eq!(
             builtin::parse_osc7_file_uri("file://host/home/tim"),
-            Some(PathBuf::from("/home/tim"))
+            Some(("host", PathBuf::from("/home/tim")))
         );
     }
 
@@ -676,12 +679,18 @@ mod tests {
     fn osc7_keeps_the_windows_unc_share_in_the_path() {
         let uri = "file://prompt-host//server/share%20name/literal%2520%3B%C3%A9";
         let path = PathBuf::from("//server/share name/literal%20;é");
-        assert_eq!(builtin::parse_osc7_file_uri(uri), Some(path.clone()));
+        assert_eq!(
+            builtin::parse_osc7_file_uri(uri),
+            Some(("prompt-host", path.clone()))
+        );
         let sequence = format!("\x1b]7;{uri}\x07");
         let check = |vt: &mut dyn VtEngine| {
             assert_eq!(
                 vt.feed(sequence.as_bytes()),
-                vec![SemanticEvent::CwdChanged(path.clone())],
+                vec![SemanticEvent::CwdChanged {
+                    host: "prompt-host".into(),
+                    path: path.clone()
+                }],
             );
         };
         check(&mut BuiltinVt::new(VtConfig::default()));

@@ -43,6 +43,13 @@ impl AppState {
         self.test_workspaces
             .retain(|id| workspaces.iter().any(|ws| ws.id == *id));
         self.workspaces = workspaces;
+        let present =
+            |id: &daedalus_proto::WorkspaceId| self.workspaces.iter().any(|ws| ws.id == *id);
+        self.task_views.verified.retain(present);
+        self.task_views.paused.retain(present);
+        self.task_views
+            .shared
+            .retain(|id, _| self.workspaces.iter().any(|ws| ws.id == *id));
         self.inbox.retain(&self.workspaces);
         self.spawning_workspaces
             .retain(|ws_id| self.workspaces.iter().any(|ws| ws.id == *ws_id));
@@ -75,6 +82,9 @@ impl AppState {
             if let Some(ws) = self.workspaces.first() {
                 self.select_workspace(ws.id);
             }
+        }
+        if previous_focus.is_some() {
+            self.reconcile_shared_focus(previous_focus);
         }
     }
 

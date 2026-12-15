@@ -62,6 +62,7 @@ impl Registry {
                 ws.relaunch_assignments = open;
             }
             ws.recovery.panes.clear();
+            ws.recovery.normalize_tasks();
             ws.stopped = true;
             handles
         };

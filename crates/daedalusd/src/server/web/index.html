@@ -91,6 +91,11 @@
     </div>
     <main id="workbench" aria-labelledby="workspace-name" tabindex="-1">
       <div id="terminals-view">
+        <div id="terminal-tasks" hidden>
+          <nav id="task-tabs" aria-label="Terminal tasks"></nav>
+          <button type="button" class="dialog-icon" data-icon="search" id="organize-terminals" data-agent-action="terminal.tasks" aria-haspopup="dialog">Organize</button>
+          <button type="button" class="dialog-icon" data-icon="add" id="task-shell" data-agent-action="terminal.new_shell" aria-haspopup="dialog">Shell</button>
+        </div>
         <section id="empty-state" aria-labelledby="empty-heading">
           <div role="status">
             <h2 id="empty-heading">Connecting to the daemon…</h2>
@@ -594,6 +599,52 @@
     </form>
   </dialog>
 
+  <dialog id="terminal-organizer" aria-labelledby="organizer-heading">
+    <header>
+      <h2 id="organizer-heading" class="dialog-icon" data-icon="tasks">Organize terminals</h2>
+      <button type="button" class="dialog-icon" data-icon="close" aria-label="Close" data-close></button>
+    </header>
+    <div class="task-fields">
+      <label for="task-search">Search by task, terminal or pane ID</label>
+      <input id="task-search" type="search" autofocus>
+      <select id="task-panes" size="4" aria-label="All terminals"></select>
+      <div class="controls">
+        <button type="button" id="task-peek" data-agent-action="terminal.snapshot">Peek</button>
+        <button type="button" id="task-open">Keep in tab</button>
+        <button type="button" id="task-park" data-agent-action="terminal.save_tasks">Park</button>
+      </div>
+      <pre id="task-preview" aria-label="Read-only terminal preview" tabindex="0" hidden></pre>
+      <div class="controls">
+        <input id="task-label" aria-label="Terminal name" placeholder="Terminal name">
+        <button type="button" id="task-rename-pane">Rename terminal</button>
+      </div>
+      <div class="controls">
+        <select id="task-destination" aria-label="Destination task"></select>
+        <button type="button" id="task-move">Move</button>
+        <button type="button" id="task-swap">Swap with focused</button>
+      </div>
+      <div class="controls">
+        <input id="task-name" aria-label="New task name" placeholder="New task name">
+        <button type="button" id="task-create" data-agent-action="terminal.save_tasks">Create task</button>
+      </div>
+      <small>Creating a task moves the selected terminal into it. Parking leaves the process running.</small>
+      <fieldset id="task-settings">
+        <legend>Current task</legend>
+        <div class="controls">
+          <input id="task-current-name" aria-label="Current task name">
+          <button type="button" id="task-rename">Rename task</button>
+          <button type="button" id="task-remove">Remove empty task</button>
+        </div>
+        <div class="controls">
+          <button type="button" id="task-horizontal">Split horizontally</button>
+          <button type="button" id="task-vertical">Split vertically</button>
+        </div>
+        <small>Drag the divider or use its arrow keys to resize. Use Focus to zoom in this window.</small>
+      </fieldset>
+      <p role="status" id="task-status"></p>
+    </div>
+  </dialog>
+
   <dialog id="pane-dialog" class="form-dialog" aria-labelledby="pane-dialog-heading">
     <h2 id="pane-dialog-heading" class="dialog-icon" data-icon="launch">Add terminal</h2>
     <form id="pane-form" data-agent-action="terminal.spawn">
@@ -616,6 +667,10 @@
           <label for="pane-command">Executable</label><input id="pane-command" type="text">
           <label for="pane-arguments">Arguments, one per line</label><textarea id="pane-arguments" rows="3"></textarea>
         </div>
+        <div id="pane-directory" hidden>
+          <label for="pane-cwd">Directory on daemon host (absolute path)</label>
+          <input id="pane-cwd" type="text">
+        </div>
         <details id="pane-advanced">
           <summary>Advanced launch options</summary>
           <label for="pane-shell">Shell path on daemon host</label><input id="pane-shell" type="text">
@@ -632,6 +687,22 @@
     </form>
   </dialog>
 
+  <dialog id="image-upload" aria-labelledby="image-upload-title">
+    <h2 id="image-upload-title" class="dialog-icon" data-icon="image">Paste image</h2>
+    <p id="image-target"></p>
+    <p>Save a PNG of up to 1 MiB on the daemon host and paste its path without pressing Enter.</p>
+    <button id="image-file-picker" class="file-field dialog-icon" type="button" data-icon="folder"
+            data-file-picker="image-file" aria-label="Select PNG file">
+      <span id="image-file-name" data-file-name>Select PNG file</span>
+    </button>
+    <input id="image-file" type="file" accept=".png,image/png" hidden>
+    <p id="image-upload-status" role="status" tabindex="-1"></p>
+    <div class="dialog-actions">
+      <button type="button" data-close>Cancel</button>
+      <button type="button" id="image-upload-confirm" class="primary" data-agent-action="terminal.paste_image">Upload and paste path</button>
+    </div>
+  </dialog>
+
   <dialog id="terminal-menu" aria-labelledby="terminal-menu-heading">
     <header>
       <h2 id="terminal-menu-heading" class="dialog-icon" data-icon="terminal-actions">Terminal actions</h2>
@@ -644,6 +715,7 @@
       <button type="button" class="dialog-icon" data-icon="take-size" data-terminal-tool="take-size" hidden>Take control of size</button>
       <button id="interrupt" type="button" class="dialog-icon" data-icon="interrupt" data-agent-action="terminal.send_bytes">Interrupt process</button>
       <button id="copy-selection" type="button" class="dialog-icon" data-icon="copy">Copy selection</button>
+      <button id="paste-image" type="button" class="dialog-icon" data-icon="image" data-agent-action="terminal.paste_image" aria-haspopup="dialog" hidden>Paste image</button>
       <button id="paste-clipboard" type="button" class="dialog-icon" data-icon="clipboard" data-agent-action="terminal.paste">Paste from clipboard</button>
       <button id="replace-agent" type="button" class="dialog-icon" data-icon="settings" data-agent-action="terminal.replace_agent">Replace agent</button>
       <button id="show-failure" type="button" class="dialog-icon" data-icon="warning" data-agent-action="terminal.failure_trace">Inspect runner failure</button>
@@ -765,6 +837,38 @@
           </div>
           <label class="checkbox"><input id="preference-details" type="checkbox"> Open workspace details by default</label>
           <label class="checkbox"><input id="preference-activity" type="checkbox"> Open recent actions by default</label>
+          <details id="terminal-preferences">
+            <summary>Terminal appearance, shortcuts and sound</summary>
+            <form id="personal-terminal" novalidate>
+              <div class="settings-field">
+                <label for="personal-height">Line height (0.8–2×)</label>
+                <input id="personal-height" type="number" step="any" min="0.8" max="2" required>
+              </div>
+              <div class="settings-field">
+                <label for="personal-width">Cell width (0.8–2×)</label>
+                <input id="personal-width" type="number" step="any" min="0.8" max="2" required>
+              </div>
+              <div class="settings-field">
+                <label for="personal-scroll">Scroll speed (0.25–8×)</label>
+                <input id="personal-scroll" type="number" step="any" min="0.25" max="8" required>
+              </div>
+              <div class="settings-field">
+                <label for="personal-sound">Notification sound</label>
+                <select id="personal-sound">
+                  <option value="ping">Ping</option><option value="alert">Alert</option><option value="silent">Silent</option>
+                </select>
+              </div>
+              <label for="personal-palette">ANSI palette · 16 #RRGGBB colors, or leave empty for the theme</label>
+              <textarea rows="3" id="personal-palette" spellcheck="false"></textarea>
+              <p>Ctrl+Shift or Command+Shift and one letter. C, V, Q and W are reserved.</p>
+              <div id="personal-bindings"></div>
+              <div class="controls">
+                <button class="primary" type="submit">Apply terminal preferences</button>
+                <button id="personal-reset" type="button">Reset terminal preferences</button>
+              </div>
+              <p role="status" id="personal-status"></p>
+            </form>
+          </details>
         </div>
       </section>
       <section id="settings-shared" aria-label="Shared workspace settings" hidden>

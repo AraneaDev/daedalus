@@ -93,11 +93,37 @@ impl DaedalusApp {
         }
     }
 
+    pub(super) fn reload_personalization(&mut self) {
+        let path = daedalus_proto::default_config_file_path();
+        let result = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|contents| {
+                self.ui_config
+                    .personalization
+                    .reload(&contents)
+                    .map_err(|e| e.message().to_owned())
+            });
+        if let Err(error) = result {
+            self.show_toast(format!("Could not reload personalization: {error}"), true);
+            return;
+        }
+        let prefs = &self.ui_config.personalization;
+        if let Some(renderer) = &mut self.renderer
+            && renderer.set_spacing(prefs.cell_width, prefs.line_height)
+        {
+            self.schedule_resize_flush();
+        }
+        self.apply_theme(self.ui_config.theme);
+        self.show_toast("Personalization reloaded", false);
+    }
+
     fn apply_theme(&mut self, theme: ThemeName) {
         self.ui_config.theme = theme;
         self.state.set_theme(theme);
         if let Some(renderer) = &mut self.renderer {
-            renderer.set_theme(Theme::from_preset(theme));
+            let mut theme = Theme::from_preset(theme);
+            self.ui_config.personalization.apply_palette(&mut theme);
+            renderer.set_theme(theme);
         }
         for pane in self.state.panes.values_mut() {
             pane.mark_all_visible_dirty();

@@ -275,6 +275,14 @@ impl DaedalusApp {
         if let Some(role) = target_role
             && let Some(pane_id) = self.state.pane_id_at(role)
         {
+            let speed = self.ui_config.personalization.scroll_speed;
+            let delta = match delta {
+                MouseScrollDelta::LineDelta(x, y) => MouseScrollDelta::LineDelta(x, y * speed),
+                MouseScrollDelta::PixelDelta(mut p) => {
+                    p.y *= f64::from(speed);
+                    MouseScrollDelta::PixelDelta(p)
+                }
+            };
             let steps = self
                 .wheel_scroll
                 .steps(ScrollTarget::Pane(pane_id), delta, cell_h);

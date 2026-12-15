@@ -517,9 +517,9 @@ prompt | Out-Null
             let mut vt = create_vt_engine(VtConfig::default());
             let events = vt.feed(&output.stdout);
             assert!(
-                events
-                    .iter()
-                    .any(|event| matches!(event, SemanticEvent::CwdChanged(path) if path == &cwd)),
+                events.iter().any(
+                    |event| matches!(event, SemanticEvent::CwdChanged { path, .. } if path == &cwd)
+                ),
                 "{shell} did not report {cwd:?}: {events:?}"
             );
             assert!(
@@ -757,7 +757,7 @@ prompt | Out-Null
         let cwd_reports: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                SemanticEvent::CwdChanged(path) => Some(path),
+                SemanticEvent::CwdChanged { path, .. } => Some(path),
                 _ => None,
             })
             .collect();
@@ -815,14 +815,14 @@ bindkey '^G' send-break
         assert!(
             events
                 .iter()
-                .filter(|event| matches!(event, SemanticEvent::CwdChanged(_)))
+                .filter(|event| matches!(event, SemanticEvent::CwdChanged { .. }))
                 .count()
                 >= 2
         );
         assert!(
             events
                 .iter()
-                .all(|event| matches!(event, SemanticEvent::CwdChanged(_)))
+                .all(|event| matches!(event, SemanticEvent::CwdChanged { .. }))
         );
     }
 

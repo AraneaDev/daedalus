@@ -29,6 +29,19 @@ pub(super) async fn initialize_session(
     sink.emit(UiEvent::RecoveryCapability(super::recovery::supported(
         conn,
     )));
+    sink.emit(UiEvent::PasteImageCapability(
+        conn.supports("terminal.paste_image")
+            .then_some(conn.session_id),
+    ));
+    sink.emit(UiEvent::TasksCapability(
+        [
+            "terminal.tasks",
+            "terminal.save_tasks",
+            "terminal.new_shell",
+        ]
+        .iter()
+        .all(|id| conn.supports(id)),
+    ));
     capabilities.emit(sink.as_ref());
     sink.emit(UiEvent::TerminalResizeOwnershipCapability(
         conn.supports("terminal.take_resize_ownership"),

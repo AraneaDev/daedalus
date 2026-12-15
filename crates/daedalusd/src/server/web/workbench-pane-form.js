@@ -4,10 +4,10 @@ import { argumentLines, byId, on } from "./workbench-ui.js";
 const agentPresetIds = ["shell", "codex", "claude", "agy"];
 
 export function createPaneForm({
-  activeWorkspace, workspaceId, workspaceGeneration, features, paneId, menuPane, actionRpc, announce, inDialog, labeledPanes, paneSummary, refreshWorkspace, setPane, showDialog, swapDialog, terminal, terminalMenuIsCurrent, terminalSize,
+  terminalTasks, activeWorkspace, workspaceId, workspaceGeneration, features, paneId, menuPane, actionRpc, announce, inDialog, labeledPanes, paneSummary, refreshWorkspace, setPane, showDialog, swapDialog, terminal, terminalMenuIsCurrent, terminalSize,
 }) {
   let paneRequest;
-  function openPaneForm({ replace = false, reviewedPane = null, from, agentOnly = false, opener } = {}) {
+  function openPaneForm({ replace = false, reviewedPane = null, from, agentOnly = false, adjacent = false, opener } = {}) {
     if (!activeWorkspace()) return;
     const oldPane = replace ? paneSummary(reviewedPane) : null;
     if (replace && (reviewedPane !== paneId() || oldPane?.role !== "agent")) {
@@ -18,6 +18,7 @@ export function createPaneForm({
     const assignments = new Map();
     const focused = agentOnly && !replace && paneSummary()?.role === "agent" ? paneSummary() : null;
     paneRequest = { workspace: activeWorkspace().id, generation: workspaceGeneration(), oldPane: oldPane?.id,
+      sibling: paneId(), tasks: terminalTasks.layout(), tab: terminalTasks.active()?.id,
       replacementTarget: focused?.id, selection: terminal.paneSelection, replace, agentOnly, assignments };
     byId("pane-dialog-heading").textContent = replace ? "Replace agent" : agentOnly ? "Add agent" : "Add terminal";
     byId("pane-form").reset();
@@ -52,6 +53,7 @@ export function createPaneForm({
       const preferred = readBrowserPreference("default-agent", "shell");
       if (agentPresetIds.includes(preferred)) presets.value = preferred;
     } else if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
+    if (adjacent) byId("pane-role").value = "agent";
     if (replace && agentPresetIds.includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
     updatePaneForm();
     if (replace && dialog.open) presets.focus();
@@ -65,8 +67,15 @@ export function createPaneForm({
     byId("pane-command").required = preset === "custom";
     const saved = paneRequest?.assignments.get(preset);
     if (saved) byId("pane-role").value = saved.role;
+    byId("pane-directory").hidden = !paneRequest.tasks || paneRequest.replace || preset !== "shell" ||
+      byId("pane-role").value !== "agent" || !!byId("pane-shell").value.trim() || !!byId("pane-env").value.trim();
+    byId("pane-cwd").placeholder = paneRequest.sibling ? "Inherit from selected terminal" : "Workspace directory";
     byId("pane-role").disabled = paneRequest?.replace || paneRequest?.agentOnly || Boolean(saved);
   }
+  on("task-shell", "click", () => openPaneForm({ adjacent: true }));
+  on("pane-role", "change", updatePaneForm);
+  on("pane-shell", "input", updatePaneForm);
+  on("pane-env", "input", updatePaneForm);
   on("add-terminal", "click", () => openPaneForm());
   on("terminal-add-agent", "click", (event) => openPaneForm({ agentOnly: true, opener: event.currentTarget }));
   document.addEventListener("workbench:board-open-agent", ({ detail: opener }) => {
@@ -131,11 +140,29 @@ export function createPaneForm({
         env: parseEnvironment(byId("pane-env").value),
       });
       const plainSavedLaunch = assignment && !saved.replace && !fields.shell && !Object.keys(fields.env).length;
-      const action = plainSavedLaunch ? (assignment.role === "runner" ? "setup.launch_runner" : "setup.launch_assignment")
+      const adjacent = !byId("pane-directory").hidden;
+      if (adjacent && (saved.selection !== terminal.paneSelection || saved.sibling !== paneId() ||
+          saved.tasks !== terminalTasks.layout() || saved.tab !== terminalTasks.active()?.id)) {
+        throw new Error("Terminal tasks changed. Reopen the terminal dialog to review the selection.");
+      }
+      const cwd = byId("pane-cwd").value || null;
+      if (cwd && !adjacent && !assignment) throw new Error("Clear the directory or choose a default Agent shell.");
+      const action = adjacent ? "terminal.new_shell" : plainSavedLaunch ? (assignment.role === "runner" ? "setup.launch_runner" : "setup.launch_assignment")
         : saved.replace ? "terminal.replace_agent" : "terminal.spawn";
       const { paneSelection } = terminal;
-      const pane = await actionRpc(action, plainSavedLaunch ? { ...target, expected: assignment } : fields, "PaneSpawned");
+      const payload = adjacent ? { ...target, sibling: saved.sibling, cwd }
+        : plainSavedLaunch ? { ...target, expected: assignment } : fields;
+      const pane = await actionRpc(action, payload, "PaneSpawned");
       byId("pane-dialog").close();
+      if (adjacent && saved.tab) {
+        try {
+          await terminalTasks.join(saved.tasks, saved.tab, pane.id);
+        } catch (error) {
+          await refreshWorkspace(true);
+          announce("Shell opened. Check Organize for its location. " + error.message, true);
+          return;
+        }
+      }
       await refreshWorkspace(true);
       if (workspaceId() === saved.workspace && workspaceGeneration() === saved.generation && terminal.paneSelection === paneSelection && paneSummary(pane.id)) {
         setPane(pane.id);

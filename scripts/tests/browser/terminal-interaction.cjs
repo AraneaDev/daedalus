@@ -780,8 +780,10 @@ test("replacing a terminal during trusted Chromium IME preserves ordinary input"
   assert.deepEqual(writes().map(({ pane_id, text }) => [pane_id, text]), [[secondPane, "b"]]);
 });
 
+// A tab activation that keeps keyboard focus leaves the native IME range alive.
+// Automatic pane removal is covered separately because it deliberately blurs the input.
 test("a trusted Chromium IME commit cannot reach a newer visit to the same terminal", async (t) => {
-  const { page, state, calls } = await start(t);
+  const { page, calls } = await start(t);
   await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
   const input = page.getByRole("textbox", { name: "Interactive terminal" });
   await input.evaluate((node) => {
@@ -795,10 +797,8 @@ test("a trusted Chromium IME commit cannot reach a newer visit to the same termi
   const cdp = await page.context().newCDPSession(page);
   await input.focus();
   await cdp.send("Input.imeSetComposition", { text: "漢", selectionStart: 1, selectionEnd: 1 });
-  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[1]] };
-  await page.evaluate(() => refreshWorkspace(true));
-  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[0]] };
-  await page.evaluate(() => refreshWorkspace(true));
+  await page.getByRole("button", { name: "Runner", exact: true }).evaluate((tab) => tab.click());
+  await page.getByRole("button", { name: "Agent", exact: true }).evaluate((tab) => tab.click());
   assert.equal(await page.locator("#pane-id").textContent(), fixture.pane);
   await input.press("b");
   // Blink still routes the composition commit to the original range after ordinary typing.
@@ -818,7 +818,7 @@ test("a trusted Chromium IME commit cannot reach a newer visit to the same termi
 });
 
 test("a native deletion after a pane change cannot send old composition text", async (t) => {
-  const { page, state, calls } = await start(t);
+  const { page, calls } = await start(t);
   await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
   const input = page.getByRole("textbox", { name: "Interactive terminal" });
   await input.evaluate((node) => {
@@ -831,8 +831,7 @@ test("a native deletion after a pane change cannot send old composition text", a
   const cdp = await page.context().newCDPSession(page);
   await input.focus();
   await cdp.send("Input.imeSetComposition", { text: "漢字", selectionStart: 2, selectionEnd: 2 });
-  state.workspace = { ...userWorkspace, panes: [userWorkspace.panes[1]] };
-  await page.evaluate(() => refreshWorkspace(true));
+  await page.getByRole("button", { name: "Runner", exact: true }).evaluate((tab) => tab.click());
   assert.equal(await page.locator("#pane-id").textContent(), secondPane);
   await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Unidentified", commands: ["deleteBackward"] });
   assert.deepEqual(await page.evaluate(() => window.terminalDeletion),

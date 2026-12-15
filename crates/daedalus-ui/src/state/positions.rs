@@ -12,6 +12,9 @@ impl AppState {
     }
 
     pub fn panel_preset(&self, position: PaneRole) -> Option<&str> {
+        if self.task().is_some() {
+            return None;
+        }
         let layout = &self.document_for(self.active_workspace_id?)?.layout;
         match position {
             PaneRole::Agent => None,
@@ -32,10 +35,10 @@ impl AppState {
     // Only the pane summary describes what process actually occupies a position.
     fn pinned_pane(&self, ws: &WorkspaceView, position: PaneRole) -> Option<PaneId> {
         let preset = self.panel_assignment(position)?;
-        let matches = self
-            .workspace_panes(ws)
-            .rev()
-            .filter(|p| p.assignment_id.as_deref() == Some(preset.id.as_str()));
+        let matches = self.workspace_panes(ws).rev().filter(|p| {
+            self.available_in_default(ws, p.id)
+                && p.assignment_id.as_deref() == Some(preset.id.as_str())
+        });
         matches
             .clone()
             .find(|p| !matches!(p.status, PaneStatus::Exited { .. }))
@@ -56,6 +59,9 @@ impl AppState {
 
     pub fn pane_id_at(&self, position: PaneRole) -> Option<PaneId> {
         let ws = self.active_workspace()?;
+        if self.task().is_some() {
+            return self.task_position_id(position);
+        }
         if !self.custom_panels() {
             return self.pane_id_in_workspace(ws, position);
         }
@@ -66,7 +72,7 @@ impl AppState {
             self.pinned_pane(ws, PaneRole::Service),
             self.pinned_pane(ws, PaneRole::Runner),
         ];
-        let available = |id| !pinned.contains(&Some(id));
+        let available = |id| self.available_in_default(ws, id) && !pinned.contains(&Some(id));
         if position == PaneRole::Agent
             && let Some(id) = self.main_override
             && let Some(pane) = self.panes.get(&id)
@@ -107,6 +113,15 @@ impl AppState {
     }
 
     pub(super) fn select_position(&mut self, role: PaneRole, pane: PaneId) {
+        if self.parked(pane) {
+            return;
+        }
+        if self.task_of(pane) != self.task().map(|task| task.id) {
+            self.remember_task_focus();
+        }
+        if self.reveal_task_pane(pane) {
+            return;
+        }
         if let Some(position) = self.position_of(pane) {
             self.focused_role = position;
             return;

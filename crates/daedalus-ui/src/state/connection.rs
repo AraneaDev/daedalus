@@ -56,6 +56,17 @@ impl AppState {
             self.settings
                 .show_error("Connection lost before the widget save was confirmed.");
         }
+        self.daemon_features.image_session = None;
+        if self.action_palette.image_upload.is_some() {
+            self.action_palette.close();
+        }
+        self.task_views.verified.clear();
+        self.task_views.supported = false;
+        self.task_views.pending = None;
+        self.task_views.refresh_at = None;
+        if self.action_palette.task_picker.is_some() {
+            self.action_palette.close();
+        }
         self.daemon_features.recovery = false;
         if self.action_palette.is_recovery() {
             self.action_palette.close();

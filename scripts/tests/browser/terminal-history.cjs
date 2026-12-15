@@ -761,11 +761,12 @@ test("a transient capability discovery failure does not substitute legacy histor
     state.tallTerminal = { rows: 4, scrollback: 114, match: 103 };
     state.anchoredHistory = { target: 103 };
   });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Row 117", { exact: true }).waitFor();
+  // Target Find after initial terminal task discovery has started.
   await page.route("**/api/v2/actions", (route) => route.fulfill({ status: 503,
     json: { error: { code: "io_error", message: "Action catalog temporarily unavailable." } },
   }), { times: 1 });
-  const output = page.getByTestId("terminal-output");
-  await output.getByText("Row 117", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Find", exact: true }).click();
   await page.getByLabel("Find terminal text").fill("Needle");
   const search = page.getByRole("button", { name: "Search terminal" });

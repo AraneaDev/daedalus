@@ -9,6 +9,8 @@ default = []
 ghostty-vt = ["daedalus-vt/ghostty-vt"]
 
 [dependencies]
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["png"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -30,8 +32,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
-nix = { workspace = true, features = ["fs"] }
+nix = { workspace = true, features = ["fs", "hostname"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "0.15"

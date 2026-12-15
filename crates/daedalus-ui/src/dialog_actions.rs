@@ -113,25 +113,25 @@ impl DaedalusApp {
                 }
                 self.request_redraw();
             }
-            UiAction::CommandPaletteText(ref text) if self.state.action_palette.global => {
+            UiAction::CommandPaletteText(ref text) if self.state.action_palette.has_query() => {
                 self.state.edit_palette_query(Some(text));
                 self.request_redraw();
             }
-            UiAction::CommandPaletteBackspace if self.state.action_palette.global => {
+            UiAction::CommandPaletteBackspace if self.state.action_palette.has_query() => {
                 self.state.edit_palette_query(None);
                 self.request_redraw();
             }
-            UiAction::CommandPaletteSetQuery(query) if self.state.action_palette.global => {
+            UiAction::CommandPaletteSetQuery(query) if self.state.action_palette.has_query() => {
                 self.state.set_palette_query(query);
                 self.request_redraw();
             }
-            UiAction::CommandPaletteFocusQuery if self.state.action_palette.global => {
+            UiAction::CommandPaletteFocusQuery if self.state.action_palette.has_query() => {
                 self.state.action_palette.query_focused = true;
                 self.request_redraw();
             }
-            UiAction::CommandPaletteCycleFocus if self.state.action_palette.global => {
+            UiAction::CommandPaletteCycleFocus if self.state.action_palette.has_query() => {
                 let palette = &mut self.state.action_palette;
-                if !palette.commands.is_empty() {
+                if !palette.commands.is_empty() || palette.task_picker.is_some() {
                     palette.query_focused = !palette.query_focused;
                     self.request_redraw();
                 }

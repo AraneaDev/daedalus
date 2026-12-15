@@ -6,6 +6,7 @@ import { createWorkbenchDialogs } from "./workbench-dialogs.js";
 import { createCommandPalette } from "./workbench-command-palette.js";
 import { createFailureView } from "./workbench-failure.js";
 import { createTerminalMenu } from "./workbench-terminal-menu.js";
+import { personal } from "./workbench-personalization.js";
 import { createPaneForm } from "./workbench-pane-form.js";
 import { createWorkspaceClose } from "./workbench-workspace-close.js";
 import { createWorkspaceTools } from "./workbench-workspace-tools.js";
@@ -15,11 +16,13 @@ import {
 } from "./workbench-workspace-rail-model.js";
 import { createPickers } from "./workbench-pickers.js";
 import { createSession } from "./workbench-session.js";
+import { startImageUpload } from "./workbench-image-upload.js";
 import { createImagePreview, imageTabId } from "./workbench-image-preview.js";
 import { createTerminalFind } from "./workbench-terminal-find.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { createTransport } from "./workbench-transport.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
+import { createTerminalTasks } from "./workbench-terminal-tasks.js";
 import { createTerminalTabs } from "./workbench-terminal-tabs.js";
 import { safeTerminalLink } from "./workbench-terminal-links.js";
 import { refreshAdaptiveTerminalInk } from "./workbench-terminal-render.js";
@@ -152,9 +155,15 @@ function switchWorkspace(id) {
 
 // Publish the snapshot checked by the inbox without a second switch that could
 // fall back to another workspace or the first pane while the request is in flight.
-function selectInboxWorkspace(workspace, pane) {
+async function selectInboxWorkspace(workspace, pane) {
   showTerminalSurface();
   switchWorkspace(workspace.id);
+  const generation = session.workspaceGeneration;
+  const epoch = session.daemonEpoch;
+  const selection = terminal.paneSelection;
+  await terminalTasks.prepare(workspace);
+  if (generation !== session.workspaceGeneration || epoch !== session.daemonEpoch ||
+      selection !== terminal.paneSelection || workspace.id !== session.workspaceId) return false;
   workspacePublishedSequence = ++workspaceReadSequence;
   markCurrent(byId("workspaces"), workspace.id);
   session.publishWorkspace(workspace);
@@ -162,6 +171,7 @@ function selectInboxWorkspace(workspace, pane) {
   if (pane) setPane(pane);
   renderWorkspace(workspace);
   renderActivity();
+  return true;
 }
 
 function markCurrent(parent, active) {
@@ -193,7 +203,7 @@ const {
 } = createTerminalTabs({
   session,
   markCurrent,
-  labeledPanes,
+  labeledPanes: (panes) => terminalTasks.visible(labeledPanes(panes)),
   terminalExitLabel: (pane) => terminalExitLabel(pane),
   imagePreview: () => imagePreview,
   askCloseTerminal: (...args) => askCloseTerminal(...args),
@@ -227,7 +237,7 @@ function labeledPanes(panes) {
     const base = bases[index];
     const ordinal = (ordinals.get(base) ?? 0) + 1;
     ordinals.set(base, ordinal);
-    return [pane, paneSessionName(pane) ?? (totals.get(base) > 1 ? base + " " + ordinal : base)];
+    return [pane, terminalTasks.layout()?.names[pane.id] ?? paneSessionName(pane) ?? (totals.get(base) > 1 ? base + " " + ordinal : base)];
   });
 }
 
@@ -239,6 +249,7 @@ function renderWorkspaceEmptyState(kind) {
   empty.hidden = kind === "ready";
   const states = {
     workspace: ["No workspaces open", "Choose Workspaces → + Workspace.", "empty-create-workspace"],
+    emptyTask: ["No visible terminals", "Use Organize to move or restore a terminal, or select Shell to open one here."],
     terminal: ["No terminals open", "Choose Launch to start a session.", "empty-launch"],
     unavailable: ["Workspaces are unavailable", "Check that the daemon is running, then retry.", "empty-retry"],
   };
@@ -320,13 +331,16 @@ function renderWorkspace(workspace) {
     }
     renderWorkspaceDetails(workspace);
   }
-  if (!workspace?.panes.some(({ id }) => id === session.paneId)) {
+  terminalTasks.observe();
+  if (!workspace?.panes.some(({ id }) => id === session.paneId && !terminalTasks.parked(id))) {
     const preferred = workspace && storageGet(localStorage, "daedalus.browser.pane." + workspace.id);
-    setPane(workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null, { automatic: true });
+    const fallback = workspace?.panes.find(({ id }) => id === preferred)?.id ?? workspace?.panes[0]?.id ?? null;
+    setPane(terminalTasks.fallback(fallback), { automatic: true });
   }
+  terminalTasks.drawTabs();
   renderTerminalTabs(workspace);
   updateInputAvailability();
-  renderWorkspaceEmptyState(session.paneId ? "ready" : workspace ? "terminal" : "workspace");
+  renderWorkspaceEmptyState(session.paneId ? "ready" : workspace?.panes.length ? "emptyTask" : workspace ? "terminal" : "workspace");
   document.dispatchEvent(new CustomEvent("workbench:workspace", { detail: workspace }));
 }
 
@@ -364,6 +378,8 @@ async function loadWorkspace(read, { recoveryEpoch, background } = {}) {
     setPane(null);
     updateUrl();
   }
+  await terminalTasks.prepare(workspace);
+  if (!workspaceReadIsCurrent(read, replyEpoch)) return false;
   markCurrent(byId("workspaces"), session.workspaceId);
   updateConnectionNotice("workspace-connection-status", "");
   session.publishWorkspace(workspace);
@@ -453,6 +469,11 @@ function updateInputAvailability() {
 }
 
 function setPane(id, { automatic = false } = {}) {
+  if (id && terminalTasks.parked(id)) {
+    announce("This terminal is parked. Restore it in Organize.", true);
+    return;
+  }
+  terminalTasks.follow(id);
   if (!automatic) {
     terminal.paneSelection++;
     imagePreview.cancelRead();
@@ -464,6 +485,11 @@ function setPane(id, { automatic = false } = {}) {
   }
   const hadFocus = document.activeElement === capture || byId("terminal-area").contains(document.activeElement);
   const previewHadFocus = byId("image-peek").contains(document.activeElement);
+  // Remote closure must not transfer a partially typed command to another PTY.
+  const lostCapture = automatic && session.paneId && document.activeElement === capture;
+  // Blur can synchronously commit an IME range on the departing pane.
+  terminalInput.resetPane();
+  if (lostCapture) capture.blur();
   const outputHadFocus = automatic && screen.contains(document.activeElement);
   if (automatic) imagePreview.cancelRead();
   const imageTab = imagePreview.tab();
@@ -476,7 +502,6 @@ function setPane(id, { automatic = false } = {}) {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyPage: null, historyOffset: 0,
     revealCursor: false,
   });
-  terminalInput.resetPane();
   terminal.historyRequest++;
   clearFindResults();
   terminal.navigation++;
@@ -495,7 +520,7 @@ function setPane(id, { automatic = false } = {}) {
     (workspaceRail.hidden ? railToggle : byId(create)).focus();
   }
   if (id && previewHadFocus) focusTerminalCapture();
-  else if (id && outputHadFocus && document.activeElement === document.body) {
+  else if (id && (lostCapture || (outputHadFocus && document.activeElement === document.body))) {
     byId("terminals").querySelector('.terminal-tab-select[aria-current="true"]')?.focus({ preventScroll: true });
   }
   if (id) void pollTerminal();
@@ -587,7 +612,12 @@ const { closingWorkspace, confirmWorkspaceClose, updateWorkspaceCloseReview } = 
   swapDialog,
   workspaceLabel,
 });
+const terminalTasks = createTerminalTasks({
+  session, request, execute, actionRpc, announce, labeledPanes, setPane, showDialog, inDialog, focusTerminalCapture,
+  render: () => renderWorkspace(session.activeWorkspace),
+});
 const { paneRequest, openPaneForm, parseEnvironment } = createPaneForm({
+  terminalTasks,
   activeWorkspace: () => session.activeWorkspace,
   workspaceId: () => session.workspaceId,
   workspaceGeneration: () => session.workspaceGeneration,
@@ -608,6 +638,7 @@ const { paneRequest, openPaneForm, parseEnvironment } = createPaneForm({
   terminalSize,
 });
 const { menuPane, terminalMenuIsCurrent, rejectStaleTerminalMenu, showTerminalMenu, terminalExitLabel, askCloseTerminal } = createTerminalMenu({
+  supportsImage: terminalTasks.supportsImage,
   paneId: () => session.paneId,
   workspaceId: () => session.workspaceId,
   workspaceGeneration: () => session.workspaceGeneration,
@@ -629,6 +660,10 @@ const { menuPane, terminalMenuIsCurrent, rejectStaleTerminalMenu, showTerminalMe
   swapDialog,
   terminal,
   terminalInput,
+});
+startImageUpload({
+  session, terminal, paneSummary, labeledPanes, execute, inDialog, swapDialog,
+  rejectStaleTerminalMenu, captureTerminalNavigation, captureConnection, announce,
 });
 const { inspectWorkspaceFailure, showFailure } = createFailureView({
   paneId: () => session.paneId,
@@ -716,7 +751,7 @@ function setTheme(theme) {
   else delete root.dataset.palette;
   if (light) setUtilityAction(byId("theme"), "moon", "Switch to dark theme");
   else setUtilityAction(byId("theme"), "sun", "Switch to light theme");
-  const colors = preset ? ansiThemePresets[theme] : (light ? ansiLight : ansiDark);
+  const colors = personal.palette ?? (preset ? ansiThemePresets[theme] : light ? ansiLight : ansiDark);
   colors.forEach((color, index) => root.style.setProperty("--ansi-" + index, color));
   refreshAdaptiveTerminalInk(root, colors);
   storageSet(localStorage, "daedalus.theme", theme);
@@ -797,5 +832,5 @@ export {
   reconcileTerminalRows, refreshWorkspace, request, revealTerminalTab, roleLabels, rpc,
   safeTerminalLink, scheduleResize, screen, session, sessionId, setDialogOrigin, setPane, setTheme, setUtilityAction, showDialog,
   showTerminalRow, showTerminalSurface, startWorkbench, stringifyWorkbenchJson, swapDialog, terminalGridSize,
-  terminalSize, terminalTabCloseFocus, terminalViewportSize, viewport,
+  terminalSize, terminalTabCloseFocus, terminalTasks, terminalViewportSize, viewport,
 };

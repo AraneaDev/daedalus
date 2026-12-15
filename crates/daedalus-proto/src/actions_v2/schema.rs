@@ -225,6 +225,20 @@ pub(super) fn definition(kind: ActionKind, mut request: Value) -> ActionDefiniti
             "Each zero terminal dimension is treated as 1. The resulting cols × rows may occupy at most {MAX_TERMINAL_GRID_CELLS} visible cells. Windows daemons reject either dimension above 32767."
         ));
     }
+    if kind == ActionKind::TerminalPasteImage {
+        request["properties"]["png"] = json!({
+            "type":"string", "contentEncoding":"base64", "contentMediaType":"image/png",
+            "maxLength": 1_048_576_usize.div_ceil(3) * 4,
+            "description":"Base64 PNG, at most 1 MiB before encoding."
+        });
+    }
+    if kind == ActionKind::TerminalSaveTasks {
+        let tabs = &mut request["properties"]["tasks"]["properties"]["tabs"];
+        tabs["maxItems"] = json!(128);
+        let ratio = &mut tabs["items"]["properties"]["ratio"];
+        ratio["minimum"] = json!(15);
+        ratio["maximum"] = json!(85);
+    }
     if kind == ActionKind::WidgetMove {
         request["properties"]["position"]["minimum"] = json!(1);
     }
@@ -307,6 +321,10 @@ fn description(kind: ActionKind) -> &'static str {
         RecoveryDiscard => "Forget a dormant terminal and its history (person only)",
         RecoveryHistory => "Enable or disable workspace history recording (person only)",
         RecoveryClear => "Clear saved terminal history for the workspace (person only)",
+        TerminalTasks => "Read shared terminal task tabs and parked terminals",
+        TerminalSaveTasks => "Save terminal task tabs against the current revision",
+        TerminalNewShell => "Open a fresh shell beside a live terminal or in a selected directory",
+        TerminalPasteImage => "Save a PNG on this host and paste its path into a selected terminal",
         TerminalSetPinned => "Pin or unpin a live terminal for all viewers (person only)",
         TerminalInput => "Send text and optionally Enter to the terminal",
         TerminalBytes => "Send encoded key or mouse input to the terminal",
@@ -518,10 +536,10 @@ fn output(kind: ActionKind) -> Value {
                     "description": "RGBA bytes in row order, four bytes per pixel."}
             })),
         ),
+        TerminalTasks | TerminalSaveTasks => result("tasks", super::TerminalTasks::reply_shape()),
         RecoveryList => result("recovery", super::RecoveryState::reply_shape()),
-        RecoveryOpen | Install | LaunchAssignment | LaunchRunner | SpawnPane | ReplaceAgent => {
-            rpc("PaneSpawned", PaneSummary::shape())
-        }
+        TerminalNewShell | RecoveryOpen | Install | LaunchAssignment | LaunchRunner | SpawnPane
+        | ReplaceAgent => rpc("PaneSpawned", PaneSummary::shape()),
         GetSettings => rpc("Workbench", WorkbenchState::reply_shape()),
         UpdateSettings | WidgetCreate | WidgetUpdate | WidgetDuplicate | WidgetRemove
         | WidgetMove | WidgetPin | ApplyImport => {
@@ -591,9 +609,9 @@ fn output(kind: ActionKind) -> Value {
         | AgentSend
         | AgentSetNudges => agent_bus(ReplyShape::Updated),
         CloseWorkspace | StopWorkspace | SetProjectOrder | RunWorkspaceAction | ClosePane
-        | RecoveryDiscard | RecoveryHistory | RecoveryClear | TerminalSetPinned | TerminalInput
-        | TerminalBytes | TerminalPaste | TerminalResize | PublishStatus | ClearStatus
-        | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
+        | RecoveryDiscard | RecoveryHistory | RecoveryClear | TerminalPasteImage
+        | TerminalSetPinned | TerminalInput | TerminalBytes | TerminalPaste | TerminalResize
+        | PublishStatus | ClearStatus | SetAgentStatus => result("rpc", json!({"const": "Ok"})),
     }
 }
 
@@ -653,9 +671,12 @@ fn matches_value(shape: &Value, value: &Value, check_formats: bool) -> bool {
         Some("null") => value.is_null(),
         Some("boolean") => value.is_boolean(),
         Some("string") => value.as_str().is_some_and(|text| {
-            !check_formats
-                || shape["format"] != "uuid"
-                || (text.len() == 36 && Uuid::parse_str(text).is_ok())
+            shape["maxLength"]
+                .as_u64()
+                .is_none_or(|max| text.chars().count() as u64 <= max)
+                && (!check_formats
+                    || shape["format"] != "uuid"
+                    || (text.len() == 36 && Uuid::parse_str(text).is_ok()))
         }),
         Some("integer") => {
             (value.is_i64() || value.is_u64())

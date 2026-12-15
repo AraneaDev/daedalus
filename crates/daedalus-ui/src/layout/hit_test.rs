@@ -8,6 +8,8 @@ use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
 /// Result of hit-testing a physical pixel coordinate against a `WorkspaceLayout`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
+    TaskMenu,
+    TaskTab(Option<uuid::Uuid>),
     ToggleSidebar,
     ToggleLayout,
     RunCargo(crate::assignments::CargoPreset),
@@ -57,6 +59,9 @@ pub fn hit_test(
     y: f32,
 ) -> HitTarget {
     let point = (x, y);
+    if let Some(tab) = layout.task_tabs.iter().find(|t| t.rect.contains(x, y)) {
+        return tab.target;
+    }
     if let Some(tab) = layout.preview_tab {
         if tab.close.contains(x, y) {
             return HitTarget::CloseImageTab;

@@ -259,7 +259,7 @@ function leaveAgentBoard(pane, restoreFocus = true) {
   if (!restoreFocus) return;
   if (pane && paneSummary(pane)) setPane(pane);
   renderTerminalBoardContext();
-  if (session.paneId) focusTerminalCapture();
+  if (session.paneId && (!pane || pane === session.paneId)) focusTerminalCapture();
   else (session.activeWorkspace ? byId("back-to-terminals") : byId("new-workspace")).focus();
 }
 

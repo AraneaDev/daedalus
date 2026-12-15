@@ -125,8 +125,11 @@ impl Registry {
     ) -> Result<(), ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(id).await?;
         self.recovery_offer(id, pane).await?;
-        self.edit_recovery(id, |recovery, _| recovery.remove(pane))
-            .await?;
+        self.edit_recovery(id, |recovery, _| {
+            recovery.remove(pane);
+            Ok(())
+        })
+        .await?;
         Ok(())
     }
 
@@ -147,6 +150,7 @@ impl Registry {
                     pane.excluded = live.contains(&pane.id);
                 }
             }
+            Ok(())
         })
         .await
     }

@@ -75,7 +75,10 @@ impl AppState {
             (SearchTerminal, connected && terminal),
             (AddTerminal, connected && workspace),
             (ToggleTerminalLayout, workspace && !board),
-            (ResizeTerminalSplits, workspace && !board && !self.zoomed),
+            (
+                ResizeTerminalSplits,
+                workspace && !board && !self.zoomed() && self.task().is_none(),
+            ),
             (
                 TakeTerminalResizeOwnership,
                 connected && terminal && self.terminal_resize_ownership,
@@ -88,6 +91,7 @@ impl AppState {
             (CloseImagePreview, terminal && image_selected),
             (ForwardControlK, connected && terminal),
             (SwitchTheme(self.theme()), true),
+            (ReloadPersonalization, true),
             (ToggleWorkspaceSidebar, true),
         ]
         .into_iter()
@@ -266,6 +270,10 @@ impl AppState {
         self.inbox.notice = None;
         self.inbox.opening = None;
         self.action_palette.set_query(query);
+        if self.action_palette.task_picker.is_some() {
+            self.action_palette.filter_tasks();
+            return;
+        }
         self.action_palette.commands = self.global_palette_commands();
     }
 
@@ -275,6 +283,10 @@ impl AppState {
         self.inbox.notice = None;
         self.inbox.opening = None;
         self.action_palette.edit_query(append);
+        if self.action_palette.task_picker.is_some() {
+            self.action_palette.filter_tasks();
+            return;
+        }
         self.action_palette.commands = self.global_palette_commands();
     }
 

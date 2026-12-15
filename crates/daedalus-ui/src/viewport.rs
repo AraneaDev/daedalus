@@ -131,15 +131,20 @@ impl DaedalusApp {
         let width = size.width as f32;
         let full_height = size.height as f32;
         let header = (40. * scale_factor).min(full_height / 3.);
+        let task_height = if !board_open && self.state.tasks().is_some() {
+            (32. * scale_factor).min(full_height / 5.)
+        } else {
+            0.
+        };
         let footer = if show_footer { footer_height } else { 0. };
         let notice_bounds = Rect::new(
             0.,
-            header,
+            header + task_height,
             width,
-            (full_height - header - footer - 1.).max(0.),
+            (full_height - header - task_height - footer - 1.).max(0.),
         );
         let notice = self.persistence_notice(notice_bounds, scale_factor);
-        let content_top = notice.map_or(header, |rect| rect.bottom());
+        let content_top = notice.map_or(header + task_height, |rect| rect.bottom());
         let height = (full_height - content_top - footer).max(1.);
         let input = LayoutInput {
             window_w: width,
@@ -190,6 +195,14 @@ impl DaedalusApp {
                 .min(banner.width);
             banner.x = banner.right() - width;
             banner.width = width;
+        }
+        if task_height > 0. {
+            layout.place_task_tabs(
+                &self.state,
+                Rect::new(0., header, width, task_height),
+                scale_factor,
+            );
+            layout.place_task_panes(&self.state, &input);
         }
         layout.persistence_notice = notice;
         if header > 0. {
@@ -268,7 +281,7 @@ impl DaedalusApp {
         if self.state.zoomed()
             && let Some(ws) = self.state.active_workspace()
         {
-            let entries = self.state.terminal_tabs(ws);
+            let entries = self.state.visible_terminal_tabs(ws);
             layout.set_named_tabs(
                 &entries,
                 self.state.focused_pane_id(),
@@ -301,7 +314,7 @@ impl DaedalusApp {
             let badge = agent_badge(layout);
             layout.set_split_named_tabs(
                 role,
-                &self.state.terminal_tabs(ws),
+                &self.state.visible_terminal_tabs(ws),
                 self.state.focused_pane_id(),
                 badge,
                 self.state.terminal_tab_offset(),

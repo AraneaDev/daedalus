@@ -229,12 +229,29 @@ async fn typed_recovery_restarts_dormant_resumes_once_and_never_replays_assignme
 }
 
 #[tokio::test]
-async fn typed_recovery_requires_person_even_for_history_reads() {
+async fn typed_terminal_actions_require_person_even_for_recovery_and_layout_reads() {
     let directory = tempfile::tempdir().unwrap();
     let registry = registry(directory.path());
     let workspace_id = WorkspaceId::new();
     let pane_id = PaneId::new();
     for request in [
+        ActionRequest::TerminalTasks { workspace_id },
+        ActionRequest::TerminalSaveTasks {
+            workspace_id,
+            tasks: Default::default(),
+        },
+        ActionRequest::TerminalNewShell {
+            workspace_id,
+            sibling: None,
+            cwd: None,
+            cols: 80,
+            rows: 24,
+        },
+        ActionRequest::TerminalPasteImage {
+            workspace_id,
+            pane_id,
+            png: String::new(),
+        },
         ActionRequest::RecoveryList { workspace_id },
         ActionRequest::RecoveryOpen {
             workspace_id,
@@ -468,6 +485,9 @@ async fn recovery_reserves_before_spawn_and_rolls_back_a_failed_launch() {
     })
     .await
     .unwrap();
+    let mut tasks = first.terminal_tasks(id).await.unwrap();
+    tasks.parked.push(original.id);
+    let tasks = first.save_terminal_tasks(id, tasks).await.unwrap();
     first.close_all().await;
     let second = registry(root);
     second.restore_persisted_workspaces().await.unwrap();
@@ -491,11 +511,15 @@ async fn recovery_reserves_before_spawn_and_rolls_back_a_failed_launch() {
         "{failure:?}"
     );
     assert_eq!(fs::read(&state).unwrap(), saved);
+    assert_eq!(second.terminal_tasks(id).await.unwrap(), tasks);
     assert_eq!(list(&second, id).await, before);
     assert_eq!(fs::read_to_string(root.join("starts")).unwrap(), "launch\n");
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let fresh = open().await.unwrap();
     assert_ne!(fresh.id, original.id);
+    let updated = second.terminal_tasks(id).await.unwrap();
+    assert_eq!(updated.parked, [fresh.id]);
+    assert_eq!(updated.revision, tasks.revision + 1);
     let committed = fs::read_to_string(&state).unwrap();
     assert!(committed.contains(&fresh.id.to_string()));
     assert!(!committed.contains(&original.id.to_string()) && !committed.contains("prior output"));

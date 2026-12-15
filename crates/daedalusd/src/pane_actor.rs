@@ -155,7 +155,7 @@ enum PaneCmd {
         reply: oneshot::Sender<Result<bool, ProtoError>>,
     },
     GetSummary {
-        reply: oneshot::Sender<PaneSummary>,
+        reply: oneshot::Sender<(PaneSummary, bool)>,
     },
     GetActivity {
         reply: oneshot::Sender<PaneActivity>,
@@ -258,7 +258,7 @@ impl PaneHandle {
                 match cmd {
                     PaneCmd::GetSummary { reply } => {
                         summary.status = status();
-                        let _ = reply.send(summary.clone());
+                        let _ = reply.send((summary.clone(), true));
                     }
                     PaneCmd::VerifyStopped { reply } => {
                         let _ = reply.send(verify_stopped());
@@ -457,19 +457,24 @@ impl PaneHandle {
     }
 
     pub async fn summary(&self) -> Result<PaneSummary, ProtoError> {
+        Ok(self.summary_with_cwd_origin().await?.0)
+    }
+
+    /// The local-origin bit must be sampled with the same path we checked.
+    pub(crate) async fn summary_with_cwd_origin(&self) -> Result<(PaneSummary, bool), ProtoError> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(PaneCmd::GetSummary { reply: tx })
             .await
             .map_err(|_| ProtoError::PaneNotFound(self.id))?;
-        let mut summary = rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        let (mut summary, local) = rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?;
         summary.assignment_id = self.assignment_id().map(str::to_owned);
         summary.session_name = self.assignment().map(|assignment| assignment.name.clone());
         if let Some((id, name)) = &self.recovered {
             summary.assignment_id.clone_from(id);
             summary.session_name = Some(name.clone());
         }
-        Ok(summary)
+        Ok((summary, local))
     }
 
     pub async fn activity(&self) -> Result<PaneActivity, ProtoError> {
@@ -509,6 +514,18 @@ impl PaneHandle {
         submit: bool,
         attended: bool,
     ) -> Result<(), ProtoError> {
+        let rx = self.queue_paste(data, submit, attended).await?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?
+    }
+
+    /// Keep target validation and dispatch together without holding a lifecycle
+    /// lock while a full PTY blocks the writer.
+    pub(crate) async fn queue_paste(
+        &self,
+        data: Vec<u8>,
+        submit: bool,
+        attended: bool,
+    ) -> Result<oneshot::Receiver<Result<(), ProtoError>>, ProtoError> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(PaneCmd::Paste {
@@ -519,7 +536,7 @@ impl PaneHandle {
             })
             .await
             .map_err(|_| ProtoError::PaneNotFound(self.id))?;
-        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?
+        Ok(rx)
     }
 
     pub async fn resize(&self, cols: u16, rows: u16) -> Result<(), ProtoError> {

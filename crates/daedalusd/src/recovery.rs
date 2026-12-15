@@ -10,19 +10,26 @@ pub(crate) const HISTORY_TOTAL: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recovery {
+    #[serde(default, skip_serializing_if = "empty_tasks")]
+    pub(crate) tasks: daedalus_proto::actions_v2::TerminalTasks,
     #[serde(default)]
     pub(crate) history_enabled: bool,
     #[serde(default)]
     pub(crate) panes: Vec<SavedPane>,
 }
 
+fn empty_tasks(tasks: &daedalus_proto::actions_v2::TerminalTasks) -> bool {
+    tasks == &Default::default()
+}
+
 impl Recovery {
     pub(crate) fn empty(&self) -> bool {
-        !self.history_enabled && self.panes.is_empty()
+        !self.history_enabled && self.panes.is_empty() && empty_tasks(&self.tasks)
     }
 
     pub(crate) fn remove(&mut self, id: PaneId) {
         self.panes.retain(|pane| pane.id != id);
+        self.update_task_pane(id, None);
     }
 }
 
@@ -131,6 +138,7 @@ pub(crate) fn normalize(workspaces: &mut [crate::persistence::PersistedWorkspace
     let mut seen = std::collections::HashSet::new();
     for ws in workspaces {
         ws.recovery.panes.retain(|pane| seen.insert(pane.id));
+        ws.recovery.normalize_tasks();
         for pane in &mut ws.recovery.panes {
             pane.name.retain(plain);
             if pane.role != PaneRole::Agent

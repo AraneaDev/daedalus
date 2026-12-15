@@ -14,6 +14,19 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+fn local_authority(host: &str) -> bool {
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    #[cfg(unix)]
+    let name = nix::unistd::gethostname().ok();
+    #[cfg(windows)]
+    let name = std::env::var_os("COMPUTERNAME");
+    name.as_deref()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(host))
+}
+
 pub(super) struct PaneCommands {
     pub(super) master: Box<dyn portable_pty::MasterPty + Send>,
     pub(super) write_tx: mpsc::Sender<WriteRequest>,
@@ -109,6 +122,10 @@ impl PaneCommands {
                 attended,
                 reply,
             } => {
+                if observed_exit {
+                    let _ = reply.send(Err(ProtoError::PaneNotFound(output.pane_id)));
+                    return None;
+                }
                 if attended {
                     self.last_input = Some(Instant::now());
                 }
@@ -149,7 +166,7 @@ impl PaneCommands {
                         (at, crate::recovery::render(rows.into_iter()))
                     });
                 let _ = reply.send(super::RecoveryUpdate {
-                    cwd: output.tracker.cwd().cloned(),
+                    cwd: output.tracker.cwd().filter(|_|local_authority(output.tracker.cwd_host())).cloned(),
                     failed: matches!(output.tracker.status(), daedalus_proto::PaneStatus::Exited {code} if code != Some(0)),
                     history,
                 });
@@ -217,7 +234,7 @@ impl PaneCommands {
                 let tab_activity = (output.role == PaneRole::Agent).then(|| {
                     PaneTabActivity::from_terminal(status, agent_state, output.tracker.activity())
                 });
-                let _ = reply.send(PaneSummary {
+                let summary = PaneSummary {
                     id: output.pane_id,
                     workspace_id: output.workspace_id,
                     role: output.role,
@@ -239,7 +256,8 @@ impl PaneCommands {
                     agent_state,
                     program_status: output.program_status(),
                     tab_activity,
-                });
+                };
+                let _ = reply.send((summary, local_authority(output.tracker.cwd_host())));
             }
             PaneCmd::GetActivity { reply } => {
                 let _ = reply.send(PaneActivity {

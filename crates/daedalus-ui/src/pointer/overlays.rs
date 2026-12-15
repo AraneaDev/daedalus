@@ -79,7 +79,7 @@ fn handle_overlay_click(
         }
         ActiveOverlay::ActionPalette => {
             let layout = action_palette_choices_layout(width, height, scale, state);
-            match choice_list_click(&layout, state.action_palette.global, x, y) {
+            match choice_list_click(&layout, state.action_palette.has_query(), x, y) {
                 ChoiceListHit::Close => OverlayClick::Action(UiAction::ActionPaletteCancel),
                 ChoiceListHit::Outside => {
                     state.action_palette.close();

@@ -143,7 +143,7 @@ pub fn action_palette_choices_layout(
             scale,
             state.palette_len(),
             palette.selected_index,
-            false,
+            palette.has_query(),
         );
     }
     let mut rows = Vec::new();

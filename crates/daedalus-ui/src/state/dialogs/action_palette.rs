@@ -6,6 +6,8 @@ use daedalus_proto::{CustomAction, PaneId, WorkspaceId};
 pub struct ActionPaletteState {
     pub open: bool,
     pub selected_index: usize,
+    pub image_upload: Option<std::sync::Arc<super::ImageUpload>>,
+    pub task_picker: Option<crate::state::tasks::TaskPicker>,
     pub session_actions: Option<Vec<SessionAction>>,
     pub global: bool,
     pub inbox: bool,
@@ -35,6 +37,8 @@ impl ActionPaletteState {
         self.open = true;
         self.selected_index = 0;
         self.recovery = None;
+        self.image_upload = None;
+        self.task_picker = None;
         self.session_actions = None;
         self.global = false;
         self.inbox_selection_removed = false;
@@ -97,6 +101,8 @@ impl ActionPaletteState {
     pub fn close(&mut self) {
         self.open = false;
         self.recovery = None;
+        self.image_upload = None;
+        self.task_picker = None;
         self.session_actions = None;
         self.global = false;
         self.inbox_selection_removed = false;

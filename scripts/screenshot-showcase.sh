@@ -919,9 +919,12 @@ for number in {01..14}; do
 done
 settings_control "Rail workspace 01" center >/dev/null
 settings_control "Connected. Running widget preview…" hidden
-# The rail scrollbar sits just inside the sidebar edge, which focus mode caps here.
-xdotool mousemove --window "$window" 369 125 mousedown 1 sleep .1 \
-    mousemove --window "$window" 369 137
+# The task strip moves the Workspaces header. Start below its toggle so a
+# scrollbar drag cannot collapse the very rail we are trying to scroll.
+header=$(settings_control "Workspaces" center)
+rail_y=${header##* }
+xdotool mousemove --window "$window" 369 "$((rail_y + 42))" mousedown 1 sleep .1 \
+    mousemove --window "$window" 369 "$((rail_y + 54))"
 capture workspace-rail-scrollbar-partial 1440x900+0+0
 xdotool mousemove --window "$window" 369 810 sleep .1 mouseup 1
 # The release workspace's team worktrees lengthen the rail: finish the way down with the wheel.

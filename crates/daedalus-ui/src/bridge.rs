@@ -22,6 +22,7 @@ mod rpc_error;
 mod session_init;
 mod setup;
 mod task_join;
+mod tasks;
 pub(crate) mod terminal;
 mod terminal_reads;
 mod typed_actions;
@@ -607,6 +608,38 @@ async fn handle_command(
         } => {
             workspace::stop_workspace(conn, sink, workspace_id, session).await?;
         }
+        UiCommand::PasteImage(upload) => {
+            use base64::prelude::*;
+            let session = upload.session;
+            let pane_id = upload.pane;
+            use daedalus_proto::actions_v2::{ActionRequest, ActionValue};
+            let result = if conn.session_id != session || !conn.supports("terminal.paste_image") {
+                Err("Connection changed. Choose the PNG again.".into())
+            } else {
+                split_rpc_error(
+                    conn.action(ActionRequest::TerminalPasteImage {
+                        workspace_id: upload.workspace,
+                        pane_id,
+                        png: BASE64_STANDARD.encode(&upload.png),
+                    })
+                    .await,
+                )?
+                .and_then(|value| match value {
+                    ActionValue::Rpc(reply) if *reply == ResponsePayload::Ok => Ok(()),
+                    _ => Err("Unexpected image paste response.".into()),
+                })
+            };
+            sink.emit(UiEvent::ImagePasted {
+                session,
+                pane_id,
+                result,
+            });
+        }
+        UiCommand::TerminalTasks {
+            request,
+            navigation,
+            select,
+        } => tasks::execute(conn, sink, *request, navigation, select).await?,
         UiCommand::Recovery {
             request,
             session,

@@ -40,6 +40,12 @@ pub struct SettingsPresetLaunch {
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
+    PasteImage(std::sync::Arc<crate::state::ImageUpload>),
+    TerminalTasks {
+        request: Box<daedalus_proto::actions_v2::ActionRequest>,
+        navigation: u64,
+        select: Option<(Option<uuid::Uuid>, Option<PaneId>)>,
+    },
     Recovery {
         request: Box<daedalus_proto::actions_v2::ActionRequest>,
         session: u64,
@@ -366,6 +372,25 @@ pub enum UiEvent {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
         result: Box<Result<daedalus_proto::agent_bus::Board, String>>,
+    },
+    PasteImageCapability(Option<uuid::Uuid>),
+    ImagePasted {
+        session: uuid::Uuid,
+        pane_id: PaneId,
+        result: Result<(), String>,
+    },
+    TasksCapability(bool),
+    TerminalTasks {
+        workspace_id: WorkspaceId,
+        navigation: u64,
+        select: Option<(Option<uuid::Uuid>, Option<PaneId>)>,
+        result: Result<daedalus_proto::actions_v2::TerminalTasks, String>,
+    },
+    TaskShell {
+        workspace_id: WorkspaceId,
+        navigation: u64,
+        task: Option<uuid::Uuid>,
+        result: Result<PaneId, String>,
     },
     RecoveryCapability(bool),
     Recovery {

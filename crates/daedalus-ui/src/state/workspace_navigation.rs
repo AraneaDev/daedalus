@@ -89,6 +89,7 @@ impl AppState {
         if self.active_workspace_id == Some(id) {
             return;
         }
+        self.remember_task_focus();
         if let Some(previous) = self.active_workspace_id {
             // The next visit may render before the saved layout has arrived.
             // Remember the actual terminal so a side agent cannot become a Runner.

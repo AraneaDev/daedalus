@@ -257,6 +257,7 @@ function openRecordedActivity(workspace, kind, data) {
   if (workspace !== session.workspaceId || !paneSummary(data.pane_id)) return;
   showTerminalSurface();
   setPane(data.pane_id);
+  if (session.paneId !== data.pane_id) return;
   journalSelection = kind === "AgentOutput" ? {
     target: data.pane_id, row: data.abs_row, history: data.history_generation,
     isCurrent: captureTerminalNavigation(workspace),

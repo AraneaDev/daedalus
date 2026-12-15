@@ -292,6 +292,19 @@ fn paint_workspace_header(
     s: f32,
     border_w: f32,
 ) {
+    for tab in &layout.task_tabs {
+        quads.push(QuadInstance::new(
+            tab.rect,
+            if tab.selected {
+                theme.border_focused.with_alpha(0.13)
+            } else {
+                theme.bg_header
+            },
+        ));
+        if tab.selected {
+            push_focus_underline(quads, tab.rect, s, theme.border_focused);
+        }
+    }
     if let Some(header) = layout.workspace_header {
         quads.push(QuadInstance::new(header, theme.bg_header));
         quads.push(QuadInstance::from_xywh(

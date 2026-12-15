@@ -22,6 +22,7 @@ mod terminal_find;
 
 mod inbox_alerts;
 mod terminal_interaction;
+mod terminal_tasks;
 mod widgets;
 
 struct Workbench {

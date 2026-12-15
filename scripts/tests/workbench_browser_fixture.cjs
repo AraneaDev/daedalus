@@ -16,6 +16,8 @@ require("./browser/workspace-status.cjs");
 require("./browser/launch-presets.cjs");
 require("./browser/workspace-rail.cjs");
 require("./browser/split-layout.cjs");
+require("./browser/terminal-tasks.cjs");
+require("./browser/terminal-preferences.cjs");
 require("./browser/agent-board-accessibility.cjs");
 require("./browser/widget-results.cjs");
 require("./browser/pane-widgets.cjs");

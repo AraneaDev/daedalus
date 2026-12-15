@@ -169,6 +169,48 @@ async fn execute_domain(
         ));
     }
     match request {
+        ActionRequest::TerminalTasks { workspace_id } => {
+            require_terminal_person(origin)?;
+            Ok((
+                ActionValue::Tasks(registry.terminal_tasks(workspace_id).await?),
+                Some(workspace_id),
+                false,
+            ))
+        }
+        ActionRequest::TerminalSaveTasks {
+            workspace_id,
+            tasks,
+        } => {
+            require_terminal_person(origin)?;
+            let saved = registry.save_terminal_tasks(workspace_id, tasks).await?;
+            Ok((ActionValue::Tasks(saved), Some(workspace_id), true))
+        }
+        ActionRequest::TerminalNewShell {
+            workspace_id,
+            sibling,
+            cwd,
+            cols,
+            rows,
+        } => {
+            require_terminal_person(origin)?;
+            let pane = registry
+                .new_shell(workspace_id, sibling, cwd, cols, rows)
+                .await?;
+            Ok((
+                ResponsePayload::PaneSpawned(pane).into(),
+                Some(workspace_id),
+                true,
+            ))
+        }
+        ActionRequest::TerminalPasteImage {
+            workspace_id,
+            pane_id,
+            png,
+        } => {
+            require_terminal_person(origin)?;
+            registry.paste_image(workspace_id, pane_id, png).await?;
+            Ok((ResponsePayload::Ok.into(), Some(workspace_id), true))
+        }
         ActionRequest::RecoveryList { workspace_id } => Ok((
             ActionValue::Recovery(registry.recovery_list(workspace_id).await?),
             Some(workspace_id),
@@ -463,6 +505,15 @@ async fn execute_domain(
 }
 
 /// Whether `origin` is the person. The origins are the ones plan approval accepts.
+fn require_terminal_person(origin: ActionOrigin) -> Result<(), ProtoError> {
+    if !is_person(origin) {
+        return Err(ProtoError::Unauthorized(
+            "Only the person can organize terminals or paste images.".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn is_person(origin: ActionOrigin) -> bool {
     matches!(
         origin,

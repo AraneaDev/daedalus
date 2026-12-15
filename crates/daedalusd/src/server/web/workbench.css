@@ -974,10 +974,10 @@ button[data-role="runner"] { --role-color: var(--runner); }
   font-variant-ligatures: none; tab-size: 1; user-select: text;
 }
 #screen[data-mouse="true"] { cursor: default; }
-.terminal-row { display: block; height: 1.35em; width: max-content; min-width: 100%; }
+.terminal-row { display: block; height: calc(1em * var(--terminal-line, 1.35)); width: max-content; min-width: 100%; }
 .terminal-cells { display: inline-block; height: 100%; vertical-align: top; white-space: pre; }
 .terminal-cells[data-adaptive-ink] { color: var(--terminal-run-ink); }
-.terminal-cells.fixed-cell { width: calc(var(--cells) * 1ch); }
+.terminal-cells.fixed-cell { width: calc(var(--cells) * 1ch * var(--terminal-width, 1)); }
 .terminal-cells.terminal-cursor { outline: 1px solid currentColor; outline-offset: -1px; }
 .terminal-cells.terminal-match {
   --highlight: color-mix(in srgb, var(--warning) 24%, transparent);
@@ -2606,7 +2606,11 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 .split-pane-status { flex: none; padding-inline-end: 5px; color: var(--muted); font-size: .82rem; }
 .split-pane header button:hover:not(:disabled) { background: var(--chrome-highlight); color: var(--text); }
 .split-pane pre { flex: 1; min-height: 0; margin: 0; padding: var(--space-2); overflow: auto; background: var(--well); color: var(--terminal-text); font-family: var(--mono); line-height: 1.35; }
-.terminal-viewport, .split-pane pre, #terminal-measure { font-size: var(--terminal-font-size, 14px); }
+.terminal-viewport, .split-pane pre, #terminal-measure {
+  font-size: var(--terminal-font-size, 14px);
+  line-height: var(--terminal-line, 1.35);
+}
+.terminal-row, #terminal-measure { letter-spacing: calc(1ch * (var(--terminal-width, 1) - 1)); }
 #board-approval, #journal-list, #board-feed { overflow-wrap: anywhere; }
 #workspace-journal { max-width: min(700px, calc(100vw - 24px)); }
 #workspace-journal[open] { display: flex; flex-direction: column; overflow: hidden; }
@@ -2764,3 +2768,63 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
   color: var(--accent);
 }
 #inbox-alerts [data-state="blocked"] button:first-child { color: var(--warning); }
+
+#terminal-tasks, #task-tabs {
+  display: flex; align-items: center; gap: var(--space-1); min-width: 0; flex: none;
+  font-size: 13px;
+}
+#terminal-tasks { padding: 3px; border-bottom: 1px solid var(--line); }
+#task-tabs { flex: 1; overflow-x: auto; }
+#task-tabs button {
+  flex: none; max-width: min(100%, 22ch); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  border-color: transparent; background: transparent;
+}
+#task-tabs button::before { content: none; }
+#task-tabs button[aria-current], #task-settings button[aria-pressed="true"] { color: var(--accent); background: var(--tint); }
+.task-fields, #task-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+#task-settings { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: var(--radius); }
+.task-fields .controls :is(input, select) { flex: 1 1 10rem; min-width: 0; }
+.task-fields small { font-size: 12px; color: var(--secondary); }
+#task-panes { overflow: auto; }
+#task-preview {
+  margin: 0; max-height: 28vh; overflow: auto; padding: var(--space-2); background: var(--header);
+  user-select: text;
+}
+#task-status { overflow-wrap: anywhere; color: var(--danger); }
+#pane-directory input { width: 100%; }
+/* Keep controls usable in a small task slot. The split scrolls inside the workbench. */
+#terminal-layout[data-task-axis] {
+  --task-min: 10rem;
+  --task-tracks: minmax(var(--task-min), var(--task-first)) var(--split-gutter) minmax(var(--task-min), var(--task-rest));
+  --task-end: minmax(var(--task-min), var(--task-rest));
+  overflow: auto;
+}
+@container workbench (width < 560px) {
+  #terminal-layout[data-task-axis] { --task-min: 15rem; }
+}
+#terminal-layout[data-task-axis="horizontal"] {
+  grid-template-areas: "agent divider-primary service";
+  grid-template-columns: var(--task-tracks);
+  grid-template-rows: minmax(0, 1fr);
+}
+#terminal-layout[data-task-axis="vertical"] {
+  grid-template-areas: "agent" "divider-primary" "service";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--task-tracks);
+}
+#terminal-layout[data-task-axis="horizontal"][data-task-count="3"] {
+  grid-template-areas: "agent divider-primary service . runner";
+  grid-template-columns: var(--task-tracks) var(--split-gutter) var(--task-end);
+}
+#terminal-layout[data-task-axis="vertical"][data-task-count="3"] {
+  grid-template-areas: "agent" "divider-primary" "service" "." "runner";
+  grid-template-rows: var(--task-tracks) var(--split-gutter) var(--task-end);
+}
+#image-target { white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 600; }
+#image-upload-status { overflow-wrap: anywhere; }
+
+#terminal-preferences summary { padding-block: var(--space-2); cursor: pointer; }
+#personal-terminal, #personal-bindings { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+#personal-terminal p { margin: 0; overflow-wrap: anywhere; }
+#personal-terminal .controls button { white-space: normal; }
+#personal-palette { font-family: var(--mono); min-width: 0; }

@@ -1201,3 +1201,69 @@ async fn recovery_rejected_resume_refreshes_without_automatic_retry() {
     ));
     conn.close().await;
 }
+
+#[tokio::test]
+async fn terminal_image_bridge_rejects_reconnect_and_sends_only_one_typed_paste() {
+    use daedalus_proto::actions_v2::ActionRequest;
+    let (stream, mut peer) = ipc_pair().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+    let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
+    conn.capabilities.action_v2_ids = vec!["terminal.paste_image".into()];
+    let workspace_id = WorkspaceId::new();
+    let pane_id = PaneId::new();
+    let cmd = |session| {
+        UiCommand::PasteImage(Arc::new(crate::state::ImageUpload {
+            session,
+            workspace: workspace_id,
+            pane: pane_id,
+            workspace_name: "Demo".into(),
+            terminal_name: "Build".into(),
+            navigation: 3,
+            png: vec![137, 80, 78, 71],
+        }))
+    };
+    handle_command(&conn, &sink, cmd(uuid::Uuid::new_v4()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Ok(UiEvent::ImagePasted { result: Err(_), .. })
+    ));
+    let server = async {
+        let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+        let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+            panic!()
+        };
+        assert_eq!(
+            call.request,
+            ActionRequest::TerminalPasteImage {
+                workspace_id,
+                pane_id,
+                png: "iVBORw==".into()
+            }
+        );
+        assert_eq!(call.session_id, Some(conn.session_id));
+        write_frame(
+            &mut peer,
+            &ServerMessage::Response {
+                id: frame.id,
+                result: Err(daedalus_proto::ProtoError::InvalidRequest(
+                    "invalid image".into(),
+                )),
+            },
+        )
+        .await
+        .unwrap();
+    };
+    tokio::time::timeout(WAIT, async {
+        let (result, ()) = tokio::join!(handle_command(&conn, &sink, cmd(conn.session_id)), server);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(events.try_recv(),Ok(UiEvent::ImagePasted{result:Err(error),..}) if error.contains("invalid image"))
+    );
+    conn.close().await;
+}

@@ -1,0 +1,463 @@
+use super::DaedalusApp;
+use daedalus_proto::{
+    PaneId, PaneStatus, WorkspaceId,
+    actions_v2::{ActionRequest, TerminalTask, TerminalTasks},
+};
+use daedalus_ui::{
+    bridge::UiCommand,
+    layout::HitTarget,
+    state::{
+        ConnectionState, SessionAction,
+        tasks::{TaskChoice, TaskPicker, TaskPrompt},
+    },
+};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+type Selection = Option<(Option<Uuid>, Option<PaneId>)>;
+
+impl DaedalusApp {
+    pub(super) fn refresh_tasks(&mut self) {
+        self.state.task_views.refresh_at = None;
+        let Some(workspace_id) = self.state.active_workspace_id else {
+            return;
+        };
+        if !self.state.task_views.supported || self.state.connection != ConnectionState::Connected {
+            return;
+        }
+        self.state.task_views.refresh_at = Some(Instant::now() + Duration::from_secs(5));
+        if self.state.task_views.pending == Some(workspace_id) {
+            return;
+        }
+        if self.task_request(ActionRequest::TerminalTasks { workspace_id }, None) {
+            self.state.task_views.pending = Some(workspace_id);
+        }
+    }
+
+    fn task_request(&mut self, request: ActionRequest, select: Selection) -> bool {
+        self.send_command(UiCommand::TerminalTasks {
+            request: Box::new(request),
+            navigation: self.state.terminal_navigation(),
+            select,
+        })
+    }
+
+    fn save_tasks(&mut self, workspace_id: WorkspaceId, tasks: TerminalTasks, select: Selection) {
+        if !self.task_request(
+            ActionRequest::TerminalSaveTasks {
+                workspace_id,
+                tasks,
+            },
+            select,
+        ) {
+            self.show_toast("Reconnect to save terminal tasks.", true);
+        }
+    }
+
+    pub(super) fn receive_tasks(
+        &mut self,
+        workspace: WorkspaceId,
+        navigation: u64,
+        select: Selection,
+        result: Result<TerminalTasks, String>,
+    ) {
+        if self.state.task_views.pending == Some(workspace) {
+            self.state.task_views.pending = None;
+        }
+        if !self.state.workspaces.iter().any(|ws| ws.id == workspace) {
+            return;
+        }
+        let tasks = match result {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                if self.state.active_workspace_id == Some(workspace) {
+                    self.show_toast(error, true);
+                    self.state.task_views.refresh_at =
+                        Some(Instant::now() + Duration::from_secs(1));
+                }
+                return;
+            }
+        };
+        let current = self
+            .state
+            .launch_selection_is_current(workspace, navigation);
+        if self
+            .state
+            .task_views
+            .shared
+            .get(&workspace)
+            .is_some_and(|old| {
+                self.state.task_membership_verified(workspace)
+                    && (old.revision > tasks.revision || (old == &tasks && select.is_none()))
+            })
+        {
+            return;
+        }
+        self.state.update_tasks(workspace, tasks);
+        if let Some((task, pane)) = select.filter(|_| current) {
+            self.state.switch_task(task);
+            if let Some(id) =
+                pane.filter(|id| self.state.can_close_terminal(*id) && !self.state.parked(*id))
+            {
+                self.activate_session(HitTarget::SelectSession(id));
+            }
+        }
+        self.sync_divider_layout();
+        self.schedule_resize_flush();
+    }
+
+    pub(super) fn receive_task_shell(
+        &mut self,
+        workspace: WorkspaceId,
+        navigation: u64,
+        task: Option<Uuid>,
+        result: Result<PaneId, String>,
+    ) {
+        let id = match result {
+            Ok(id) => id,
+            Err(error) => {
+                self.show_toast(error, true);
+                return;
+            }
+        };
+        let current = self
+            .state
+            .launch_selection_is_current(workspace, navigation);
+        if let Some(task) = task
+            && let Some(mut tasks) = self.state.task_views.shared.get(&workspace).cloned()
+            && let Some(tab) = tasks.tabs.iter_mut().find(|t| t.id == task)
+        {
+            tab.panes.push(id);
+            self.save_tasks(workspace, tasks, current.then_some((Some(task), Some(id))));
+        } else if current && self.state.can_close_terminal(id) {
+            self.activate_session(HitTarget::SelectSession(id));
+        }
+    }
+
+    pub(super) fn choose_task(&mut self, task: Option<Uuid>) {
+        if task.is_some_and(|id| {
+            self.state
+                .tasks()
+                .is_none_or(|tasks| !tasks.tabs.iter().any(|t| t.id == id))
+        }) {
+            return;
+        }
+        self.cancel_divider_drag();
+        self.state.switch_task(task);
+        self.state.confirm_terminal_focus();
+        self.pointer.retire_selection_gestures(&self.state);
+        self.claim_focused_terminal_size();
+        self.schedule_resize_flush();
+        self.refresh_tasks();
+        self.request_redraw();
+    }
+
+    fn task_picker(
+        &mut self,
+        choices: Vec<(TaskChoice, String)>,
+        prompt: Option<TaskPrompt>,
+        preview: bool,
+    ) {
+        let Some(revision) = self.state.tasks().map(|tasks| tasks.revision) else {
+            return;
+        };
+        let choices = choices
+            .into_iter()
+            .map(|(choice, label)| SessionAction::Task { choice, label })
+            .collect::<Vec<_>>();
+        let picker = TaskPicker {
+            revision,
+            navigation: self.state.terminal_navigation(),
+            choices: choices.clone(),
+            prompt,
+            preview,
+        };
+        let focus = self.state.focused_pane_id();
+        self.open_session_choices(choices);
+        self.state.action_palette.context.1 = focus;
+        self.state.action_palette.task_picker = Some(picker);
+    }
+
+    pub(super) fn open_tasks(&mut self) {
+        use TaskChoice::*;
+        use TaskPrompt::*;
+        self.refresh_tasks();
+        let Some(tasks) = self.state.tasks() else {
+            return;
+        };
+        let Some(ws) = self.state.active_workspace() else {
+            return;
+        };
+        let mut rows = vec![
+            (Prompt(Create), "New task".into()),
+            (Shell, "New shell · inherit directory".into()),
+            (Prompt(Directory), "New shell in directory…".into()),
+            (Show(None), "Workspace · unassigned terminals".into()),
+        ];
+        for tab in &tasks.tabs {
+            rows.push((Show(Some(tab.id)), format!("Task · {}", tab.name)));
+        }
+        if self.state.task().is_some() {
+            rows.extend([
+                (Prompt(Rename), "Rename task".into()),
+                (Split(false), "Split horizontally · side by side".into()),
+                (Split(true), "Split vertically · stacked".into()),
+                (Prompt(Ratio), "Resize split…".into()),
+            ]);
+        }
+        if let Some(id) = self.state.focused_pane_id() {
+            let name = self.state.terminal_label(id).unwrap_or_default();
+            rows.push((Prompt(Name(id)), format!("Rename terminal · {name}")));
+            rows.push((Park(id), format!("Park · {name}")));
+            for tab in &tasks.tabs {
+                if !tab.panes.contains(&id) {
+                    rows.push((
+                        Move(id, Some(tab.id)),
+                        format!("Move {name} to {}", tab.name),
+                    ));
+                }
+            }
+            if self.state.task().is_some() {
+                rows.push((Move(id, None), format!("Move {name} to Workspace")));
+                for (other, title) in self.state.visible_terminal_tabs(ws) {
+                    if other != id {
+                        rows.push((
+                            Swap(id, other),
+                            format!("Swap {name} with {title} · {}", other.short()),
+                        ));
+                    }
+                }
+            }
+        }
+        for (id, title) in self.state.terminal_tabs(ws) {
+            let group = tasks
+                .tabs
+                .iter()
+                .find(|t| t.panes.contains(&id))
+                .map_or("Workspace", |tab| tab.name.as_str());
+            let status = if self.state.parked(id) {
+                "Parked · "
+            } else {
+                ""
+            };
+            rows.push((Peek(id), format!("Peek · {status}{title} · {group} · {id}")));
+        }
+        self.task_picker(rows, None, false);
+    }
+
+    fn peek_task(&mut self, id: PaneId) {
+        use TaskChoice::*;
+        let Some(pane) = self.state.panes.get(&id) else {
+            return;
+        };
+        let title = self.state.terminal_label(id).unwrap_or_default();
+        let mut rows = vec![(
+            Keep(id),
+            format!(
+                "{} · {title} · {}",
+                if self.state.parked(id) {
+                    "Restore terminal"
+                } else {
+                    "Keep in tab"
+                },
+                id.short()
+            ),
+        )];
+        if !self.state.parked(id) {
+            rows.push((Park(id), format!("Park · {title}")));
+        }
+        let mut lines = pane
+            .viewport_rows
+            .iter()
+            .rev()
+            .map(|row| {
+                row.cells
+                    .iter()
+                    .filter(|cell| cell.width > 0)
+                    .map(|cell| cell.text.as_str())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .filter(|s| !s.is_empty())
+            .take(24)
+            .collect::<Vec<_>>();
+        if lines.is_empty() {
+            lines.push("No output available".into());
+        }
+        rows.extend(lines.into_iter().rev().map(|line| (Output, line)));
+        self.task_picker(rows, None, true);
+    }
+
+    pub(super) fn confirm_task(&mut self, selected: usize) {
+        use TaskChoice::*;
+        use TaskPrompt::*;
+        let palette = &self.state.action_palette;
+        let Some(SessionAction::Task { choice, .. }) = palette
+            .session_actions
+            .as_ref()
+            .and_then(|actions| actions.get(selected))
+        else {
+            return;
+        };
+        let choice = *choice;
+        if choice == Output {
+            return;
+        }
+        let Some(picker) = &palette.task_picker else {
+            return;
+        };
+        let query = if choice == Apply(Directory) {
+            palette.query.clone()
+        } else {
+            palette.query.trim().to_owned()
+        };
+        let current = palette.context
+            == (self.state.active_workspace_id, self.state.focused_pane_id())
+            && self.state.connection == ConnectionState::Connected
+            && picker.navigation == self.state.terminal_navigation()
+            && self
+                .state
+                .tasks()
+                .is_some_and(|tasks| tasks.revision == picker.revision);
+        if let Apply(prompt) = choice
+            && current
+        {
+            let valid = match prompt {
+                Ratio => query.parse::<u16>().is_ok_and(|v| (15..=85).contains(&v)),
+                Directory => !query.is_empty() && query.chars().count() < 240,
+                _ => !query.is_empty() && query.chars().count() <= 120,
+            };
+            if !valid {
+                self.state.action_palette.session_actions = Some(vec![SessionAction::Task {
+                    choice,
+                    label: match prompt {
+                        Ratio => "Enter a number between 15 and 85",
+                        Directory => "Enter a directory shorter than 240 characters",
+                        _ => "Enter a name of 1–120 characters",
+                    }
+                    .into(),
+                }]);
+                self.request_redraw();
+                return;
+            }
+        }
+        self.state.action_palette.close();
+        self.request_redraw();
+        if !current {
+            self.show_toast("Tasks changed. Open Tasks again.", true);
+            return;
+        }
+        let Some(workspace_id) = self.state.active_workspace_id else {
+            return;
+        };
+        let Some(mut tasks) = self.state.tasks().cloned() else {
+            return;
+        };
+        let active = self.state.task().map(|tab| tab.id);
+        let mut select = None;
+        match choice {
+            Show(id) => return self.choose_task(id),
+            Peek(id) => return self.peek_task(id),
+            Prompt(prompt) => {
+                return self.task_picker(
+                    vec![(
+                        Apply(prompt),
+                        if prompt == Directory {
+                            "Open shell".into()
+                        } else {
+                            "Save".into()
+                        },
+                    )],
+                    Some(prompt),
+                    false,
+                );
+            }
+            Shell | Apply(Directory) => {
+                let sibling = self.state.focused_pane_id();
+                if sibling.is_some_and(|id| {
+                    matches!(
+                        self.state.panes[&id].summary.status,
+                        PaneStatus::Exited { .. }
+                    )
+                }) {
+                    self.show_toast("Select a running terminal before opening a sibling.", true);
+                    return;
+                }
+                let cwd = (choice == Apply(Directory)).then_some(query);
+                let (cols, rows) = self.terminal_pane_size(self.state.focused_role);
+                self.state.advance_terminal_navigation();
+                if !self.task_request(
+                    ActionRequest::TerminalNewShell {
+                        workspace_id,
+                        sibling,
+                        cwd,
+                        cols,
+                        rows,
+                    },
+                    Some((active, None)),
+                ) {
+                    self.show_toast("Reconnect to open a shell.", true);
+                }
+                return;
+            }
+            Apply(Create) => {
+                let id = Uuid::new_v4();
+                tasks.tabs.push(TerminalTask {
+                    id,
+                    name: query,
+                    panes: vec![],
+                    vertical: false,
+                    ratio: 50,
+                });
+                select = Some((Some(id), None));
+            }
+            Apply(Name(id)) => {
+                tasks.names.insert(id.to_string(), query);
+            }
+            Apply(Rename) | Apply(Ratio) | Split(_) | Swap(..) => {
+                let Some(tab) = tasks.tabs.iter_mut().find(|tab| Some(tab.id) == active) else {
+                    return;
+                };
+                match choice {
+                    Apply(Rename) => tab.name = query,
+                    Apply(Ratio) => tab.ratio = query.parse().expect("validated split"),
+                    Split(vertical) => {
+                        tab.vertical = vertical;
+                        if self.state.zoomed() {
+                            self.state.toggle_zoom();
+                            self.schedule_resize_flush();
+                        }
+                    }
+                    Swap(a, b) => {
+                        let index = |id| tab.panes.iter().position(|p| *p == id);
+                        let (Some(i), Some(j)) = (index(a), index(b)) else {
+                            return;
+                        };
+                        tab.panes.swap(i, j);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Move(id, target) => {
+                for tab in &mut tasks.tabs {
+                    tab.panes.retain(|p| *p != id);
+                    if Some(tab.id) == target {
+                        tab.panes.push(id);
+                    }
+                }
+                select = Some((target, Some(id)));
+            }
+            Keep(id) if !tasks.parked.contains(&id) => {
+                return self.activate_session(HitTarget::SelectSession(id));
+            }
+            Keep(id) => {
+                tasks.parked.retain(|p| *p != id);
+                select = Some((self.state.task_of(id), Some(id)));
+            }
+            Park(id) => tasks.parked.push(id),
+            Output => return,
+        }
+        self.save_tasks(workspace_id, tasks, select);
+    }
+}

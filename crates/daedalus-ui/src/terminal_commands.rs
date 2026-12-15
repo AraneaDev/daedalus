@@ -3,7 +3,7 @@ use daedalus_proto::{PaneId, PaneRole, PaneStatus};
 use daedalus_ui::{
     bridge::UiCommand,
     input::{TerminalCloseAction, UiAction},
-    layout::{HitTarget, TerminalTool},
+    layout::TerminalTool,
     links::{browser_link_at, detect_link_in_row, workspace_png_at},
     selection::extract_selected_text,
     state::{ConnectionState, SessionAction, TerminalMenuAction},
@@ -34,7 +34,9 @@ impl DaedalusApp {
             return Vec::new();
         };
         let connected = self.state.connection == ConnectionState::Connected;
-        let running = connected && !matches!(pane.summary.status, PaneStatus::Exited { .. });
+        let running = connected
+            && self.state.terminal_input_notice().is_none()
+            && !matches!(pane.summary.status, PaneStatus::Exited { .. });
         let can_replace_agent = connected && pane.summary.role == PaneRole::Agent;
         [
             (
@@ -56,6 +58,10 @@ impl DaedalusApp {
             (Interrupt, running),
             (Copy, pane.selection.is_some()),
             (Paste, running),
+            (
+                PasteImage,
+                running && self.state.daemon_features.image_session.is_some(),
+            ),
             (AgentPresets, can_replace_agent),
             (ReplaceAgent, can_replace_agent),
             (
@@ -111,7 +117,8 @@ impl DaedalusApp {
             Interrupt => self.handle_ui_action(UiAction::SendBytes(vec![3])),
             Copy => self.copy_focused_selection(),
             Paste => self.paste_clipboard_to_focused(),
-            AgentPresets => self.activate_session(HitTarget::PaneHeaderAction(PaneRole::Agent)),
+            PasteImage => self.pick_terminal_image(pane, navigation),
+            AgentPresets => self.open_agent_picker(),
             ReplaceAgent => self.open_agent_replacement(pane, navigation),
             InspectFailure => {
                 if let Some(workspace) = self.state.active_workspace_id
@@ -246,7 +253,11 @@ impl DaedalusApp {
         }
     }
 
-    fn focused_input_pane_id(&self) -> Option<PaneId> {
+    fn focused_input_pane_id(&mut self) -> Option<PaneId> {
+        if let Some(message) = self.state.terminal_input_notice() {
+            self.show_toast(message, true);
+            return None;
+        }
         if self.state.image_preview_selected() {
             return None;
         }

@@ -25,6 +25,14 @@ pub enum RecoveryChoice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionAction {
+    ImageReview {
+        confirm: Option<bool>,
+        label: String,
+    },
+    Task {
+        choice: crate::state::tasks::TaskChoice,
+        label: String,
+    },
     Launch {
         assignment: Assignment,
         saved: bool,
@@ -71,6 +79,7 @@ pub enum TerminalMenuAction {
     Interrupt,
     Copy,
     Paste,
+    PasteImage,
     AgentPresets,
     ReplaceAgent,
     InspectFailure,
@@ -84,6 +93,7 @@ impl TerminalMenuAction {
             Self::Interrupt => "Interrupt process",
             Self::Copy => "Copy selection",
             Self::Paste => "Paste from clipboard",
+            Self::PasteImage => "Paste PNG path…",
             Self::AgentPresets => "Agent presets",
             Self::ReplaceAgent => "Replace agent",
             Self::InspectFailure => "Inspect runner failure",
@@ -107,7 +117,9 @@ impl SessionAction {
                 AgentReplacement::Saved(assignment) => format!("{} · Saved", assignment.name),
             },
             Self::ReplaceWithCustomAgent { .. } => "Custom command".into(),
-            Self::Recovery { label, .. } => label.clone(),
+            Self::ImageReview { label, .. }
+            | Self::Task { label, .. }
+            | Self::Recovery { label, .. } => label.clone(),
             Self::WorkspaceActivity { row, .. } => row.label(),
         }
     }
@@ -125,6 +137,7 @@ impl SessionAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceLaunchAction {
+    Tasks,
     Sessions,
     AddTerminal,
     RunTests,
@@ -143,6 +156,7 @@ pub enum WorkspaceLaunchAction {
 impl WorkspaceLaunchAction {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Tasks => "Terminal tasks",
             Self::Sessions => "Launch or stop sessions",
             Self::AddTerminal => "Add terminal",
             Self::RunTests => "Run saved tests",
@@ -205,6 +219,7 @@ pub enum GlobalCommand {
     ToggleWorkspaceSidebar,
     SidebarPanel(crate::sidebar_panel::SidebarPanel),
     ToggleTerminalLayout,
+    ReloadPersonalization,
     SwitchTheme(crate::theme::ThemeName),
     ResizeTerminalSplits,
     TakeTerminalResizeOwnership,
@@ -243,6 +258,7 @@ impl GlobalCommand {
             Self::ToggleWorkspaceSidebar => "Toggle workspace sidebar",
             Self::SidebarPanel(panel) => panel.title(),
             Self::ToggleTerminalLayout => "Toggle terminal layout",
+            Self::ReloadPersonalization => "Reload personalization from config.toml",
             Self::SwitchTheme(theme) => theme.standard_toggle_label(),
             Self::ResizeTerminalSplits => "Resize terminal splits",
             Self::TakeTerminalResizeOwnership => "Take terminal resize ownership",
@@ -266,7 +282,9 @@ impl GlobalCommand {
             | Self::CloseTerminal
             | Self::CloseImagePreview
             | Self::ForwardControlK => CommandGroup::Terminal,
-            Self::ToggleWorkspaceSidebar | Self::SwitchTheme(_) => CommandGroup::App,
+            Self::ReloadPersonalization | Self::ToggleWorkspaceSidebar | Self::SwitchTheme(_) => {
+                CommandGroup::App
+            }
             _ => CommandGroup::Workspace,
         }
     }
@@ -274,6 +292,7 @@ impl GlobalCommand {
     pub fn matches(self, query: &str) -> bool {
         let aliases = match self {
             Self::Terminals => "back to terminal",
+            Self::ReloadPersonalization => "keys palette sound spacing scroll",
             Self::SwitchTheme(_) => "change theme",
             Self::SearchTerminal => "find terminal text",
             Self::ResizeTerminalSplits => "resize terminal splits (f6)",
@@ -357,6 +376,7 @@ impl GlobalCommand {
             Self::ToggleWorkspaceSidebar => UiAction::ToggleSidebar,
             Self::SidebarPanel(panel) => UiAction::ToggleSidebarPanel(panel),
             Self::ToggleTerminalLayout => UiAction::ToggleZoom,
+            Self::ReloadPersonalization => UiAction::ReloadPersonalization,
             Self::SwitchTheme(_) => UiAction::ToggleStandardTheme,
             Self::ResizeTerminalSplits => UiAction::FocusFirstDivider,
             Self::TakeTerminalResizeOwnership => UiAction::TakeResizeOwnership,
@@ -371,4 +391,22 @@ impl GlobalCommand {
 
 fn team_action(action: TeamAction) -> UiAction {
     UiAction::AgentBoard(crate::agent_board::Action::Team(action))
+}
+
+pub struct ImageUpload {
+    pub workspace: WorkspaceId,
+    pub pane: PaneId,
+    pub workspace_name: String,
+    pub terminal_name: String,
+    pub session: uuid::Uuid,
+    pub navigation: u64,
+    pub png: Vec<u8>,
+}
+impl std::fmt::Debug for ImageUpload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageUpload")
+            .field("pane", &self.pane)
+            .field("size", &self.png.len())
+            .finish_non_exhaustive()
+    }
 }

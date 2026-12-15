@@ -40,6 +40,7 @@ fn catalog_and_json_decoder_enforce_typed_terminal_dimensions() {
         "setup.launch_reviewed",
         "setup.install",
         "terminal.spawn",
+        "terminal.new_shell",
         "recovery.open",
         "terminal.replace_agent",
         "terminal.resize",
@@ -347,4 +348,40 @@ fn recovery_requires_an_explicit_choice_and_never_accepts_session_or_command_ove
     }
     call["request_id"] = json!(null);
     assert!(!accepted(&call));
+}
+
+#[test]
+fn task_tabs_share_structure_without_accepting_viewer_state() {
+    let mut call = json!({
+        "request_id": Uuid::new_v4(),
+        "request": {"action":"terminal.save_tasks", "workspace_id": Uuid::new_v4(),
+            "tasks":{"revision":0,"parked":[],"names":{},"tabs":[{
+                "id":Uuid::new_v4(),"name":"Review","panes":[Uuid::new_v4()],"vertical":true,"ratio":50
+            }]}}
+    });
+    let accepted =
+        |value: &serde_json::Value| ActionCall::from_json(value.to_string().as_bytes()).is_ok();
+    assert!(accepted(&call));
+    for field in ["focus", "zoom", "selected"] {
+        let mut invalid = call.clone();
+        invalid["request"]["tasks"][field] = json!(true);
+        assert!(!accepted(&invalid));
+    }
+    for ratio in [14, 86] {
+        call["request"]["tasks"]["tabs"][0]["ratio"] = json!(ratio);
+        assert!(!accepted(&call));
+    }
+}
+
+#[test]
+fn image_paste_rejects_oversized_input_and_redacts_contents_from_debug() {
+    let mut call = json!({
+        "request_id": Uuid::new_v4(),
+        "request": {"action":"terminal.paste_image", "workspace_id": Uuid::new_v4(),
+            "pane_id":Uuid::new_v4(),"png":"sensitive-contents"}
+    });
+    let decoded = ActionCall::from_json(call.to_string().as_bytes()).unwrap();
+    assert!(!format!("{:?}", decoded.request).contains("sensitive-contents"));
+    call["request"]["png"] = json!("a".repeat(1_048_576_usize.div_ceil(3) * 4 + 1));
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
 }

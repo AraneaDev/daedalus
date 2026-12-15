@@ -24,6 +24,7 @@ pub fn clamp_font_size(size: f32) -> f32 {
 /// User-level UI configuration loaded from `~/.config/daedalus/config.toml`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiConfig {
+    pub personalization: crate::personalization::Personalization,
     pub font_family: Option<String>,
     pub font_size: f32,
     pub default_agent: AgentPreset,
@@ -38,6 +39,7 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
+            personalization: Default::default(),
             font_family: None,
             font_size: DEFAULT_FONT_SIZE,
             default_agent: AgentPreset::Shell,
@@ -53,6 +55,8 @@ impl Default for UiConfig {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawUiConfig {
+    #[serde(default)]
+    personalization: crate::personalization::Personalization,
     #[serde(default)]
     font_family: Option<String>,
     #[serde(default)]
@@ -118,6 +122,7 @@ impl UiConfig {
         };
 
         Ok(Self {
+            personalization: raw.personalization,
             font_family: normalize_non_empty(raw.font_family),
             font_size,
             default_agent,
