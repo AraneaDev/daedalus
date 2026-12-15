@@ -622,7 +622,7 @@ impl Registry {
                 }
                 panes.remove(&old)
             });
-            let saved = SavedPane {
+            let mut saved = SavedPane {
                 id: pane_id,
                 role,
                 cwd,
@@ -634,17 +634,7 @@ impl Registry {
                 resume,
                 history: String::new(),
                 reporter,
-                previous: recovery
-                    .as_ref()
-                    .filter(|_| ws.recovery.history_enabled)
-                    .map(|old| {
-                        if old.previous.is_empty() {
-                            old.history.clone()
-                        } else {
-                            old.previous.clone()
-                        }
-                    })
-                    .unwrap_or_default(),
+                previous: String::new(),
                 excluded: false,
                 captured: None,
                 resumed: recovery.is_some() && resume.is_some(),
@@ -653,6 +643,9 @@ impl Registry {
                 .as_ref()
                 .and_then(|old| ws.recovery.panes.iter().position(|pane| pane.id == old.id))
             {
+                if ws.recovery.history_enabled {
+                    saved.previous = ws.recovery.panes[index].take_preview();
+                }
                 ws.recovery.panes[index] = saved;
                 let position = ws.recovery.panes[..index]
                     .iter()

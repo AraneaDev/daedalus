@@ -249,7 +249,7 @@ impl Registry {
                 .chain(deferred.iter().map(|w| &w.recovery))
             {
                 for saved in &snapshot.panes {
-                    budget = budget.saturating_sub(saved.history.len() + saved.previous.len());
+                    budget = budget.saturating_sub(saved.retained_bytes());
                     if let Some(handle) = panes.get(&saved.id) {
                         work.push((
                             handle.clone(),
@@ -292,7 +292,7 @@ impl Registry {
                 && !saved.excluded
                 && let Some((at, mut text)) = update.history
             {
-                budget += saved.history.len() + saved.previous.len();
+                budget += saved.retained_bytes();
                 limit_history(&mut text, &mut budget);
                 crate::recovery::trim_previous(&mut saved.previous, &text, &mut budget);
                 changed |= saved.history != text;

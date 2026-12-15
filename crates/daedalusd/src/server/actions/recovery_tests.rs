@@ -375,7 +375,7 @@ async fn recovery_offers_a_fresh_shell_after_an_expired_native_session() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let executable = root.join("codex");
-    fs::write(&executable, "#!/bin/sh\nexit 42\n").unwrap();
+    fs::write(&executable, "#!/bin/sh\nif [ -f started ]; then echo expired; exit 42; fi\n: > started\necho original\nexec /bin/cat\n").unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(
         root.join(".daedalus.toml"),
@@ -388,6 +388,10 @@ async fn recovery_offers_a_fresh_shell_after_an_expired_native_session() {
         .await
         .unwrap()
         .id;
+    first
+        .recovery_history(workspace_id, Some(true))
+        .await
+        .unwrap();
     let session = Uuid::new_v4();
     let original = first
         .spawn_pane(
@@ -405,6 +409,14 @@ async fn recovery_offers_a_fresh_shell_after_an_expired_native_session() {
         )
         .await
         .unwrap();
+    let handle = first.get_pane(original.id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.activity().await.unwrap().last_output.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     first.close_all().await;
     let second = registry(root);
     second.restore_persisted_workspaces().await.unwrap();
@@ -417,20 +429,35 @@ async fn recovery_offers_a_fresh_shell_after_an_expired_native_session() {
     };
     let failed = opened(person(&second, open(original.id, true)).await.unwrap());
     tokio::time::timeout(Duration::from_secs(5), async {
-        while list(&second, workspace_id).await.entries.is_empty() {
+        loop {
+            second.refresh_recovery().await;
+            if list(&second, workspace_id)
+                .await
+                .entries
+                .first()
+                .is_some_and(|e| e.history == "expired")
+            {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .unwrap();
     let state = list(&second, workspace_id).await;
+    assert_eq!(state.reopened.unwrap()[&failed.id.to_string()], "original");
     assert_eq!(state.entries.len(), 1);
     assert_eq!(state.entries[0].pane_id, failed.id);
     assert!(state.entries[0].resume.is_none());
     assert!(person(&second, open(failed.id, true)).await.is_err());
     let fresh = opened(person(&second, open(failed.id, false)).await.unwrap());
     assert_ne!(fresh.id, failed.id);
-    assert!(list(&second, workspace_id).await.entries.is_empty());
+    let state = list(&second, workspace_id).await;
+    assert!(state.entries.is_empty());
+    assert_eq!(
+        state.reopened.unwrap()[&fresh.id.to_string()],
+        "original\nexpired"
+    );
     assert_eq!(second.list_workspaces().await[0].panes.len(), 1);
     second.close_all().await;
     let third = registry(root);

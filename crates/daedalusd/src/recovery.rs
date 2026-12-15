@@ -58,6 +58,28 @@ pub(crate) struct SavedPane {
     pub resumed: bool,
 }
 
+impl SavedPane {
+    /// A failed resume can leave two screens. Reserve the joining newline
+    /// before the viewer replaces that pane with a fresh shell.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.previous.len()
+            + self.history.len()
+            + usize::from(!self.previous.is_empty() && !self.history.is_empty())
+    }
+
+    pub(crate) fn take_preview(&mut self) -> String {
+        if self.previous.is_empty() {
+            return std::mem::take(&mut self.history);
+        }
+        let mut preview = std::mem::take(&mut self.previous);
+        if !self.history.is_empty() {
+            preview.push('\n');
+            preview.push_str(&self.history);
+        }
+        preview
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Session {
     Claude(Uuid),
@@ -157,9 +179,14 @@ pub(crate) fn trim_previous(previous: &mut String, current: &str, budget: &mut u
     if rows == 0 {
         previous.clear();
     }
-    let mut available = (*budget).min(HISTORY_PER_PANE.saturating_sub(current.len()));
+    let separator = usize::from(!current.is_empty());
+    let mut available = (*budget)
+        .min(HISTORY_PER_PANE.saturating_sub(current.len()))
+        .saturating_sub(separator);
     limit_history(previous, &mut available);
-    *budget -= previous.len();
+    if !previous.is_empty() {
+        *budget -= previous.len() + separator;
+    }
 }
 
 pub(crate) fn limit_history(text: &mut String, remaining: &mut usize) {
@@ -262,16 +289,21 @@ mod tests {
         let mut budget = 32;
         trim_previous(&mut previous, &"current\n".repeat(255), &mut budget);
         assert_eq!(previous, "last");
-        assert_eq!(budget, 28);
+        assert_eq!(budget, 27);
         trim_previous(
             &mut previous,
             &"x".repeat(HISTORY_PER_PANE - 2),
             &mut budget,
         );
-        assert_eq!(previous, "st");
+        assert_eq!(previous, "t");
         trim_previous(&mut previous, &"x\n".repeat(256), &mut budget);
         assert!(previous.is_empty());
-        assert_eq!(budget, 26);
+        assert_eq!(budget, 25);
+        previous = "earlier".into();
+        budget = 3;
+        trim_previous(&mut previous, "later", &mut budget);
+        assert_eq!(previous, "er");
+        assert_eq!(budget, 0);
     }
 
     #[test]
