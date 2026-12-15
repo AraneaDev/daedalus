@@ -6,9 +6,11 @@ environments. Anyone with that token can confirm commands as the daemon's
 OS account. Use a protected local socket or trusted SSH connection.
 
 To enable a server, append `.commands.json` to its full state file path.
-For example, beside `state.json`, create `state.json.commands.json` in a
-private directory as the daemon owner with mode 0600. Use a unique machine ID
-of 1–128 ASCII letters, digits, dots, underscores or hyphens.
+For example, beside `state.json`, create `state.json.commands.json` with mode
+0600. The daemon user must own the file and its directory. Use mode 0700
+for the directory. The daemon rejects links and directories writable by
+the group or others. Use a unique machine ID of 1–128 ASCII letters, digits,
+dots, underscores or hyphens.
 
 ```json
 {"enabled":true,"machine":"lab-1"}
@@ -24,7 +26,8 @@ daedalus-ctl machine-command --machine lab-1 --timeout-seconds 10 -- /usr/bin/un
 Review the machine, timeout and exact arguments, then type the machine ID
 at the terminal. The daemon accepts a matching confirmation once, within
 60 seconds, as the next request on that connection. It checks the policy
-again at confirmation. Remove the file or set `enabled` to false to prevent
+again at confirmation. Failed reauthentication closes the connection.
+Remove the file or set `enabled` to false to prevent
 new executions. File permissions granted through machine file access do
 not enable commands.
 

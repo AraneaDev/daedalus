@@ -271,6 +271,7 @@ async fn reader_task(
         match frame {
             Ok(Some(req)) => {
                 let finish_during_shutdown = must_finish_during_shutdown(&req.payload);
+                let reauthenticating = matches!(req.payload, ClientMessage::Authenticate { .. });
                 let confirming = matches!(req.payload, ClientMessage::ConfirmMachineCommand { .. });
                 let dispatch = dispatch_connection_message(&mut state, req.payload);
                 let result = if finish_during_shutdown {
@@ -288,6 +289,9 @@ async fn reader_task(
                         result = dispatch => result,
                     }
                 };
+                // Never accept another request on the previous grant after
+                // a failed role change. Flush the refusal before closing.
+                let failed_reauthentication = reauthenticating && result.is_err();
                 let frame = match encode_rpc_response(req.id, result) {
                     Ok(frame) => frame,
                     Err(error) => {
@@ -295,7 +299,7 @@ async fn reader_task(
                         break;
                     }
                 };
-                if !out_tx.send(frame).await {
+                if !out_tx.send(frame).await || failed_reauthentication {
                     break;
                 }
             }
@@ -552,12 +556,73 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn failed_reauthentication_ends_the_owner_connection() {
+        use std::time::Duration;
+        let runtime = tempfile::TempDir::new().unwrap();
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(runtime.path()).unwrap(),
+            broadcast::channel(16).0,
+            None,
+        ));
+        let mut credentials = Credentials::shared(Some("shared".into()));
+        credentials
+            .configure_roles(Some("owner".into()), None)
+            .unwrap();
+        let (server, mut peer) = tokio::net::UnixStream::pair().unwrap();
+        let (_shutdown, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(handle_client(
+            IpcStream::Unix(server),
+            registry,
+            Arc::new(credentials),
+            shutdown_rx,
+            Instant::now() + Duration::from_secs(5),
+        ));
+        for (id, token) in [(1, "owner"), (2, "invalid")] {
+            write_frame(
+                &mut peer,
+                &Request {
+                    id,
+                    payload: ClientMessage::Authenticate {
+                        token: token.into(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            let Some(ServerMessage::Response { id: reply, result }) =
+                read_frame(&mut peer).await.unwrap()
+            else {
+                panic!("expected authentication reply");
+            };
+            assert_eq!(id, reply);
+            if id == 1 {
+                assert_eq!(result, Ok(ResponsePayload::Ok));
+            } else {
+                assert!(matches!(result, Err(ProtoError::Unauthorized(_))));
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("a failed role change must end the previous owner session")
+            .unwrap();
+        assert!(
+            read_frame::<_, ServerMessage>(&mut peer)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn machine_review_requires_owner_and_is_consumed_on_its_connection() {
         use crate::persistence::StateStore;
         use daedalus_proto::{actions::ActionOrigin, rpc::MachineCommand};
         use std::{fs, os::unix::fs::PermissionsExt};
 
         let runtime = tempfile::TempDir::new().unwrap();
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let policy = runtime.path().join("state.commands.json");
         let enable = || fs::write(&policy, r#"{"enabled":true,"machine":"lab"}"#).unwrap();
         enable();
@@ -566,7 +631,9 @@ mod tests {
             Supervisor::with_mode(IsolationMode::PgidFallback),
             ShellIntegration::prepare(runtime.path()).unwrap(),
             broadcast::channel(16).0,
-            Some(StateStore::new(runtime.path().join("state"))),
+            Some(StateStore::new(
+                runtime.path().canonicalize().unwrap().join("state"),
+            )),
         ));
         let connection = |origin| ConnState {
             registry: registry.clone(),

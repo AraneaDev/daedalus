@@ -6,7 +6,7 @@ use daedalus_proto::{
 use nix::{
     fcntl::{AtFlags, OFlag, openat, renameat},
     sys::stat::Mode,
-    unistd::{Uid, UnlinkatFlags, linkat, unlinkat},
+    unistd::{UnlinkatFlags, linkat, unlinkat},
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -41,30 +41,7 @@ fn io(error: std::io::Error) -> ProtoError {
 }
 
 fn settings(state: &Path) -> Result<Settings, ProtoError> {
-    const MAX: u64 = 64 * 1024;
-    let parent = state.parent().ok_or_else(denied)?;
-    let dir = open_workspace_path(parent, Path::new(""), true)?;
-    let mut name = state.file_name().ok_or_else(denied)?.to_owned();
-    name.push(".files.json");
-    let file = open_relative(dir.try_clone().map_err(io)?, Path::new(&name), false)?;
-    let meta = file.metadata().map_err(io)?;
-    let folder = dir.metadata().map_err(io)?;
-    let owner = Uid::effective().as_raw();
-    if folder.uid() != owner
-        || folder.mode() & 0o022 != 0
-        || meta.uid() != owner
-        || meta.mode() & 0o077 != 0
-        || meta.nlink() != 1
-        || meta.len() > MAX
-    {
-        return Err(denied());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX + 1).read_to_end(&mut bytes).map_err(io)?;
-    if bytes.len() as u64 > MAX {
-        return Err(denied());
-    }
-    serde_json::from_slice(&bytes).map_err(|_| denied())
+    super::machine_policy::load(state, ".files.json", 64 * 1024).ok_or_else(denied)
 }
 
 fn directory(

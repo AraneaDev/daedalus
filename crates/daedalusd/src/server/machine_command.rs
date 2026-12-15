@@ -35,41 +35,14 @@ fn authorize(registry: &Registry, grant: Grant, machine: &str) -> Result<(), Pro
 
 #[cfg(unix)]
 fn enabled(state: &std::path::Path, machine: &str) -> bool {
-    use std::{
-        fs::File,
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-    };
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Policy {
         enabled: bool,
         machine: String,
     }
-    fn load(state: &std::path::Path) -> Option<Policy> {
-        let mut path = state.as_os_str().to_owned();
-        path.push(".commands.json");
-        let file = File::options()
-            .read(true)
-            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-            .open(path)
-            .ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file()
-            || meta.uid() != nix::unistd::geteuid().as_raw()
-            || meta.mode() & 0o077 != 0
-            || meta.nlink() != 1
-        {
-            return None;
-        }
-        let mut data = Vec::new();
-        file.take(4097).read_to_end(&mut data).ok()?;
-        if data.len() > 4096 {
-            return None;
-        }
-        serde_json::from_slice(&data).ok()
-    }
-    load(state).is_some_and(|policy| policy.enabled && policy.machine == machine)
+    super::machine_policy::load::<Policy>(state, ".commands.json", 4096)
+        .is_some_and(|policy| policy.enabled && policy.machine == machine)
 }
 
 impl Review {
@@ -143,7 +116,9 @@ mod tests {
     #[test]
     fn policy_is_private_per_server_and_machine() {
         let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("one");
+        let root = dir.path().canonicalize().unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let state = root.join("one");
         let policy = dir.path().join("one.commands.json");
         assert!(!enabled(&state, "lab"));
         fs::write(&policy, r#"{"machine":"lab","enabled":true}"#).unwrap();
@@ -152,8 +127,13 @@ mod tests {
         fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(enabled(&state, "lab"));
         assert!(!enabled(&state, "other"));
+        symlink(&root, root.join("link")).unwrap();
+        assert!(!enabled(&root.join("link/one"), "lab"));
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(!enabled(&state, "lab"));
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         symlink(&policy, dir.path().join("two.commands.json")).unwrap();
-        assert!(!enabled(&dir.path().join("two"), "lab"));
+        assert!(!enabled(&root.join("two"), "lab"));
         fs::write(&policy, r#"{"machine":"lab","enabled":false}"#).unwrap();
         assert!(!enabled(&state, "lab"));
     }
