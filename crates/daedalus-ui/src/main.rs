@@ -23,6 +23,7 @@ mod review;
 mod runner_failure;
 mod session_actions;
 mod setup;
+mod ssh_package;
 mod terminal_commands;
 mod terminal_history;
 mod terminal_image;
@@ -107,6 +108,12 @@ enum AppEvent {
     ActivateAlert(notifications::AlertKey),
     NotificationTestFailed,
     SoundPreviewFailed(uuid::Uuid, u64),
+    Package(
+        uuid::Uuid,
+        daedalus_proto::hosts::SavedHost,
+        bool,
+        Result<String, String>,
+    ),
     Monitor(uuid::Uuid, daedalus_ui::machines::HostSnapshot),
     Accessibility(accesskit_winit::Event),
     #[cfg(target_os = "linux")]
