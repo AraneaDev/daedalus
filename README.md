@@ -8,7 +8,7 @@
 **A workspace for each Git branch.**
 
 [Install](#install) ·
-[Documentation](https://araneadev.github.io/daedalus/) ·
+[Documentation](https://daedalus.aranea.dev/) ·
 [Tool page](https://aranea.dev/tools/daedalus)
 
 [![Release](https://img.shields.io/github/v/release/AraneaDev/daedalus?label=release)](https://github.com/AraneaDev/daedalus/releases)
@@ -43,7 +43,7 @@ The package includes the desktop app, daemon and CLI. The macOS and Windows inst
 
 To start with a shell, run `daedalus-ui --dir . --agent shell` from the project directory.
 
-[Getting started](https://araneadev.github.io/daedalus/guide/getting-started.html) ·
-[Agent coordination](https://araneadev.github.io/daedalus/guide/agent-coordination.html)
+[Getting started](https://daedalus.aranea.dev/guide/getting-started.html) ·
+[Agent coordination](https://daedalus.aranea.dev/guide/agent-coordination.html)
 
 [License](LICENSE) · [Changelog](CHANGELOG.md)
