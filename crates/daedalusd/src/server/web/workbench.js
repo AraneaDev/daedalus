@@ -155,13 +155,14 @@ function switchWorkspace(id) {
 
 // Publish the snapshot checked by the inbox without a second switch that could
 // fall back to another workspace or the first pane while the request is in flight.
-async function selectInboxWorkspace(workspace, pane) {
+async function selectInboxWorkspace(workspace, pane, prepared) {
   showTerminalSurface();
   switchWorkspace(workspace.id);
   const generation = session.workspaceGeneration;
   const epoch = session.daemonEpoch;
   const selection = terminal.paneSelection;
-  await terminalTasks.prepare(workspace);
+  if (pane) terminalTasks.installSelection(workspace, prepared);
+  else await terminalTasks.prepare(workspace);
   if (generation !== session.workspaceGeneration || epoch !== session.daemonEpoch ||
       selection !== terminal.paneSelection || workspace.id !== session.workspaceId) return false;
   workspacePublishedSequence = ++workspaceReadSequence;

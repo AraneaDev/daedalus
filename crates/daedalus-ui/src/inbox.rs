@@ -7,11 +7,15 @@ use daedalus_ui::{
     bridge::{AgentBoardCheck, UiCommand},
     state::{
         ConnectionState, GlobalCommand,
-        inbox::{Destination, Target},
+        inbox::{Destination, InboxStatus, Target},
     },
 };
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+// Palette sessions start at 1. Keep background helper reads separate from
+// the interactive Automation dialog, even if it is opened during a read.
+pub(crate) const RAIL_SESSION: u64 = 0;
 
 impl DaedalusApp {
     pub(crate) fn open_inbox(&mut self) {
@@ -40,9 +44,11 @@ impl DaedalusApp {
 
     pub(crate) fn poll_inbox(&mut self, now: Instant) {
         let inbox = &mut self.state.inbox;
-        if !self.state.action_palette.inbox
-            || self.state.connection != ConnectionState::Connected
-            || !self.state.agent_board.supported
+        let full = self.state.action_palette.inbox;
+        if !full {
+            inbox.opening = None;
+        }
+        if self.state.connection != ConnectionState::Connected || !self.state.agent_board.supported
         {
             inbox.refresh_at = None;
             inbox.queue.clear();
@@ -50,9 +56,19 @@ impl DaedalusApp {
             return;
         }
         inbox.retain(&self.state.workspaces);
+        // Opening the inbox during a background pass requires a fresh read
+        // with plans. Periodic passes must let pending activations finish.
+        let opening = full && inbox.refresh_at.is_none();
         if inbox.refresh_at.is_none_or(|due| due <= now) {
             for ws in &self.state.workspaces {
-                if !inbox.busy(ws.id) && !inbox.queue.contains(&ws.id) {
+                let visible = full
+                    || ws.panes.iter().any(|id| {
+                        self.state.panes.get(id).is_some_and(|view| {
+                            view.summary.workspace_id == ws.id
+                                && InboxStatus::from_summary(&view.summary).is_some()
+                        })
+                    });
+                if visible && (opening || !inbox.busy(ws.id)) && !inbox.queue.contains(&ws.id) {
                     inbox.queue.push_back(ws.id);
                 }
             }
@@ -71,12 +87,19 @@ impl DaedalusApp {
     }
 
     fn read_inbox(&mut self, workspace_id: WorkspaceId) {
-        let plans = self.state.agent_board.plans_supported;
+        let plans = self.state.action_palette.inbox && self.state.agent_board.plans_supported;
         let saved = self.preferences.workspace(workspace_id);
         let ticket = self.state.inbox.begin(workspace_id, plans);
         self.state
             .inbox
             .restore_dismissed_asks(workspace_id, saved.dismissed_asks);
+        if let Some(connection) = self.state.daemon_features.automation {
+            self.send_command(UiCommand::Automation {
+                request: Box::new(ActionRequest::AutomationStatus { workspace_id }),
+                session: RAIL_SESSION,
+                connection,
+            });
+        }
         let scope = WorkspaceScope::default();
         if !self.send_command(UiCommand::AgentBoard {
             workspace_id,
@@ -116,10 +139,11 @@ impl DaedalusApp {
     }
 
     pub(crate) fn inbox_reply(&mut self, id: WorkspaceId) {
-        if !self.state.action_palette.inbox
-            || self.state.inbox.busy(id)
-            || self.state.inbox.queue.contains(&id)
-        {
+        if !self.state.action_palette.inbox {
+            self.request_redraw();
+            return;
+        }
+        if self.state.inbox.busy(id) || self.state.inbox.queue.contains(&id) {
             return;
         }
         self.state.refresh_command_palette();

@@ -31,6 +31,7 @@ pub struct UiConfig {
     pub theme: ThemeName,
     pub notification_ping: bool,
     pub notify_blocked: bool,
+    pub desktop_notifications: bool,
     pub notify_done: bool,
     pub reduced_motion: bool,
     pub editor: Option<String>,
@@ -46,6 +47,7 @@ impl Default for UiConfig {
             theme: ThemeName::DaedalusDark,
             notification_ping: false,
             notify_blocked: true,
+            desktop_notifications: false,
             notify_done: true,
             reduced_motion: false,
             editor: None,
@@ -68,6 +70,8 @@ struct RawUiConfig {
     #[serde(default)]
     notification_ping: bool,
     notify_blocked: Option<bool>,
+    #[serde(default)]
+    desktop_notifications: bool,
     notify_done: Option<bool>,
     #[serde(default)]
     reduced_motion: bool,
@@ -129,6 +133,7 @@ impl UiConfig {
             theme,
             notification_ping: raw.notification_ping,
             notify_blocked: raw.notify_blocked.unwrap_or(defaults.notify_blocked),
+            desktop_notifications: raw.desktop_notifications,
             notify_done: raw.notify_done.unwrap_or(defaults.notify_done),
             reduced_motion: raw.reduced_motion,
             editor: normalize_non_empty(raw.editor),

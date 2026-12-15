@@ -14,6 +14,7 @@ mod host_runtime;
 mod inbox;
 mod keyboard;
 mod local_actions;
+mod notifications;
 mod pointer;
 mod preferences;
 mod recap_navigation;
@@ -93,6 +94,8 @@ enum AppEvent {
     UpdateFinished(Result<Option<String>, String>),
     Capture(std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>),
     Daemon(uuid::Uuid, UiEvent),
+    ActivateAlert(notifications::AlertKey),
+    NotificationTestFailed,
     Monitor(uuid::Uuid, daedalus_ui::machines::HostSnapshot),
     Accessibility(accesskit_winit::Event),
     #[cfg(target_os = "linux")]
@@ -132,6 +135,7 @@ impl UiEventSink for EventLoopProxySink {
 }
 
 struct DaedalusApp {
+    notify: notifications::Delivery,
     checking_updates: bool,
     machines: host_runtime::Machines,
     config: BridgeConfig,
@@ -255,6 +259,7 @@ impl DaedalusApp {
         state.workspace_widgets = daedalus_ui::workspace_widgets::load_all(&widget_directory);
         Self {
             machines,
+            notify: notifications::delivery(proxy.clone()),
             project_setups: Default::default(),
             widget_directory,
             workbench_sync: Default::default(),
@@ -569,6 +574,7 @@ impl DaedalusApp {
             UiAction::OpenWorkspaceSharing(workspace) => self.open_workspace_sharing(workspace),
             UiAction::OpenMachines => self.open_machines(),
             UiAction::ClientUpdate(command) => self.update_command(command),
+            UiAction::TestDesktopNotification => self.test_notification(),
             UiAction::ReloadPersonalization => self.reload_personalization(),
             UiAction::ToggleStandardTheme => self.toggle_standard_theme(),
             UiAction::NewWorkspace => self.create_new_workspace(),

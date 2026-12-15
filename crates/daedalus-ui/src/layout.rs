@@ -216,6 +216,27 @@ pub fn persistence_notice_rect(available: Rect, scale: f32, warning: &str) -> Re
 }
 
 impl WorkspaceLayout {
+    /// Retain the identity painted under the pointer across asynchronous
+    /// status updates, regrouping and workspace reordering.
+    pub fn agent_rail_targets(&self) -> Vec<(Rect, crate::state::inbox::InboxPane, bool)> {
+        use crate::sidebar_content::SidebarRow;
+        let Some(list) = self.sidebar_content.as_ref() else {
+            return Vec::new();
+        };
+        list.rows[list.visible.clone()]
+            .iter()
+            .zip(&list.rects)
+            .filter_map(|(row, rect)| {
+                let bounds = rect.intersection(list.viewport)?;
+                match row {
+                    SidebarRow::AgentTeam(target, ..) => Some((bounds, target.clone(), true)),
+                    SidebarRow::Agent(target, ..) => Some((bounds, target.clone(), false)),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     pub fn set_terminal_tools(
         &mut self,
         role: PaneRole,

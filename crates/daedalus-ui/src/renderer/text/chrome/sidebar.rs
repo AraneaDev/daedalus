@@ -271,7 +271,35 @@ impl TextRenderer {
                 let repository = matches!(row, SidebarRow::Repository(_));
                 let (text, color, bold) = match row {
                     SidebarRow::Workspace(_) | SidebarRow::RailActions => continue,
-                    SidebarRow::Disclosure(panel, open) => {
+                    SidebarRow::Agent(target, name, detail) => {
+                        let color = if target.status.waiting() {
+                            theme.status_busy
+                        } else {
+                            theme.text_primary
+                        };
+                        for (offset, text, color) in
+                            [(0., name, color), (17., detail, theme.text_muted)]
+                        {
+                            self.push_chrome_line(ChromeLineSpec {
+                                text,
+                                bounds: *rect,
+                                left: rect.x + 12. * s,
+                                top: rect.y + offset * s,
+                                max_w: (rect.width - 17. * s).max(1.),
+                                font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
+                                line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
+                                color,
+                                bold: offset == 0. && target.status.waiting(),
+                            });
+                        }
+                        continue;
+                    }
+                    SidebarRow::AgentTeam(_, _, open) | SidebarRow::Disclosure(_, open) => {
+                        let title = match row {
+                            SidebarRow::AgentTeam(_, title, _) => title.as_str(),
+                            SidebarRow::Disclosure(panel, _) => panel.title(),
+                            _ => unreachable!(),
+                        };
                         let glyph = if *open {
                             WorkbenchIcon::ChevronDown
                         } else {
@@ -279,7 +307,7 @@ impl TextRenderer {
                         };
                         self.sidebar_glyph(glyph, *rect, rect.x + 4. * s, theme.text_muted);
                         self.push_chrome_line(ChromeLineSpec {
-                            text: panel.title(),
+                            text: title,
                             bounds: *rect,
                             left: rect.x + 24. * s,
                             top: rect.y + (rect.height - CHROME_SUB_LINE_HEIGHT_LOGICAL * s) * 0.5,

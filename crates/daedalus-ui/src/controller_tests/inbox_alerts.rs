@@ -228,3 +228,194 @@ fn inbox_exited_reports_open_without_offering_an_invalid_pin() {
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert_eq!(w.app.state.focused_pane_id(), Some(list[1].panes[2].id));
 }
+
+fn capture_alerts(
+    w: &mut Workbench,
+) -> std::sync::mpsc::Receiver<Option<crate::notifications::AlertKey>> {
+    let (tx, rx) = channel();
+    w.app.notify = Box::new(move |alert, _| tx.send(alert).is_ok());
+    w.app.ui_config = UiConfig::parse("desktop_notifications = true").unwrap();
+    rx
+}
+
+#[test]
+fn phase_05_alert_replay() {
+    let (mut w, mut list) = setup();
+    let alerts = capture_alerts(&mut w);
+    report(&mut list, ProgramState::Blocked, 1);
+    refresh(&mut w, &list);
+    refresh(&mut w, &list);
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(list.clone()));
+    w.app.handle_daemon_event(UiEvent::Connected);
+    let deliveries = alerts.try_iter().collect::<Vec<_>>();
+    assert_eq!(deliveries.len(), 1);
+    assert!(!w.app.activate_alert(deliveries[0].clone().unwrap()));
+    report(&mut list, ProgramState::Done, 2);
+    refresh(&mut w, &list);
+    let done = alerts.try_recv().unwrap().unwrap();
+    assert!(w.app.activate_alert(done.clone()));
+    assert_eq!(w.app.state.focused_pane_id(), Some(list[1].panes[2].id));
+    assert!(!w.app.activate_alert(done));
+    assert!(w.idle());
+}
+
+#[test]
+fn phase_05_alert_stale_target() {
+    let (mut w, mut list) = setup();
+    let alerts = capture_alerts(&mut w);
+    let before = w.app.state.focused_pane_id();
+    report(&mut list, ProgramState::Blocked, 1);
+    refresh(&mut w, &list);
+    let first = alerts.try_recv().expect("blocked notification").unwrap();
+    let mut other = first.clone();
+    other.machine = uuid::Uuid::new_v4();
+    assert!(!w.app.activate_alert(other));
+    report(&mut list, ProgramState::Done, 2);
+    refresh(&mut w, &list);
+    assert!(!w.app.activate_alert(first));
+    let second = alerts.try_recv().unwrap().unwrap();
+    list[1].panes[2].id = PaneId::new();
+    refresh(&mut w, &list);
+    // The membership update requests a recovery snapshot for the new pane.
+    assert!(matches!(
+        w.command(),
+        UiCommand::RecoverSnapshot { pane_id } if pane_id == list[1].panes[2].id
+    ));
+    assert!(!w.app.activate_alert(second));
+    let replacement = alerts.try_recv().unwrap().unwrap();
+    list.pop();
+    refresh(&mut w, &list);
+    assert!(!w.app.activate_alert(replacement));
+    assert_eq!(w.app.state.focused_pane_id(), before);
+    assert!(w.idle());
+}
+
+#[test]
+fn phase_05_alert_permissions_and_preferences() {
+    let (mut w, mut list) = setup();
+    let alerts = capture_alerts(&mut w);
+    w.app.ui_config = UiConfig::default();
+    report(&mut list, ProgramState::Blocked, 1);
+    refresh(&mut w, &list);
+    assert!(alerts.try_recv().is_err());
+    w.app.ui_config = UiConfig::parse("desktop_notifications = true\nnotify_done = false").unwrap();
+    report(&mut list, ProgramState::Done, 2);
+    refresh(&mut w, &list);
+    assert!(alerts.try_recv().is_err());
+    let (tx, rejected) = channel();
+    w.app.notify = Box::new(move |alert, message| {
+        assert_eq!(message, "Blocked");
+        tx.send(alert).unwrap();
+        false
+    });
+    report(&mut list, ProgramState::Blocked, 3);
+    refresh(&mut w, &list);
+    assert_eq!(
+        w.app.state.toast.inbox_target.as_ref().unwrap().pane,
+        list[1].panes[2].id
+    );
+    assert!(rejected.try_recv().unwrap().is_some());
+    assert_eq!(
+        w.app.state.agent_rail()[0].rows[0].target.pane,
+        list[1].panes[2].id
+    );
+    assert!(w.idle());
+}
+
+#[test]
+fn phase_05_alert_repeated_inferred_wait_has_new_identity() {
+    let (mut w, mut list) = setup();
+    let alerts = capture_alerts(&mut w);
+    list[1].panes[0].agent_state = Some(AgentState::WaitingForApproval);
+    refresh(&mut w, &list);
+    let first = alerts.try_recv().unwrap().unwrap();
+    list[1].panes[0].agent_state = Some(AgentState::Thinking);
+    refresh(&mut w, &list);
+    list[1].panes[0].agent_state = Some(AgentState::WaitingForApproval);
+    refresh(&mut w, &list);
+    let second = alerts.try_recv().unwrap().unwrap();
+    assert!(!w.app.activate_alert(first));
+    assert!(w.app.activate_alert(second));
+    assert_eq!(w.app.state.focused_pane_id(), Some(list[1].panes[0].id));
+}
+
+#[test]
+fn phase_05_alert_test_command_has_no_target() {
+    let (mut w, _) = setup();
+    let alerts = capture_alerts(&mut w);
+    w.app.ui_config = UiConfig::default();
+    let before = w.app.state.focused_pane_id();
+    w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+    w.app.handle_ui_action(UiAction::CommandPaletteSetQuery(
+        "test desktop notification".into(),
+    ));
+    assert_eq!(w.app.state.action_palette.commands.len(), 1);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert_eq!(alerts.try_recv().unwrap(), None);
+    assert_eq!(w.app.state.focused_pane_id(), before);
+    assert!(w.idle());
+}
+
+fn second_machine(w: &mut Workbench) -> uuid::Uuid {
+    std::fs::write(&w.app.machines.profile, "desktop_notifications = true").unwrap();
+    w.app
+        .edit_machine(daedalus_proto::hosts::HostEdit::Add {
+            name: "Build".into(),
+            endpoint: "ssh://build".into(),
+            token_env: None,
+        })
+        .unwrap();
+    w.app.machine_rows()[1].id
+}
+
+#[test]
+fn phase_05_alert_machine_round_trip_preserves_only_receipts() {
+    for status in [ProgramState::Blocked, ProgramState::Done] {
+        let (mut w, mut list) = setup();
+        let remote = second_machine(&mut w);
+        let alerts = capture_alerts(&mut w);
+        report(&mut list, status, 1);
+        refresh(&mut w, &list);
+        let old = alerts.try_recv().unwrap().unwrap();
+        for machine in [remote, uuid::Uuid::nil()] {
+            w.app.choose_machine(machine, None, None, None);
+            w.app
+                .handle_daemon_event(UiEvent::WorkspacesLoaded(list.clone()));
+            w.app.handle_daemon_event(UiEvent::Connected);
+            assert!(!w.app.activate_alert(old.clone()));
+            // The same pane IDs on a different machine describe an independent event.
+            assert_eq!(w.app.state.toast.inbox_target.is_some(), machine == remote);
+        }
+        let other = alerts.try_recv().unwrap().unwrap();
+        assert_eq!(other.machine, remote);
+        assert!(!w.app.activate_alert(other));
+        assert!(alerts.try_recv().is_err());
+        report(&mut list, status, 2);
+        refresh(&mut w, &list);
+        assert!(w.app.activate_alert(alerts.try_recv().unwrap().unwrap()));
+    }
+}
+
+#[test]
+fn phase_05_alert_machine_switch_keeps_delivery_budget() {
+    let (mut w, _) = setup();
+    let remote = second_machine(&mut w);
+    // Hold four fake helper permits across the switch. No OS helper runs.
+    let slots = Arc::new(tokio::sync::Semaphore::new(4));
+    let (tx, rx) = channel();
+    w.app.notify = Box::new(move |_, _| {
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            return false;
+        };
+        tx.send(slot).is_ok()
+    });
+    for _ in 0..4 {
+        assert!((w.app.notify)(None, "Test notification"));
+    }
+    w.app.choose_machine(remote, None, None, None);
+    assert!(!(w.app.notify)(None, "Test notification"));
+    drop(rx.try_recv().unwrap());
+    assert!((w.app.notify)(None, "Test notification"));
+}

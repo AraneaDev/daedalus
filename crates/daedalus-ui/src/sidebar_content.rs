@@ -20,6 +20,8 @@ pub enum SidebarRow {
     Heading(String),
     Detail(String, Option<StatusLevel>),
     RailActions,
+    AgentTeam(crate::state::inbox::InboxPane, String, bool),
+    Agent(crate::state::inbox::InboxPane, String, String),
     Recap(crate::recap::RecapEntry),
     Disclosure(SidebarPanel, bool),
     PanelLine(SidebarPanel, String, Option<StatusLevel>),
@@ -50,7 +52,8 @@ impl SidebarRow {
             Self::Detail(..) => 16.,
             Self::RailActions => SIDEBAR_NEW_BTN_LOGICAL_HEIGHT,
             Self::Recap(_) | Self::PanelLine(..) => 17.,
-            Self::Disclosure(..) => 27.,
+            Self::AgentTeam(..) | Self::Disclosure(..) => 27.,
+            Self::Agent(..) => 36.,
         }) * scale
     }
 }
@@ -212,6 +215,28 @@ impl SidebarContent {
         let mut rows = Self::workspace_rows(&state.workspaces);
         if let Some(workspace) = state.active_workspace() {
             rows.push(SidebarRow::RailActions);
+            let groups = state.agent_rail();
+            if !groups.is_empty() {
+                rows.push(SidebarRow::Heading("Agents".into()));
+            }
+            for group in groups {
+                if group.rows.len() > 1 {
+                    rows.push(SidebarRow::AgentTeam(
+                        group.root.target.clone(),
+                        format!("{} unseen · {}", group.unseen, group.root.name),
+                        !group.collapsed,
+                    ));
+                }
+                for agent in group.visible() {
+                    let star = if agent.pinned { "★ " } else { "" };
+                    let status = agent.target.status.header_label();
+                    rows.push(SidebarRow::Agent(
+                        agent.target.clone(),
+                        format!("{status} · {star}{}", agent.name),
+                        agent.detail.clone(),
+                    ));
+                }
+            }
             Self::append_services(&mut rows, workspace, state.connection);
             let recap = state.recap_rows(workspace);
             let recap_label = if recap.iter().any(|entry| entry.pane.is_some()) {
