@@ -18,10 +18,10 @@ everyone again. The unseen count covers waiting agents, errors and unread termin
 completions. Collapsing a team changes only this window or tab and marks nothing read.
 If a parent closes or the daemon cannot provide helper links, its helpers remain visible.
 
-To check several projects at once, open the command palette with **Ctrl+K** (**Cmd+K** on
-macOS) and choose **Agent inbox**. It covers open workspaces on the connected daemon.
-Search for a project, workspace, agent, current task goal or terminal ID. Check the workspace name when two
-agents have the same name.
+To check several projects at once, open the command palette with **Ctrl+K** (**Cmd+K** on macOS) and
+choose **Agent inbox**. It covers open workspaces on the connected daemon. Search for a project,
+workspace, agent, current task goal or terminal ID. Check the workspace name when two agents have
+the same name.
 
 Open a waiting agent to answer in its terminal. Open a decision to review it on the Board.
 Opening a decision leaves approval up to you. If another viewer has already handled the
