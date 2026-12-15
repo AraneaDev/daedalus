@@ -751,10 +751,10 @@ impl DaedalusApp {
         self.state.recap.focus(false);
         self.pointer.cancel_gestures();
         self.wheel_scroll = Default::default();
-        // A held confirmation key stays consumed until its physical release,
-        // even if the destination PTY is already ready.
+        // The window can still deliver repeats and IME commits from this host.
+        self.invalidate_input();
+        next.composition = self.composition.take();
         next.modifiers = std::mem::take(&mut self.modifiers);
-        next.key_repeats = std::mem::take(&mut self.key_repeats);
         self.state.action_palette.close();
         self.machines.background = true;
         self.machines.pending = None;
@@ -944,6 +944,9 @@ impl DaedalusApp {
     }
 
     pub(super) fn observe_machine_event(&mut self, event: &UiEvent) {
+        if matches!(event, UiEvent::Connected | UiEvent::Disconnected) {
+            self.invalidate_input();
+        }
         let m = &mut self.machines;
         // Check before applying the reply. A task update can itself change focus.
         if let Some(navigation) = m.awaiting_navigation.take()

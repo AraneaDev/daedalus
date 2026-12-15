@@ -6,9 +6,46 @@ use daedalus_ui::input::{
 };
 use daedalus_ui::layout::HitTarget;
 use daedalus_ui::state::{ActiveOverlay, SearchControl};
+use winit::event::Ime;
 use winit::keyboard::{Key, ModifiersState};
 
+// A cleared preedit can mean cancellation or the prelude to a commit.
+// Only a new composition, commit or IME reset ends that ambiguity.
+#[derive(Default)]
+pub(super) struct Composition {
+    cleared: bool,
+    invalidated: bool,
+}
+
 impl DaedalusApp {
+    pub(super) fn invalidate_input(&mut self) {
+        self.key_repeats = Default::default();
+        if let Some(composition) = &mut self.composition {
+            composition.invalidated = true;
+        }
+    }
+
+    pub(super) fn handle_ime(&mut self, event: Ime) {
+        match event {
+            Ime::Preedit(text, _) if text.is_empty() => {
+                if let Some(composition) = &mut self.composition {
+                    composition.cleared = true;
+                }
+            }
+            Ime::Preedit(..) => {
+                if self.composition.as_ref().is_none_or(|c| c.cleared) {
+                    self.composition = Some(Composition::default());
+                }
+            }
+            Ime::Commit(text) => {
+                if !self.composition.take().is_some_and(|c| c.invalidated) {
+                    self.commit_text(text);
+                }
+            }
+            Ime::Enabled | Ime::Disabled => self.composition = None,
+        }
+    }
+
     pub(super) fn key_pressed(
         &mut self,
         physical_key: winit::keyboard::PhysicalKey,
@@ -16,6 +53,9 @@ impl DaedalusApp {
         text: Option<&str>,
         repeat: bool,
     ) {
+        if !self.key_repeats.accept_press(physical_key, repeat) {
+            return;
+        }
         if logical_key == &Key::Named(winit::keyboard::NamedKey::Escape)
             && self.pointer.cancel_order_drag()
         {

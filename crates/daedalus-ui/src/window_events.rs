@@ -9,7 +9,7 @@ use std::time::Instant;
 use tracing::{error, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, Ime, MouseButton, TouchPhase, WindowEvent};
+use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
@@ -248,7 +248,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     );
                 }
             }
-            WindowEvent::Ime(Ime::Commit(text)) => self.commit_text(text),
+            WindowEvent::Ime(event) => self.handle_ime(event),
             WindowEvent::CursorLeft { .. } => self.leave_pointer(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_cursor_moved(position.x as f32, position.y as f32);

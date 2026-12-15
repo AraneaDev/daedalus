@@ -569,3 +569,55 @@ fn phase_14_accessibility_never_reuses_live_machine_controls() {
         Some(UiAction::RunTests)
     );
 }
+
+#[test]
+fn held_terminal_keys_and_compositions_do_not_cross_machine_or_connection_changes() {
+    use winit::event::Ime;
+    use winit::keyboard::KeyCode;
+
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let id = add(app);
+    let ws = workspace("Same");
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    app.choose_machine(id, None, None, None);
+    let (tx, remote) = channel();
+    app.bridge = Some(Box::new(move |cmd| tx.send(cmd).is_ok()));
+    app.handle_daemon_event(UiEvent::Connected);
+    app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+
+    let enter = KeyCode::Enter.into();
+    let key = Key::Named(NamedKey::Enter);
+    let input = |cmd: &UiCommand| {
+        matches!(
+            cmd,
+            UiCommand::SendInput { .. } | UiCommand::SendTerminalText { .. }
+        )
+    };
+    for reconnect in [false, true] {
+        app.key_pressed(enter, &key, None, false);
+        app.key_pressed(enter, &key, None, true);
+        app.handle_ime(Ime::Preedit("a".into(), None));
+        if reconnect {
+            assert_eq!(w.commands.try_iter().filter(input).count(), 2);
+            app.handle_daemon_event(UiEvent::Disconnected);
+            app.handle_daemon_event(UiEvent::Connected);
+            app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+        } else {
+            assert_eq!(remote.try_iter().filter(input).count(), 2);
+            app.choose_machine(Uuid::nil(), None, None, None);
+        }
+        app.key_pressed(enter, &key, None, true);
+        app.handle_ime(Ime::Preedit("ab".into(), None));
+        app.handle_ime(Ime::Preedit(String::new(), None));
+        app.handle_ime(Ime::Commit("旧".into()));
+        assert!(!w.commands.try_iter().any(|cmd| input(&cmd)));
+        assert!(!remote.try_iter().any(|cmd| input(&cmd)));
+        app.key_repeats.release(enter);
+        app.handle_ime(Ime::Preedit("c".into(), None));
+        app.handle_ime(Ime::Preedit(String::new(), None));
+        app.handle_ime(Ime::Commit("新".into()));
+        assert!(w.commands.try_iter().any(|cmd| matches!(cmd,
+            UiCommand::SendTerminalText { text, .. } if text == "新")));
+    }
+}

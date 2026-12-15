@@ -201,6 +201,7 @@ pub enum UiAction {
 /// Keeps a held shortcut consumed even when its first press closes the active modal.
 #[derive(Default)]
 pub struct KeyRepeatGuard {
+    held: HashSet<PhysicalKey>,
     consumed: HashSet<PhysicalKey>,
 }
 
@@ -237,6 +238,15 @@ pub enum StopWorkspaceAction {
 }
 
 impl KeyRepeatGuard {
+    /// Repeats belong to the connection that received the initial physical press.
+    pub fn accept_press(&mut self, key: PhysicalKey, repeat: bool) -> bool {
+        if repeat {
+            return self.held.contains(&key);
+        }
+        self.held.insert(key);
+        true
+    }
+
     pub fn press(&mut self, key: PhysicalKey, repeat: bool, action: UiAction) -> UiAction {
         if repeat && self.consumed.contains(&key) {
             return UiAction::Ignore;
@@ -322,6 +332,7 @@ impl KeyRepeatGuard {
     }
 
     pub fn release(&mut self, key: PhysicalKey) {
+        self.held.remove(&key);
         self.consumed.remove(&key);
     }
 }
