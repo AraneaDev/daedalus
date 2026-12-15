@@ -10,6 +10,8 @@ pub struct ProfilePreferences {
     pub agent: AgentPreset,
     pub agent_override: Option<AgentPreset>,
     pub font_size: String,
+    pub worktree_parent: Option<std::path::PathBuf>,
+    pub worktree_preview: bool,
     pub sidebar_panels: [bool; 2],
 }
 
@@ -20,6 +22,8 @@ impl Default for ProfilePreferences {
             agent: AgentPreset::Shell,
             agent_override: None,
             font_size: DEFAULT_FONT_SIZE.to_string(),
+            worktree_parent: None,
+            worktree_preview: false,
             sidebar_panels: [false; 2],
         }
     }
@@ -60,6 +64,19 @@ impl SettingsDialog {
         self.profile_preferences.sidebar_panels[panel.index()] = open;
     }
 
+    pub fn sync_worktree_parent(&mut self, parent: Option<std::path::PathBuf>) {
+        self.profile_preferences.worktree_parent = parent;
+        if self.focus == Control::ResetWorktreeParent
+            && self.profile_preferences.worktree_parent.is_none()
+        {
+            self.set_focus(if self.profile_preferences.worktree_preview {
+                Control::ChooseWorktreeParent
+            } else {
+                Control::PreferenceTheme
+            });
+        }
+    }
+
     pub fn begin_local_preferences(&mut self) {
         self.begin(Vec::new());
         self.local_preferences_only = true;
@@ -85,8 +102,14 @@ impl SettingsDialog {
             vec![Control::PreferenceFont],
             vec![Control::PreferenceSidebarPanel(SidebarPanel::Details)],
             vec![Control::PreferenceSidebarPanel(SidebarPanel::RecentActions)],
-            vec![Control::ApplyPreferenceFont],
         ]);
+        if self.profile_preferences.worktree_preview {
+            rows.push(vec![Control::ChooseWorktreeParent]);
+        }
+        if self.profile_preferences.worktree_parent.is_some() {
+            rows.push(vec![Control::ResetWorktreeParent]);
+        }
+        rows.push(vec![Control::ApplyPreferenceFont]);
         rows
     }
 
@@ -103,6 +126,14 @@ impl SettingsDialog {
             Control::ChoosePreferenceAgent(preset) => agent_name(preset).into(),
             Control::PreferenceFont => format!("Terminal font size   {}", prefs.font_size),
             Control::ApplyPreferenceFont => "Apply font size".into(),
+            Control::ChooseWorktreeParent => format!(
+                "Choose worktree folder · {}",
+                prefs.worktree_parent.as_ref().map_or_else(
+                    || "Daemon default".into(),
+                    |path| path.display().to_string()
+                )
+            ),
+            Control::ResetWorktreeParent => "Use the default folder for new worktrees".into(),
             Control::PreferenceSidebarPanel(panel) => panel.default_label().into(),
             _ => return None,
         })
@@ -132,6 +163,8 @@ impl SettingsDialog {
                 self.invalid_field = Some(Control::PreferenceFont);
                 self.set_focus(Control::PreferenceFont);
             }
+            Control::ChooseWorktreeParent => return SettingsAction::ChooseWorktreeParent,
+            Control::ResetWorktreeParent => return SettingsAction::ResetWorktreeParent,
             Control::PreferenceSidebarPanel(panel) => {
                 return SettingsAction::SetSidebarPanelDefault(
                     panel,

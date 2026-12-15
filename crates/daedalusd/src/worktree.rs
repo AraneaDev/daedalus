@@ -256,7 +256,35 @@ pub(crate) fn create_worktree_for_registration(
     create_branch: bool,
     base_dir: &Path,
 ) -> Result<CreatedWorktree, String> {
+    create_checked_worktree(repo_dir, branch, create_branch, base_dir, None)
+}
+
+pub(crate) fn preview_worktree(
+    repo_dir: &Path,
+    branch: &str,
+    base_dir: &Path,
+) -> Result<PathBuf, String> {
+    Ok(prepare_worktree_target(repo_dir, branch, base_dir)?.path)
+}
+
+pub(crate) fn create_checked_worktree(
+    repo_dir: &Path,
+    branch: &str,
+    create_branch: bool,
+    base_dir: &Path,
+    expected: Option<&Path>,
+) -> Result<CreatedWorktree, String> {
     let target = prepare_worktree_target(repo_dir, branch, base_dir)?;
+    if expected.is_some_and(|path| path != target.path) {
+        return Err("Worktree location changed. Review the destination again.".into());
+    }
+    let parent_dir = target.path.parent().expect("target includes a branch slug");
+    std::fs::create_dir_all(parent_dir).map_err(|e| {
+        format!(
+            "failed to create worktree directory {}: {e}",
+            parent_dir.display()
+        )
+    })?;
     let new_branch = add_worktree(&target.repo_root, &target.path, branch, create_branch)
         .map_err(|error| describe_failed_worktree_add(&target, error))?;
     confirm_created_worktree(target, new_branch)
@@ -308,15 +336,32 @@ fn prepare_worktree_target(
         })?;
 
     let parent_dir = base_dir.join(repo_name);
-    std::fs::create_dir_all(&parent_dir).map_err(|e| {
-        format!(
-            "failed to create worktree directory {}: {e}",
-            parent_dir.display()
+    // A preview must not create even an empty directory. Check the nearest
+    // existing ancestor and repeat this check when the person submits.
+    let ancestor = parent_dir
+        .ancestors()
+        .find(|path| path.exists() || path.is_symlink())
+        .unwrap_or(Path::new("."));
+    let writable = ancestor
+        .metadata()
+        .is_ok_and(|meta| meta.is_dir() && !meta.permissions().readonly());
+    #[cfg(unix)]
+    let writable = writable
+        && nix::unistd::access(
+            ancestor,
+            nix::unistd::AccessFlags::W_OK | nix::unistd::AccessFlags::X_OK,
         )
-    })?;
-
-    let target = parent_dir.join(&slug);
-    if target.exists() {
+        .is_ok();
+    if !writable {
+        return Err(format!(
+            "failed to create worktree directory · choose a writable folder instead of {}",
+            ancestor.display()
+        ));
+    }
+    let resolved =
+        canonicalize_path(ancestor).join(parent_dir.strip_prefix(ancestor).unwrap_or(&parent_dir));
+    let target = resolved.join(&slug);
+    if target.exists() || target.is_symlink() {
         return Err(format!(
             "worktree target directory already exists: {}",
             target.display()
@@ -913,6 +958,39 @@ detached\0";
                 .contains("failed to create worktree directory")
         );
         assert_eq!(discover_worktrees(&repo).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn changed_destination_and_read_only_parent_do_not_create_checkouts() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "sample");
+        let parent = root.path().join("old");
+        std::fs::create_dir(&parent).unwrap();
+        let expected = parent.join("sample/topic");
+        let changed = root.path().join("new");
+        let result = create_checked_worktree(&repo, "topic", true, &changed, Some(&expected));
+        assert!(result.is_err());
+        assert!(!changed.exists());
+        let original = parent.metadata().unwrap().permissions();
+        let mut permissions = original.clone();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&parent, permissions).unwrap();
+        assert!(prepare_worktree_target(&repo, "topic", &parent).is_err());
+        std::fs::set_permissions(&parent, original).unwrap();
+        assert_eq!(discover_worktrees(&repo).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn resolving_worktree_target_is_read_only_even_with_missing_parent() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "sample");
+        let parent = root.path().join("my trees");
+        let target = prepare_worktree_target(&repo, "topic/a", &parent).unwrap();
+        assert_eq!(target.path, parent.join("sample/topic-a"));
+        assert!(!parent.exists());
+        let created = create_worktree(&repo, "topic/a", true, &parent).unwrap();
+        assert_eq!(created.path, target.path);
+        assert!(prepare_worktree_target(&repo, "topic-a", &parent).is_err());
     }
 
     #[test]

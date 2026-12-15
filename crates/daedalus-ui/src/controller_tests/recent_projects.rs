@@ -741,3 +741,61 @@ fn recent_list_is_cleared_when_the_daemon_has_no_recent_projects() {
     });
     assert!(w.app.state.workspace_form.recent().is_empty());
 }
+
+#[test]
+fn worktree_confirmation_requires_current_preview_and_saved_parent() {
+    let mut w = Workbench::new();
+    w.app
+        .handle_daemon_event(UiEvent::WorktreePreviewCapability(true));
+    let parent = w.root.path().join("my trees");
+    w.app.set_worktree_parent(Some(&parent));
+    w.app.state.worktree_modal.open();
+    w.app.state.worktree_modal.repository = Some("/project".into());
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalSetText("topic".into()));
+    let UiCommand::PreviewWorktree {
+        ticket,
+        parent: saved,
+        ..
+    } = w.command()
+    else {
+        panic!("expected preview")
+    };
+    assert_eq!(saved.as_ref(), Some(&parent));
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(w.idle());
+    w.app.handle_daemon_event(UiEvent::WorktreePreview {
+        ticket,
+        result: Ok(parent.join("project/topic")),
+    });
+    assert!(w.app.state.can_create_worktree());
+    w.app.set_worktree_parent(None);
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    let UiCommand::PreviewWorktree {
+        ticket,
+        parent: None,
+        ..
+    } = w.command()
+    else {
+        panic!("changed preference requires a fresh preview")
+    };
+    w.app.handle_daemon_event(UiEvent::WorktreePreview {
+        ticket,
+        result: Err("Destination already exists".into()),
+    });
+    assert!(!w.app.state.can_create_worktree());
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalSetText("other".into()));
+    let UiCommand::PreviewWorktree { ticket, .. } = w.command() else {
+        panic!("expected preview")
+    };
+    let expected = w.root.path().join("project/other");
+    w.app.handle_daemon_event(UiEvent::WorktreePreview {
+        ticket,
+        result: Ok(expected.clone()),
+    });
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(
+        matches!(w.command(),UiCommand::CreateWorktreeWorkspace {preview:Some(preview),..} if preview.parent.is_none() && preview.expected == expected)
+    );
+}

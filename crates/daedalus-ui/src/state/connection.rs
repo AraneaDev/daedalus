@@ -89,6 +89,8 @@ impl AppState {
             Some("Connection lost. Check the workspace list before retrying.".into()),
         );
         let worktree = &mut self.worktree_modal;
+        worktree.invalidate_preview();
+        self.daemon_features.worktree_preview = false;
         worktree.finish_submission(
             worktree.session(),
             Some("The daemon did not confirm the worktree. Check existing checkouts before retrying.".into()),

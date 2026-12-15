@@ -472,10 +472,12 @@ async fn publish_provisioned(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn create_worktree_and_populate_workspace(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     session: u64,
+    preview: Option<daedalus_proto::WorktreeDestination>,
     repo_dir: PathBuf,
     branch: String,
     intent: Option<BranchIntent>,
@@ -484,7 +486,7 @@ pub(super) async fn create_worktree_and_populate_workspace(
     let (cols, rows) = (DEFAULT_PANE_COLS, DEFAULT_PANE_ROWS);
     let options = provision_options(requested_agent, cols, rows);
     let (workspace, outcomes) =
-        match create_worktree_workspace(conn, repo_dir, branch, intent, options).await {
+        match create_worktree_workspace(conn, repo_dir, branch, intent, options, preview).await {
             Ok(result) => result,
             Err(RpcError::Proto(error)) => {
                 let message = error.to_string();
@@ -520,8 +522,34 @@ async fn create_worktree_workspace(
     branch: String,
     intent: Option<BranchIntent>,
     options: PaneProvisionOptions,
+    preview: Option<daedalus_proto::WorktreeDestination>,
 ) -> Result<(WorkspaceInfo, Option<Vec<PaneProvisionOutcome>>), RpcError> {
     let (intent, retry_existing) = (intent.unwrap_or(BranchIntent::Create), intent.is_none());
+    if let Some(destination) = preview {
+        if !conn.capabilities.worktree_preview_supported {
+            return Err(typed_actions::unexpected("worktree preview"));
+        }
+        let create = |create_branch| {
+            conn.call(ClientMessage::CreatePreviewedWorktree {
+                repo_dir: repo_dir.clone(),
+                branch: branch.clone(),
+                create_branch,
+                destination: destination.clone(),
+                options: options.clone(),
+            })
+        };
+        let result = match create(intent == BranchIntent::Create).await {
+            Err(ref error) if retry_existing && branch_already_exists(error) => {
+                create(false).await?
+            }
+            result => result?,
+        };
+        let ResponsePayload::WorktreeProvisioned(provisioned) = result else {
+            return Err(typed_actions::unexpected("worktree creation"));
+        };
+        let workspace = load_workspace(conn, provisioned.workspace_id).await?;
+        return Ok((workspace, Some(provisioned.outcomes)));
+    }
     if conn.supports("worktree.create") {
         let result = provision_result(
             conn,

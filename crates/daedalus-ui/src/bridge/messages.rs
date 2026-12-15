@@ -213,11 +213,18 @@ pub enum UiCommand {
         root_dir: PathBuf,
         agent_preset: AgentPreset,
     },
+    PreviewWorktree {
+        ticket: u64,
+        repo_dir: PathBuf,
+        branch: String,
+        parent: Option<PathBuf>,
+    },
     DiscoverWorktrees {
         session: u64,
         repo_dir: PathBuf,
     },
     CreateWorktreeWorkspace {
+        preview: Option<daedalus_proto::WorktreeDestination>,
         session: u64,
         repo_dir: PathBuf,
         branch: String,
@@ -509,6 +516,11 @@ pub enum UiEvent {
         pane_id: PaneId,
         ticket: u64,
         outcome: TerminalResizeOutcome,
+    },
+    WorktreePreviewCapability(bool),
+    WorktreePreview {
+        ticket: u64,
+        result: Result<PathBuf, String>,
     },
     WorktreeDiscoveryCapability(bool),
     WorktreesDiscovered {

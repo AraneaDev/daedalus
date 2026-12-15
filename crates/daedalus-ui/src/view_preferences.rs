@@ -64,6 +64,14 @@ impl ViewPreferences {
         write(&self.profile.join("theme.json"), &theme.as_str())
     }
 
+    pub fn worktree_parent(&self) -> Option<PathBuf> {
+        read::<Option<PathBuf>>(&self.workspaces.join("worktree-parent.json")).flatten()
+    }
+
+    pub fn save_worktree_parent(&self, parent: Option<&Path>) -> Result<(), String> {
+        write(&self.workspaces.join("worktree-parent.json"), &parent)
+    }
+
     pub fn default_agent(&self) -> Option<AgentPreset> {
         AgentPreset::from_cli_name(&read::<String>(&self.profile.join("default-agent.json"))?)
     }
@@ -180,4 +188,22 @@ mod tests {
         assert_eq!(other_profile.terminal_font_size(), None);
         assert_eq!(other_profile.last_team_shape(), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn worktree_parent_is_scoped_to_endpoint_and_can_be_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile.toml");
+    let prefs = || ViewPreferences::new(&profile, Path::new("local"));
+    let parent = dir.path().join("Work trees");
+    assert_eq!(prefs().worktree_parent(), None);
+    prefs().save_worktree_parent(Some(&parent)).unwrap();
+    assert_eq!(prefs().worktree_parent(), Some(parent));
+    assert_eq!(
+        ViewPreferences::new(&profile, Path::new("other")).worktree_parent(),
+        None
+    );
+    prefs().save_worktree_parent(None).unwrap();
+    assert_eq!(prefs().worktree_parent(), None);
 }

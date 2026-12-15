@@ -35,6 +35,7 @@ impl DaedalusApp {
             self.state.restore_panel_focus(focused);
         }
         self.state.connection = ConnectionState::Connected;
+        self.refresh_worktree_preview();
         if self.state.workspace_list_loaded {
             self.observe_inbox_alerts();
         }
@@ -288,6 +289,12 @@ impl DaedalusApp {
                 outcome,
             } => {
                 self.terminal_resize_finished(pane_id, ticket, outcome);
+            }
+            UiEvent::WorktreePreviewCapability(supported) => {
+                self.state.daemon_features.worktree_preview = supported;
+            }
+            UiEvent::WorktreePreview { ticket, result } => {
+                self.state.worktree_modal.finish_preview(ticket, result);
             }
             UiEvent::WorktreeDiscoveryCapability(supported) => {
                 self.state.daemon_features.worktree_discovery = supported;
