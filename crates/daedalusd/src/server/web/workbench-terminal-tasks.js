@@ -102,7 +102,7 @@ export function createTerminalTasks({
     if (!active()) v.tab = "";
     if (session.paneId && !parked(session.paneId)) follow(session.paneId);
     const lostFocus = parked(session.paneId) && document.activeElement === byId("terminal-capture");
-    if (lostFocus) document.activeElement.blur();
+    // render switches panes and retires the IME range before moving focus.
     render();
     if (lostFocus) byId("organize-terminals").focus({ preventScroll: true });
   }

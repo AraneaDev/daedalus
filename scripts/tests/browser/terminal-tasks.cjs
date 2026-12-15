@@ -189,3 +189,17 @@ test("remote removal of the focused pane suspends typing until deliberate select
   assert.notEqual(await page.evaluate(() => document.activeElement.id), "terminal-capture");
   assert(!calls.some(({ request }) => request.action === "terminal.input"));
 });
+
+test("remote parking retires trusted IME text before focus changes", async (t) => {
+  const { page, state, calls } = await launch(t, empty());
+  await active(page, fixture.pane);
+  await page.locator("#terminal-capture").focus();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "漢", selectionStart: 1, selectionEnd: 1 });
+  state.tasks = { ...empty(), revision: 2, parked: [fixture.pane] };
+  state.eventGap = true;
+  await active(page, secondPane);
+  await page.keyboard.press("a");
+  assert.notEqual(await page.evaluate(() => document.activeElement.id), "terminal-capture");
+  assert(!calls.some(({ request }) => request.action === "terminal.input"));
+});
