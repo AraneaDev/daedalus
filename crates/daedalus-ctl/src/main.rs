@@ -56,6 +56,8 @@ fn accepts_workspace_update_and_widget_creation() {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Capture one local Daedalus window to a new PNG.
+    Screenshot(commands::screenshot::Options),
     /// Manage saved SSH hosts for this profile.
     Host {
         #[command(subcommand)]
@@ -463,6 +465,22 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
     let profile = cli
         .config
         .unwrap_or_else(daedalus_proto::default_config_file_path);
+    if let Commands::Screenshot(options) = cli.command {
+        if cli.host.is_some() || dae {
+            return Err("Screenshots require the local desktop CLI.".into());
+        }
+        return commands::screenshot::execute(options).await;
+    }
+    if let Commands::Rpc {
+        action: commands::rpc_actions::Command::Openrpc,
+    } = cli.command
+    {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&daedalus_proto::actions_v2::openrpc())?
+        );
+        return Ok(());
+    }
     if let Commands::Host { action } = cli.command {
         if cli.host.is_some() {
             return Err("host management does not accept --host".into());
@@ -558,6 +576,13 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         Commands::Events { pane, json } => {
             commands::diagnostics::events(&mut client, pane, json).await?
         }
+        Commands::Screenshot(_)
+        | Commands::Rpc {
+            action: commands::rpc_actions::Command::Openrpc,
+        } => unreachable!("local commands exit before daemon connect"),
+        Commands::Rpc {
+            action: commands::rpc_actions::Command::Stdio,
+        } => commands::stdio::run(&mut client).await?,
         Commands::Host { .. } => unreachable!("host commands exit before daemon connect"),
         Commands::Service { .. } => unreachable!("service commands exit before daemon connect"),
     }

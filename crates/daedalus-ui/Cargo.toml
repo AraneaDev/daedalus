@@ -16,6 +16,7 @@ bytemuck.workspace = true
 clap.workspace = true
 daedalus-proto = { path = "../daedalus-proto" }
 glyphon.workspace = true
+png = "0.18"
 serde.workspace = true
 serde_json.workspace = true
 shell-words = "1"

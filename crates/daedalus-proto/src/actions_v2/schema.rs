@@ -214,6 +214,10 @@ shape!(
     fields(json!({"epoch": Uuid::shape(), "sequence": u64::shape()}))
 );
 
+record!(super::ActionEvent {
+    cursor: EventCursor, workspace_id: Option<WorkspaceId>, action: String, origin: crate::actions::ActionOrigin
+});
+
 pub(super) fn definition(kind: ActionKind, mut request: Value) -> ActionDefinition {
     let id = kind.id();
     let mutates = kind.mutates();
@@ -262,11 +266,12 @@ pub(super) fn definition(kind: ActionKind, mut request: Value) -> ActionDefiniti
     if session_required {
         required.push("session_id".into());
     }
+    let non_nil_id = || json!({"type":"string","format":"uuid","not":{"const":Uuid::nil()}});
     let input_schema = object(
         json!({
             "request": request,
-            "request_id": if mutates { Uuid::shape() } else { Option::<Uuid>::shape() },
-            "session_id": if session_required { Uuid::shape() } else { Option::<Uuid>::shape() }
+            "request_id": if mutates { non_nil_id() } else { Option::<Uuid>::shape() },
+            "session_id": if kind.is_client_local() { non_nil_id() } else if session_required { Uuid::shape() } else { Option::<Uuid>::shape() }
         }),
         required,
     );
@@ -632,6 +637,9 @@ pub(super) fn accepts_reply(shape: &Value, value: &Value) -> bool {
 }
 
 fn matches_value(shape: &Value, value: &Value, check_formats: bool) -> bool {
+    if shape["not"].get("const") == Some(value) {
+        return false;
+    }
     if let Some(alternatives) = shape["anyOf"].as_array() {
         return alternatives
             .iter()
