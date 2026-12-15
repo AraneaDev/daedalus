@@ -266,8 +266,8 @@ async fn widget_socket_surfaces_authentication_and_protocol_failures() {
     let (mut listener, endpoint) = listener().await;
     for (response, expected) in [
         (
-            Err(ProtoError::Unauthorized("rejected".into())),
-            "unauthorized: rejected",
+            Err(ProtoError::Unauthorized("echo fixture".into())),
+            "Authentication failed",
         ),
         (
             Ok(ResponsePayload::WidgetResults(vec![])),
@@ -294,7 +294,9 @@ async fn widget_socket_surfaces_authentication_and_protocol_failures() {
             )
         })
         .await;
-        assert!(result.unwrap_err().contains(expected));
+        let error = result.unwrap_err();
+        assert!(error.contains(expected));
+        assert!(!error.contains("fixture"));
     }
 
     let exchange = async {

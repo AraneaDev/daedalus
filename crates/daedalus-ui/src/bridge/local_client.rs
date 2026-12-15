@@ -94,8 +94,9 @@ impl ControlConnection {
                 .call(ClientMessage::Authenticate {
                     token: token.to_owned(),
                 })
-                .await?
-                .map_err(|error| error.to_string())?
+                .await
+                .map_err(|_| "Local approval authentication failed.")?
+                .map_err(|_| "Local approval authentication failed.")?
                 != ResponsePayload::Ok
         {
             return Err("Unexpected local approval authentication reply.".into());

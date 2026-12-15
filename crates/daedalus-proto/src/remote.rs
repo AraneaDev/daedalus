@@ -233,6 +233,17 @@ impl SshTunnel {
         .await
     }
 
+    /// Background observers must never prompt for passwords or host keys.
+    pub async fn start_background(target: SshTarget) -> std::io::Result<Self> {
+        Self::start_with_command(target, TUNNEL_READY_TIMEOUT, |target, port| {
+            let mut cmd = Command::new("ssh");
+            cmd.args(["-o", "BatchMode=yes"])
+                .args(build_ssh_forward_args(target, port));
+            cmd
+        })
+        .await
+    }
+
     async fn start_with_command(
         target: SshTarget,
         timeout: Duration,
@@ -241,9 +252,10 @@ impl SshTunnel {
         let reservation = reserve_local_port()?;
         let local_port = reservation.local_addr()?.port();
 
-        let mut cmd = tokio::process::Command::from(command(&target, local_port));
-        cmd.env_remove("DAEDALUS_AUTH_TOKEN")
-            .stdin(Stdio::null())
+        let mut child_command = command(&target, local_port);
+        crate::hosts::scrub_credentials(&mut child_command);
+        let mut cmd = tokio::process::Command::from(child_command);
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .kill_on_drop(true);
 

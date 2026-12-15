@@ -90,6 +90,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn handle_daemon_event(&mut self, event: UiEvent) {
+        self.observe_machine_event(&event);
         let ctx = self.before_daemon_event(&event);
         let refresh_tasks = matches!(
             &event,
@@ -548,6 +549,7 @@ impl DaedalusApp {
             self.refresh_tasks();
         }
         self.after_daemon_event(ctx);
+        self.resolve_machine_target();
     }
 
     fn before_daemon_event(&mut self, event: &UiEvent) -> EventCtx {

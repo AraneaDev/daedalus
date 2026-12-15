@@ -118,3 +118,47 @@ connection. Reconnect with the same command. Web links open in your local browse
 PNG previews, the daemon reads the file from the workspace on its host and sends the preview to
 the client. See [terminal links and image previews](workspaces.md#terminal-links-and-image-previews)
 for details.
+
+## Saved machines
+
+Open **Machines** from the desktop command palette. Add an SSH endpoint, give it a
+name and optionally supply the name of a token variable. Added machines connect for
+read-only monitoring. They need a running daemon and non-interactive SSH access.
+Use **Test connection** to check an endpoint. Disable monitoring to disconnect an
+inactive machine. Switch to another machine before disabling or removing the current one.
+
+The CLI shares the same directory of machines. For example, with a remote Unix socket
+that does not require a token, run the following commands.
+
+```sh
+daedalus-ctl host add Build ssh://devbox/run/user/1000/daedalus/daedalusd.sock
+daedalus-ctl host test Build
+daedalus-ctl --host Build workspace list
+daedalus-ctl host rename Build Builder
+daedalus-ctl host disable Builder
+daedalus-ctl host list
+daedalus-ctl host remove Builder
+```
+
+For a token-protected endpoint, populate a variable such as
+`DAEDALUS_HOST_TOKEN_BUILD` in the client environment before starting the desktop or
+CLI. Pass `--token-env DAEDALUS_HOST_TOKEN_BUILD` to `host add`. The catalog stores
+the variable name only. The primary connection's `DAEDALUS_AUTH_TOKEN` stays with
+that endpoint. Selecting a saved machine with a missing variable fails.
+
+Both clients use the file next to the selected configuration, for example
+`config.hosts.json` for `config.toml`. Use the same `--config` path in both clients.
+Restart the desktop to load CLI edits and changed environment variables.
+
+**Import** and `daedalus-ctl host import` read literal aliases from `~/.ssh/config`.
+Review each imported alias before enabling it. Check the SSH configuration as well,
+including proxy commands. An alias without a socket path uses the remote TCP default.
+For a custom socket or token variable, remove the imported entry and add the endpoint
+explicitly. An explicit CLI `--host` or test can reach a disabled entry.
+
+Search by machine, workspace or pane. The picker prioritizes pins and attention across
+hosts. Refresh the list to see changes while it is open. Selecting a result changes the
+active connection in this window. Terminal input, launches and image transfers go to
+the selected daemon. Pending actions are never retried on another machine. If a target
+disappears, reopen Machines and select a current terminal. When a reply is interrupted,
+check the original terminal before deciding whether to resend it.

@@ -477,7 +477,10 @@ test("side panels persist by assignment, route input to three agents and restore
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   const settings = page.getByRole("dialog", { name: "Workspace settings" });
-  const open = () => page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const open = async () => {
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    await settings.locator("#settings-save:enabled").waitFor();
+  };
   const upper = settings.getByLabel("Upper panel");
   const lower = settings.getByLabel("Lower panel");
   const save = settings.getByRole("button", { name: "Save shared settings" });
@@ -557,6 +560,8 @@ test("missing and unlaunched side presets never select similarly named terminals
   assert.equal(await page.locator("#pane-id").textContent(), runner.id);
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   const lower = page.getByLabel("Lower panel", { exact: true }).and(page.locator("select"));
+  // The dialog opens before the shared draft and its preset options arrive.
+  await page.locator("#settings-save:enabled").waitFor();
   assert.equal(await lower.inputValue(), "removed");
   assert.match(await lower.locator("option:checked").textContent(), /Missing preset/);
 });

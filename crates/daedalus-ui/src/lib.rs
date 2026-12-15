@@ -10,6 +10,7 @@ pub mod layout;
 mod layout_metrics;
 pub mod links;
 pub mod local_document;
+pub mod machines;
 pub mod output_opener;
 pub mod pane_view;
 pub mod personalization;
