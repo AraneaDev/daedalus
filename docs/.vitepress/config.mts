@@ -10,6 +10,7 @@ const cardAlt = "Daedalus — A workspace for each Git branch"
 export default defineConfig({
   srcExclude: ['superpowers/**'],
   title: 'Daedalus',
+  appearance: 'dark',
   description: 'A workbench for coding agents, development services, and tests.',
   base,
   head: [

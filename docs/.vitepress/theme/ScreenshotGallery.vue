@@ -25,7 +25,7 @@ function openScreenshot(event: MouseEvent) {
   if (!button || !dialog.value || dialog.value.open) return
 
   const pageScreenshots = Array.from(document.querySelectorAll<HTMLButtonElement>(
-    '.vp-doc button.screenshot-trigger, .workbench-preview button.screenshot-trigger',
+    '.vp-doc button.screenshot-trigger',
   )).flatMap((trigger) => {
     const image = trigger.querySelector('img')
     if (!image || !trigger.getClientRects().length) return []
@@ -109,15 +109,6 @@ onUnmounted(() => document.removeEventListener('click', openScreenshot))
 .screenshot-trigger:focus-visible {
   outline: 2px solid var(--vp-c-brand-1);
   outline-offset: 3px;
-}
-
-.workbench-preview .screenshot-trigger {
-  width: 100%;
-}
-
-.workbench-preview .screenshot-trigger:focus-visible {
-  outline-color: var(--daedalus-mint);
-  outline-offset: -3px;
 }
 
 html:has(.screenshot-gallery[open]) {

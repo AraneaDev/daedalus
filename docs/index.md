@@ -4,7 +4,7 @@ title: Daedalus
 
 hero:
   name: Daedalus
-  text: A workbench for coding agents
+  text: A workspace for each Git branch
   tagline: Run agents, services, and tests in isolated Git worktrees. Reconnect from the desktop or browser.
   actions:
     - theme: brand
@@ -13,18 +13,33 @@ hero:
     - theme: alt
       text: Download
       link: https://github.com/AraneaDev/daedalus/releases/latest
-
-features:
-  - title: Workspaces and terminals
-    details: Keep each branch’s shells, services, and test runs together.
-    link: /guide/workspaces
-    linkText: Set up a worktree
-  - title: Agent coordination
-    details: Assign work to agents and review task approvals on the Agent Board.
-    link: /guide/agent-coordination
-    linkText: Use the Agent Board
-  - title: Browser workbench
-    details: Reconnect to your local daemon and pick up running terminals in a browser.
-    link: /guide/browser
-    linkText: Open the browser workbench
 ---
+
+![Daedalus desktop with a Git diff, service output and test results alongside the agent](./screenshots/desktop-workbench.png)
+
+One workspace keeps a branch, its agent, services and test results together.
+
+## Open a branch without disturbing your current work
+
+1. [Install Daedalus](./guide/getting-started.md) and choose a project directory on the daemon host.
+2. Select **Review setup** and check the suggested commands. When you open the workspace,
+   only the agent starts by default.
+3. Choose **Run tests** when you want to check the branch. Use **Split terminals** to
+   watch the test output alongside the agent.
+
+![Setup review shows the proposed commands before the workspace opens](./screenshots/desktop-setup-review.png)
+
+## Start with a shell
+
+From an existing repository, open a workspace with a shell as the agent.
+
+```sh
+daedalus-ui --dir . --agent shell
+```
+
+- [Workspaces and terminals](./guide/workspaces.md) explains how to set up a separate Git
+  worktree for another branch.
+- [Agent coordination](./guide/agent-coordination.md) shows how to assign tasks and review
+  approvals on the Agent Board.
+- [Browser workbench](./guide/browser.md) explains how to reconnect to the daemon and pick
+  up running terminals.
