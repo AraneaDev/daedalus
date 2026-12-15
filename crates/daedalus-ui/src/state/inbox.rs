@@ -2,6 +2,7 @@
 //! A palette row gets a stable opaque handle while its exact target remains present.
 mod alerts;
 mod rail;
+pub use alerts::AlertReceipts;
 pub use rail::{AgentGroup, AgentRow};
 
 use super::{AppState, ConnectionState, GlobalCommand, WorkspaceView};

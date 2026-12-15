@@ -9,7 +9,7 @@ use daedalus_ui::{
     config::UiConfig,
     layout::HitTarget,
     machines::{HostSnapshot, MachineEndpoint, Monitor},
-    state::inbox::InboxStatus,
+    state::inbox::{AlertReceipts, InboxStatus},
     theme::Theme,
 };
 use std::{
@@ -67,6 +67,7 @@ pub(super) struct Machines {
     watches: HashMap<Uuid, Watch>,
     snapshots: HashMap<Uuid, HostSnapshot>,
     errors: HashMap<Uuid, String>,
+    inactive_receipts: HashMap<Uuid, AlertReceipts>,
 
     pending: Option<(WorkspaceId, Option<PaneId>)>,
     require_selection: bool,
@@ -88,6 +89,7 @@ impl Machines {
             watches: HashMap::new(),
             snapshots: HashMap::new(),
             errors: HashMap::new(),
+            inactive_receipts: HashMap::new(),
             pending: None,
             require_selection: false,
             awaiting_navigation: None,
@@ -214,6 +216,9 @@ impl DaedalusApp {
             return Err("Switch machines before removing or disabling this host.".into());
         }
         let book = HostBook::edit(&self.machines.profile, edit)?;
+        self.machines
+            .inactive_receipts
+            .retain(|id, _| *id == PRIMARY || book.hosts.iter().any(|host| host.id == *id));
         self.machines.book = book;
         self.machines.read_error = None;
         if !self.machines.enabled(active) {
@@ -420,8 +425,16 @@ impl DaedalusApp {
         if let Some(window) = &next.window {
             window.set_title("Daedalus Workbench");
         }
+        // Outstanding helpers still hold permits from this window's delivery
+        // instance. Switching machines must not create another pool for them.
+        std::mem::swap(&mut self.notify, &mut next.notify);
         std::mem::swap(&mut self.machines, &mut next.machines);
         let m = &mut next.machines;
+        m.inactive_receipts
+            .insert(m.active, self.state.inbox.take_alert_receipts());
+        if let Some(receipts) = m.inactive_receipts.remove(&id) {
+            next.state.inbox.restore_alert_receipts(receipts);
+        }
         m.generation = Uuid::new_v4();
         m.active = id;
         m.connection = None;

@@ -357,3 +357,65 @@ fn phase_05_alert_test_command_has_no_target() {
     assert_eq!(w.app.state.focused_pane_id(), before);
     assert!(w.idle());
 }
+
+fn second_machine(w: &mut Workbench) -> uuid::Uuid {
+    std::fs::write(&w.app.machines.profile, "desktop_notifications = true").unwrap();
+    w.app
+        .edit_machine(daedalus_proto::hosts::HostEdit::Add {
+            name: "Build".into(),
+            endpoint: "ssh://build".into(),
+            token_env: None,
+        })
+        .unwrap();
+    w.app.machine_rows()[1].id
+}
+
+#[test]
+fn phase_05_alert_machine_round_trip_preserves_only_receipts() {
+    for status in [ProgramState::Blocked, ProgramState::Done] {
+        let (mut w, mut list) = setup();
+        let remote = second_machine(&mut w);
+        let alerts = capture_alerts(&mut w);
+        report(&mut list, status, 1);
+        refresh(&mut w, &list);
+        let old = alerts.try_recv().unwrap().unwrap();
+        for machine in [remote, uuid::Uuid::nil()] {
+            w.app.choose_machine(machine, None, None, None);
+            w.app
+                .handle_daemon_event(UiEvent::WorkspacesLoaded(list.clone()));
+            w.app.handle_daemon_event(UiEvent::Connected);
+            assert!(!w.app.activate_alert(old.clone()));
+            // The same pane IDs on a different machine describe an independent event.
+            assert_eq!(w.app.state.toast.inbox_target.is_some(), machine == remote);
+        }
+        let other = alerts.try_recv().unwrap().unwrap();
+        assert_eq!(other.machine, remote);
+        assert!(!w.app.activate_alert(other));
+        assert!(alerts.try_recv().is_err());
+        report(&mut list, status, 2);
+        refresh(&mut w, &list);
+        assert!(w.app.activate_alert(alerts.try_recv().unwrap().unwrap()));
+    }
+}
+
+#[test]
+fn phase_05_alert_machine_switch_keeps_delivery_budget() {
+    let (mut w, _) = setup();
+    let remote = second_machine(&mut w);
+    // Hold four fake helper permits across the switch. No OS helper runs.
+    let slots = Arc::new(tokio::sync::Semaphore::new(4));
+    let (tx, rx) = channel();
+    w.app.notify = Box::new(move |_, _| {
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            return false;
+        };
+        tx.send(slot).is_ok()
+    });
+    for _ in 0..4 {
+        assert!((w.app.notify)(None, "Test notification"));
+    }
+    w.app.choose_machine(remote, None, None, None);
+    assert!(!(w.app.notify)(None, "Test notification"));
+    drop(rx.try_recv().unwrap());
+    assert!((w.app.notify)(None, "Test notification"));
+}

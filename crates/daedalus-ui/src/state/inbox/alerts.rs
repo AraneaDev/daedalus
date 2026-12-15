@@ -12,6 +12,20 @@ struct Receipt {
     waiting: Option<InboxStatus>,
 }
 
+/// Only receipts travel between connections. The pending banners and desktop
+/// activation handles belong to the old connection and must be discarded.
+pub struct AlertReceipts(HashMap<(WorkspaceId, PaneId), Receipt>);
+
+impl super::Inbox {
+    pub fn take_alert_receipts(&mut self) -> AlertReceipts {
+        AlertReceipts(std::mem::take(&mut self.alerts.receipts))
+    }
+
+    pub fn restore_alert_receipts(&mut self, receipts: AlertReceipts) {
+        self.alerts.receipts = receipts.0;
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Alerts {
     receipts: HashMap<(WorkspaceId, PaneId), Receipt>,
