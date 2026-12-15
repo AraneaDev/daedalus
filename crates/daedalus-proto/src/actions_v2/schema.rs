@@ -370,6 +370,9 @@ fn description(kind: ActionKind) -> &'static str {
         ListFiles => "List a workspace directory or follow the selected terminal directory",
         PreviewFile => "Read up to 256 KiB of a workspace text file",
         ListChanges => "List Git changes for the selected terminal",
+        CommitAll => {
+            "Commit all reviewed changes in the selected terminal after explicit confirmation"
+        }
         PreviewDiff => "Read up to 256 KiB of a Git diff or untracked file",
         PreviewImage => "Read a preview of a daemon workspace image",
         RunWorkspaceAction => "Run an action declared in the workspace manifest",
@@ -561,6 +564,7 @@ fn output(kind: ActionKind) -> Value {
         ForwardFailure => result("forwarded", fields(json!({"exit_code": i32::shape()}))),
         ListFiles => result("files", super::FilePage::reply_shape()),
         ListChanges => result("changes", super::ChangeSet::reply_shape()),
+        CommitAll => result("committed", String::shape()),
         PreviewFile | PreviewDiff => result("file_preview", super::FilePreview::reply_shape()),
         PreviewImage => rpc(
             "ImagePreview",

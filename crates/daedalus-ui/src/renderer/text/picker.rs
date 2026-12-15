@@ -179,7 +179,9 @@ impl TextRenderer {
         let s = layout.unit;
         let font_scale = s / self.scale_factor;
         if palette && state.action_palette.has_query() {
-            let (title, hint) = if let Some(machine) = &state.action_palette.machine_picker {
+            let (title, hint) = if state.action_palette.is_commit_message() {
+                ("Commit all", "Enter a commit message")
+            } else if let Some(machine) = &state.action_palette.machine_picker {
                 (machine.title, machine.hint)
             } else if let Some(task) = &state.action_palette.task_picker {
                 task.labels()

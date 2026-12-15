@@ -180,3 +180,76 @@ test("Changes discards a pending diff after switching worktrees", async (t) => {
   assert.equal(await page.textContent("#file-content"), "current");
   assert.deepEqual(errors, []);
 });
+
+test("Commit all requires explicit review and never replays an uncertain result", async (t) => {
+  const { page, calls, errors } = await start(t, structuredClone(userWorkspace), async (_, state) => {
+    state.files = () => folder("", []);
+    state.commitAll = () => null;
+    state.changes = () => ({ relative: "lib", branch: "review", head: "abcd1234", revision: "r1", entries: [
+      { path: "new <file>", old_path: null, index: "?", worktree: "?" },
+      { path: "deleted", old_path: null, index: " ", worktree: "D" },
+    ] });
+  });
+  const commits = () => calls.filter(({ request }) => request.action === "changes.commit_all");
+  await page.click("#toggle-files");
+  await page.click("#changes-mode");
+  await page.click("#commit-review");
+  const dialog = page.getByRole("dialog", { name: "Commit all changes" });
+  await dialog.getByText("new <file>", { exact: true }).waitFor();
+  await dialog.getByText("deleted", { exact: true }).waitFor();
+  assert.match(await dialog.textContent("#commit-target"), /lib.*review/);
+  const message = dialog.getByLabel("Commit message");
+  await message.fill("  ");
+  const confirm = dialog.getByRole("button", { name: "Commit all", exact: true });
+  assert(await confirm.isDisabled());
+  await message.fill("first try");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  assert.equal(commits().length, 0);
+  await page.click("#commit-review");
+  assert.equal(await message.inputValue(), "");
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.commitAttempts = 0;
+    window.fetch = (...args) => {
+      if (String(args[0]).endsWith("/changes.commit_all")) window.commitAttempts++;
+      return fetch(...args);
+    };
+  });
+  await message.fill("explicit approval");
+  await confirm.click();
+  await page.getByText(/Commit outcome unknown/).waitFor();
+  // Chromium may resend a POST on a broken pooled socket. The app must
+  // issue one fetch, with one stable identity for server deduplication.
+  assert.equal(await page.evaluate(() => window.commitAttempts), 1);
+  assert.equal(new Set(commits().map((c) => c.request_id)).size, 1);
+  assert(commits()[0].request_id);
+  assert.deepEqual(commits()[0].request, { action: "changes.commit_all",
+    workspace_id: fixture.workspace, pane_id: fixture.pane, revision: "r1", message: "explicit approval", confirmed: true });
+  assert(await page.locator("#commit-review").isHidden());
+  assert.deepEqual(errors, []);
+});
+
+test("Commit review is bound to the focused pane and clears after success", async (t) => {
+  const { page, state, calls, errors } = await start(t, structuredClone(userWorkspace), async (_, state) => {
+    state.files = () => folder("", []);
+    state.commitAll = () => "a".repeat(40);
+    state.changes = () => ({ relative: "", branch: "review", revision: "r1", entries: [
+      { path: "README.md", index: "M", worktree: "M" },
+    ] });
+  });
+  await page.click("#toggle-files");
+  await page.click("#changes-mode");
+  await page.click("#commit-review");
+  await page.fill("#commit-message", "old selection");
+  state.workspace.panes[0].cwd = "/another";
+  await page.evaluate(() => window.refreshWorkspace());
+  await page.locator("#commit-all").waitFor({ state: "hidden" });
+  await page.click("#commit-review");
+  assert.equal(await page.inputValue("#commit-message"), "");
+  await page.fill("#commit-message", "reviewed");
+  await page.click("#commit-confirm");
+  await page.getByText(/Committed aaaaaaaaaaaa/).waitFor();
+  assert.equal(calls.filter(({ request }) => request.action === "changes.commit_all").length, 1);
+  assert(await page.locator("#commit-review").isHidden());
+  assert.deepEqual(errors, []);
+});

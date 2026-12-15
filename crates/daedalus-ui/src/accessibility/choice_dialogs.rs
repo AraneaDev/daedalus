@@ -168,8 +168,14 @@ impl ChoiceControls {
                 character_index: run.character_lengths().len(),
             };
             let mut input = named(
-                Role::SearchInput,
-                if let Some(machine) = &state.action_palette.machine_picker {
+                if state.action_palette.is_commit_message() {
+                    Role::TextInput
+                } else {
+                    Role::SearchInput
+                },
+                if state.action_palette.is_commit_message() {
+                    "Commit message"
+                } else if let Some(machine) = &state.action_palette.machine_picker {
                     machine.hint
                 } else if let Some(task) = &state.action_palette.task_picker {
                     task.labels().1

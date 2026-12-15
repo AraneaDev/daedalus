@@ -442,3 +442,46 @@ fn phase_02_changes_navigation() {
     });
     assert!(!w.app.state.action_palette.open);
 }
+
+#[test]
+fn phase_03_commit_confirmation() {
+    use daedalus_proto::actions_v2::{ChangeSet, ChangedPath};
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![workspace("Review")]);
+    w.app.handle_daemon_event(UiEvent::FilesCapability(true));
+    w.app.handle_daemon_event(UiEvent::ChangesCapability(true));
+    w.app.handle_daemon_event(UiEvent::CommitCapability(true));
+    w.app.open_review(daedalus_ui::state::FileChoice::Changes);
+    let (ticket, _) = request(&w);
+    reply(
+        &mut w,
+        ticket,
+        FileReply::Changes(ChangeSet {
+            relative: String::new(),
+            branch: Some("topic".into()),
+            head: None,
+            revision: "abc".into(),
+            entries: vec![ChangedPath {
+                conflicted: false,
+                path: "new file".into(),
+                old_path: None,
+                index: "?".into(),
+                worktree: "?".into(),
+                staged: None,
+                unstaged: None,
+            }],
+        }),
+    );
+    choose(&mut w, "Commit all");
+    choose(&mut w, "Review included");
+    assert!(labels(&w)[0].contains("nonblank"));
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText("Review this".into()));
+    choose(&mut w, "Enter a nonblank");
+    assert!(labels(&w).iter().any(|l| l.contains("new file")));
+    assert_eq!(labels(&w)[0], "Cancel");
+    choose(&mut w, "Confirm commit all");
+    assert!(
+        matches!(request(&w).1,ActionRequest::CommitAll{message,revision,confirmed:true,..} if revision=="abc" && message=="Review this")
+    );
+}

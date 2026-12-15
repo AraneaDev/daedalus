@@ -235,6 +235,7 @@ define_actions! {
     ListFiles { workspace_id: WorkspaceId, pane_id: PaneId, relative: Option<String>, offset: usize } => "files.list", false;
     PreviewFile { workspace_id: WorkspaceId, pane_id: PaneId, relative: String } => "files.preview", false;
     ListChanges { workspace_id: WorkspaceId, pane_id: PaneId } => "changes.list", false;
+    CommitAll { workspace_id: WorkspaceId, pane_id: PaneId, revision: String, message: String, confirmed: bool } => "changes.commit_all", true;
     PreviewDiff { workspace_id: WorkspaceId, pane_id: PaneId, revision: String, path: String, section: DiffSection } => "changes.diff", false;
     PreviewImage { workspace_id: WorkspaceId, path: String } => "terminal.preview_image", false;
     RunWorkspaceAction { workspace_id: WorkspaceId, action_id: String } => "workspace.run_manifest_action", true;
@@ -372,6 +373,7 @@ pub enum ActionValue {
     Tasks(TerminalTasks),
     Files(FilePage),
     Changes(ChangeSet),
+    Committed(String),
     FilePreview(FilePreview),
     Automation(AutomationState),
     Terminal(TerminalUpdate),

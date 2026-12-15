@@ -160,6 +160,18 @@ async function main() {
       await changes.filter({ hasText: "Staged · A" }).click();
       await page.locator("#file-content").filter({ hasText: "+<b>plain text</b>" }).waitFor();
       assert.equal(await page.locator("#file-content b").count(), 0);
+      const git = (...args) => execFileSync("git", ["-C", project, ...args], { encoding: "utf8" });
+      git("config", "user.name", "Workspace fixture");
+      git("config", "user.email", "fixture@example.org");
+      git("config", "commit.gpgSign", "false");
+      git("config", "core.hooksPath", ".git/hooks");
+      await page.click("#commit-review");
+      await page.fill("#commit-message", "Include reviewed changes");
+      await page.click("#commit-confirm");
+      await page.locator("#files-status").filter({ hasText: /Committed [0-9a-f]{12}/ }).waitFor();
+      assert.equal(git("show", "HEAD:review notes/example.txt"), "working copy\n");
+      assert.equal(git("log", "-1", "--format=%s").trim(), "Include reviewed changes");
+      assert.equal(git("status", "--porcelain"), "");
       await page.keyboard.press("Escape");
       await page.locator("#review").waitFor({ state: "hidden" });
       assert.equal(await page.textContent("#pane-id"), pane);

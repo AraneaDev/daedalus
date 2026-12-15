@@ -2856,6 +2856,12 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 #review :is(h3, p) { margin: 0; }
 #review button[aria-pressed="true"] { color: var(--accent); background: var(--tint); }
 #changes-mode, #files-status { margin-inline-end: auto; }
+#commit-all > p, #commit-paths { margin-block: var(--space-2); overflow-wrap: anywhere; }
+#commit-target { color: var(--accent); }
+#commit-paths { max-height: 28dvh; overflow: auto; padding: var(--space-2); background: var(--header); }
+#commit-paths li { display: flex; gap: var(--space-2); white-space: pre-wrap; font-family: var(--mono); }
+#commit-paths small { color: var(--muted); min-inline-size: 3ch; }
+#commit-message { width: 100%; resize: vertical; }
 #files-path, #file-status, #files-list bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
 #files-path { color: var(--accent); }
 #files-fallback { color: var(--warning); }

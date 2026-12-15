@@ -94,5 +94,6 @@ pub struct DaemonFeatures {
     pub recovery: bool,
     pub files: bool,
     pub changes: bool,
+    pub commit_all: bool,
     pub workspace_activity: bool,
 }

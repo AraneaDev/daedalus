@@ -51,6 +51,9 @@ pub enum FileChoice {
     Text(usize),
     Preview(String, usize),
     Changes,
+    CommitMessage,
+    ReviewCommit,
+    ConfirmCommit,
     Diff {
         revision: String,
         path: String,

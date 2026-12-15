@@ -240,6 +240,9 @@ impl DaedalusApp {
                 notice,
             } => self.receive_recovery(workspace_id, session, result, notice),
             UiEvent::ChangesCapability(supported) => self.state.daemon_features.changes = supported,
+            UiEvent::CommitCapability(supported) => {
+                self.state.daemon_features.commit_all = supported
+            }
             UiEvent::FilesCapability(supported) => self.state.daemon_features.files = supported,
             UiEvent::FilesRead { ticket, result } => self.receive_files(ticket, result),
             UiEvent::JournalCapability(supported) => {

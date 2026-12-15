@@ -170,6 +170,27 @@ async fn execute_domain(
         ));
     }
     match request {
+        ActionRequest::CommitAll {
+            workspace_id,
+            pane_id,
+            revision,
+            message,
+            confirmed,
+        } => {
+            if !matches!(
+                origin,
+                ActionOrigin::Http | ActionOrigin::HumanAuthenticated
+            ) || session.is_none()
+                || !confirmed
+            {
+                return Err(ProtoError::Unauthorized(
+                    "Commit all requires a local human session and explicit confirmation.".into(),
+                ));
+            }
+            let value =
+                review::commit(registry, workspace_id, pane_id, &revision, &message).await?;
+            Ok((value, Some(workspace_id), true))
+        }
         ActionRequest::ListChanges {
             workspace_id,
             pane_id,

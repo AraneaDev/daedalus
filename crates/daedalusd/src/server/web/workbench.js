@@ -692,7 +692,7 @@ const { inspectWorkspaceFailure, showFailure } = createFailureView({
   terminal,
   workspaceRunner,
 });
-const review = createReview({ session, execute, supportsFiles: terminalTasks.supportsFiles, supportsChanges: terminalTasks.supportsChanges });
+const review = createReview({ session, execute, showDialog, supportsCommit: terminalTasks.supportsCommit, supportsFiles: terminalTasks.supportsFiles, supportsChanges: terminalTasks.supportsChanges });
 const imagePreview = createImagePreview({
   currentPane: () => session.paneId,
   currentWorkspace: () => session.activeWorkspace,

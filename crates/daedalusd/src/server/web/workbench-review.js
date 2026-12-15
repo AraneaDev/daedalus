@@ -1,6 +1,6 @@
 import { button, byId, element, on } from "./workbench-ui.js";
 
-export function createReview({ session, execute, supportsFiles, supportsChanges }) {
+export function createReview({ session, execute, showDialog, supportsCommit, supportsFiles, supportsChanges }) {
   const toggle = byId("toggle-files");
   const drawer = byId("review");
   const list = byId("files-list");
@@ -8,6 +8,11 @@ export function createReview({ session, execute, supportsFiles, supportsChanges 
   const status = byId("files-status");
   const detail = byId("file-status");
   const mode = byId("changes-mode");
+  const review = byId("commit-review");
+  const dialog = byId("commit-all");
+  const message = byId("commit-message");
+  const confirm = byId("commit-confirm");
+  let reviewed;
   let changes = false;
   let target;
   let page;
@@ -20,6 +25,9 @@ export function createReview({ session, execute, supportsFiles, supportsChanges 
   }
 
   function clearPage() {
+    reviewed = null;
+    review.hidden = true;
+    if (dialog.open) dialog.close();
     clearPreview();
     page = null;
     list.replaceChildren();
@@ -120,6 +128,10 @@ export function createReview({ session, execute, supportsFiles, supportsChanges 
     byId("files-path").textContent = [result.relative || "Workspace root", branch].join(" · ");
     const count = result.entries.length;
     status.textContent = count ? count + (count === 1 ? " changed file" : " changed files") : "Working tree clean";
+    if (supportsCommit() && count && result.branch && !result.entries.some((entry) => entry.conflicted)) {
+      reviewed = result;
+      review.hidden = false;
+    }
     const rows = [];
     function add(entry, section, label, stats) {
       const path = entry.old_path ? entry.old_path + " → " + entry.path : entry.path;
@@ -146,6 +158,57 @@ export function createReview({ session, execute, supportsFiles, supportsChanges 
     list.replaceChildren(...rows);
     list.scrollTop = 0;
   }
+
+  function validateMessage() {
+    const length = new TextEncoder().encode(message.value).length;
+    confirm.disabled = !message.value.trim() || length > 4096 || !!dialog.dataset.busy;
+    byId("commit-feedback").textContent = length > 4096 ? "Use a message of at most 4096 bytes." : "";
+  }
+
+  on("commit-message", "input", validateMessage);
+  on("commit-review", "click", () => {
+    if (!reviewed || !target || dialog.dataset.busy) return;
+    byId("commit-target").textContent = byId("files-path").textContent + " · " + reviewed.entries.length + " paths";
+    byId("commit-paths").replaceChildren(...reviewed.entries.map((entry) => {
+      const row = element("li");
+      const path = entry.old_path ? entry.old_path + " → " + entry.path : entry.path;
+      row.append(element("small", entry.index + entry.worktree), element("bdi", path));
+      return row;
+    }));
+    message.value = "";
+    validateMessage();
+    showDialog("commit-all", review);
+  });
+  on("commit-all", "close", () => {
+    message.value = "";
+    byId("commit-paths").replaceChildren();
+  });
+  on("commit-confirm", "click", async () => {
+    validateMessage();
+    if (confirm.disabled || !dialog.open || !reviewed || !target) return;
+    const selection = reviewed;
+    const { workspace_id, pane_id } = target;
+    dialog.dataset.busy = "true";
+    confirm.disabled = message.disabled = dialog.querySelector("[data-close]").disabled = true;
+    byId("commit-feedback").textContent = "Committing…";
+    let notice;
+    try {
+      const sha = await execute("changes.commit_all", {
+        workspace_id, pane_id, revision: selection.revision, message: message.value, confirmed: true,
+      }, { replayUnconfirmed: false });
+      notice = "Committed " + sha.slice(0, 12) + ".";
+    } catch (error) {
+      notice = error.unconfirmed ? "Commit outcome unknown. Check Git history before retrying." : error.message;
+    } finally {
+      delete dialog.dataset.busy;
+      message.disabled = dialog.querySelector("[data-close]").disabled = false;
+    }
+    if (reviewed !== selection) return;
+    sequence++;
+    clearPage();
+    status.textContent = notice + " Refresh to review the current changes.";
+    byId("files-follow").focus();
+  });
 
   function refresh() {
     byId("files-mode").setAttribute("aria-pressed", String(!changes));

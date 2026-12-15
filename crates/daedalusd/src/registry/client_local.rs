@@ -58,6 +58,7 @@ impl Request {
 pub(crate) struct DesktopRegistration {
     local: ClientLocal,
     pub(crate) owner: Uuid,
+    pub(crate) session_id: Uuid,
 }
 
 impl Drop for DesktopRegistration {
@@ -75,6 +76,7 @@ impl ClientLocal {
         let owner = self.register(id, ClientType::Desktop, true)?;
         Ok(DesktopRegistration {
             local: self.clone(),
+            session_id: id,
             owner,
         })
     }
@@ -112,6 +114,15 @@ impl ClientLocal {
             },
         );
         Ok(owner)
+    }
+
+    pub(crate) fn browser_connected(&self, id: Uuid) -> bool {
+        let mut state = self.lock();
+        state.sweep(Instant::now());
+        state
+            .sessions
+            .get(&id)
+            .is_some_and(|session| session.info.client_type == ClientType::Browser)
     }
 
     pub(crate) fn unavailable(&self, id: Uuid, action: &str) -> Option<&'static str> {

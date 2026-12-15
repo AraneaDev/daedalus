@@ -111,10 +111,17 @@ async fn dispatch(
                     .iter()
                     .filter(|id| standard || runner_action(id))
                     .filter(|id| {
+                        **id != "changes.commit_all" || origin == ActionOrigin::HumanAuthenticated
+                    })
+                    .filter(|id| {
                         cfg!(unix)
                             || !matches!(
                                 **id,
-                                "files.list" | "files.preview" | "changes.list" | "changes.diff"
+                                "files.list"
+                                    | "files.preview"
+                                    | "changes.list"
+                                    | "changes.diff"
+                                    | "changes.commit_all"
                             )
                     })
                     .map(|id| (*id).to_owned())

@@ -74,6 +74,7 @@ impl AppState {
         }
         self.daemon_features.files = false;
         self.daemon_features.changes = false;
+        self.daemon_features.commit_all = false;
         if self.action_palette.is_files() {
             self.action_palette.close();
         }

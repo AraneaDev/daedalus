@@ -18,6 +18,7 @@ pub(super) struct Read {
     session: u64,
     choice: FileChoice,
     preview: Option<FilePreview>,
+    reviewed: Option<ChangeSet>,
 }
 
 fn row(label: impl Into<String>, choice: FileChoice) -> SessionAction {
@@ -85,7 +86,7 @@ fn directory(page: FilePage, offset: usize) -> Vec<SessionAction> {
     rows
 }
 
-fn changes(set: ChangeSet) -> Vec<SessionAction> {
+fn changes(set: &ChangeSet) -> Vec<SessionAction> {
     let branch = set
         .branch
         .as_deref()
@@ -108,7 +109,7 @@ fn changes(set: ChangeSet) -> Vec<SessionAction> {
     if set.entries.is_empty() {
         rows.push(notice("Working tree clean."));
     }
-    for entry in set.entries {
+    for entry in &set.entries {
         let path = entry.path.escape_debug().to_string();
         let label = entry.old_path.as_ref().map_or_else(
             || path.clone(),
@@ -209,6 +210,85 @@ impl DaedalusApp {
         };
         let request = match &choice {
             FileChoice::Notice => return,
+            FileChoice::CommitMessage | FileChoice::ReviewCommit | FileChoice::ConfirmCommit => {
+                let Some(read) = &self.files else { return };
+                let Some(set) = &read.reviewed else { return };
+                if !self.state.daemon_features.commit_all
+                    || read.cwd != self.state.panes[&pane_id].summary.cwd
+                    || read.session != self.state.action_palette.session()
+                {
+                    return;
+                }
+                if choice == FileChoice::CommitMessage {
+                    self.state.action_palette.set_query(String::new());
+                    self.file_rows(vec![
+                        row("Review included files", FileChoice::ReviewCommit),
+                        row("Cancel", FileChoice::Changes),
+                    ]);
+                    return;
+                }
+                let message = self.state.action_palette.query.trim().to_owned();
+                if message.is_empty() {
+                    self.file_rows(vec![
+                        row(
+                            "Enter a nonblank message to continue",
+                            FileChoice::ReviewCommit,
+                        ),
+                        row("Cancel", FileChoice::Changes),
+                    ]);
+                    return;
+                }
+                if choice == FileChoice::ReviewCommit {
+                    let mut rows = vec![
+                        row("Cancel", FileChoice::Changes),
+                        notice(
+                            "Commit all working changes, including untracked files and deletions",
+                        ),
+                    ];
+                    let (width, height, scale) =
+                        self.viewport_metrics().map_or((680., 600., 1.), |v| {
+                            (v.size.width as f32, v.size.height as f32, v.scale_factor)
+                        });
+                    let layout = daedalus_ui::layout::picker::action_palette_choices_layout(
+                        width,
+                        height,
+                        scale,
+                        &self.state,
+                    );
+                    let mut add = |line: String| {
+                        rows.extend(file_preview_rows(&line, &layout).into_iter().map(notice))
+                    };
+                    add(format!(
+                        "{} · ./{}",
+                        set.branch.as_deref().unwrap_or_default().escape_debug(),
+                        set.relative.escape_debug()
+                    ));
+                    add(format!("Message · {}", message.escape_debug()));
+                    for entry in &set.entries {
+                        let old = entry
+                            .old_path
+                            .as_deref()
+                            .map_or_else(String::new, |name| format!("{} → ", name.escape_debug()));
+                        add(format!(
+                            "{}{} · {old}{}",
+                            entry.index,
+                            entry.worktree,
+                            entry.path.escape_debug()
+                        ));
+                    }
+                    rows.push(row("Confirm commit all", FileChoice::ConfirmCommit));
+                    self.file_rows(rows);
+                    return;
+                }
+                ActionRequest::CommitAll {
+                    workspace_id,
+                    pane_id,
+                    revision: set.revision.clone(),
+                    message,
+                    confirmed: true,
+                }
+            }
+
             FileChoice::Changes => ActionRequest::ListChanges {
                 workspace_id,
                 pane_id,
@@ -240,6 +320,7 @@ impl DaedalusApp {
                 relative: relative.clone(),
             },
         };
+        self.state.action_palette.query.clear();
         let ticket = Uuid::new_v4();
         self.files = Some(Read {
             ticket: Some(ticket),
@@ -248,6 +329,7 @@ impl DaedalusApp {
             session: self.state.action_palette.session(),
             choice,
             preview: None,
+            reviewed: None,
         });
         self.file_rows(vec![notice("Loading…")]);
         if !self.send_command(UiCommand::ReadFiles {
@@ -280,7 +362,27 @@ impl DaedalusApp {
                 }
                 rows
             }
-            (FileChoice::Changes, Ok(FileReply::Changes(set))) => changes(set),
+            (FileChoice::Changes, Ok(FileReply::Changes(set))) => {
+                let mut rows = changes(&set);
+                if self.state.daemon_features.commit_all
+                    && set.branch.is_some()
+                    && !set.entries.is_empty()
+                    && !set.entries.iter().any(|e| e.conflicted)
+                {
+                    rows.insert(2, row("Commit all…", FileChoice::CommitMessage));
+                    read.reviewed = Some(set);
+                }
+                rows
+            }
+            (FileChoice::ConfirmCommit, Ok(FileReply::Committed(id))) => vec![
+                notice(format!("Committed {id}")),
+                row("Refresh Changes", FileChoice::Changes),
+            ],
+            (FileChoice::ConfirmCommit, Err(error)) => vec![
+                notice(error),
+                notice("Check Git status before trying again."),
+                row("Refresh Changes", FileChoice::Changes),
+            ],
             (
                 FileChoice::Preview(..) | FileChoice::Diff { .. },
                 Ok(FileReply::Preview(preview)),

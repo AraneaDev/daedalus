@@ -151,6 +151,7 @@
               <div id="files-list" role="group" aria-labelledby="files-path"></div>
               <footer>
                 <span id="files-status" role="status"></span>
+                <button id="commit-review" type="button" aria-haspopup="dialog" hidden>Review commit…</button>
                 <button id="files-previous" type="button">Previous</button>
                 <button id="files-next" type="button">Next</button>
               </footer>
@@ -459,6 +460,20 @@
         </div>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="commit-all" aria-labelledby="commit-heading">
+    <h2 id="commit-heading" class="dialog-icon" data-icon="clipboard">Commit all changes</h2>
+    <p id="commit-target"></p>
+    <p>This stages all listed files, including untracked files and deletions. It also includes unstaged edits to partially staged files. Nothing will be pushed.</p>
+    <ul id="commit-paths" aria-label="Included paths" tabindex="0"></ul>
+    <label for="commit-message">Commit message</label>
+    <textarea id="commit-message" rows="3" maxlength="4096" autofocus></textarea>
+    <p id="commit-feedback" role="status"></p>
+    <div class="dialog-actions">
+      <button type="button" data-close>Cancel</button>
+      <button id="commit-confirm" class="primary" type="button" data-agent-action="changes.commit_all" disabled>Commit all</button>
+    </div>
   </dialog>
 
   <dialog id="setup-review" aria-labelledby="review-heading">

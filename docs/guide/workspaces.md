@@ -80,6 +80,27 @@ directory. To keep review bounded, it declines lists above 10,000 paths, Git sta
 or line counts above 1 MiB per command, or more than 128 MiB of changed working
 files to check for edits.
 
+### Commit everything you reviewed
+
+Use **Commit all** only in a checkout you trust. Git runs the repository’s hooks
+and configured signing tools on the daemon host. Review all listed paths, including
+deletions and untracked files. A partially staged file contributes its entire
+working copy. Ignored untracked files stay out. Enter a message, review the list
+and confirm. This creates a local commit on the displayed branch and never pushes.
+
+On desktop, run the Unix daemon with a distinct `DAEDALUS_HUMAN_TOKEN` and give
+the desktop the same value as its `DAEDALUS_AUTH_TOKEN`. Use a local Unix socket.
+Shared and automation credentials cannot commit. In the browser, open the daemon’s
+local launch URL with its launch token. A deliberately forwarded loopback port or
+Unix socket can appear local to the daemon. Keep these endpoints and credentials
+private and avoid forwarding them when using Commit all.
+
+Use Git directly for detached HEAD, sparse checkouts, conflicts, operations in
+progress or files whose staged bytes differ from the reviewed content. A rejected
+hook leaves your previous staging intact, though hooks can edit working files.
+After a timeout or lost connection, check `git log -1` and `git status` before
+reviewing again. Neither interface automatically retries the commit.
+
 ## Workspace settings and preferences
 
 Under **Workspace settings → This workspace**, open **Workspace** to rename the workspace,

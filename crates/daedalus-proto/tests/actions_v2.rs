@@ -471,3 +471,24 @@ fn phase_02_changes_schema() {
     request["section"] = json!("everything");
     assert!(ActionCall::from_json(json!({"request":request}).to_string().as_bytes()).is_err());
 }
+
+#[test]
+fn phase_03_commit_schema() {
+    use daedalus_proto::actions_v2::{catalog, reply_matches_schema};
+    let mut call = json!({"request_id":Uuid::new_v4(),"session_id":Uuid::new_v4(),"request":{"action":"changes.commit_all","workspace_id":Uuid::new_v4(),"pane_id":Uuid::new_v4(),"revision":"abc","message":"reviewed","confirmed":true}});
+    assert!(
+        ActionCall::from_json(call.to_string().as_bytes())
+            .unwrap()
+            .request
+            .mutates()
+    );
+    call["request"].as_object_mut().unwrap().remove("confirmed");
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_err());
+    let schema = catalog()
+        .into_iter()
+        .find(|a| a.id == "changes.commit_all")
+        .unwrap()
+        .output_schema;
+    let reply = json!({"result":{"type":"committed","value":"abc"},"cursor":{"epoch":Uuid::new_v4(),"sequence":0}});
+    assert!(reply_matches_schema(&schema, &reply));
+}

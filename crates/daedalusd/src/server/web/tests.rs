@@ -2694,3 +2694,49 @@ fn browser_footer_warning_default_matches_the_runner_presets() {
         }
     }
 }
+
+#[tokio::test]
+#[cfg(unix)]
+async fn phase_03_http_commit_requires_same_origin_launch_and_tab() {
+    let web = LiveWorkbench::start().await;
+    let session = uuid::Uuid::new_v4();
+    let path = "/api/v2/actions/changes.commit_all";
+    let body=json!({"session_id":session,"request_id":uuid::Uuid::new_v4(),"request":{"action":"changes.commit_all","workspace_id":uuid::Uuid::new_v4(),"pane_id":uuid::Uuid::new_v4(),"revision":"abc","message":"reviewed","confirmed":true}}).to_string();
+    for (token, origin) in [
+        (web.bearer.as_str(), false),
+        ("Bearer human-key", true),
+        ("Bearer shared-key", true),
+        ("Bearer automation-key", true),
+        (web.bearer.as_str(), true),
+    ] {
+        let mut headers = vec![
+            ("Content-Type", "application/json"),
+            ("Authorization", token),
+        ];
+        if origin {
+            headers.push(("Origin", web.routes.origin.as_str()));
+        }
+        assert_eq!(
+            web.request("POST", path, &headers, &body).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    web.routes
+        .registry
+        .register_browser(session, false)
+        .unwrap();
+    let reply = web
+        .request(
+            "POST",
+            path,
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", web.bearer.as_str()),
+                ("Origin", web.routes.origin.as_str()),
+            ],
+            &body,
+        )
+        .await;
+    assert_eq!(reply.status(), StatusCode::NOT_FOUND, "{}", reply.body());
+    web.stop().await;
+}

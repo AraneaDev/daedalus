@@ -39,7 +39,7 @@ fn denied() -> ProtoError {
 
 // Kill the whole command on timeout or excess output. No lossy UTF-8
 // conversion here, since two paths could otherwise become the same choice.
-async fn git(root: &File, args: &[&str], limit: usize) -> Result<Vec<u8>, ProtoError> {
+pub(super) fn command(root: &File) -> Result<Command, ProtoError> {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"GIT_") {
@@ -59,17 +59,21 @@ async fn git(root: &File, args: &[&str], limit: usize) -> Result<Vec<u8>, ProtoE
             "--no-optional-locks",
             "-c",
             "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
         ])
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .kill_on_drop(true);
+    Ok(command)
+}
+
+async fn git(root: &File, args: &[&str], limit: usize) -> Result<Vec<u8>, ProtoError> {
+    let mut command = command(root)?;
+    command.args(["-c", "core.hooksPath=/dev/null"]).args(args);
     let (mut child, tree) = ProcessTree::spawn(&mut command).await.map_err(io)?;
     tokio::time::timeout(Duration::from_secs(5), async move {
         let mut bytes = Vec::new();
@@ -94,7 +98,7 @@ async fn git(root: &File, args: &[&str], limit: usize) -> Result<Vec<u8>, ProtoE
     .map_err(|_| invalid("Git review timed out."))?
 }
 
-async fn records(root: &File, args: &[&str]) -> Result<String, ProtoError> {
+pub(super) async fn records(root: &File, args: &[&str]) -> Result<String, ProtoError> {
     let bytes = git(root, args, LIST_LIMIT).await?;
     if bytes.len() > LIST_LIMIT {
         return Err(invalid("Too many changes to review."));
@@ -102,9 +106,9 @@ async fn records(root: &File, args: &[&str]) -> Result<String, ProtoError> {
     String::from_utf8(bytes).map_err(|_| malformed())
 }
 
-struct Checkout {
-    path: PathBuf,
-    directory: File,
+pub(super) struct Checkout {
+    pub(super) path: PathBuf,
+    pub(super) directory: File,
 }
 
 impl Checkout {
@@ -117,7 +121,7 @@ impl Checkout {
     }
 }
 
-async fn checkout(workspace: &Path, cwd: Option<&Path>) -> Result<Checkout, ProtoError> {
+pub(super) async fn checkout(workspace: &Path, cwd: Option<&Path>) -> Result<Checkout, ProtoError> {
     let cwd = cwd.ok_or_else(denied)?;
     let terminal = open_workspace_path(
         workspace,
@@ -242,15 +246,29 @@ fn parse_status(status: &str, staged: &str, unstaged: &str) -> Result<ChangeSet,
 
 // Porcelain v2 includes HEAD and index blob IDs but omits working file
 // contents. Include them too, even when an edit preserves the line counts.
-fn revision(root: &Checkout, status: &str, entries: &[ChangedPath]) -> Result<String, ProtoError> {
+pub(super) type Manifest = HashMap<String, Option<(bool, [u8; 32])>>;
+
+fn revision(
+    root: &Checkout,
+    status: &str,
+    entries: &[ChangedPath],
+) -> Result<(String, Manifest), ProtoError> {
+    use std::os::unix::fs::MetadataExt;
+    let mut files = Manifest::new();
     use std::io::Read;
     let mut hash = Sha256::new();
     hash.update(root.path.as_os_str().as_encoded_bytes());
     hash.update([0]);
+    let meta = root.directory.metadata().map_err(io)?;
+    hash.update(meta.dev().to_be_bytes());
+    hash.update(meta.ino().to_be_bytes());
     hash.update(status.as_bytes());
     let mut budget = 128 * 1024 * 1024_u64;
     let mut buf = [0; 32 * 1024];
     for entry in entries {
+        if entry.worktree == "D" {
+            files.insert(entry.path.clone(), None);
+        }
         if matches!(entry.worktree.as_str(), " " | "D") {
             continue;
         }
@@ -259,7 +277,8 @@ fn revision(root: &Checkout, status: &str, entries: &[ChangedPath]) -> Result<St
             hash.update([0]);
             continue;
         };
-        hash.update([1]);
+        let executable = file.metadata().map_err(io)?.mode() & 0o100 != 0;
+        hash.update([1, u8::from(executable)]);
         let mut contents = Sha256::new();
         let mut reader = file.take(budget + 1);
         loop {
@@ -272,17 +291,23 @@ fn revision(root: &Checkout, status: &str, entries: &[ChangedPath]) -> Result<St
                 .ok_or_else(|| invalid("Changed working files exceed the 128 MiB review limit."))?;
             contents.update(&buf[..n]);
         }
-        hash.update(contents.finalize());
+        let digest: [u8; 32] = contents.finalize().into();
+        hash.update(digest);
+        files.insert(entry.path.clone(), Some((executable, digest)));
     }
     use std::fmt::Write;
     let mut revision = String::with_capacity(64);
     for byte in hash.finalize() {
         write!(revision, "{byte:02x}").unwrap();
     }
-    Ok(revision)
+    Ok((revision, files))
 }
 
 async fn changes(root: &Checkout) -> Result<ChangeSet, ProtoError> {
+    snapshot(root).await.map(|(set, _)| set)
+}
+
+pub(super) async fn snapshot(root: &Checkout) -> Result<(ChangeSet, Manifest), ProtoError> {
     let status = records(
         &root.directory,
         &[
@@ -307,8 +332,9 @@ async fn changes(root: &Checkout) -> Result<ChangeSet, ProtoError> {
     };
     tokio::task::spawn_blocking(move || {
         let mut set = parse_status(&status, &staged, &unstaged)?;
-        set.revision = revision(&root, &status, &set.entries)?;
-        Ok(set)
+        let (digest, files) = revision(&root, &status, &set.entries)?;
+        set.revision = digest;
+        Ok((set, files))
     })
     .await
     .map_err(|e| ProtoError::Internal(e.to_string()))?

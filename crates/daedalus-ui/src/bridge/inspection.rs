@@ -154,14 +154,22 @@ impl Lane {
             }
             UiCommand::ReadFiles { ticket, request } => {
                 let ticket = *ticket;
+                let committing = matches!(request.as_ref(), ActionRequest::CommitAll { .. });
                 let message = (matches!(
                     request.as_ref(),
                     ActionRequest::ListFiles { .. }
                         | ActionRequest::PreviewFile { .. }
                         | ActionRequest::ListChanges { .. }
                         | ActionRequest::PreviewDiff { .. }
+                        | ActionRequest::CommitAll { .. }
                 ) && conn.supports(request.id()))
-                .then(|| conn.action_message(*request.clone()));
+                .then(|| {
+                    let mut msg = conn.action_message(*request.clone());
+                    if committing && let ClientMessage::ExecuteActionV2(call) = &mut msg {
+                        call.session_id = Some(ticket);
+                    }
+                    msg
+                });
                 let endpoint = endpoint.to_owned();
                 let auth_token = auth_token.map(str::to_owned);
                 let task = tokio::spawn(async move {
@@ -170,8 +178,18 @@ impl Lane {
                         let mut stream =
                             background_rpc::connect(&endpoint, auth_token.as_deref(), "files")
                                 .await?;
-                        match background_rpc::call(&mut stream, "files", 2, request).await? {
+                        if committing {
+                            background_rpc::call(
+                                &mut stream,
+                                "commit",
+                                2,
+                                ClientMessage::RegisterDesktopClient { session_id: ticket },
+                            )
+                            .await?;
+                        }
+                        match background_rpc::call(&mut stream, "files", 3, request).await? {
                             ResponsePayload::ActionV2(reply) => match reply.result {
+                                ActionValue::Committed(id) => Ok(super::FileReply::Committed(id)),
                                 ActionValue::Changes(set) => Ok(super::FileReply::Changes(set)),
                                 ActionValue::Files(page) => Ok(super::FileReply::Page(page)),
                                 ActionValue::FilePreview(preview) => {

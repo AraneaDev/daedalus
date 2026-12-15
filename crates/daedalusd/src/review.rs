@@ -1,4 +1,4 @@
-//! Read-only workspace browsing. No path supplied by a client or a terminal
+//! Workspace browsing and explicit Git review. No path supplied by a client or a terminal
 //! is used as the root of a filesystem operation.
 use crate::file_read::open_workspace_path;
 use daedalus_proto::{
@@ -13,6 +13,7 @@ use nix::{
 use std::{io::Read, path::Path};
 
 pub(crate) mod changes;
+pub(crate) mod commit;
 
 const PAGE_SIZE: usize = 200;
 const TEXT_LIMIT: usize = 256 * 1024;

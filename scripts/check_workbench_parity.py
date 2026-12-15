@@ -21,6 +21,7 @@ FRAMED_ACTIONS = {
     "automation.rule",
     "automation.status",
     "changes.list",
+    "changes.commit_all",
     "changes.diff",
     "file.pick_save",
     "files.list",

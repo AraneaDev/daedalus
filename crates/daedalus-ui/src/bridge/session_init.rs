@@ -62,6 +62,11 @@ pub(super) async fn initialize_session(
     sink.emit(UiEvent::ChangesCapability(
         conn.supports("changes.list") && conn.supports("changes.diff"),
     ));
+    sink.emit(UiEvent::CommitCapability(
+        conn.supports("changes.commit_all")
+            && cfg!(unix)
+            && !config.socket_path.to_string_lossy().contains("://"),
+    ));
     sink.emit(UiEvent::PinCapability(conn.supports("terminal.set_pinned")));
     sink.emit(UiEvent::AgentPlanCapability(
         conn.supports("agent.plan.get") && conn.supports("agent.plan.apply"),
