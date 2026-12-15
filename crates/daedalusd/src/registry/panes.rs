@@ -523,6 +523,13 @@ impl Registry {
         merged_env.extend(pane_env);
 
         let resume = Session::recognize(role, command.as_deref());
+        let reporter = crate::agent_detector::session_provider(role, command.as_deref())
+            .filter(|_| resume.is_none())
+            .map(|provider| {
+                let token = uuid::Uuid::new_v4();
+                merged_env.insert("DAEDALUS_SESSION_TOKEN".into(), token.to_string());
+                (provider, token)
+            });
         let selected = cwd
             .as_deref()
             .filter(|_| command.is_none() || recovery.is_some())
@@ -626,6 +633,18 @@ impl Registry {
                 assignment_id: summary.assignment_id.clone(),
                 resume,
                 history: String::new(),
+                reporter,
+                previous: recovery
+                    .as_ref()
+                    .filter(|_| ws.recovery.history_enabled)
+                    .map(|old| {
+                        if old.previous.is_empty() {
+                            old.history.clone()
+                        } else {
+                            old.previous.clone()
+                        }
+                    })
+                    .unwrap_or_default(),
                 excluded: false,
                 captured: None,
                 resumed: recovery.is_some() && resume.is_some(),

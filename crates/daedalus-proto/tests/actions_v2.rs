@@ -341,7 +341,16 @@ fn recovery_requires_an_explicit_choice_and_never_accepts_session_or_command_ove
     for resume in [true, false] {
         call["request"]["resume"] = json!(resume);
         assert!(accepted(&call));
-        for key in ["session_id", "command", "argv", "cwd", "env"] {
+        for key in [
+            "session_id",
+            "provider",
+            "token",
+            "history",
+            "command",
+            "argv",
+            "cwd",
+            "env",
+        ] {
             let mut invalid = call.clone();
             invalid["request"][key] = json!("override");
             assert!(!accepted(&invalid));

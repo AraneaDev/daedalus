@@ -58,7 +58,7 @@ function choice(view, label, action, fields, warning) {
   return control;
 }
 
-function offer(view, entry) {
+function offer(view, entry, retains) {
   const section = element("section");
   const role = roleLabels[entry.role];
   const label = entry.name && entry.name !== role ? entry.name + " · " + role : role;
@@ -78,10 +78,11 @@ function offer(view, entry) {
   const pane_id = entry.pane_id;
   const controls = [];
   if (entry.available && view.supports.has("recovery.open")) {
+    const history = retains ? "Previous output stays read-only." : "Opening erases saved history.";
     controls.push(choice(view, "Open fresh shell", "recovery.open", { pane_id, resume: false },
-      entry.history && "Open a fresh shell and remove this terminal’s saved history?"));
+      entry.history && "Open a fresh shell? " + history));
     if (entry.resume) controls.push(choice(view, "Resume session", "recovery.open", { pane_id, resume: true },
-      entry.history && "Resume this session and remove the saved terminal output?"));
+      "Resume " + entry.resume + " in " + entry.cwd + "?" + (entry.history ? " " + history : "")));
   }
   if (view.supports.has("recovery.discard")) {
     controls.push(choice(view, "Discard", "recovery.discard", { pane_id }, "Discard this terminal and its saved history?"));
@@ -114,7 +115,9 @@ function groupControls(view, state) {
           entry.cwd, tasks.parked.includes(id) && "Stays parked", !entry.available && "Directory unavailable"];
         content.append(element("p", label.filter(Boolean).join(" · ")));
       }
-      content.append(element("p", "Fresh shells only. Opening a shell erases its saved history. Failed entries stay available."), confirm);
+      content.append(element("p", state.reopened ?
+        "Fresh shells only. Previous output stays read-only. Failed entries stay available." :
+        "Fresh shells only. Opening a shell erases its saved history. Failed entries stay available."), confirm);
       cancel.focus();
     });
     controls.push(review);
@@ -138,7 +141,16 @@ function render(view, state) {
   content.replaceChildren(element("p", "History recording is " + recording + ". Saved output may include secrets."),
     actions(...controls), element("p", entries.length ?
       "Opening a terminal uses its saved entry. Fresh shells start in the saved folder without running previous commands." :
-      "No saved terminals."), ...groupControls(view, state), ...entries.map((entry) => offer(view, entry)));
+      "No saved terminals."), ...groupControls(view, state), ...entries.map((entry) => offer(view, entry, state.reopened)));
+  for (const [id, history] of Object.entries(state.reopened || {})) {
+    const details = element("details");
+    const text = element("pre", history);
+    text.tabIndex = 0;
+    const label = element("summary", "Previous output (read-only) · #" + id.slice(0, 8));
+    label.title = id;
+    details.append(label, text, element("hr"), element("p", "Terminal restarted"));
+    content.append(details);
+  }
 }
 
 // Fetch only on an explicit visit. Invalidate the entire displayed list before

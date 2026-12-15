@@ -131,6 +131,8 @@ impl SavedLayout {
                             name: pane.name,
                             assignment_id: pane.assignment_id,
                             history: String::new(),
+                            reporter: None,
+                            previous: String::new(),
                             resume: None,
                             excluded: false,
                             captured: None,

@@ -34,6 +34,7 @@ pub enum RecoveryChoice {
     ConfirmGroup(usize),
     Inspect(PaneId),
     HistoryBack(PaneId),
+    Previous(usize),
     History(PaneId),
     Fresh(PaneId),
     Resume(PaneId),

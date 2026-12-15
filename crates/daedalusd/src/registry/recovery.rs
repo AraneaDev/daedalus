@@ -5,6 +5,35 @@ use daedalus_proto::actions_v2::{RecoveryEntry, RecoveryOutcome, RecoveryState};
 use daedalus_proto::{PaneId, PaneStatus, PaneSummary, ProtoError, WorkspaceId};
 
 impl Registry {
+    pub(crate) async fn report_session(
+        &self,
+        id: WorkspaceId,
+        pane: PaneId,
+        token: uuid::Uuid,
+        session: crate::recovery::Session,
+    ) -> Result<(), ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        let handle = self.get_pane(pane).await?;
+        if handle.workspace_id() != id
+            || matches!(handle.summary().await?.status, PaneStatus::Exited { .. })
+        {
+            return Ok(());
+        }
+        self.edit_recovery(id, |recovery, live| {
+            if live.contains(&pane)
+                && let Some(saved) = recovery.panes.iter_mut().find(|saved| saved.id == pane)
+                && saved.reporter == Some((session.provider(), token))
+                && saved.resume.is_none()
+            {
+                saved.resume = Some(session);
+                saved.reporter = None;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    }
+
     /// A native client may report an expired session after spawn has succeeded.
     /// Keep its terminal visible for inspection and offer only a fresh shell on failure.
     async fn recovery_offers(
@@ -54,7 +83,20 @@ impl Registry {
     }
 
     pub(crate) async fn recovery_list(&self, id: WorkspaceId) -> Result<RecoveryState, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
         let tasks = self.terminal_tasks(id).await?;
+        let reopened = self
+            .workspaces
+            .read()
+            .await
+            .get(&id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?
+            .recovery
+            .panes
+            .iter()
+            .filter(|pane| !pane.previous.is_empty())
+            .map(|pane| (pane.id.to_string(), pane.previous.clone()))
+            .collect();
         let (history_enabled, saved) = self.recovery_offers(id, None).await?;
         tokio::task::spawn_blocking(move || {
             let entries = saved
@@ -70,6 +112,7 @@ impl Registry {
                 })
                 .collect();
             RecoveryState {
+                reopened: Some(reopened),
                 tasks: Some(Box::new(tasks)),
                 history_enabled,
                 entries,
@@ -179,6 +222,7 @@ impl Registry {
             if enabled != Some(true) {
                 for pane in &mut recovery.panes {
                     pane.history.clear();
+                    pane.previous.clear();
                     pane.excluded = live.contains(&pane.id);
                 }
             }
@@ -205,7 +249,7 @@ impl Registry {
                 .chain(deferred.iter().map(|w| &w.recovery))
             {
                 for saved in &snapshot.panes {
-                    budget = budget.saturating_sub(saved.history.len());
+                    budget = budget.saturating_sub(saved.history.len() + saved.previous.len());
                     if let Some(handle) = panes.get(&saved.id) {
                         work.push((
                             handle.clone(),
@@ -248,8 +292,9 @@ impl Registry {
                 && !saved.excluded
                 && let Some((at, mut text)) = update.history
             {
-                budget += saved.history.len();
+                budget += saved.history.len() + saved.previous.len();
                 limit_history(&mut text, &mut budget);
+                crate::recovery::trim_previous(&mut saved.previous, &text, &mut budget);
                 changed |= saved.history != text;
                 saved.history = text;
                 saved.captured = Some(at);

@@ -321,6 +321,7 @@ record!(RecoveryState {
     entries: Vec<RecoveryEntry>,
 } optional {
     tasks: TerminalTasks,
+    reopened: BTreeMap<String,String>,
 });
 record!(RecoveryOutcome {
     pane_id: PaneId,

@@ -87,24 +87,61 @@ and recent workspace actions with their actors. **Copy diagnostics** copies the 
 After a daemon restart, open **Recovery** from Launch on desktop or Workspace actions
 in the browser. The workspace stays dormant until you choose what to open. You can
 inspect a saved terminal’s directory and any recorded output before deciding. Opening a
-terminal consumes its saved entry, so copy any history you want to keep first.
+terminal consumes its saved entry. Recorded output remains available in **Recovery**
+under **Previous output**, above the **Terminal restarted** divider.
 
 - **Open fresh shell** starts a new shell in the saved directory with the original role.
   Previously running commands, services and agents stay stopped. A missing directory
   must be restored before opening the shell. Refresh the list after restoring it.
 - **Review task** lists the saved terminals in a task, including parked terminals
   and unavailable directories. Choose **Open task shells** to start a fresh shell
-  for each listed terminal. This keeps the task layout and parking, clears saved
-  output for successful opens and leaves services and agents stopped. Check the
+  for each listed terminal. This keeps the task layout and parking and leaves
+  services and agents stopped. Check the
   result beside each terminal ID. If a folder is missing, restore it, refresh and
   review the task again. Only the remaining entries appear for retry.
 - **Resume** appears for a recognized agent session. Check the provider and session ID
-  before choosing it. Only the selected conversation is requested. Daedalus recognizes
+  and confirm that conversation, even with recording off. Daedalus recognizes
   direct launches with a specific UUID, such as `codex resume <uuid>`,
   `claude --session-id <uuid>` or `claude --resume <uuid>`. The provider must still have
   that conversation. A fresh shell is available without resuming an agent.
 - **Discard** removes that saved entry and its history. Closing a live terminal or
   deliberately stopping the workspace also removes the corresponding recovery entries.
+
+### Connect ordinary agent launches
+
+To make **Resume** available after launching plain `codex` or `claude`, configure
+a **SessionStart** command hook in [Codex](https://developers.openai.com/codex/hooks/)
+or [Claude Code](https://code.claude.com/docs/en/hooks). Use a trusted copy of
+[the reporting script](../../scripts/report-agent-session.py) and the daemon’s
+local events socket. For example, merge this into the provider’s hook settings
+on Linux, substituting your absolute paths. For Claude Code change `codex` to
+`claude`. On Windows use the daemon’s local events named pipe.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{
+      "matcher": "startup|resume",
+      "hooks": [{
+        "type": "command",
+        "command": "python3 -I /opt/daedalus/report-agent-session.py codex /run/user/1000/daedalus/events.sock"
+      }]
+    }]
+  }
+}
+```
+
+Launch the executable directly in an Agent pane. The script forwards the
+provider’s session UUID with the pane and workspace IDs and a one-use launch
+token. Keep that token private. Processes inside the agent pane can inherit
+it. Daedalus accepts the first matching report while the pane is live.
+Wrappers, missing reports and non-UUID identifiers leave only a fresh shell
+available. Session references work independently of output recording.
+
+After restarting the daemon, open **Recovery**, inspect the provider, UUID
+and folder, then select **Resume** and confirm. Daedalus runs only
+`codex resume <uuid>` or `claude --resume <uuid>`. If the provider no longer
+has the conversation and exits with an error, refresh to open a fresh shell.
 
 ### Restore an earlier layout
 
@@ -143,7 +180,10 @@ daemon's state files may be able to read it.
 The daemon saves recent rendered text about every 15 seconds and on normal shutdown.
 It keeps up to 256 rows and 16 KiB per terminal, with a 256 KiB limit across workspaces.
 After a crash the latest output or directory change may be missing.
-Saved history is read-only. Opening a shell never sends the saved text to it.
+Saved history is read-only. Opening a shell or agent never sends the saved text to it.
+After reopening, the previous preview stays in daemon memory until the next
+restart or terminal close. New output displaces the oldest preview rows
+within the same limits. Only the new terminal’s output is saved for the next restart.
 
 **Clear history** removes saved output and stops recording already-open terminals until
 they are relaunched. Turn recording off to remove saved output and stop recording future

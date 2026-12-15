@@ -13,7 +13,7 @@ const control = (parent, name) => parent.getByRole("button", { name, exact: true
 
 async function recovery(t, enabled = true, tasks) {
   const requests = [];
-  const saved = { history_enabled: enabled, entries: [{ ...agent, history: enabled ? hostile : "" }, service] };
+  const saved = { reopened: {}, history_enabled: enabled, entries: [{ ...agent, history: enabled ? hostile : "" }, service] };
   const result = await start(t, { ...userWorkspace, panes: [], default_panes_pending: true }, async (page, state) => {
     state.actions = tasks ? [...commands, "terminal.tasks", "recovery.group"] : commands;
     if (tasks) state.tasks = saved.tasks = tasks;
@@ -45,6 +45,7 @@ async function recovery(t, enabled = true, tasks) {
       }
       if (data.action === "recovery.history") saved.history_enabled = data.enabled;
       if (data.action === "recovery.clear" || !saved.history_enabled) {
+        saved.reopened = {};
         saved.entries = saved.entries.map((entry) => ({ ...entry, history: "" }));
       }
       if (data.pane_id) {
@@ -54,6 +55,7 @@ async function recovery(t, enabled = true, tasks) {
         }
         saved.entries = saved.entries.filter((entry) => entry !== offer);
         if (data.action === "recovery.open") {
+          if (offer.history) saved.reopened[spawnedPane] = offer.history;
           const pane = { ...userWorkspace.panes[0], id: spawnedPane, cwd: offer.cwd };
           state.workspace = { ...state.workspace, panes: [pane] };
           return send(rpc("PaneSpawned", pane));
@@ -99,6 +101,14 @@ test("recovery.list and recovery.open restore only the selected dormant terminal
   await page.locator("#workspace-actions").click();
   await page.locator("#open-recovery").click();
   await missing.waitFor();
+  await dialog.getByText(/Previous output \(read-only\)/).click();
+  assert.equal(await dialog.locator("pre").textContent(), hostile);
+  assert.equal(await dialog.locator("img").count(), 0);
+  await dialog.getByText("Terminal restarted").waitFor();
+  await control(dialog, "Clear history").click();
+  await control(dialog, "Confirm").click();
+  await control(dialog, "Refresh").waitFor();
+  assert.equal(await dialog.locator("pre").count(), 0);
   assert.deepEqual(errors, []);
 });
 
@@ -173,6 +183,9 @@ test("a failed agent resume still offers an explicit fresh shell", async (t) => 
   state.failResume = true;
   await page.locator("#empty-recovery").click();
   await control(review, "Resume session").click();
+  assert.equal(requests.length, 1);
+  await review.getByText(/Resume Codex/).waitFor();
+  await control(review, "Confirm").click();
   await dialog.getByText("Resume failed").waitFor();
   assert.deepEqual(state.workspace.panes, []);
   await control(review, "Open fresh shell").click();
