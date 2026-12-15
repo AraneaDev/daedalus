@@ -1,8 +1,7 @@
-use crate::client::{ClientError, DaemonClient};
+use crate::client::ClientError;
 use daedalus_proto::hosts::{HostBook, HostEdit, SavedHost};
-use daedalus_proto::{ClientMessage, ResponsePayload};
+use daedalus_proto::hosts::{MachineEndpoint, diagnose_host};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Action {
@@ -59,7 +58,11 @@ pub(crate) fn resolve(
     profile: &Path,
     name: &str,
 ) -> Result<(PathBuf, Option<String>), ClientError> {
-    let host = lookup(profile, name)?;
+    let host = endpoint(lookup(profile, name)?)?;
+    Ok((host.endpoint, host.token))
+}
+
+fn endpoint(host: SavedHost) -> Result<MachineEndpoint, ClientError> {
     let token = host
         .token_env
         .map(|key| {
@@ -69,7 +72,11 @@ pub(crate) fn resolve(
                 .ok_or_else(|| format!("missing host token in {key}"))
         })
         .transpose()?;
-    Ok((host.endpoint.into(), token))
+    Ok(MachineEndpoint {
+        id: host.id,
+        endpoint: host.endpoint.into(),
+        token,
+    })
 }
 
 pub(crate) async fn execute(action: Action, profile: &Path) -> Result<(), ClientError> {
@@ -93,17 +100,10 @@ pub(crate) async fn execute(action: Action, profile: &Path) -> Result<(), Client
             return Ok(());
         }
         Action::Test { name } => {
-            let (endpoint, token) = resolve(profile, &name)?;
-            let pong = tokio::time::timeout(Duration::from_secs(15), async {
-                let mut client =
-                    DaemonClient::connect_with_auth(&endpoint, token.as_deref()).await?;
-                client.request(ClientMessage::Ping).await
-            })
-            .await
-            .map_err(|_| "host test timed out")??;
-            let ResponsePayload::Pong(info) = pong else {
-                return Err("expected pong from remote daemon".into());
-            };
+            let host = endpoint(lookup(profile, &name)?)?;
+            let info = diagnose_host(&host)
+                .await
+                .map_err(|error| error.to_string())?;
             println!("{name}: daedalusd v{}", info.version);
             return Ok(());
         }

@@ -103,7 +103,7 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
             ..
         } => *compose_down || *remove_worktree || *remove_clean_team_worktrees,
         ClientMessage::ExecuteActionV2(call) => match &call.request {
-            ActionRequest::CreateWorktree { .. } => true,
+            ActionRequest::CreateWorktree { .. } | ActionRequest::CommitAll { .. } => true,
             ActionRequest::CloseWorkspace {
                 compose_down,
                 remove_worktree,
@@ -122,6 +122,7 @@ struct ConnState {
     credentials: Arc<Credentials>,
     filter: Arc<Subscription>,
     grant: Grant,
+    local_socket: bool,
     local_registration: Option<DesktopRegistration>,
 }
 
@@ -147,6 +148,7 @@ pub(super) async fn handle_client(
             return;
         }
     };
+    let local_socket = cfg!(unix) && !matches!(&stream, IpcStream::Tcp(_));
     let (reader, writer) = stream.into_split();
     let (out_tx, out_rx) = Outbound::channel(CLIENT_OUTBOUND_CAPACITY, CLIENT_OUTBOUND_BYTES);
     let filter = Arc::new(Subscription::default());
@@ -175,6 +177,7 @@ pub(super) async fn handle_client(
             credentials,
             filter,
             grant,
+            local_socket,
             local_registration: None,
         },
     );
@@ -336,6 +339,18 @@ async fn dispatch_connection_message(
                 "Register this desktop connection first.".into(),
             )),
         },
+        ClientMessage::ExecuteActionV2(call)
+            if call.request.id() == "changes.commit_all"
+                && (!state.local_socket
+                    || state
+                        .local_registration
+                        .as_ref()
+                        .is_none_or(|reg| Some(reg.session_id) != call.session_id)) =>
+        {
+            Err(ProtoError::Unauthorized(
+                "Commit all requires a registered local desktop over a Unix socket.".into(),
+            ))
+        }
         other => dispatch_request(&state.registry, &state.filter, other, state.grant.origin).await,
     }
 }
@@ -492,6 +507,7 @@ mod tests {
             credentials: Arc::clone(&credentials),
             filter: Arc::default(),
             grant: credentials.grant_ipc(&token).unwrap(),
+            local_socket: true,
             local_registration: None,
         };
         let refused = |result: Result<ResponsePayload, ProtoError>| matches!(result, Err(ProtoError::Unauthorized(message)) if message.contains("agent token"));

@@ -25,6 +25,7 @@ pub(super) async fn initialize_session(
 
     // Accept commands while terminal state loads, but publish readiness only once
     // the connection can drain its queue.
+    sink.bind_commands(cmd_tx.clone());
     session.send_replace(Some(cmd_tx));
     sink.emit(UiEvent::AutomationCapability(
         super::automation::supported(conn).then_some(conn.session_id),
@@ -45,6 +46,9 @@ pub(super) async fn initialize_session(
         .iter()
         .all(|id| conn.supports(id)),
     ));
+    sink.emit(UiEvent::TaskTreesCapability(super::tasks::trees_supported(
+        conn,
+    )));
     capabilities.emit(sink.as_ref());
     sink.emit(UiEvent::TerminalResizeOwnershipCapability(
         conn.supports("terminal.take_resize_ownership"),
@@ -56,6 +60,17 @@ pub(super) async fn initialize_session(
         conn.supports("worktree.list"),
     ));
     let deferred = hydrate_initial_workspaces(conn, config, sink, bootstrapped).await?;
+    sink.emit(UiEvent::FilesCapability(
+        conn.supports("files.list") && conn.supports("files.preview"),
+    ));
+    sink.emit(UiEvent::ChangesCapability(
+        conn.supports("changes.list") && conn.supports("changes.diff"),
+    ));
+    sink.emit(UiEvent::CommitCapability(
+        conn.supports("changes.commit_all")
+            && cfg!(unix)
+            && !config.socket_path.to_string_lossy().contains("://"),
+    ));
     sink.emit(UiEvent::PinCapability(conn.supports("terminal.set_pinned")));
     sink.emit(UiEvent::AgentPlanCapability(
         conn.supports("agent.plan.get") && conn.supports("agent.plan.apply"),
@@ -118,6 +133,8 @@ async fn negotiate(
             "Unexpected response to daemon handshake.".into(),
         )));
     };
+    daedalus_proto::hosts::check_protocol(&info)
+        .map_err(|error| RpcError::Proto(ProtoError::InvalidRequest(error.to_string())))?;
     let _ = conn
         .call(ClientMessage::Subscribe {
             pane_ids: None,

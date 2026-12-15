@@ -648,3 +648,4 @@ fn daemon_capabilities(w: &mut Workbench, project_setups: bool) {
         agent_board: false,
     });
 }
+mod review;

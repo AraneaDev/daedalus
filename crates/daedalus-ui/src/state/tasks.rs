@@ -10,11 +10,33 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Move by stable ID. A stale source or anchor cancels the entire operation.
+pub fn move_before(order: &[Uuid], item: Uuid, before: Option<Uuid>) -> Vec<Uuid> {
+    let mut result = order.to_vec();
+    let Some(from) = order.iter().position(|id| *id == item) else {
+        return result;
+    };
+    let to = match before {
+        Some(id) => {
+            let Some(index) = order.iter().position(|candidate| *candidate == id) else {
+                return result;
+            };
+            index
+        }
+        None => order.len(),
+    };
+    result.remove(from);
+    result.insert(to - usize::from(from < to), item);
+    result
+}
+
 const POSITIONS: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
 
 #[derive(Default, Debug)]
 pub struct TaskViews {
     pub supported: bool,
+    pub trees_supported: bool,
+    pub trees: HashMap<WorkspaceId, daedalus_proto::task_tree::Trees>,
     pub refresh_at: Option<Instant>,
     pub pending: Option<WorkspaceId>,
     pub shared: HashMap<WorkspaceId, TerminalTasks>,
@@ -68,6 +90,28 @@ impl AppState {
     pub fn task(&self) -> Option<&TerminalTask> {
         let id = self.task_views.selected.get(&self.active_workspace_id?)?;
         self.tasks()?.tabs.iter().find(|tab| tab.id == *id)
+    }
+
+    pub fn task_tree(&self) -> Option<&daedalus_proto::task_tree::SplitNode> {
+        self.task_views
+            .trees
+            .get(&self.active_workspace_id?)?
+            .get(&self.task()?.id.to_string())
+    }
+
+    pub fn task_neighbor(&self, dir: super::FocusDirection) -> Option<PaneId> {
+        use daedalus_proto::task_tree::{from_flat, neighbor};
+        if self.zoomed() {
+            return None;
+        }
+        let visible = self.task_positions();
+        let tree = match self.task_tree() {
+            Some(root) => root.map_leaves(&|id| visible.contains(&id).then_some(id))?,
+            None => {
+                from_flat(self.task()?)?.map_leaves(&|id| visible.contains(&id).then_some(id))?
+            }
+        };
+        neighbor(&tree, self.focused_pane_id()?, dir)
     }
 
     pub fn task_zoomed(&self) -> Option<bool> {
@@ -189,6 +233,33 @@ impl AppState {
         true
     }
 
+    pub fn reveal_saved_split(&mut self, task: Uuid, focus: Option<PaneId>, other: Option<PaneId>) {
+        if self.task().map(|tab| tab.id) != Some(task) || self.focused_pane_id() != focus {
+            return;
+        }
+        if let (Some(focus), Some(other)) = (focus, other) {
+            // A nested split always places its new sibling immediately after
+            // the focused leaf. Slide the window only as far as necessary.
+            let index = {
+                let mut members = self.task_members();
+                let Some(index) = members.position(|id| id == focus) else {
+                    return;
+                };
+                if members.next() != Some(other) {
+                    return;
+                }
+                index
+            };
+            let ws = self.active_workspace_id.expect("selected task");
+            let view = self.task_views.views.entry((ws, task)).or_default();
+            view.start = view.start.clamp(index.saturating_sub(1), index);
+            self.focused_role = POSITIONS[index - view.start];
+        }
+        if self.zoomed() {
+            self.toggle_zoom();
+        }
+    }
+
     pub fn switch_task(&mut self, target: Option<Uuid>) {
         let Some(ws) = self.active_workspace_id else {
             return;
@@ -275,6 +346,8 @@ pub enum TaskChoice {
     Prompt(TaskPrompt),
     Apply(TaskPrompt),
     Split(bool),
+    Nest(PaneId, PaneId, daedalus_proto::task_tree::Axis),
+    Flatten,
     Swap(PaneId, PaneId),
     Move(PaneId, Option<Uuid>),
     Park(PaneId),

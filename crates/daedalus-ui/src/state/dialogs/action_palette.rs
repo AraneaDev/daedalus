@@ -25,7 +25,10 @@ pub struct ActionPaletteState {
 
 impl ActionPaletteState {
     pub fn has_query(&self) -> bool {
-        self.global || self.task_picker.is_some() || self.machine_picker.is_some()
+        self.global
+            || self.task_picker.is_some()
+            || self.machine_picker.is_some()
+            || self.is_commit_message()
     }
 
     pub(in crate::state) fn filter_session_choices(&mut self) {
@@ -117,6 +120,26 @@ impl ActionPaletteState {
         matches!(
             self.session_actions.as_deref(),
             Some([SessionAction::Recovery { .. }, ..])
+        )
+    }
+
+    pub fn is_commit_message(&self) -> bool {
+        matches!(
+            self.session_actions.as_deref(),
+            Some([
+                SessionAction::Files {
+                    choice: super::FileChoice::ReviewCommit,
+                    ..
+                },
+                ..
+            ])
+        )
+    }
+
+    pub fn is_files(&self) -> bool {
+        matches!(
+            self.session_actions.as_deref(),
+            Some([SessionAction::Files { .. }, ..])
         )
     }
 

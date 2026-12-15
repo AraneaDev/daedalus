@@ -1,6 +1,6 @@
 //! Local terminal settings. A draft is validated as a unit before replacing the
 //! active settings, including conflicts with shortcuts the user did not edit.
-use crate::input::{UiAction, translate_primary_shift_char};
+use crate::input::{FocusDirection, UiAction, translate_primary_shift_char};
 use crate::theme::{Rgba, Theme};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -24,6 +24,7 @@ pub struct Personalization {
     pub sound: Sound,
     pub palette: Option<[Rgba; 16]>,
     bindings: BTreeMap<char, UiAction>,
+    swaps: BTreeMap<char, UiAction>,
 }
 
 impl Default for Personalization {
@@ -35,6 +36,10 @@ impl Default for Personalization {
             sound: Sound::Ping,
             palette: None,
             bindings: BTreeMap::new(),
+            swaps: SWAPS
+                .iter()
+                .map(|&(_, key, dir)| (key, UiAction::SwapDir(dir)))
+                .collect(),
         }
     }
 }
@@ -86,6 +91,13 @@ const ACTIONS: &[(&str, char)] = &[
     ("forward_failure", 'e'),
     ("next_failure", 'r'),
     ("tests", 't'),
+];
+
+const SWAPS: &[(&str, char, FocusDirection)] = &[
+    ("swap_left", 'h', FocusDirection::Left),
+    ("swap_down", 'j', FocusDirection::Down),
+    ("swap_up", 'k', FocusDirection::Up),
+    ("swap_right", 'l', FocusDirection::Right),
 ];
 
 fn letter(value: &str) -> Result<char, String> {
@@ -149,6 +161,16 @@ impl TryFrom<Draft> for Personalization {
                     .insert(key, translate_primary_shift_char(&original.to_string()));
             }
         }
+        settings.swaps.clear();
+        for &(name, original, dir) in SWAPS {
+            let key = draft
+                .keys
+                .remove(name)
+                .map_or(Ok(original), |v| letter(&v))?;
+            if settings.swaps.insert(key, UiAction::SwapDir(dir)).is_some() {
+                return Err(format!("Conflicting swap shortcuts on {key}"));
+            }
+        }
         if let Some(key) = draft.keys.keys().next() {
             return Err(format!("Unknown shortcut {key:?}"));
         }
@@ -164,13 +186,18 @@ impl Personalization {
         } else {
             ModifiersState::CONTROL
         };
-        if mods != primary | ModifiersState::SHIFT {
-            return None;
-        }
+
         let Key::Character(text) = key else {
             return None;
         };
-        self.bindings.get(&letter(text).ok()?).cloned()
+        let key = letter(text).ok()?;
+        if mods == primary | ModifiersState::SHIFT | ModifiersState::ALT {
+            return self.swaps.get(&key).cloned();
+        }
+        if mods != primary | ModifiersState::SHIFT {
+            return None;
+        }
+        self.bindings.get(&key).cloned()
     }
 
     pub fn apply_palette(&self, theme: &mut Theme) {

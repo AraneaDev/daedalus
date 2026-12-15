@@ -14,10 +14,12 @@ mod host_runtime;
 mod inbox;
 mod keyboard;
 mod local_actions;
+mod notifications;
 mod pointer;
 mod preferences;
 mod recap_navigation;
 mod recovery;
+mod review;
 mod runner_failure;
 mod session_actions;
 mod setup;
@@ -92,7 +94,11 @@ struct Args {
 enum AppEvent {
     UpdateFinished(Result<Option<String>, String>),
     Capture(std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>),
+    Connection(uuid::Uuid, uuid::Uuid),
+    BindCommands(uuid::Uuid, tokio::sync::mpsc::UnboundedSender<UiCommand>),
     Daemon(uuid::Uuid, UiEvent),
+    ActivateAlert(notifications::AlertKey),
+    NotificationTestFailed,
     Monitor(uuid::Uuid, daedalus_ui::machines::HostSnapshot),
     Accessibility(accesskit_winit::Event),
     #[cfg(target_os = "linux")]
@@ -105,18 +111,39 @@ impl From<accesskit_winit::Event> for AppEvent {
     }
 }
 
+#[derive(Clone)]
 struct EventLoopProxySink {
     generation: uuid::Uuid,
+    connection: Option<uuid::Uuid>,
     proxy: EventLoopProxy<AppEvent>,
     active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
     default_agent: Arc<std::sync::Mutex<AgentPreset>>,
 }
 
 impl UiEventSink for EventLoopProxySink {
-    fn emit(&self, event: UiEvent) {
+    fn connection_sink(&self) -> Option<Arc<dyn UiEventSink>> {
+        let connection = uuid::Uuid::new_v4();
         let _ = self
             .proxy
-            .send_event(AppEvent::Daemon(self.generation, event));
+            .send_event(AppEvent::Connection(self.generation, connection));
+        Some(Arc::new(Self {
+            connection: Some(connection),
+            ..self.clone()
+        }))
+    }
+
+    fn bind_commands(&self, queue: tokio::sync::mpsc::UnboundedSender<UiCommand>) {
+        let _ = self.proxy.send_event(AppEvent::BindCommands(
+            self.connection.unwrap_or(self.generation),
+            queue,
+        ));
+    }
+
+    fn emit(&self, event: UiEvent) {
+        let _ = self.proxy.send_event(AppEvent::Daemon(
+            self.connection.unwrap_or(self.generation),
+            event,
+        ));
     }
 
     fn active_workspace_hint(&self) -> Option<WorkspaceId> {
@@ -132,6 +159,7 @@ impl UiEventSink for EventLoopProxySink {
 }
 
 struct DaedalusApp {
+    notify: notifications::Delivery,
     checking_updates: bool,
     machines: host_runtime::Machines,
     config: BridgeConfig,
@@ -145,6 +173,7 @@ struct DaedalusApp {
     daemon_home: Option<PathBuf>,
     setup: setup::SetupFlow,
     history: daedalus_ui::activity_history::ActivityHistory,
+    files: Option<review::Read>,
     workspace_activity: workspace_activity::WorkspaceActivity,
     action_feed: daedalus_ui::action_feed::ActionFeed,
     preferences: daedalus_ui::view_preferences::ViewPreferences,
@@ -159,6 +188,7 @@ struct DaedalusApp {
     accessibility_active: bool,
     terminal_controls: accessibility::TerminalControls,
     last_accessibility_tree: Option<accesskit::TreeUpdate>,
+    runtime: Option<daedalus_ui::bridge::DaemonBridge>,
     bridge: Option<Box<dyn Fn(UiCommand) -> bool>>,
     bridge_active_workspace: Arc<std::sync::Mutex<Option<WorkspaceId>>>,
     bridge_default_agent: Arc<std::sync::Mutex<AgentPreset>>,
@@ -169,6 +199,7 @@ struct DaedalusApp {
     state: AppState,
     modifiers: ModifiersState,
     key_repeats: KeyRepeatGuard,
+    composition: Option<keyboard::Composition>,
     pointer: pointer::PointerState,
     wheel_scroll: WheelScroll,
     pending_resize_flush_at: Option<Instant>,
@@ -255,6 +286,7 @@ impl DaedalusApp {
         state.workspace_widgets = daedalus_ui::workspace_widgets::load_all(&widget_directory);
         Self {
             machines,
+            notify: notifications::delivery(proxy.clone()),
             project_setups: Default::default(),
             widget_directory,
             workbench_sync: Default::default(),
@@ -264,6 +296,7 @@ impl DaedalusApp {
                 profile,
                 &config.socket_path,
             ),
+            files: None,
             workspace_activity: Default::default(),
             action_feed: daedalus_ui::action_feed::ActionFeed::new(profile, &config.socket_path),
             preferences,
@@ -284,6 +317,7 @@ impl DaedalusApp {
             accessibility_active: false,
             terminal_controls: accessibility::TerminalControls::default(),
             last_accessibility_tree: None,
+            runtime: None,
             bridge: None,
             bridge_active_workspace: Default::default(),
             bridge_default_agent,
@@ -294,6 +328,7 @@ impl DaedalusApp {
             state,
             modifiers: ModifiersState::empty(),
             key_repeats: KeyRepeatGuard::default(),
+            composition: None,
             pointer: pointer::PointerState::default(),
             wheel_scroll: WheelScroll::default(),
             pending_resize_flush_at: None,
@@ -493,7 +528,11 @@ impl DaedalusApp {
                 }
                 self.request_redraw();
             }
+            UiAction::SwapDir(dir) => self.swap_direction(dir),
             UiAction::FocusDir(dir) => {
+                if self.state.task().is_some() && self.state.zoomed() {
+                    return;
+                }
                 let stacked = self
                     .compute_current_layout()
                     .is_some_and(|layout| layout.stacked);
@@ -558,6 +597,8 @@ impl DaedalusApp {
                 }
                 self.activate_agent_board(action);
             }
+            UiAction::OpenFiles => self.open_review(daedalus_ui::state::FileChoice::List(None, 0)),
+            UiAction::OpenChanges => self.open_review(daedalus_ui::state::FileChoice::Changes),
             UiAction::OpenWorkspaceActivity => {
                 if let Some(workspace) = self.state.active_workspace_id {
                     self.open_workspace_activity(workspace);
@@ -569,6 +610,7 @@ impl DaedalusApp {
             UiAction::OpenWorkspaceSharing(workspace) => self.open_workspace_sharing(workspace),
             UiAction::OpenMachines => self.open_machines(),
             UiAction::ClientUpdate(command) => self.update_command(command),
+            UiAction::TestDesktopNotification => self.test_notification(),
             UiAction::ReloadPersonalization => self.reload_personalization(),
             UiAction::ToggleStandardTheme => self.toggle_standard_theme(),
             UiAction::NewWorkspace => self.create_new_workspace(),

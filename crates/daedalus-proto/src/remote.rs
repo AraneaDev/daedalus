@@ -235,10 +235,18 @@ impl SshTunnel {
 
     /// Background observers must never prompt for passwords or host keys.
     pub async fn start_background(target: SshTarget) -> std::io::Result<Self> {
+        Self::start_batch(target, false).await
+    }
+
+    pub(crate) async fn start_batch(target: SshTarget, fresh_login: bool) -> std::io::Result<Self> {
         Self::start_with_command(target, TUNNEL_READY_TIMEOUT, |target, port| {
             let mut cmd = Command::new("ssh");
-            cmd.args(["-o", "BatchMode=yes"])
-                .args(build_ssh_forward_args(target, port));
+            cmd.args(["-o", "BatchMode=yes"]);
+            if fresh_login {
+                // A ControlMaster session could outlive a removed or rotated key.
+                cmd.args(["-S", "none"]);
+            }
+            cmd.args(build_ssh_forward_args(target, port));
             cmd
         })
         .await

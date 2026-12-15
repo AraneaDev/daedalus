@@ -108,6 +108,19 @@ record!(HistoryPageBounds {
     newer_offset: usize,
 });
 
+shape!(
+    crate::task_tree::SplitNode,
+    json!({
+        "$anchor":"taskSplitNode",
+        "description":"Up to 16 split levels. Leaves must match the tab panes in depth-first order.",
+        "anyOf":[fields(json!({"leaf":PaneId::shape()})),fields(json!({"split":fields(json!({
+            "axis":{"enum":["horizontal","vertical"]},
+            "ratio":{"type":"integer","minimum":15,"maximum":85},
+            "first":{"$ref":"#taskSplitNode"},
+            "second":{"$ref":"#taskSplitNode"}
+        }))}))]
+    })
+);
 shape!(bool, json!({"type": "boolean"}));
 shape!(String, json!({"type": "string"}));
 shape!(PathBuf, String::shape());
@@ -138,6 +151,27 @@ shape!(
     DefaultAgent,
     json!({"enum": DefaultAgent::ALL.map(DefaultAgent::id)})
 );
+shape!(
+    super::FileKind,
+    json!({"enum": ["file", "directory", "symlink", "other"]})
+);
+record!(super::FileEntry {
+    name: String,
+    kind: super::FileKind,
+    size: u64
+});
+record!(super::FilePage { relative: String, fallback: bool, entries: Vec<super::FileEntry>, next_offset: Option<usize> });
+record!(super::FilePreview { text: Option<String>, truncated: bool, size: u64 });
+shape!(
+    super::DiffSection,
+    json!({"enum":["staged","unstaged","untracked"]})
+);
+record!(super::LineCounts {
+    added: u64,
+    deleted: u64
+});
+record!(super::ChangedPath { conflicted:bool, path:String, old_path:Option<String>, index:String, worktree:String, staged:Option<super::LineCounts>, unstaged:Option<super::LineCounts> });
+record!(super::ChangeSet { relative:String, branch:Option<String>, head:Option<String>, revision:String, entries:Vec<super::ChangedPath> });
 shape!(BranchIntent, json!({"enum": ["create", "existing"]}));
 shape!(
     Assignment,
@@ -236,8 +270,16 @@ pub(super) fn definition(kind: ActionKind, mut request: Value) -> ActionDefiniti
             "description":"Base64 PNG, at most 1 MiB before encoding."
         });
     }
-    if kind == ActionKind::TerminalSaveTasks {
-        let tabs = &mut request["properties"]["tasks"]["properties"]["tabs"];
+    if matches!(
+        kind,
+        ActionKind::TerminalSaveTasks | ActionKind::TerminalSaveTaskTrees
+    ) {
+        let properties = if kind == ActionKind::TerminalSaveTaskTrees {
+            &mut request["properties"]["layout"]["properties"]
+        } else {
+            &mut request["properties"]
+        };
+        let tabs = &mut properties["tasks"]["properties"]["tabs"];
         tabs["maxItems"] = json!(128);
         let ratio = &mut tabs["items"]["properties"]["ratio"];
         ratio["minimum"] = json!(15);
@@ -322,6 +364,7 @@ fn description(kind: ActionKind) -> &'static str {
         ReplaceAgent => "Replace the reviewed Agent terminal",
         ClosePane => "Close a terminal and stop its process",
         RecoveryList => "Inspect dormant terminals and saved history (person only)",
+        RecoveryGroup => "Open fresh shells for selected saved terminals (person only)",
         RecoveryOpen => "Open a fresh shell or resume a specific saved agent session (person only)",
         RecoveryDiscard => "Forget a dormant terminal and its history (person only)",
         RecoveryHistory => "Enable or disable workspace history recording (person only)",
@@ -329,6 +372,10 @@ fn description(kind: ActionKind) -> &'static str {
         AutomationStatus => "Read live workspace rules, outcomes and approved helpers",
         AutomationRule => "Set or disable a built-in automation rule for specific terminals",
         AutomationLifetime => "Choose whether an approved helper stops when its parent exits",
+        TerminalTaskTrees => "Read shared terminal tasks and nested splits",
+        TerminalSaveTaskTrees => {
+            "Save terminal tasks and nested splits against the current revision"
+        }
         TerminalTasks => "Read shared terminal task tabs and parked terminals",
         TerminalSaveTasks => "Save terminal task tabs against the current revision",
         TerminalNewShell => "Open a fresh shell beside a live terminal or in a selected directory",
@@ -346,6 +393,13 @@ fn description(kind: ActionKind) -> &'static str {
         SearchPane => "Find text in viewport and scrollback",
         FailureTrace => "Read a saved runner failure trace",
         ForwardFailure => "Paste a runner failure into the selected Agent terminal",
+        ListFiles => "List a workspace directory or follow the selected terminal directory",
+        PreviewFile => "Read up to 256 KiB of a workspace text file",
+        ListChanges => "List Git changes for the selected terminal",
+        CommitAll => {
+            "Commit all reviewed changes in the selected terminal after explicit confirmation"
+        }
+        PreviewDiff => "Read up to 256 KiB of a Git diff or untracked file",
         PreviewImage => "Read a preview of a daemon workspace image",
         RunWorkspaceAction => "Run an action declared in the workspace manifest",
         GetSettings => "Read the workbench configuration and current revision",
@@ -534,6 +588,10 @@ fn output(kind: ActionKind) -> Value {
         ),
         FailureTrace => rpc("FailureTrace", Option::<FailureTrace>::shape()),
         ForwardFailure => result("forwarded", fields(json!({"exit_code": i32::shape()}))),
+        ListFiles => result("files", super::FilePage::reply_shape()),
+        ListChanges => result("changes", super::ChangeSet::reply_shape()),
+        CommitAll => result("committed", String::shape()),
+        PreviewFile | PreviewDiff => result("file_preview", super::FilePreview::reply_shape()),
         PreviewImage => rpc(
             "ImagePreview",
             fields(json!({
@@ -547,7 +605,11 @@ fn output(kind: ActionKind) -> Value {
         AutomationStatus | AutomationRule | AutomationLifetime => {
             result("automation", super::AutomationState::reply_shape())
         }
+        TerminalTaskTrees | TerminalSaveTaskTrees => {
+            result("task_trees", crate::task_tree::TaskLayout::reply_shape())
+        }
         TerminalTasks | TerminalSaveTasks => result("tasks", super::TerminalTasks::reply_shape()),
+        RecoveryGroup => result("recovered", Vec::<super::RecoveryOutcome>::reply_shape()),
         RecoveryList => result("recovery", super::RecoveryState::reply_shape()),
         TerminalNewShell | RecoveryOpen | Install | LaunchAssignment | LaunchRunner | SpawnPane
         | ReplaceAgent => rpc("PaneSpawned", PaneSummary::shape()),
@@ -637,6 +699,14 @@ pub(super) fn accepts_reply(shape: &Value, value: &Value) -> bool {
 }
 
 fn matches_value(shape: &Value, value: &Value, check_formats: bool) -> bool {
+    if shape["$ref"] == "#taskSplitNode" {
+        static NODE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+        return matches_value(
+            NODE.get_or_init(crate::task_tree::SplitNode::shape),
+            value,
+            check_formats,
+        );
+    }
     if shape["not"].get("const") == Some(value) {
         return false;
     }

@@ -72,6 +72,17 @@ pub(super) async fn catalog(registry: &Registry, scope: CatalogScope) -> Value {
                     .map_or(Some("Select a connected client window or tab."), |id| {
                         registry.client_local_unavailable(id, &definition.id)
                     })
+            } else if !cfg!(unix)
+                && matches!(
+                    definition.id.as_str(),
+                    "files.list"
+                        | "files.preview"
+                        | "changes.list"
+                        | "changes.diff"
+                        | "changes.commit_all"
+                )
+            {
+                Some("File browsing is unavailable on this daemon host.")
             } else if definition.id == "terminal.preview_image" && !cfg!(unix) {
                 Some("Image previews are unavailable on this daemon host.")
             } else if scope.query && requires_workspace && !workspace {

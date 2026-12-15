@@ -550,3 +550,24 @@ test("a workspace with running containers but no terminals can still stop", asyn
   await confirmation.getByRole("button", { name: "Stop workspace", exact: true }).click();
   await poll(() => calls.some(({ request }) => request.action === "workspace.stop"));
 });
+
+test("workspace ordering stays local to the repository and viewer", async (t) => {
+  const primary = { ...userWorkspace, project: { repository: "/work/api" } };
+  const sibling = { ...primary, name: "Sibling", id: "ab123456-0000-4000-8000-100000000001", panes: [] };
+  const other = { ...sibling, name: "Other", id: "ac123456-0000-4000-8000-100000000002", project: { repository: "/work/b" } };
+  const { page, state } = await start(t, primary, (_, state) => { state.workspaces = [primary, sibling, other]; });
+  await page.setViewportSize({ width: 1440, height: 980 });
+  const rows = page.locator("#workspaces .workspace-row-open");
+  const order = () => rows.evaluateAll((items) => items.map((item) => item.dataset.id));
+  await rows.first().press("Alt+Shift+ArrowDown");
+  assert.deepEqual(await order(), [sibling.id, primary.id, other.id]);
+  await page.reload();
+  await rows.nth(2).waitFor();
+  await page.locator("#terminal-area").waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  await rows.first().dragTo(rows.nth(2));
+  assert.deepEqual(await order(), [sibling.id, primary.id, other.id]);
+  await rows.nth(1).dragTo(rows.first(), { targetPosition: { x: 55, y: 14 } });
+  assert.deepEqual(await order(), [primary.id, sibling.id, other.id]);
+  assert.deepEqual(state.workspaces.map(({ id }) => id), [primary.id, sibling.id, other.id]);
+});

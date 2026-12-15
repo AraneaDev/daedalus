@@ -3,6 +3,22 @@ use daedalus_proto::AgentState;
 use provider::Provider;
 use std::time::{Duration, Instant};
 
+/// Only a direct agent executable gets a launch-scoped hook credential.
+/// Never infer the provider or session from rendered text or prompt rules.
+pub(crate) fn session_provider(
+    role: daedalus_proto::PaneRole,
+    argv: Option<&[String]>,
+) -> Option<&'static str> {
+    if role != daedalus_proto::PaneRole::Agent {
+        return None;
+    }
+    match std::path::Path::new(argv?.first()?).file_name()?.to_str()? {
+        "codex" | "codex.exe" => Some("codex"),
+        "claude" | "claude.exe" => Some("claude"),
+        _ => None,
+    }
+}
+
 const MAX_TAIL_BYTES: usize = 2048;
 const APPROVAL_WINDOW_BYTES: usize = 384;
 const APPROVAL_WINDOW_LINES: usize = 4;

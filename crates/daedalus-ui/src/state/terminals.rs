@@ -177,26 +177,15 @@ impl AppState {
         self.close_search();
     }
 
-    /// Moves focus directionally across the fixed 3-pane semantic layout:
-    /// `Agent` (left) <-> `Service` (right-top) / `Runner` (right-bottom).
     pub fn focus_direction(&mut self, dir: FocusDirection, stacked: bool) -> PaneRole {
-        let next = if let Some(task) = self.task() {
-            let positions = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
-            let index = positions
-                .iter()
-                .position(|p| *p == self.focused_role)
-                .unwrap_or_default();
-            let step = match (task.vertical, dir) {
-                (true, FocusDirection::Down) | (false, FocusDirection::Right) => 1,
-                (true, FocusDirection::Up) | (false, FocusDirection::Left) => -1,
-                _ => 0,
+        let next = if self.task().is_some() {
+            let Some(id) = self.task_neighbor(dir) else {
+                return self.focused_role;
             };
-            let next = index.saturating_add_signed(step);
-            if next < self.task_positions().len() {
-                positions[next]
-            } else {
-                self.focused_role
-            }
+            self.reveal_task_pane(id);
+            self.advance_terminal_navigation();
+            self.confirm_terminal_focus();
+            return self.focused_role;
         } else {
             match (self.focused_role, dir) {
                 (PaneRole::Agent, FocusDirection::Down) if stacked => PaneRole::Service,
@@ -485,6 +474,9 @@ impl AppState {
         }
         self.focused_output_opener = None;
         self.image_preview.pending = None;
+        if self.action_palette.is_files() {
+            self.action_palette.close();
+        }
         self.terminal_navigation = self.terminal_navigation.wrapping_add(1);
         self.terminal_navigation
     }

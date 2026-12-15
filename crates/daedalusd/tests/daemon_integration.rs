@@ -440,7 +440,7 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
     )
     .unwrap();
     let socket = directory.path().join("daemon.sock");
-    let server = DaemonServer::bind_with_options(
+    let mut server = DaemonServer::bind_with_options(
         socket.clone(),
         directory.path().join("runtime"),
         None,
@@ -449,6 +449,9 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
     )
     .await
     .unwrap();
+    server
+        .configure_action_credentials(Some("review-human".into()), None)
+        .unwrap();
     let (shutdown, done) = oneshot::channel();
     let server_task = tokio::spawn(server.serve(async {
         let _ = done.await;
@@ -539,6 +542,141 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
         panic!("expected live Runner pane")
     };
     let pane_id = pane.id;
+    // A plain /bin/sh has no OSC 7 integration. Require the PTY to report
+    // its physical directory instead of depending on Linux's /proc fallback.
+    assert_eq!(
+        call(Action::TerminalInput {
+            pane_id,
+            text: r#"printf '\033]7;file://localhost%s\007' "$(pwd -P)""#.into(),
+            submit: true,
+        })
+        .await,
+        ActionValue::from(ResponsePayload::Ok)
+    );
+    let physical = project.canonicalize().unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let ActionValue::Workspace(state) =
+                call(Action::InspectWorkspace { workspace_id }).await
+            else {
+                panic!("expected inspected workspace");
+            };
+            if state
+                .workspace
+                .panes
+                .iter()
+                .any(|p| p.id == pane_id && p.cwd.as_ref() == Some(&physical))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("runner did not report its workspace directory");
+    let ActionValue::Files(page) = call(Action::ListFiles {
+        workspace_id,
+        pane_id,
+        relative: None,
+        offset: 0,
+    })
+    .await
+    else {
+        panic!("expected a workspace directory")
+    };
+    assert_eq!(page.relative, "");
+    assert!(page.entries.iter().any(|entry| entry.name == "preview.png"));
+    let preview = |path: &str| Action::PreviewFile {
+        workspace_id,
+        pane_id,
+        relative: path.into(),
+    };
+    assert!(matches!(
+        call(preview("preview.png")).await,
+        ActionValue::FilePreview(value) if value.text.is_none()
+    ));
+    run_git(&project, &["init", "-q"]);
+    std::fs::write(project.join("notes.txt"), "review me").unwrap();
+    let ActionValue::Changes(changes) = call(Action::ListChanges {
+        workspace_id,
+        pane_id,
+    })
+    .await
+    else {
+        panic!("expected changed paths")
+    };
+    assert!(
+        changes
+            .entries
+            .iter()
+            .any(|entry| entry.path == "notes.txt" && entry.worktree == "?")
+    );
+    assert!(
+        matches!(call(Action::PreviewDiff {workspace_id,pane_id,revision:changes.revision.clone(),path:"notes.txt".into(),section:daedalus_proto::actions_v2::DiffSection::Untracked}).await,
+            ActionValue::FilePreview(value) if value.text.as_deref()==Some("review me")
+        )
+    );
+    assert!(matches!(
+        call(preview("notes.txt")).await,
+        ActionValue::FilePreview(value) if value.text.as_deref() == Some("review me")
+    ));
+
+    run_git(&project, &["config", "user.name", "Review"]);
+    run_git(&project, &["config", "user.email", "review@example.org"]);
+    run_git(&project, &["config", "commit.gpgSign", "false"]);
+    run_git(&project, &["config", "core.hooksPath", ".git/hooks"]);
+    let mut desktop = IpcStream::connect(&socket).await.unwrap();
+    let review_session = Uuid::new_v4();
+    let commit = |id| {
+        ClientMessage::ExecuteActionV2(Box::new(ActionCall {
+            request_id: Some(id),
+            session_id: Some(review_session),
+            request: Action::CommitAll {
+                workspace_id,
+                pane_id,
+                revision: changes.revision.clone(),
+                message: "Review".into(),
+                confirmed: true,
+            },
+        }))
+    };
+    send_rpc(
+        &mut desktop,
+        1,
+        ClientMessage::Authenticate {
+            token: "review-human".into(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        send_rpc_result(&mut desktop, 2, commit(Uuid::new_v4())).await,
+        Err(ProtoError::Unauthorized(_))
+    ));
+    send_rpc(
+        &mut desktop,
+        3,
+        ClientMessage::RegisterDesktopClient {
+            session_id: review_session,
+        },
+    )
+    .await;
+    let id = Uuid::new_v4();
+    let first = send_rpc(&mut desktop, 4, commit(id)).await;
+    assert!(
+        matches!(&first,ResponsePayload::ActionV2(reply) if matches!(&reply.result,ActionValue::Committed(oid) if oid.len()>=40))
+    );
+    assert_eq!(first, send_rpc(&mut desktop, 5, commit(id)).await);
+    assert!(
+        send_rpc_result(&mut desktop, 6, commit(Uuid::new_v4()))
+            .await
+            .is_err()
+    );
+    record_framed_action(
+        "v2_workspace_and_terminal_actions_observe_the_same_pty",
+        "changes.commit_all",
+    );
+    drop(desktop);
+
     assert!(
         matches!(call(Action::TakeResizeOwnership { pane_id }).await,
         ActionValue::ResizeOwner { owner: Some(owner) } if owner == session_id)

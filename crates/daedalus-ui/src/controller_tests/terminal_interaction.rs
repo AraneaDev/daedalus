@@ -1293,3 +1293,65 @@ fn personalization_applies_swapped_shortcuts_only_outside_overlays() {
     press(&mut w, KeyCode::KeyF, "F");
     assert_ne!(w.app.state.zoomed(), before);
 }
+
+#[test]
+fn phase_04_rail_click_targets_the_painted_helper() {
+    use daedalus_proto::{
+        AgentState,
+        actions_v2::{AutomationState, HelperLink},
+    };
+    let mut w = Workbench::new();
+    let mut ws = workspace("Helpers");
+    ws.panes[0].agent_state = Some(AgentState::Thinking);
+    ws.panes[1].role = PaneRole::Agent;
+    ws.panes[1].agent_state = Some(AgentState::WaitingForApproval);
+    let id = ws.id;
+    let parent = ws.panes[0].id;
+    let helper = ws.panes[1].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    let connection = uuid::Uuid::new_v4();
+    w.app
+        .handle_daemon_event(UiEvent::AutomationCapability(Some(connection)));
+    w.app.poll_inbox(std::time::Instant::now());
+    let UiCommand::Automation { session, .. } = w.command() else {
+        panic!("missing helper discovery")
+    };
+    w.app.handle_daemon_event(UiEvent::Automation {
+        workspace_id: id,
+        connection,
+        session,
+        result: Ok(AutomationState {
+            helpers: vec![HelperLink {
+                parent,
+                helper,
+                parent_name: "Lead".into(),
+                name: "Scout".into(),
+                stop_with_parent: false,
+                status: String::new(),
+            }],
+            ..Default::default()
+        }),
+    });
+    let metrics = ViewportMetrics {
+        size: (1300, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let click = |w: &mut Workbench, toggle: bool| {
+        w.app.pointer.painted_rail = w.app.layout_for(metrics).agent_rail_targets();
+        let (rect, ..) = w
+            .app
+            .pointer
+            .painted_rail
+            .iter()
+            .find(|(_, _, is_toggle)| *is_toggle == toggle)
+            .unwrap();
+        w.app.pointer.position = (rect.x + 4., rect.y + 4.);
+        w.app.click_at(metrics);
+    };
+    click(&mut w, true);
+    assert!(w.app.state.agent_rail()[0].collapsed);
+    click(&mut w, false);
+    assert_eq!(w.app.state.focused_pane_id(), Some(helper));
+}

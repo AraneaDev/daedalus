@@ -47,6 +47,9 @@ pub(super) enum LaneFailure {
     Activity {
         token: u64,
     },
+    Files {
+        ticket: Uuid,
+    },
     WorkspaceActivity {
         workspace_id: WorkspaceId,
         ticket: Uuid,
@@ -142,6 +145,10 @@ impl LaneFailure {
                 result: Box::new(Err("Diagnostics task failed unexpectedly.".into())),
             },
             Self::Activity { token } => UiEvent::ActivityReadFailed(token),
+            Self::Files { ticket } => UiEvent::FilesRead {
+                ticket,
+                result: Err("File inspection failed.".into()),
+            },
             Self::WorkspaceActivity {
                 workspace_id,
                 ticket,

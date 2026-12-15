@@ -1,24 +1,30 @@
+use super::TaskSelection;
 use super::{
     PaneSelection, RpcConnection, RpcError, UiEvent, UiEventSink, split_rpc_error, typed_actions,
     workspace,
 };
 use daedalus_proto::{
-    PaneId, ResponsePayload,
+    ResponsePayload,
     actions_v2::{ActionRequest, ActionValue},
 };
 use std::sync::Arc;
-use uuid::Uuid;
+
+pub(super) fn trees_supported(conn: &RpcConnection) -> bool {
+    conn.supports("terminal.task_trees") && conn.supports("terminal.save_task_trees")
+}
 
 pub(super) async fn execute(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     request: ActionRequest,
     navigation: u64,
-    select: Option<(Option<Uuid>, Option<PaneId>)>,
+    select: Option<TaskSelection>,
 ) -> Result<(), RpcError> {
     use ActionRequest::*;
     let workspace_id = match &request {
         TerminalTasks { workspace_id }
+        | TerminalTaskTrees { workspace_id }
+        | TerminalSaveTaskTrees { workspace_id, .. }
         | TerminalSaveTasks { workspace_id, .. }
         | TerminalNewShell { workspace_id, .. } => *workspace_id,
         _ => return Err(typed_actions::unexpected(request.id())),
@@ -42,10 +48,22 @@ pub(super) async fn execute(
         sink.emit(UiEvent::TaskShell {
             workspace_id,
             navigation,
-            task: select.and_then(|s| s.0),
+            task: match select {
+                Some(TaskSelection::Focus(task, _)) => task,
+                _ => None,
+            },
             result,
         });
     } else {
+        if let Ok(ActionValue::TaskTrees(layout)) = reply {
+            sink.emit(UiEvent::TerminalTaskTrees {
+                workspace_id,
+                navigation,
+                select,
+                layout,
+            });
+            return Ok(());
+        }
         let result = reply.and_then(|value| match value {
             ActionValue::Tasks(tasks) => Ok(tasks),
             _ => Err("Unexpected task response.".into()),

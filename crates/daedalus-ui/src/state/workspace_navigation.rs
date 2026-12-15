@@ -35,8 +35,49 @@ impl AppState {
         self.advance_terminal_navigation();
     }
 
+    pub(crate) fn sidebar_groups(&self) -> Vec<(Option<&std::path::Path>, Vec<usize>)> {
+        let mut groups = crate::workspace_labels::repository_groups(&self.workspaces);
+        if !self.sidebar.workspace_ranks.is_empty() {
+            for (_, indices) in &mut groups {
+                indices.sort_by_key(|i| {
+                    self.sidebar
+                        .workspace_ranks
+                        .get(&self.workspaces[*i].id)
+                        .copied()
+                        .unwrap_or(usize::MAX)
+                });
+            }
+        }
+        groups
+    }
+
+    pub fn workspace_group_order(&self, item: WorkspaceId) -> Vec<uuid::Uuid> {
+        let Some(ws) = self
+            .workspaces
+            .iter()
+            .find(|ws| ws.id == item && ws.project.repository.is_some())
+        else {
+            return vec![];
+        };
+        self.workspaces_in_sidebar_order()
+            .into_iter()
+            .filter(|other| other.project.repository == ws.project.repository)
+            .map(|other| other.id.0)
+            .collect()
+    }
+
+    pub fn move_workspace_before(&mut self, item: WorkspaceId, before: Option<WorkspaceId>) {
+        let order = self.workspace_group_order(item);
+        let moved = super::tasks::move_before(&order, item.0, before.map(|id| id.0));
+        if order != moved {
+            for (rank, id) in moved.into_iter().enumerate() {
+                self.sidebar.workspace_ranks.insert(WorkspaceId(id), rank);
+            }
+        }
+    }
+
     pub fn workspaces_in_sidebar_order(&self) -> Vec<&WorkspaceView> {
-        crate::workspace_labels::repository_groups(&self.workspaces)
+        self.sidebar_groups()
             .into_iter()
             .flat_map(|(_, indices)| indices)
             .map(|index| &self.workspaces[index])

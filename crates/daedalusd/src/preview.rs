@@ -10,15 +10,7 @@ pub(super) fn load(_: &Path, _: &str) -> Result<ImagePreview, ProtoError> {
 
 #[cfg(unix)]
 pub(super) fn load(root: &Path, selected: &str) -> Result<ImagePreview, ProtoError> {
-    use nix::{
-        fcntl::{OFlag, openat},
-        sys::stat::Mode,
-    };
-    use std::{
-        fs::File,
-        io::{Cursor, Read},
-        path::Component,
-    };
+    use std::io::{Cursor, Read};
     const MAX_BYTES: u64 = 12 * 1024 * 1024;
     let invalid = |s: &str| ProtoError::InvalidRequest(s.into());
     let path = Path::new(selected);
@@ -35,24 +27,7 @@ pub(super) fn load(root: &Path, selected: &str) -> Result<ImagePreview, ProtoErr
     } else {
         path
     };
-    let mut file = File::open(root).map_err(|e| ProtoError::IoError(e.to_string()))?;
-    let mut parts = relative.components().peekable();
-    while let Some(part) = parts.next() {
-        if part == Component::CurDir {
-            continue;
-        }
-        let Component::Normal(name) = part else {
-            return Err(invalid("Select a path within this workspace"));
-        };
-        let mut flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
-        if parts.peek().is_some() {
-            flags |= OFlag::O_DIRECTORY;
-        }
-        file = File::from(
-            openat(&file, name, flags, Mode::empty())
-                .map_err(|e| ProtoError::IoError(e.to_string()))?,
-        );
-    }
+    let file = crate::file_read::open_workspace_path(root, relative, false)?;
     let meta = file
         .metadata()
         .map_err(|e| ProtoError::IoError(e.to_string()))?;
@@ -94,10 +69,11 @@ mod tests {
     #[test]
     fn workspace_png_thumbnail_rejects_missing_and_escaping_files() {
         let ws = tempfile::tempdir().unwrap();
+        let root = ws.path().canonicalize().unwrap();
         image::RgbaImage::from_pixel(1200, 800, image::Rgba([12, 18, 24, 255]))
             .save(ws.path().join("sample.png"))
             .unwrap();
-        let image = load(ws.path(), "sample.png").unwrap();
+        let image = load(&root, "sample.png").unwrap();
         assert!(image.width > 0 && image.width <= 192);
         assert!(image.height > 0 && image.height <= 192);
         assert_eq!(
@@ -105,27 +81,27 @@ mod tests {
             image.width as usize * image.height as usize * 4
         );
         assert!(
-            load(ws.path(), ws.path().join("sample.png").to_str().unwrap())
+            load(&root, root.join("sample.png").to_str().unwrap())
                 .unwrap()
                 .valid()
         );
-        assert!(load(ws.path(), "/elsewhere/sample.png").is_err());
-        assert!(load(ws.path(), "sample.jpg").is_err());
-        assert!(load(ws.path(), &"a".repeat(4097)).is_err());
+        assert!(load(&root, "/elsewhere/sample.png").is_err());
+        assert!(load(&root, "sample.jpg").is_err());
+        assert!(load(&root, &"a".repeat(4097)).is_err());
         fs::write(ws.path().join("invalid.png"), b"invalid").unwrap();
-        assert!(load(ws.path(), "invalid.png").is_err());
+        assert!(load(&root, "invalid.png").is_err());
         fs::File::create(ws.path().join("huge.png"))
             .unwrap()
             .set_len(13 * 1024 * 1024)
             .unwrap();
-        assert!(load(ws.path(), "huge.png").is_err());
+        assert!(load(&root, "huge.png").is_err());
         image::GrayImage::new(4097, 1)
             .save(ws.path().join("wide.png"))
             .unwrap();
-        assert!(load(ws.path(), "wide.png").is_err());
-        assert!(load(ws.path(), "missing.png").is_err());
-        assert!(load(ws.path(), "../sample.png").is_err());
+        assert!(load(&root, "wide.png").is_err());
+        assert!(load(&root, "missing.png").is_err());
+        assert!(load(&root, "../sample.png").is_err());
         symlink(ws.path().join("sample.png"), ws.path().join("link.png")).unwrap();
-        assert!(load(ws.path(), "link.png").is_err());
+        assert!(load(&root, "link.png").is_err());
     }
 }

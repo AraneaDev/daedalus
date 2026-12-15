@@ -13,7 +13,7 @@ pub(crate) struct ModalIds {
     stop_workspace: Option<(u64, NodeId)>,
     local_prompt: Option<(uuid::Uuid, NodeId)>,
     search: Option<(u64, NodeId)>,
-    dividers: Option<(WorkspaceId, NodeId)>,
+    dividers: Option<(WorkspaceId, Vec<daedalus_ui::layout::Divider>, NodeId)>,
     worktree_session: u64,
     worktree_rows: HashMap<PathBuf, NodeId>,
 }
@@ -83,19 +83,29 @@ impl ModalIds {
             .map(|(_, base)| base)
     }
 
-    pub(super) fn register_dividers(&mut self, workspace: WorkspaceId, serial: &mut u64) -> NodeId {
-        if let Some(base) = self.divider_base(workspace) {
+    pub(super) fn register_dividers(
+        &mut self,
+        workspace: WorkspaceId,
+        keys: Vec<daedalus_ui::layout::Divider>,
+        serial: &mut u64,
+    ) -> NodeId {
+        if let Some(base) = self.divider_base(workspace, &keys) {
             return base;
         }
         let base = next_control_group(serial);
-        self.dividers = Some((workspace, base));
+        self.dividers = Some((workspace, keys, base));
         base
     }
 
-    pub(super) fn divider_base(&self, workspace: WorkspaceId) -> Option<NodeId> {
+    pub(super) fn divider_base(
+        &self,
+        workspace: WorkspaceId,
+        keys: &[daedalus_ui::layout::Divider],
+    ) -> Option<NodeId> {
         self.dividers
-            .filter(|(owner, _)| *owner == workspace)
-            .map(|(_, base)| base)
+            .as_ref()
+            .filter(|(owner, current, _)| *owner == workspace && current == keys)
+            .map(|(_, _, base)| *base)
     }
 
     pub(super) fn register_worktree(

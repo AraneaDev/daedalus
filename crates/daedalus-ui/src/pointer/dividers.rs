@@ -12,6 +12,21 @@ pub(super) struct DividerDrag {
     extent: f32,
     offset: f32,
     initial: f32,
+    task: Option<TaskDrag>,
+}
+
+#[derive(Clone, Copy)]
+struct TaskDrag {
+    revision: u64,
+    navigation: u64,
+    percent: u16,
+}
+
+impl super::PointerState {
+    pub(crate) fn task_preview(&self) -> Option<(Divider, u16)> {
+        let drag = self.divider_drag?;
+        Some((drag.divider, drag.task?.percent))
+    }
 }
 
 pub(super) fn divider_at(
@@ -42,11 +57,64 @@ impl DividerDrag {
             extent: handle.extent,
             offset: handle.center - pointer,
             initial,
+            task: None,
         }
     }
 }
 
 impl DaedalusApp {
+    pub(super) fn begin_divider(
+        &mut self,
+        handle: DividerGeometry,
+        workspace: WorkspaceId,
+        x: f32,
+        y: f32,
+    ) {
+        let initial = if matches!(handle.divider, Divider::Task { .. }) {
+            if handle.extent <= 0. {
+                return;
+            }
+            (handle.center - handle.origin) / handle.extent
+        } else {
+            self.claim_visible_terminal_sizes();
+            self.pointer.splits.fraction(handle.divider)
+        };
+        let mut drag = DividerDrag::new(handle, workspace, x, y, initial);
+        if matches!(handle.divider, Divider::Task { .. }) {
+            let Some(tasks) = self.state.tasks() else {
+                return;
+            };
+            drag.task = Some(TaskDrag {
+                revision: tasks.revision,
+                navigation: self.state.terminal_navigation(),
+                percent: (initial * 100.).round() as u16,
+            });
+        }
+        self.pointer.divider_drag = Some(drag);
+    }
+
+    pub(super) fn finish_task_drag(&mut self) {
+        let Some(drag) = self.pointer.divider_drag else {
+            return;
+        };
+        let Some(task) = drag.task else {
+            return;
+        };
+        self.pointer.divider_drag = None;
+        if self
+            .state
+            .launch_selection_is_current(drag.workspace, task.navigation)
+            && self
+                .state
+                .tasks()
+                .is_some_and(|t| t.revision == task.revision)
+            && task.percent != (drag.initial * 100.).round() as u16
+        {
+            self.resize_task(drag.divider, DividerChange::Percent(task.percent as u8));
+        }
+        self.request_redraw();
+    }
+
     pub(crate) fn sync_divider_layout(&mut self) {
         if (self.state.focused_divider().is_some() || self.pointer.dragging_divider())
             && let Some(layout) = self.compute_current_layout()
@@ -57,7 +125,10 @@ impl DaedalusApp {
 
     pub(crate) fn cancel_divider_drag(&mut self) {
         if let Some(drag) = self.pointer.divider_drag.take() {
-            self.pointer.splits.move_divider(drag.divider, drag.initial);
+            if drag.task.is_none() {
+                self.pointer.splits.move_divider(drag.divider, drag.initial);
+            }
+            self.request_redraw();
         }
     }
 
@@ -75,6 +146,10 @@ impl DaedalusApp {
 
     pub(crate) fn resize_divider(&mut self, divider: Divider, change: DividerChange) {
         self.focus_divider(Some(divider));
+        if matches!(divider, Divider::Task { .. }) {
+            self.cancel_divider_drag();
+            return self.resize_task(divider, change);
+        }
         self.prepare_active_workbench_layout();
         self.pointer.splits.adjust_divider(divider, change);
         self.claim_visible_terminal_sizes();
@@ -89,6 +164,12 @@ impl DaedalusApp {
         repeat: bool,
     ) -> bool {
         use NamedKey::*;
+        if self.pointer.dragging_divider() && matches!(key, Key::Named(Escape)) {
+            self.cancel_divider_drag();
+            self.focus_divider(None);
+            self.key_repeats.suppress(physical);
+            return true;
+        }
         let cycle = matches!(key, Key::Named(F6))
             && self.modifiers.difference(ModifiersState::SHIFT).is_empty();
         let current = self.state.focused_divider();
@@ -153,17 +234,20 @@ impl DaedalusApp {
             self.cancel_divider_drag();
             return false;
         }
-        let coordinate = if drag.divider == Divider::Column {
-            x
-        } else {
-            y
-        };
+        let coordinate = if drag.divider.is_column() { x } else { y };
         if drag.extent > 0. {
-            self.pointer.splits.move_divider(
-                drag.divider,
-                (coordinate + drag.offset - drag.origin) / drag.extent,
-            );
-            self.schedule_resize_flush();
+            let fraction = (coordinate + drag.offset - drag.origin) / drag.extent;
+            if let Some(task) = self
+                .pointer
+                .divider_drag
+                .as_mut()
+                .and_then(|d| d.task.as_mut())
+            {
+                task.percent = (fraction * 100.).round().clamp(15., 85.) as u16;
+            } else {
+                self.pointer.splits.move_divider(drag.divider, fraction);
+                self.schedule_resize_flush();
+            }
             self.request_redraw();
         }
         true

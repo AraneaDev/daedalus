@@ -11,10 +11,17 @@ you. Details open in a drawer over that screen, so nothing hides behind a tab.
 
 ## Agent inbox
 
-To check several projects at once, open the command palette with **Ctrl+K** (**Cmd+K** on
-macOS) and choose **Agent inbox**. It covers open workspaces on the connected daemon.
-Search for a project, workspace, agent or terminal ID. Check the workspace name when two
-agents have the same name.
+The **Agents** list in the workspace sidebar shows terminal reports across workspaces.
+Select a team heading to collapse it. The most urgent agent stays visible, so you can
+open a blocked helper directly and answer in that terminal. Expand the team to see
+everyone again. The unseen count covers waiting agents, errors and unread terminal
+completions. Collapsing a team changes only this window or tab and marks nothing read.
+If a parent closes or the daemon cannot provide helper links, its helpers remain visible.
+
+To check several projects at once, open the command palette with **Ctrl+K** (**Cmd+K** on macOS) and
+choose **Agent inbox**. It covers open workspaces on the connected daemon. Search for a project,
+workspace, agent, current task goal or terminal ID. Check the workspace name when two agents have
+the same name.
 
 Open a waiting agent to answer in its terminal. Open a decision to review it on the Board.
 Opening a decision leaves approval up to you. If another viewer has already handled the
@@ -59,7 +66,29 @@ On desktop, set either option to `false` in your UI's `config.toml` to mute that
 ```toml
 notify_blocked = true
 notify_done = true
+desktop_notifications = true
 ```
+
+Desktop notifications are off by default. To try one without enabling ongoing alerts,
+press **Ctrl+K** (**Cmd+K** on macOS) and choose **Test desktop notification**.
+The test has no terminal target. To enable alerts, save the settings above at the top
+level of `config.toml` and restart the app.
+
+- Linux needs [notify-send](https://manpages.debian.org/testing/libnotify-bin/notify-send.1.en.html)
+  at `/usr/bin/notify-send` with `--action` support and an action-capable notification service.
+- macOS needs [alerter](https://github.com/vjeantet/alerter) with `--actions` support.
+  Install it in `/opt/homebrew/bin` or `/usr/local/bin`. Allow notifications when prompted.
+- Windows uses Windows PowerShell and a temporary notification area icon.
+
+Try the waiting command above in another workspace on the active machine. Choose **Open**
+or click the notification while it is active to visit the exact terminal. The desktop
+message contains only a status, so terminal output, project names and prompts stay out
+of the banner. You still answer in the terminal yourself. After a disconnect, machine
+switch or change of target, use the inbox to check the latest state.
+
+Up to four alerts can listen for clicks at once, for about a minute each. Additional
+alerts still appear inside Daedalus. If a helper is missing, notifications are muted by
+the OS or your desktop blocks focus requests, check the in-app alert and agent rail.
 
 ### Customize prompt detection
 

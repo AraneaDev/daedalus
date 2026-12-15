@@ -37,14 +37,20 @@ All successful replies include an event cursor.
 | `automation.lifetime` | Write | `helper`, `stop_with_parent`, `workspace_id` | `automation` |
 | `automation.rule` | Write | `rule`, `workspace_id` | `automation` |
 | `automation.status` | Read | `workspace_id` | `automation` |
+| `changes.commit_all` | Write | `confirmed`, `message`, `pane_id`, `revision`, `workspace_id` | `committed` |
+| `changes.diff` | Read | `pane_id`, `path`, `revision`, `section`, `workspace_id` | `file_preview` |
+| `changes.list` | Read | `pane_id`, `workspace_id` | `changes` |
 | `client.request.status` | Read | `receipt` | `client_status` |
 | `client.sessions.list` | Read | None | `client_sessions` |
 | `clipboard.read_text` | Write | None | `client_receipt` |
 | `clipboard.write_text` | Write | `text` | `client_receipt` |
 | `file.pick_open` | Write | `kind` | `client_receipt` |
 | `file.pick_save` | Write | `basename`, `kind`, `text` | `client_receipt` |
+| `files.list` | Read | `offset`, `pane_id`, `relative` (optional), `workspace_id` | `files` |
+| `files.preview` | Read | `pane_id`, `relative`, `workspace_id` | `file_preview` |
 | `recovery.clear` | Write | `workspace_id` | `Ok` |
 | `recovery.discard` | Write | `pane_id`, `workspace_id` | `Ok` |
+| `recovery.group` | Write | `cols`, `rows`, `selected`, `workspace_id` | `recovered` |
 | `recovery.history` | Write | `enabled`, `workspace_id` | `Ok` |
 | `recovery.list` | Read | `workspace_id` | `recovery` |
 | `recovery.open` | Write | `cols`, `pane_id`, `resume`, `rows`, `workspace_id` | `PaneSpawned` |
@@ -85,6 +91,7 @@ All successful replies include an event cursor.
 | `terminal.preview_image` | Read | `path`, `workspace_id` | `ImagePreview` |
 | `terminal.replace_agent` | Write | `cols`, `command` (optional), `old_pane_id` (optional), `rows`, `workspace_id` | `PaneSpawned` |
 | `terminal.resize` | Write | `cols`, `pane_id`, `rows` | `Ok` |
+| `terminal.save_task_trees` | Write | `layout`, `workspace_id` | `task_trees` |
 | `terminal.save_tasks` | Write | `tasks`, `workspace_id` | `tasks` |
 | `terminal.scrollback` | Read | `count`, `offset_from_bottom`, `pane_id` | `ScrollbackRows` |
 | `terminal.scrollback_at` | Read | `abs_row`, `count`, `history_generation`, `pane_id` | `ScrollbackAt` |
@@ -94,6 +101,7 @@ All successful replies include an event cursor.
 | `terminal.snapshot` | Read | `pane_id` | `Snapshot` |
 | `terminal.spawn` | Write | `cols`, `command` (optional), `env`, `role`, `rows`, `shell` (optional), `workspace_id` | `PaneSpawned` |
 | `terminal.take_resize_ownership` | Write | `pane_id` | `resize_owner` |
+| `terminal.task_trees` | Read | `workspace_id` | `task_trees` |
 | `terminal.tasks` | Read | `workspace_id` | `tasks` |
 | `terminal.updates` | Read | `after` (optional), `pane_id` | `terminal` |
 | `widget.activate` | Write | `action_id` (optional), `cols`, `revision`, `rows`, `widget`, `workspace_id` | `WidgetAction` |

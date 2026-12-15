@@ -120,7 +120,11 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
     }
     if (path === "/api/v2/actions") {
       const actions = [];
+      if (state.commitAll) actions.push({ id: "changes.commit_all" });
+      if (state.changes) actions.push({ id: "changes.list" }, { id: "changes.diff" });
+      if (state.files) actions.push({ id: "files.list" }, { id: "files.preview" });
       if (state.images) actions.push({ id: "terminal.paste_image" });
+      if (state.trees) actions.push({ id: "terminal.task_trees" }, { id: "terminal.save_task_trees" });
       if (state.tasks) actions.push({ id: "terminal.tasks" }, { id: "terminal.save_tasks" }, { id: "terminal.new_shell" });
       if (state.checkedDispatch) actions.push({ id: "agent.dispatch_checked" });
       if (state.anchoredHistory) actions.push({ id: "terminal.scrollback_at" });
@@ -589,6 +593,35 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         result = rpc("Snapshot", {
           ...snapshot, pane_id: data.pane_id, rows_data: [row("Fallback snapshot", 0, 12), ...snapshot.rows_data.slice(1)],
         });
+        break;
+      case "changes.commit_all": {
+        const value = await state.commitAll(data);
+        if (!value) {
+          response.destroy();
+          return;
+        }
+        result = { type: "committed", value };
+        break;
+      }
+      case "changes.list":
+      case "changes.diff":
+        result = { type: data.action === "changes.list" ? "changes" : "file_preview", value: await state.changes(data) };
+        break;
+      case "files.list":
+      case "files.preview":
+        result = { type: data.action === "files.list" ? "files" : "file_preview", value: await state.files(data) };
+        break;
+      case "terminal.task_trees":
+      case "terminal.save_task_trees":
+        if (data.layout) {
+          if (state.tasks.revision !== data.layout.tasks.revision) {
+            send({ error: { code: "invalid_request", message: "Terminal tasks changed." } }, 400);
+            return;
+          }
+          state.tasks = { ...data.layout.tasks, revision: state.tasks.revision + 1 };
+          state.trees = data.layout.trees;
+        }
+        result = { type: "task_trees", value: { tasks: state.tasks, trees: state.trees } };
         break;
       case "terminal.tasks":
         if (state.tasksError) {

@@ -210,6 +210,7 @@ fn desktop_agent_board_keeps_the_workbench_header_and_workspace_rail() {
         .expect("second workspace in the rail");
     w.app.pointer.position = (row.x + 30., row.y + row.height / 2.);
     w.app.click_at(metrics);
+    w.app.handle_left_mouse_up();
     assert_eq!(w.app.state.active_workspace_id, Some(second_id));
     assert!(daedalus_ui::agent_board::is_visible(&w.app.state));
 

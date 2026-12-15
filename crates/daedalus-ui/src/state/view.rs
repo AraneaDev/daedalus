@@ -13,6 +13,7 @@ pub struct HoverState {
 /// Sidebar visibility, open panels and scroll position.
 #[derive(Debug, Default)]
 pub struct SidebarView {
+    pub(super) workspace_ranks: std::collections::HashMap<daedalus_proto::WorkspaceId, usize>,
     pub override_panel: Option<bool>,
     pub panels: [bool; 2],
     pub scroll: f32,
@@ -92,5 +93,8 @@ pub struct DaemonFeatures {
     pub workbench: bool,
     pub automation: Option<uuid::Uuid>,
     pub recovery: bool,
+    pub files: bool,
+    pub changes: bool,
+    pub commit_all: bool,
     pub workspace_activity: bool,
 }

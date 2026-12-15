@@ -9,7 +9,7 @@ use std::time::Instant;
 use tracing::{error, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, Ime, MouseButton, TouchPhase, WindowEvent};
+use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowId};
@@ -104,6 +104,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         renderer.set_spacing(prefs.cell_width, prefs.line_height);
         self.renderer = Some(renderer);
         self.start_machine_bridge();
+        self.start_monitors();
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AppEvent) {
@@ -119,6 +120,15 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     let _ = reply.try_send(Err("Make this window visible and retry.".into()));
                 }
             }
+            AppEvent::ActivateAlert(key) => {
+                self.activate_alert(key);
+            }
+            AppEvent::NotificationTestFailed => self.show_toast(
+                "Desktop notifications unavailable. Check your notification settings.",
+                true,
+            ),
+            AppEvent::Connection(id, connection) => self.begin_machine_connection(id, connection),
+            AppEvent::BindCommands(id, tx) => self.bind_machine_queue(id, tx),
             AppEvent::Daemon(id, event) => self.route_machine_event(id, event),
             AppEvent::Monitor(id, snapshot) => {
                 self.machine_update(id, snapshot);
@@ -145,7 +155,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         match event {
             WindowEvent::CloseRequested => {
                 // Shut down only the client bridge; leave `daedalusd` and running PTYs alive.
-                self.bridge.take();
+                self.shutdown_machines();
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
@@ -198,6 +208,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 self.wheel_scroll = WheelScroll::default();
                 self.modifiers = ModifiersState::empty();
                 self.key_repeats = KeyRepeatGuard::default();
+                // Losing focus ends pointer capture without committing a task edit.
+                if self.pointer.task_preview().is_some() {
+                    self.cancel_divider_drag();
+                }
+                self.pointer.cancel_order_drag();
                 self.handle_left_mouse_up();
                 self.pointer.cancel_gestures();
             }
@@ -211,15 +226,29 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 } else if is_synthetic {
                     self.key_repeats.suppress(event.physical_key);
                 } else {
+                    let logical = &event.logical_key;
+                    // Option can turn a swap letter into a symbol on macOS.
+                    #[cfg(target_os = "macos")]
+                    let plain = {
+                        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+                        (self.state.active_overlay().is_none()
+                            && self.modifiers
+                                == (ModifiersState::SHIFT
+                                    | ModifiersState::SUPER
+                                    | ModifiersState::ALT))
+                            .then(|| event.key_without_modifiers())
+                    };
+                    #[cfg(target_os = "macos")]
+                    let logical = plain.as_ref().unwrap_or(logical);
                     self.key_pressed(
                         event.physical_key,
-                        &event.logical_key,
+                        logical,
                         event.text.as_deref(),
                         event.repeat,
                     );
                 }
             }
-            WindowEvent::Ime(Ime::Commit(text)) => self.commit_text(text),
+            WindowEvent::Ime(event) => self.handle_ime(event),
             WindowEvent::CursorLeft { .. } => self.leave_pointer(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.handle_cursor_moved(position.x as f32, position.y as f32);
@@ -249,6 +278,12 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Preserve the reviewed rows until the user confirms or dismisses them.
+        if Instant::now() >= self.machines.reload_at
+            && self.state.action_palette.machine_picker.is_none()
+        {
+            self.reload_machines();
+        }
         self.poll_workbench();
         if self
             .state
@@ -323,6 +358,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         self.flush_due_resizes(false);
         self.retry_due_snapshots(now);
 
+        let background_deadline = self.poll_background_machines(now);
         let toast_deadline = self.state.workspace_toast_deadline(TOAST_TTL);
 
         let next_deadline = match (self.pending_resize_flush_at, toast_deadline) {
@@ -334,7 +370,15 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
         if let Some(deadline) = next_deadline
             .into_iter()
+            .chain(background_deadline)
             .chain(self.state.task_views.refresh_at)
+            .chain(
+                self.state
+                    .action_palette
+                    .machine_picker
+                    .is_none()
+                    .then_some(self.machines.reload_at),
+            )
             .chain(self.history.deadline())
             .chain(self.action_feed.deadline())
             .chain(self.workbench_sync.widget_refresh_at)
@@ -352,6 +396,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
 impl DaedalusApp {
     fn after_surface_resize(&mut self) {
+        self.reflow_file_preview();
         self.sync_divider_layout();
         self.reveal_active_workspace();
         self.reveal_setup_focus();
@@ -410,6 +455,9 @@ impl DaedalusApp {
             self.record_painted_settings_controls(metrics);
             self.record_painted_setup_controls(metrics);
             self.record_painted_inbox(metrics);
+            self.pointer.awaiting_paint = false;
+            self.pointer.painted_machines = layout.machine_rail_targets();
+            self.pointer.painted_rail = layout.agent_rail_targets();
             self.pointer.painted_alert = layout.banner.zip(self.state.toast.inbox_target.clone());
             self.pointer.painted_agent_board = self
                 .state
@@ -427,12 +475,10 @@ impl DaedalusApp {
         let sink = Arc::new(EventLoopProxySink {
             proxy: proxy.clone(),
             generation: self.machines.generation,
+            connection: None,
             active_workspace: Arc::clone(&self.bridge_active_workspace),
             default_agent: Arc::clone(&self.bridge_default_agent),
         });
-        let bridge = DaemonBridge::start(self.config.clone(), sink);
-
-        self.bridge = Some(Box::new(move |command| bridge.send(command)));
-        self.start_monitors();
+        self.runtime = Some(DaemonBridge::start(self.config.clone(), sink));
     }
 }

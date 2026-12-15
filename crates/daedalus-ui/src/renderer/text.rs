@@ -1,5 +1,7 @@
 mod agent_board;
 mod chrome;
+mod file_preview;
+pub use file_preview::file_preview_rows;
 mod close_dialogs;
 /// The text of a wrapped, single-paragraph `buffer` with each space a line starts with turned
 /// into a line break, or `None` when no line starts with one.

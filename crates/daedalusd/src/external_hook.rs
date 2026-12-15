@@ -195,6 +195,12 @@ async fn handle_hook_client(
 /// One validated external hook event, ready to apply to the registry.
 #[derive(Debug, PartialEq)]
 enum HookCommand {
+    Session {
+        workspace: WorkspaceId,
+        pane: PaneId,
+        token: uuid::Uuid,
+        session: crate::recovery::Session,
+    },
     Publish {
         workspace_id: Option<WorkspaceId>,
         root_dir: Option<PathBuf>,
@@ -225,6 +231,7 @@ enum HookRejection {
     StatusMissingLabel,
     ClearMissingSource,
     AgentStateMissingState,
+    InvalidSession,
     UnknownAgentState(String),
     UnknownKind(String),
 }
@@ -232,6 +239,7 @@ enum HookRejection {
 impl HookRejection {
     fn log(&self) {
         match self {
+            Self::InvalidSession => warn!("ignoring invalid session hook"),
             Self::NonUtf8 => warn!("ignoring non-UTF-8 external status line"),
             Self::InvalidJson(e) => warn!(error = %e, "ignoring invalid external hook JSON line"),
             Self::StatusMissingSource => warn!("ignoring status hook event missing 'source'"),
@@ -280,6 +288,25 @@ fn parse_hook_line(raw: &[u8]) -> Result<Option<HookCommand>, HookRejection> {
             workspace_id: ingest.workspace_id,
             root_dir: ingest.root_dir,
         },
+        "agent_session" => {
+            // Keep fields added by providers opaque for the legacy status hooks.
+            #[derive(Deserialize)]
+            struct Report {
+                provider: String,
+                session_id: String,
+                token: uuid::Uuid,
+            }
+            let report: Report =
+                serde_json::from_str(line).map_err(|_| HookRejection::InvalidSession)?;
+            let session = crate::recovery::validated_resume(&report.provider, &report.session_id)
+                .ok_or(HookRejection::InvalidSession)?;
+            HookCommand::Session {
+                workspace: ingest.workspace_id.ok_or(HookRejection::InvalidSession)?,
+                pane: ingest.pane_id.ok_or(HookRejection::InvalidSession)?,
+                token: report.token,
+                session,
+            }
+        }
         "agent_state" => {
             let Some(raw_state) = ingest.state.as_deref() else {
                 return Err(HookRejection::AgentStateMissingState);
@@ -302,6 +329,20 @@ fn parse_hook_line(raw: &[u8]) -> Result<Option<HookCommand>, HookRejection> {
 /// Applies a validated hook event and records it as a local-hook action when it changed state.
 async fn apply(command: HookCommand, registry: &Registry) {
     let (action, outcome) = match command {
+        HookCommand::Session {
+            workspace,
+            pane,
+            token,
+            session,
+        } => {
+            if let Err(error) = registry
+                .report_session(workspace, pane, token, session)
+                .await
+            {
+                warn!(%error, "could not save session reference");
+            }
+            return;
+        }
         HookCommand::Publish {
             workspace_id,
             root_dir,
@@ -624,3 +665,6 @@ mod tests {
         handle.await.unwrap();
     }
 }
+
+#[cfg(all(test, unix))]
+mod recovery_tests;

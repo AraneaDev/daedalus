@@ -5,6 +5,7 @@ use super::Registry;
 use super::panes::{PaneInstallKind, PaneLaunch};
 use crate::recovery::{Recovery, plain};
 use daedalus_proto::actions_v2::TerminalTasks;
+use daedalus_proto::task_tree::{TaskLayout, Trees};
 use daedalus_proto::{PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -48,7 +49,14 @@ impl Recovery {
         let before = self.tasks.clone();
         let owned = self.panes.iter().map(|p| p.id).collect();
         retain_valid(&mut self.tasks, &owned);
-        if before != self.tasks {
+        let count = self.trees.len();
+        self.trees.retain(|key, tree| {
+            self.tasks
+                .tabs
+                .iter()
+                .any(|tab| tab.id.to_string() == *key && tree.matches(tab))
+        });
+        if before != self.tasks || count != self.trees.len() {
             self.tasks.revision = self.tasks.revision.saturating_add(1);
         }
     }
@@ -78,6 +86,18 @@ impl Recovery {
             changed = true;
         }
         if changed {
+            self.trees.retain(|key, tree| {
+                let Some(tab) = tasks.tabs.iter_mut().find(|tab| tab.id.to_string() == *key) else {
+                    return false;
+                };
+                let Some(updated) = tree.map_leaves(&|id| if id == old { new } else { Some(id) })
+                else {
+                    return false;
+                };
+                updated.project(tab);
+                *tree = updated;
+                tab.panes.len() > 1
+            });
             tasks.revision = tasks.revision.saturating_add(1);
         }
     }
@@ -97,11 +117,36 @@ impl Registry {
             .clone())
     }
 
+    pub(crate) async fn terminal_task_trees(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<TaskLayout, ProtoError> {
+        let map = self.workspaces.read().await;
+        let recovery = &map
+            .get(&id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?
+            .recovery;
+        Ok(TaskLayout {
+            tasks: recovery.tasks.clone(),
+            trees: recovery.trees.clone(),
+        })
+    }
+
     pub(crate) async fn save_terminal_tasks(
         &self,
         id: WorkspaceId,
-        mut tasks: TerminalTasks,
+        tasks: TerminalTasks,
     ) -> Result<TerminalTasks, ProtoError> {
+        Ok(self.save_task_layout(id, tasks, None).await?.tasks)
+    }
+
+    pub(crate) async fn save_task_layout(
+        &self,
+        id: WorkspaceId,
+        mut tasks: TerminalTasks,
+        trees: Option<Trees>,
+    ) -> Result<TaskLayout, ProtoError> {
+        let mut saved = TaskLayout::default();
         let _lifecycle = self.lock_workspace_lifecycle(id).await?;
         self.edit_recovery(id, |recovery, _| {
             if tasks.revision != recovery.tasks.revision {
@@ -117,14 +162,26 @@ impl Registry {
                     "Invalid task name, ID, split ratio or pane membership.".into(),
                 ));
             }
+            // A legacy edit can still rename or park panes, but each nested
+            // tab must retain exactly the same projection, including its root.
+            let trees = trees.unwrap_or_else(|| recovery.trees.clone());
+            if trees.iter().any(|(key, tree)| {
+                !tasks.tabs.iter().any(|tab| tab.id.to_string() == *key && tree.matches(tab))
+            }) {
+                return Err(ProtoError::InvalidRequest(
+                    "Invalid nested split or changed projection. Refresh and use a client with nested task support.".into(),
+                ));
+            }
             tasks.revision = tasks.revision.checked_add(1).ok_or_else(|| {
                 ProtoError::InvalidRequest("Terminal task revision exhausted.".into())
             })?;
             recovery.tasks = tasks.clone();
+            recovery.trees = trees.clone();
+            saved = TaskLayout { tasks, trees };
             Ok(())
         })
         .await?;
-        Ok(tasks)
+        Ok(saved)
     }
 
     async fn live_terminal(
@@ -143,6 +200,26 @@ impl Registry {
         Ok((handle, summary, local))
     }
 
+    #[cfg(unix)]
+    pub(crate) async fn review_target(
+        &self,
+        id: WorkspaceId,
+        pane: PaneId,
+        follow: bool,
+    ) -> Result<(PathBuf, Option<PathBuf>), ProtoError> {
+        let (handle, summary, local) = self.live_terminal(id, pane).await?;
+        let cwd = if follow && local {
+            terminal_cwd(handle, summary.cwd).await?
+        } else {
+            None
+        };
+        let workspaces = self.workspaces.read().await;
+        let ws = workspaces
+            .get(&id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?;
+        Ok((ws.canonical_root_dir.clone(), cwd))
+    }
+
     pub(crate) async fn new_shell(
         &self,
         id: WorkspaceId,
@@ -159,23 +236,7 @@ impl Registry {
                 if !local {
                     return Err(ProtoError::InvalidRequest("The sibling reported a directory on another host. Choose an absolute path on the daemon host.".into()));
                 }
-                cwd = summary.cwd;
-                // Direct processes and shells without integration may not report OSC 7.
-                #[cfg(target_os = "linux")]
-                if cwd.is_none()
-                    && let Some(root) = handle.monitor_root()
-                {
-                    cwd = tokio::task::spawn_blocking(move || {
-                        let pid = root.live_pid()?;
-                        let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-                        // Reject a sample from a PID reused since this PTY started.
-                        root.is_current().then_some(path)
-                    })
-                    .await
-                    .map_err(|error| ProtoError::Internal(error.to_string()))?;
-                }
-                #[cfg(not(target_os = "linux"))]
-                drop(handle);
+                cwd = terminal_cwd(handle, summary.cwd).await?;
             }
         }
         let cwd = {
@@ -209,6 +270,30 @@ impl Registry {
         launch.cwd = Some(cwd);
         self.install_pane(launch).await
     }
+}
+
+async fn terminal_cwd(
+    handle: crate::pane_actor::PaneHandle,
+    cwd: Option<PathBuf>,
+) -> Result<Option<PathBuf>, ProtoError> {
+    // Direct processes and shells without integration may not report OSC 7.
+    #[cfg(target_os = "linux")]
+    if cwd.is_none()
+        && let Some(root) = handle.monitor_root()
+    {
+        return tokio::task::spawn_blocking(move || {
+            let pid = root.live_pid()?;
+            let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+            // Reject a sample from a PID reused since this PTY started.
+            root.is_current().then_some(path)
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()));
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(handle);
+
+    Ok(cwd)
 }
 
 #[cfg(all(test, unix))]

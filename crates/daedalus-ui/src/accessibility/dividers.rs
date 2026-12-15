@@ -4,15 +4,6 @@ use daedalus_ui::input::UiAction;
 use daedalus_ui::layout::{Divider, DividerChange, WorkspaceLayout};
 use daedalus_ui::state::AppState;
 
-fn index(divider: Divider) -> u64 {
-    match divider {
-        Divider::Column => 0,
-        Divider::RightRow => 1,
-        Divider::UpperRow => 2,
-        Divider::LowerRow => 3,
-    }
-}
-
 pub(super) fn append(
     state: &AppState,
     layout: &WorkspaceLayout,
@@ -22,11 +13,20 @@ pub(super) fn append(
     nodes: &mut Vec<(NodeId, Node)>,
 ) -> Option<NodeId> {
     let workspace = state.active_workspace_id?;
-    let base = controls.register_dividers(workspace);
+    let handles = layout.dividers(scale);
+    let base = controls.register_dividers(workspace, handles.iter().map(|h| h.divider).collect());
     let mut focus = None;
-    for handle in layout.dividers(scale) {
+    for (i, handle) in handles.into_iter().enumerate() {
         let divider = handle.divider;
         let (label, orientation) = match divider {
+            Divider::Task { .. } => (
+                "Resize task panes",
+                if divider.is_column() {
+                    Orientation::Vertical
+                } else {
+                    Orientation::Horizontal
+                },
+            ),
             Divider::Column => ("Resize Agent and right terminals", Orientation::Vertical),
             Divider::RightRow => (
                 "Resize Service and Runner terminals",
@@ -41,12 +41,16 @@ pub(super) fn append(
                 Orientation::Horizontal,
             ),
         };
-        let id = NodeId(base.0 + index(divider));
+        let id = NodeId(base.0 + i as u64);
         let mut node = named(Role::Splitter, label);
         node.set_orientation(orientation);
         let percent = 100. * (handle.center - handle.origin) / handle.extent.max(1.);
         node.set_numeric_value(f64::from(percent));
-        node.set_numeric_value_step(2.5);
+        node.set_numeric_value_step(if matches!(divider, Divider::Task { .. }) {
+            5.
+        } else {
+            2.5
+        });
         node.set_bounds(bounds(handle.bounds));
         node.set_keyboard_shortcut("F6");
         for action in [
@@ -75,14 +79,15 @@ pub(crate) fn action(
     if state.has_input_overlay() || request.target_tree != TreeId::ROOT {
         return None;
     }
-    let base = controls
-        .modal_ids
-        .divider_base(state.active_workspace_id?)?;
-    let divider = layout
+    let keys = layout
         .dividers(1.)
         .into_iter()
-        .map(|handle| handle.divider)
-        .find(|divider| request.target_node == NodeId(base.0 + index(*divider)))?;
+        .map(|h| h.divider)
+        .collect::<Vec<_>>();
+    let base = controls
+        .modal_ids
+        .divider_base(state.active_workspace_id?, &keys)?;
+    let divider = *keys.get(request.target_node.0.checked_sub(base.0)? as usize)?;
     let change = match request.action {
         Action::Focus => return Some(UiAction::FocusDivider(divider)),
         Action::Increment => DividerChange::Increase,

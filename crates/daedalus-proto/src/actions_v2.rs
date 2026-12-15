@@ -208,6 +208,7 @@ define_actions! {
     ReplaceAgent { workspace_id: WorkspaceId, old_pane_id: Option<PaneId>, command: Option<Vec<String>>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.replace_agent", true;
     ClosePane { pane_id: PaneId } => "terminal.close", true;
     RecoveryList { workspace_id: WorkspaceId } => "recovery.list", false;
+    RecoveryGroup { workspace_id: WorkspaceId, selected: Vec<PaneId>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "recovery.group", true;
     RecoveryOpen { workspace_id: WorkspaceId, pane_id: PaneId, resume: bool, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "recovery.open", true;
     RecoveryDiscard { workspace_id: WorkspaceId, pane_id: PaneId } => "recovery.discard", true;
     RecoveryHistory { workspace_id: WorkspaceId, enabled: bool } => "recovery.history", true;
@@ -215,6 +216,8 @@ define_actions! {
     AutomationStatus { workspace_id: WorkspaceId } => "automation.status", false;
     AutomationRule { workspace_id: WorkspaceId, rule: AutomationRule } => "automation.rule", true;
     AutomationLifetime { workspace_id: WorkspaceId, helper: PaneId, stop_with_parent: bool } => "automation.lifetime", true;
+    TerminalTaskTrees { workspace_id: WorkspaceId } => "terminal.task_trees", false;
+    TerminalSaveTaskTrees { workspace_id: WorkspaceId, layout: crate::task_tree::TaskLayout } => "terminal.save_task_trees", true;
     TerminalTasks { workspace_id: WorkspaceId } => "terminal.tasks", false;
     TerminalSaveTasks { workspace_id: WorkspaceId, tasks: TerminalTasks } => "terminal.save_tasks", true;
     TerminalNewShell { workspace_id: WorkspaceId, sibling: Option<PaneId>, cwd: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.new_shell", true;
@@ -232,6 +235,11 @@ define_actions! {
     SearchPane { pane_id: PaneId, query: String, case_sensitive: bool } => "terminal.search", false;
     FailureTrace { pane_id: PaneId } => "terminal.failure_trace", false;
     ForwardFailure { runner_pane_id: PaneId, agent_pane_id: PaneId } => "terminal.forward_failure", true;
+    ListFiles { workspace_id: WorkspaceId, pane_id: PaneId, relative: Option<String>, offset: usize } => "files.list", false;
+    PreviewFile { workspace_id: WorkspaceId, pane_id: PaneId, relative: String } => "files.preview", false;
+    ListChanges { workspace_id: WorkspaceId, pane_id: PaneId } => "changes.list", false;
+    CommitAll { workspace_id: WorkspaceId, pane_id: PaneId, revision: String, message: String, confirmed: bool } => "changes.commit_all", true;
+    PreviewDiff { workspace_id: WorkspaceId, pane_id: PaneId, revision: String, path: String, section: DiffSection } => "changes.diff", false;
     PreviewImage { workspace_id: WorkspaceId, path: String } => "terminal.preview_image", false;
     RunWorkspaceAction { workspace_id: WorkspaceId, action_id: String } => "workspace.run_manifest_action", true;
     GetSettings { workspace_id: WorkspaceId } => "settings.get", false;
@@ -365,18 +373,70 @@ pub enum ActionValue {
     Provisioned(ProvisionedWorkspace),
     Setup(SetupLaunch),
     Recovery(RecoveryState),
+    Recovered(Vec<RecoveryOutcome>),
     Tasks(TerminalTasks),
+    Files(FilePage),
+    Changes(ChangeSet),
+    Committed(String),
+    FilePreview(FilePreview),
+    TaskTrees(crate::task_tree::TaskLayout),
     Automation(AutomationState),
     Terminal(TerminalUpdate),
     ResizeOwner { owner: Option<Uuid> },
     Forwarded { exit_code: i32 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub kind: FileKind,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePage {
+    /// Workspace-relative path. The empty string is the workspace root.
+    pub relative: String,
+    pub fallback: bool,
+    pub entries: Vec<FileEntry>,
+    pub next_offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePreview {
+    /// Binary content is never sent.
+    pub text: Option<String>,
+    pub truncated: bool,
+    pub size: u64,
+}
+
 /// Recovery data is returned only on explicit request, outside shared settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryState {
+    /// Read-only history indexed by the replacement pane ID. Absent on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened: Option<BTreeMap<String, String>>,
     pub history_enabled: bool,
     pub entries: Vec<RecoveryEntry>,
+    /// Older daemons only support individual offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Box<TerminalTasks>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryOutcome {
+    pub pane_id: PaneId,
+    pub pane: Option<PaneSummary>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,6 +571,40 @@ pub struct SessionInspection {
     pub persistence_health: Option<crate::PersistenceHealth>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSet {
+    pub relative: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub revision: String,
+    pub entries: Vec<ChangedPath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedPath {
+    pub conflicted: bool,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub index: String,
+    pub worktree: String,
+    pub staged: Option<LineCounts>,
+    pub unstaged: Option<LineCounts>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineCounts {
+    pub added: u64,
+    pub deleted: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffSection {
+    Staged,
+    Unstaged,
+    Untracked,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,6 +632,8 @@ mod tests {
     fn recovery_schema_validates_history_and_optional_resume_label() {
         let schema = reply_schema("recovery.list");
         let mut reply = wire_reply(ActionValue::Recovery(RecoveryState {
+            reopened: None,
+            tasks: None,
             history_enabled: true,
             entries: vec![RecoveryEntry {
                 pane_id: PaneId::new(),
@@ -549,6 +645,9 @@ mod tests {
                 resume: None,
             }],
         }));
+        assert!(schema::accepts(schema, &reply));
+        reply["result"]["value"]["reopened"] =
+            json!({ Uuid::new_v4().to_string(): "previous output" });
         assert!(schema::accepts(schema, &reply));
         reply["result"]["value"]["entries"][0]["resume"] = json!("Claude Code session");
         assert!(schema::accepts(schema, &reply));

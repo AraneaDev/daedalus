@@ -1,10 +1,39 @@
 use super::Registry;
 use super::panes::{PaneInstallKind, PaneLaunch};
 use crate::recovery::{HISTORY_TOTAL, SavedPane, limit_history};
-use daedalus_proto::actions_v2::{RecoveryEntry, RecoveryState};
+use daedalus_proto::actions_v2::{RecoveryEntry, RecoveryOutcome, RecoveryState};
 use daedalus_proto::{PaneId, PaneStatus, PaneSummary, ProtoError, WorkspaceId};
 
 impl Registry {
+    pub(crate) async fn report_session(
+        &self,
+        id: WorkspaceId,
+        pane: PaneId,
+        token: uuid::Uuid,
+        session: crate::recovery::Session,
+    ) -> Result<(), ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        let handle = self.get_pane(pane).await?;
+        if handle.workspace_id() != id
+            || matches!(handle.summary().await?.status, PaneStatus::Exited { .. })
+        {
+            return Ok(());
+        }
+        self.edit_recovery(id, |recovery, live| {
+            if live.contains(&pane)
+                && let Some(saved) = recovery.panes.iter_mut().find(|saved| saved.id == pane)
+                && saved.reporter == Some((session.provider(), token))
+                && saved.resume.is_none()
+            {
+                saved.resume = Some(session);
+                saved.reporter = None;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    }
+
     /// A native client may report an expired session after spawn has succeeded.
     /// Keep its terminal visible for inspection and offer only a fresh shell on failure.
     async fn recovery_offers(
@@ -54,6 +83,20 @@ impl Registry {
     }
 
     pub(crate) async fn recovery_list(&self, id: WorkspaceId) -> Result<RecoveryState, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        let tasks = self.terminal_tasks(id).await?;
+        let reopened = self
+            .workspaces
+            .read()
+            .await
+            .get(&id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?
+            .recovery
+            .panes
+            .iter()
+            .filter(|pane| !pane.previous.is_empty())
+            .map(|pane| (pane.id.to_string(), pane.previous.clone()))
+            .collect();
         let (history_enabled, saved) = self.recovery_offers(id, None).await?;
         tokio::task::spawn_blocking(move || {
             let entries = saved
@@ -69,12 +112,44 @@ impl Registry {
                 })
                 .collect();
             RecoveryState {
+                reopened: Some(reopened),
+                tasks: Some(Box::new(tasks)),
                 history_enabled,
                 entries,
             }
         })
         .await
         .map_err(|err| ProtoError::Internal(err.to_string()))
+    }
+
+    pub(crate) async fn recovery_group(
+        &self,
+        id: WorkspaceId,
+        selected: Vec<PaneId>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Vec<RecoveryOutcome>, ProtoError> {
+        let unique: std::collections::HashSet<_> = selected.iter().collect();
+        if selected.is_empty() || unique.len() != selected.len() {
+            return Err(ProtoError::InvalidRequest(
+                "Select distinct saved terminals.".into(),
+            ));
+        }
+        let mut results = Vec::new();
+        // Recheck each ID under the same lifecycle lock used by individual opens.
+        // Another viewer can consume one offer without invalidating the rest.
+        for pane_id in selected {
+            let (pane, error) = match self.recovery_open(id, pane_id, false, cols, rows).await {
+                Ok(pane) => (Some(pane), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            results.push(RecoveryOutcome {
+                pane_id,
+                pane,
+                error,
+            });
+        }
+        Ok(results)
     }
 
     pub(crate) async fn recovery_open(
@@ -147,6 +222,7 @@ impl Registry {
             if enabled != Some(true) {
                 for pane in &mut recovery.panes {
                     pane.history.clear();
+                    pane.previous.clear();
                     pane.excluded = live.contains(&pane.id);
                 }
             }
@@ -173,7 +249,7 @@ impl Registry {
                 .chain(deferred.iter().map(|w| &w.recovery))
             {
                 for saved in &snapshot.panes {
-                    budget = budget.saturating_sub(saved.history.len());
+                    budget = budget.saturating_sub(saved.retained_bytes());
                     if let Some(handle) = panes.get(&saved.id) {
                         work.push((
                             handle.clone(),
@@ -216,8 +292,9 @@ impl Registry {
                 && !saved.excluded
                 && let Some((at, mut text)) = update.history
             {
-                budget += saved.history.len();
+                budget += saved.retained_bytes();
                 limit_history(&mut text, &mut budget);
+                crate::recovery::trim_previous(&mut saved.previous, &text, &mut budget);
                 changed |= saved.history != text;
                 saved.history = text;
                 saved.captured = Some(at);

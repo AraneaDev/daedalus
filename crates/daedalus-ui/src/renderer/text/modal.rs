@@ -23,6 +23,7 @@ pub(super) enum PickerKind {
     WorkspaceActions,
     Automation,
     Recovery,
+    Files,
     WorkspaceActivity,
     Recipient,
     ReportRecipient,
@@ -42,6 +43,7 @@ impl PickerKind {
             Self::TerminalActions => WorkbenchIcon::TerminalActions,
             Self::Automation => WorkbenchIcon::Branch,
             Self::Recovery => WorkbenchIcon::History,
+            Self::Files => WorkbenchIcon::Folder,
             Self::WorkspaceActivity => WorkbenchIcon::Activity,
             Self::Recipient | Self::ReportRecipient => WorkbenchIcon::Forward,
         }
@@ -62,6 +64,7 @@ impl PickerKind {
             Self::Automation if compact => ("Automation", "↑↓ choose · Enter · Esc"),
             Self::Automation => ("Automation and helpers", "↑↓ scroll · Enter selects · Esc"),
             Self::Recovery => ("Recovery", "↑↓ scroll · Enter selects · Esc"),
+            Self::Files => ("Files", "↑↓ scroll · Enter opens · Esc"),
             Self::WorkspaceActivity => ("Workspace activity", "↑↓ scroll · Enter opens · Esc"),
             Self::Recipient => (
                 "Send failure to agent",

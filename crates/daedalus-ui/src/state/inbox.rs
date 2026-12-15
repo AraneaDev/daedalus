@@ -1,6 +1,9 @@
 //! Viewer-local, cross-workspace inbox. The visible Board has its own lifecycle.
 //! A palette row gets a stable opaque handle while its exact target remains present.
 mod alerts;
+mod rail;
+pub use alerts::AlertReceipts;
+pub use rail::{AgentGroup, AgentRow};
 
 use super::{AppState, ConnectionState, GlobalCommand, WorkspaceView};
 use crate::agent_board::{AgentBoard, AttentionTarget};
@@ -106,6 +109,8 @@ pub type Receipt = (u64, Uuid);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Destination {
     Agent(InboxPane),
+    Machine(crate::machines::HostTarget),
+    Stale(Uuid),
     Decision(AttentionTarget),
     Completion(Receipt),
     Unavailable,
@@ -132,6 +137,7 @@ struct Row {
 #[derive(Debug, Default)]
 struct Snapshot {
     panel: AgentBoard,
+    helpers: Vec<daedalus_proto::actions_v2::HelperLink>,
     board_ticket: Option<Uuid>,
     plan_ticket: Option<Uuid>,
     read: HashSet<Receipt>,
@@ -147,8 +153,17 @@ impl Snapshot {
 pub struct Inbox {
     generation: u64,
     rows: Vec<Row>,
+    pub machine_name: String,
+    // Background names never verify membership or authorize terminal input.
+    pub task_index: HashMap<WorkspaceId, daedalus_proto::actions_v2::TerminalTasks>,
+    pub task_reads: HashSet<WorkspaceId>,
+    pub task_cursor: usize,
+    pub task_refresh: Option<Instant>,
+    pub machines: Vec<crate::machines::HostRow>,
+    pub stale: Vec<(Uuid, String)>,
     alerts: alerts::Alerts,
     snapshots: HashMap<WorkspaceId, Snapshot>,
+    collapsed: HashSet<(WorkspaceId, PaneId)>,
     pub queue: VecDeque<WorkspaceId>,
     pub refresh_at: Option<Instant>,
     pub pins_supported: bool,
@@ -160,17 +175,30 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    /// Only the visible controller owns desktop activation handles and banners.
+    pub fn leave_foreground(&mut self) {
+        self.alerts = Default::default();
+        self.machines.clear();
+        self.stale.clear();
+        self.opening = None;
+    }
+
     pub fn disconnected(&mut self) {
         // Keep this window's receipts. A reconnect must never import
         // changes made by another window sharing the same profile.
         for snapshot in self.snapshots.values_mut() {
             snapshot.panel = AgentBoard::default();
+            snapshot.helpers.clear();
             snapshot.board_ticket = None;
             snapshot.plan_ticket = None;
         }
         *self = Self {
+            machines: std::mem::take(&mut self.machines),
+            stale: std::mem::take(&mut self.stale),
+            machine_name: std::mem::take(&mut self.machine_name),
             alerts: self.alerts.disconnected(),
             snapshots: std::mem::take(&mut self.snapshots),
+            collapsed: std::mem::take(&mut self.collapsed),
             generation: self.generation.wrapping_add(1),
             query: std::mem::take(&mut self.query),
             ..Default::default()
@@ -180,6 +208,13 @@ impl Inbox {
     pub fn retain(&mut self, workspaces: &[WorkspaceView]) {
         let present = |id: &WorkspaceId| workspaces.iter().any(|ws| ws.id == *id);
         self.snapshots.retain(|id, _| present(id));
+        self.task_index.retain(|id, _| present(id));
+        self.task_reads.retain(present);
+        self.collapsed.retain(|(ws, pane)| {
+            workspaces
+                .iter()
+                .any(|w| w.id == *ws && w.panes.contains(pane))
+        });
         self.queue.retain(present);
         self.return_from = self.return_from.filter(present);
     }
@@ -306,6 +341,12 @@ impl Inbox {
             .find(|row| row.target == *target)
             .map(|row| GlobalCommand::InboxRow(row.key))
     }
+    pub fn machine_command(&self, target: crate::machines::HostTarget) -> Option<GlobalCommand> {
+        self.rows
+            .iter()
+            .find(|r| r.target.destination == Destination::Machine(target))
+            .map(|r| GlobalCommand::InboxRow(r.key))
+    }
     pub fn commands(&self, query: &str) -> Vec<GlobalCommand> {
         let query = query.trim().to_lowercase();
         self.rows
@@ -348,6 +389,22 @@ fn completions(board: &Board) -> impl Iterator<Item = (Receipt, &str, &str)> {
 }
 
 impl AppState {
+    pub fn searchable_tasks(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Option<&daedalus_proto::actions_v2::TerminalTasks> {
+        let shared = self
+            .task_views
+            .shared
+            .get(&workspace)
+            .filter(|_| self.task_membership_verified(workspace));
+        self.inbox
+            .task_index
+            .get(&workspace)
+            .filter(|tasks| shared.is_none_or(|current| current.revision < tasks.revision))
+            .or(shared)
+    }
+
     pub fn can_pin_inbox_pane(&self, pane: &InboxPane) -> bool {
         self.inbox.pins_supported
             && self.current_inbox_pane(pane)
@@ -359,6 +416,17 @@ impl AppState {
 
     pub fn inbox_hint(&self) -> &'static str {
         let palette = &self.action_palette;
+        if let Some(GlobalCommand::InboxRow(key)) = palette.commands.get(palette.selected_index)
+            && let Some(target) = self.inbox.target(*key)
+        {
+            match target.destination {
+                Destination::Machine(_) => {
+                    return "Enter to switch machines · Pin or mark read after switching";
+                }
+                Destination::Stale(_) => return "Stale machine · Waiting to reconnect",
+                _ => {}
+            }
+        }
         if !palette.inbox_selection_removed
             && let Some(GlobalCommand::InboxRow(key)) = palette.commands.get(palette.selected_index)
             && let Some(Target {
@@ -412,6 +480,22 @@ impl AppState {
             .is_some_and(|ws| self.agents(ws).any(|agent| agent == *target))
     }
 
+    pub fn read_machine_result(
+        &mut self,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        status: InboxStatus,
+    ) {
+        let target = InboxPane {
+            generation: self.inbox.generation,
+            workspace,
+            pane,
+            status,
+            role: self.panes[&pane].summary.role,
+        };
+        self.read_inbox_pane(&target);
+    }
+
     pub fn open_inbox_pane(&mut self, target: &InboxPane) -> bool {
         if !self.current_inbox_pane(target) {
             return false;
@@ -448,6 +532,11 @@ impl AppState {
             } else {
                 format!("{name} · {workspace}")
             };
+            let location = if self.inbox.machine_name.is_empty() {
+                location
+            } else {
+                format!("{} / {location}", self.inbox.machine_name)
+            };
             let mut add =
                 |destination: Destination, rank: u8, title: String, pane: Option<PaneId>| {
                     let target = Target {
@@ -461,7 +550,10 @@ impl AppState {
                         view.summary.workspace_id == ws.id && view.summary.pinned
                     });
                     let star = if pinned { "★ " } else { "" };
-                    let label = format!("{star}{location} · {title}");
+                    let task = pane
+                        .map(|id| crate::machines::task_label(self.searchable_tasks(ws.id), id))
+                        .unwrap_or_default();
+                    let label = format!("{star}{location} · {title}{task}");
                     let search = format!(
                         "{} {} {}",
                         label,
@@ -485,7 +577,15 @@ impl AppState {
                     continue;
                 }
                 let reason = agent.status.label();
-                let title = format!("{} · {reason}", labels[&pane]);
+                let (name, goal, _) = self.inbox.agent_info(ws.id, pane);
+                let mut title = format!("{} · {reason}", labels[&pane]);
+                for detail in [name.filter(|name| *name != labels[&pane]), goal]
+                    .into_iter()
+                    .flatten()
+                {
+                    title.push_str(" · ");
+                    title.push_str(detail);
+                }
                 let order = agent.status.rank();
                 add(Destination::Agent(agent), order, title, Some(pane));
             }
@@ -520,6 +620,40 @@ impl AppState {
                     }
                 }
             }
+        }
+        for remote in &self.inbox.machines {
+            let item = remote.target;
+            let target = Target {
+                workspace: item.workspace,
+                generation: self.inbox.generation,
+                destination: Destination::Machine(item),
+                pane: Some(item.pane),
+            };
+            rows.push(Row {
+                key: keys.get(&target).copied().unwrap_or_else(Uuid::new_v4),
+                target,
+                label: remote.label.clone(),
+                search: remote.search.clone(),
+                rank: item.status.map_or(5, InboxStatus::rank),
+                pinned: remote.pinned,
+            });
+        }
+        for (machine, name) in &self.inbox.stale {
+            let target = Target {
+                workspace: WorkspaceId(Uuid::nil()),
+                generation: self.inbox.generation,
+                destination: Destination::Stale(*machine),
+                pane: None,
+            };
+            let label = format!("{name} · Stale · Disconnected");
+            rows.push(Row {
+                key: keys.get(&target).copied().unwrap_or_else(Uuid::new_v4),
+                target,
+                search: label.to_lowercase(),
+                label,
+                rank: 6,
+                pinned: false,
+            });
         }
         rows.sort_by_key(|row| (row.rank, !row.pinned));
         self.inbox.rows = rows;
@@ -654,5 +788,83 @@ mod tests {
         let pane = state.workspaces[0].panes.remove(0);
         assert!(state.panes.contains_key(&pane));
         assert_eq!(state.urgent_agents().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod rail_tests {
+    use super::*;
+    use crate::state::test_support::{make_pane_summary, make_workspace_with_three_panes};
+    use daedalus_proto::actions_v2::HelperLink;
+
+    fn team() -> AppState {
+        let (mut ws, ..) = make_workspace_with_three_panes();
+        ws.panes.truncate(1);
+        for _ in 0..3 {
+            ws.panes.push(make_pane_summary(ws.id, PaneRole::Agent));
+        }
+        for pane in &mut ws.panes {
+            pane.agent_state = Some(AgentState::Thinking);
+        }
+        ws.panes[2].agent_state = Some(AgentState::WaitingForApproval);
+        let mut state = AppState::new();
+        state.connection = ConnectionState::Connected;
+        state.set_workspaces(vec![ws]);
+        state
+    }
+
+    fn link(parent: PaneId, helper: PaneId) -> HelperLink {
+        HelperLink {
+            parent,
+            helper,
+            parent_name: "lead".into(),
+            name: "helper".into(),
+            status: String::new(),
+            stop_with_parent: false,
+        }
+    }
+
+    #[test]
+    fn phase_04_rail_blocked_child() {
+        let mut state = team();
+        let ws = &state.workspaces[0];
+        let id = ws.id;
+        let panes = ws.panes.clone();
+        state.inbox.snapshots.entry(id).or_default().helpers =
+            vec![link(panes[0], panes[1]), link(panes[1], panes[2])];
+        state.inbox.toggle_team(id, panes[0]);
+        let groups = state.agent_rail();
+        let team = &groups[0];
+        assert_eq!(team.root.target.pane, panes[0]);
+        assert_eq!(team.unseen, 1);
+        assert!(team.collapsed);
+        assert_eq!(team.visible().count(), 1);
+        let target = &team.visible().next().unwrap().target;
+        assert_eq!(target.pane, panes[2]);
+        assert!(state.open_inbox_pane(target));
+        assert_eq!(state.focused_pane_id(), Some(panes[2]));
+        state.workspaces[0].panes.remove(2);
+        assert!(!state.open_inbox_pane(target));
+    }
+
+    #[test]
+    fn phase_04_rail_orphan_cycle() {
+        let mut state = team();
+        let ws = &state.workspaces[0];
+        let p = &ws.panes;
+        state.inbox.snapshots.entry(ws.id).or_default().helpers = vec![
+            link(PaneId::new(), p[0]),
+            link(p[1], p[2]),
+            link(p[2], p[1]),
+            link(p[2], p[3]),
+        ];
+        let groups = state.agent_rail();
+        assert_eq!(groups.len(), 2);
+        let seen: Vec<_> = groups
+            .iter()
+            .flat_map(|group| group.visible().map(|row| row.target.pane))
+            .collect();
+        assert_eq!(seen.len(), p.len());
+        assert!(p.iter().all(|id| seen.contains(id)));
     }
 }

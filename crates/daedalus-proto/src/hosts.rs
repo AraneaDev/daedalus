@@ -1,5 +1,10 @@
 //! Per-profile SSH host directory shared by the desktop and command line.
+mod diagnostics;
 use crate::remote::SshTarget;
+pub use diagnostics::{
+    DiagnosedHost, HostDiagnostic, MachineEndpoint, check_protocol, diagnose_host, login_command,
+    monitor_host,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -23,7 +28,7 @@ pub fn scrub_credentials(command: &mut std::process::Command) {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedHost {
     pub id: Uuid,
@@ -34,7 +39,7 @@ pub struct SavedHost {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostBook {
     pub hosts: Vec<SavedHost>,
@@ -45,6 +50,10 @@ pub enum HostEdit {
     Add {
         name: String,
         endpoint: String,
+        token_env: Option<String>,
+    },
+    TokenVariable {
+        id: Uuid,
         token_env: Option<String>,
     },
     Rename {
@@ -163,6 +172,15 @@ impl HostBook {
     }
 
     pub fn edit(profile: &Path, edit: HostEdit) -> Result<Self, String> {
+        Self::edit_if_current(profile, edit, None)
+    }
+
+    /// Check picker edits against the reviewed catalog while holding the writer lock.
+    pub fn edit_if_current(
+        profile: &Path,
+        edit: HostEdit,
+        expected: Option<&Self>,
+    ) -> Result<Self, String> {
         let path = profile.with_extension("hosts.json");
         let dir = path
             .parent()
@@ -188,6 +206,9 @@ impl HostBook {
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let mut book = Self::load(profile)?;
+        if expected.is_some_and(|snapshot| snapshot != &book) {
+            return Err("Machines changed. Reopen Machines to review the saved hosts.".into());
+        }
         let index = |id| {
             book.hosts
                 .iter()
@@ -206,6 +227,10 @@ impl HostBook {
                 token_env,
                 enabled: true,
             }),
+            HostEdit::TokenVariable { id, token_env } => {
+                let i = index(id)?;
+                book.hosts[i].token_env = token_env;
+            }
             HostEdit::Rename { id, name } => {
                 let i = index(id)?;
                 book.hosts[i].name = name;

@@ -31,13 +31,45 @@ fn terminal_label(entry: &RecoveryEntry) -> String {
     label
 }
 
+// Indices refer to the recovery palette's immutable preview, never the live task list.
+fn group_entries(state: &RecoveryState, index: usize) -> Vec<&RecoveryEntry> {
+    let Some(tab) = state.tasks.as_ref().and_then(|tasks| tasks.tabs.get(index)) else {
+        return Vec::new();
+    };
+    tab.panes
+        .iter()
+        .filter_map(|id| state.entries.iter().find(|e| e.pane_id == *id))
+        .collect()
+}
+
 fn overview(state: &RecoveryState) -> Vec<SessionAction> {
     let mut rows = vec![row(Refresh, "Refresh recovery")];
     if state.entries.is_empty() {
         rows.push(row(Notice, "No saved terminals"));
     }
+    if let Some(tasks) = &state.tasks {
+        for (index, tab) in tasks.tabs.iter().enumerate() {
+            if !group_entries(state, index).is_empty() {
+                rows.push(row(
+                    PreviewGroup(index),
+                    format!("Review task · {}", tab.name),
+                ));
+            }
+        }
+    }
     for entry in &state.entries {
         rows.push(row(Inspect(entry.pane_id), terminal_label(entry)));
+    }
+    if let Some(reopened) = &state.reopened {
+        for (index, id) in reopened.keys().enumerate() {
+            rows.push(row(
+                Previous(index),
+                format!(
+                    "Previous output · #{}",
+                    id.chars().take(8).collect::<String>()
+                ),
+            ));
+        }
     }
     rows.push(if state.history_enabled {
         row(Record(false), "History on · Turn off and erase")
@@ -148,9 +180,65 @@ impl DaedalusApp {
         let entry = |id| state.entries.iter().find(|e| e.pane_id == id);
         let rows = match choice {
             Back => overview(state),
+            PreviewGroup(index) | ConfirmGroup(index) => {
+                let entries = group_entries(state, index);
+                let Some(first) = entries.first() else { return };
+                if choice == ConfirmGroup(index) {
+                    let role = first.role;
+                    let selected = entries.iter().map(|e| e.pane_id).collect();
+                    let (cols, rows) = self.terminal_pane_size(role);
+                    return self.request_recovery(ActionRequest::RecoveryGroup {
+                        workspace_id,
+                        selected,
+                        cols,
+                        rows,
+                    });
+                }
+                let tasks = state.tasks.as_ref().unwrap();
+                let mut rows = vec![row(Back, "Cancel")];
+                lines(&mut rows, &tasks.tabs[index].name);
+                for e in entries {
+                    lines(&mut rows, &terminal_label(e));
+                    if let Some(name) = tasks.names.get(&e.pane_id.to_string()) {
+                        lines(&mut rows, name);
+                    }
+                    lines(&mut rows, &e.cwd);
+                    if !e.available {
+                        rows.push(row(Notice, "Directory unavailable"));
+                    }
+                    if tasks.parked.contains(&e.pane_id) {
+                        rows.push(row(Notice, "Stays parked"));
+                    }
+                }
+                lines(
+                    &mut rows,
+                    if state.reopened.is_some() {
+                        "Fresh shells only. Previous output stays read-only. Failed entries stay available."
+                    } else {
+                        "Fresh shells only. Opening a shell erases its saved history. Failed entries stay available."
+                    },
+                );
+                rows.push(row(ConfirmGroup(index), "Open task shells"));
+                rows
+            }
             Inspect(id) | HistoryBack(id) => {
                 let Some(e) = entry(id) else { return };
                 inspect(e)
+            }
+            Previous(index) => {
+                let Some((id, history)) = state
+                    .reopened
+                    .as_ref()
+                    .and_then(|items| items.iter().nth(index))
+                else {
+                    return;
+                };
+                let mut rows = vec![row(Back, "Back to recovery")];
+                lines(&mut rows, &format!("Read-only · {id}"));
+                lines(&mut rows, history);
+                rows.push(row(Notice, "──── Terminal restarted ────"));
+                rows.push(row(Back, "Back to recovery"));
+                rows
             }
             History(id) => {
                 let Some(e) = entry(id) else { return };
@@ -160,24 +248,39 @@ impl DaedalusApp {
                 rows
             }
             Fresh(pane_id) | Resume(pane_id)
-                if entry(pane_id).is_some_and(|e| !e.history.is_empty()) =>
+                if choice == Resume(pane_id)
+                    || entry(pane_id).is_some_and(|e| !e.history.is_empty()) =>
             {
+                let Some(e) = entry(pane_id) else { return };
                 let resume = choice == Resume(pane_id);
-                vec![
-                    row(Inspect(pane_id), "Cancel"),
-                    row(Notice, "Opening erases saved history."),
-                    row(
-                        ConfirmOpen { pane_id, resume },
-                        if resume {
-                            "Resume and erase history"
+                let mut rows = vec![row(Inspect(pane_id), "Cancel")];
+                if resume {
+                    let Some(session) = &e.resume else { return };
+                    lines(&mut rows, session);
+                    lines(&mut rows, &e.cwd);
+                }
+                if !e.history.is_empty() {
+                    rows.push(row(
+                        Notice,
+                        if state.reopened.is_some() {
+                            "Previous output stays read-only."
                         } else {
-                            "Open shell and erase history"
+                            "Opening erases saved history."
                         },
-                    ),
-                ]
+                    ));
+                }
+                rows.push(row(
+                    ConfirmOpen { pane_id, resume },
+                    if resume {
+                        "Confirm resume"
+                    } else {
+                        "Open fresh shell"
+                    },
+                ));
+                rows
             }
-            Fresh(pane_id) | Resume(pane_id) | ConfirmOpen { pane_id, .. } => {
-                let resume = matches!(choice, Resume(_) | ConfirmOpen { resume: true, .. });
+            Fresh(pane_id) | ConfirmOpen { pane_id, .. } => {
+                let resume = matches!(choice, ConfirmOpen { resume: true, .. });
                 let Some(e) =
                     entry(pane_id).filter(|e| e.available && (!resume || e.resume.is_some()))
                 else {
@@ -233,7 +336,7 @@ impl DaedalusApp {
                     pane_id,
                 });
             }
-            Refresh | Notice => return,
+            Resume(_) | Refresh | Notice => return,
         };
         palette.session_actions = Some(rows);
         palette.selected_index = 0;

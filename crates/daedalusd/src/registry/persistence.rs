@@ -65,8 +65,9 @@ fn rejected_snapshot(path: &std::path::Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
         format!(
-            "Cannot save to {} because the snapshot could not be loaded. Repair the snapshot and restart the daemon.",
-            path.display()
+            "Cannot save to {} because the snapshot could not be loaded. Repair the snapshot or select a layout in {} and restart the daemon.",
+            path.display(),
+            crate::snapshots::directory(path).display()
         ),
     )
 }

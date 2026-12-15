@@ -117,6 +117,7 @@ fn pointer_routes_header_sidebar_and_overlay_clicks_using_the_rendered_layout() 
         .find_map(|(row, rect)| matches!(row, SidebarRow::Workspace(1)).then_some(*rect))
         .unwrap();
     click(&mut w.app, second_rect);
+    w.app.handle_left_mouse_up();
     assert_eq!(w.app.state.active_workspace_id, Some(second.id));
     click(&mut w.app, sidebar_workspace_close_rect(second_rect, 1.));
     assert_eq!(w.app.state.close_modal.workspace_id, Some(second.id));

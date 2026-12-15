@@ -1,13 +1,20 @@
 import { byId, element, labeledInput, on, setValue, storageGet, valueOf } from "./workbench-ui.js";
 
 const key = "daedalus.browser.personal-terminal";
+const navigation = {};
+for (const action of ["Focus", "Swap"]) {
+  for (const direction of ["Left", "Right", "Up", "Down"]) {
+    navigation[action.toLowerCase() + direction] = action + " " + direction.toLowerCase() + " (optional)";
+  }
+}
 const labels = {
+  ...navigation,
   commands: "Command palette", find: "Find", close: "Close terminal",
   zoom: "Focus or split (optional)", actions: "Terminal actions (optional)",
 };
 const defaults = {
   height: 1, width: 1, scroll: 1, sound: "ping", palette: null,
-  keys: { commands: "k", find: "f", close: "x", zoom: "", actions: "" },
+  keys: { ...Object.fromEntries(Object.keys(navigation).map((name) => [name, ""])), commands: "k", find: "f", close: "x", zoom: "", actions: "" },
 };
 export let personal = defaults;
 
@@ -84,7 +91,10 @@ export function startPersonalization({ scheduleResize, setTheme }) {
   on("personal-reset", "click", () => save(defaults));
   const stored = storageGet(localStorage, key);
   if (stored) {
-    try { personal = validate(JSON.parse(stored)); }
+    try {
+      const draft = JSON.parse(stored);
+      personal = validate({ ...draft, keys: { ...defaults.keys, ...draft.keys } });
+    }
     catch { status.textContent = "Stored terminal preferences are invalid. Using defaults."; }
   }
   display();

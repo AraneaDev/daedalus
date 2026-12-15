@@ -1211,20 +1211,51 @@ async fn queued_terminal_input_stays_with_its_connection() {
         (peer, list)
     }
 
+    async fn ready(listener: &TcpListener) -> TcpStream {
+        let (mut peer, list) = handshake(listener).await;
+        let workspace = toml::from_str(&format!(
+            r#"id = "{}"
+               name = "test"
+               root_dir = "."
+               slot_index = 0
+               panes = []
+               injected_env = {{}}"#,
+            daedalus_proto::WorkspaceId::new()
+        ))
+        .unwrap();
+        write_frame(
+            &mut peer,
+            &ServerMessage::Response {
+                id: list.id,
+                result: Ok(ResponsePayload::Workspaces(vec![workspace])),
+            },
+        )
+        .await
+        .unwrap();
+        peer
+    }
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (tx, mut events) = mpsc::unbounded_channel();
-    let bridge = DaemonBridge::start(
-        BridgeConfig {
-            bootstrap_explicit_dir: true,
-            socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
-            initial_dir: ".".into(),
-            default_agent: AgentPreset::Shell,
-            auto_spawn_daemon: false,
-            auth_token: None,
-        },
-        Arc::new(ChannelSink { tx }),
-    );
+    let open = |listener: &TcpListener, tx| {
+        DaemonBridge::start(
+            BridgeConfig {
+                bootstrap_explicit_dir: true,
+                socket_path: format!("tcp://{}", listener.local_addr().unwrap()).into(),
+                initial_dir: ".".into(),
+                default_agent: AgentPreset::Shell,
+                auto_spawn_daemon: false,
+                auth_token: None,
+            },
+            Arc::new(ChannelSink { tx }),
+        )
+    };
+    let bridge = open(&listener, tx);
+    let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tx, _events) = mpsc::unbounded_channel();
+    let other = open(&local, tx);
     let reconnect = async {
+        let mut local_peer = ready(&local).await;
         let (peer, _) = handshake(&listener).await;
         let pane_id = daedalus_proto::PaneId::new();
         // The bridge is ready for submissions but cannot dispatch until ListWorkspaces returns.
@@ -1247,26 +1278,23 @@ async fn queued_terminal_input_stays_with_its_connection() {
             }
         }
         assert!(reported);
-        let (mut peer, list) = handshake(&listener).await;
-        let workspace = toml::from_str(&format!(
-            r#"id = "{}"
-               name = "test"
-               root_dir = "."
-               slot_index = 0
-               panes = []
-               injected_env = {{}}"#,
-            daedalus_proto::WorkspaceId::new()
-        ))
-        .unwrap();
-        write_frame(
-            &mut peer,
-            &ServerMessage::Response {
-                id: list.id,
-                result: Ok(ResponsePayload::Workspaces(vec![workspace])),
-            },
-        )
-        .await
-        .unwrap();
+        // Keep the other session live, even when both use the same pane ID.
+        assert!(other.send(UiCommand::SendInput {
+            pane_id,
+            data: b"local".to_vec(),
+        }));
+        let command = read_frame::<_, Request>(&mut local_peer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            command.payload,
+            ClientMessage::SendInput {
+                pane_id,
+                data: b"local".to_vec()
+            }
+        );
+        let mut peer = ready(&listener).await;
         assert!(bridge.send(UiCommand::SendInput {
             pane_id,
             data: b"fresh".to_vec(),
