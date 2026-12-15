@@ -249,6 +249,25 @@ within the same limits. Only the new terminal’s output is saved for the next r
 they are relaunched. Turn recording off to remove saved output and stop recording future
 terminals too. Neither action clears the scrollback of a running terminal.
 
+## Follow terminal activity in titles
+
+Open **Tasks ▾** on desktop or **Organize terminals** in the browser. Choose
+**Set workspace title** or **Rename task**, leave the field empty and save.
+The title follows the first working terminal in workspace order. A task considers
+only its members. The title shows the session name or role, the current folder
+when it differs from the workspace root, and **Running**. When work stops, the
+saved workspace or task name returns. The rail also keeps the original workspace
+name visible. Titles use pane metadata and never read terminal output.
+
+Enter a title to keep it fixed. Workspace titles and the choice to follow activity
+are saved on this device across restarts. A task rename is shared and a new name
+takes precedence over a previous automatic title. Existing names stay in place
+until you opt in.
+
+Unnamed terminal tabs also show the folder during work. **Rename terminal**
+overrides this label. Save an empty name to return to the launch preset name
+or the automatic label.
+
 ## Organize terminals by task
 
 Open **Tasks ▾** on desktop or use the task controls in the
@@ -271,6 +290,20 @@ launch settings.
   repeat your change against the latest layout.
 - After a daemon restart, use recovery to reopen terminals in their saved positions.
   Parking does not keep processes alive across a restart.
+
+### Temporarily change your own view
+
+In **Tasks ▾** on desktop or **Organize** in the browser, choose another terminal
+and **Show temporarily in focused pane**. Keyboard input goes to that terminal.
+Choose **Return to original terminal** to restore the previous pane. If the
+original terminal closed, select a remaining terminal to continue.
+
+Choose **Hide current tab until agent attention** to put aside a task containing
+an agent or an agent terminal in **Workspace**. The tab returns on the next
+attention event from one of its agents. You can also show it early from
+**Tasks ▾** or use **Keep in tab** on a terminal marked **Hidden here** in
+**Organize**. Other viewers keep their tabs and the saved layout and parking
+stay unchanged.
 
 ### Reorder task tabs and workspaces
 
@@ -377,6 +410,13 @@ are `left`, `down`, `up`, `right`, `zoom`, `sidebar`, `actions`, `sessions`, `ag
 
 ## Work with branches
 
+On a supported local Unix connection, open **Preferences** and select
+**Choose worktree folder**. The desktop app saves this choice for the connection.
+In **New Git Worktree**, enter a branch and check the destination before creating
+the checkout. Daedalus groups new checkouts under the repository name inside your
+chosen folder. **Use the default folder for new worktrees** restores the daemon
+default. Existing checkouts stay where they are.
+
 Use the **+ Worktree** button to open a branch in its own workspace. If you request Compose
 teardown when closing it and Docker fails, Daedalus stops the panes and keeps the workspace and
 checkout so you can retry.
@@ -403,8 +443,8 @@ Screen readers can select or close individual terminal tabs, edit workspace assi
 read connection status, dialog feedback and search context.
 In **New Git Worktree**, type the branch name and activate **Create**
 or **Cancel** with the pointer, keyboard, or an assistive tool. Create becomes available when a
-branch name is present and the daemon is connected. The checkout list scrolls inside the dialog
-while Create and Cancel remain visible.
+branch name is present, the daemon is connected and any destination check has passed.
+The checkout list scrolls inside the dialog while Create and Cancel remain visible.
 
 ![Browser New Git Worktree dialog with branch controls, existing checkouts, and actions](../screenshots/browser-worktree.png)
 

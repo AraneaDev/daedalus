@@ -182,7 +182,7 @@ impl AppState {
             let Some(id) = self.task_neighbor(dir) else {
                 return self.focused_role;
             };
-            self.reveal_task_pane(id);
+            self.select_position(self.panes[&id].summary.role, id);
             self.advance_terminal_navigation();
             self.confirm_terminal_focus();
             return self.focused_role;
@@ -291,11 +291,12 @@ impl AppState {
                     .or_else(|| self.session_name(pane.id))
                     .map(str::to_owned)
                     .unwrap_or_else(|| {
-                        if totals[base] > 1 {
+                        let label = if totals[base] > 1 {
                             format!("{base} {ordinal}")
                         } else {
                             base.to_owned()
-                        }
+                        };
+                        self.activity_title(ws, pane, label)
                     });
                 (pane.id, name)
             })

@@ -55,8 +55,9 @@ impl TextRenderer {
         let label_width = (title.right() - name_left).max(0.);
         let branch = workspace.and_then(|workspace| workspace.git_branch.as_deref());
         let subtitle = branch.or(state.remote_host.as_deref());
+        let title_text = workspace.map(|ws| state.workspace_title(ws));
         let name = ChromeLineSpec {
-            text: workspace.map_or("Daedalus", |workspace| &workspace.name),
+            text: title_text.as_deref().unwrap_or("Daedalus"),
             left: name_left,
             top: title.y + (title.height - 19. * s) / 2.,
             max_w: if subtitle.is_some() && label_width > 130. * s {

@@ -798,4 +798,17 @@ fn worktree_confirmation_requires_current_preview_and_saved_parent() {
     assert!(
         matches!(w.command(),UiCommand::CreateWorktreeWorkspace {preview:Some(preview),..} if preview.parent.is_none() && preview.expected == expected)
     );
+    let session = w.app.state.worktree_modal.session();
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalSetText("changed".into()));
+    w.app.handle_ui_action(UiAction::WorktreeModalBackspace);
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalText("suffix".into()));
+    assert_eq!(w.app.state.worktree_modal.branch_input, "other");
+    w.app.handle_daemon_event(UiEvent::WorktreeSubmission {
+        session,
+        result: Err("Destination changed".into()),
+    });
+    assert!(!w.app.state.can_create_worktree());
+    assert!(matches!(w.command(), UiCommand::PreviewWorktree { branch, .. } if branch == "other"));
 }

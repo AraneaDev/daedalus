@@ -685,6 +685,11 @@
         <button type="button" id="task-open">Keep in tab</button>
         <button type="button" id="task-park" data-agent-action="terminal.save_tasks">Park</button>
       </div>
+      <div class="controls">
+        <button type="button" id="task-temporary">Show temporarily in focused pane</button>
+        <button type="button" id="task-return" hidden>Return to original terminal</button>
+        <button type="button" id="task-hide">Hide current tab until agent attention</button>
+      </div>
       <pre id="task-preview" aria-label="Read-only terminal preview" tabindex="0" hidden></pre>
       <div class="controls">
         <input id="task-label" aria-label="Terminal name" placeholder="Terminal name">
@@ -700,6 +705,11 @@
         <button type="button" id="task-create" data-agent-action="terminal.save_tasks">Create task</button>
       </div>
       <small>Creating a task moves the selected terminal into it. Parking leaves the process running.</small>
+      <div class="controls">
+        <input id="task-workspace-title" aria-label="Workspace title" maxlength="120" placeholder="Automatic">
+        <button type="button" id="task-set-title">Set workspace title</button>
+      </div>
+      <small>Clear the workspace title or current task name to follow activity on this device.</small>
       <fieldset id="task-settings">
         <legend>Current task</legend>
         <div class="controls">

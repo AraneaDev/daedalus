@@ -249,11 +249,17 @@ impl WorktreeModalState {
     }
 
     pub fn push_text(&mut self, text: &str) {
+        if self.submitting {
+            return;
+        }
         self.branch_input.push_str(text);
         self.show_missing_branch = false;
     }
 
     pub fn set_text(&mut self, text: String) {
+        if self.submitting {
+            return;
+        }
         self.branch_input = text;
         self.show_missing_branch = false;
     }
@@ -273,6 +279,9 @@ impl WorktreeModalState {
     }
 
     pub fn pop_char(&mut self) {
+        if self.submitting {
+            return;
+        }
         remove_last_grapheme(&mut self.branch_input);
     }
 }

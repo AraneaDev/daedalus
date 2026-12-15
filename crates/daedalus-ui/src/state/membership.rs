@@ -43,9 +43,11 @@ impl AppState {
         self.test_workspaces
             .retain(|id| workspaces.iter().any(|ws| ws.id == *id));
         self.workspaces = workspaces;
+        self.wake_tabs();
         let present =
             |id: &daedalus_proto::WorkspaceId| self.workspaces.iter().any(|ws| ws.id == *id);
         self.sidebar.workspace_ranks.retain(|ws, _| present(ws));
+        self.titles.retain(|ws, _| present(ws));
         self.task_views.trees.retain(|ws, _| present(ws));
         self.task_views.verified.retain(present);
         self.task_views.paused.retain(present);
@@ -63,7 +65,8 @@ impl AppState {
             if let Some(pane_id) = previous_focus.filter(|id| live_panes.contains(id)) {
                 // Keep the existing focus even if the user never explicitly selected
                 // this role's tab and the daemon appended a sibling.
-                if self.panel_preset(self.focused_role).is_none() {
+                if self.return_target().is_none() && self.panel_preset(self.focused_role).is_none()
+                {
                     self.select_role_pane(workspace_id, self.panes[&pane_id].summary.role, pane_id);
                 }
                 self.restore_panel_focus(Some(pane_id));
@@ -94,6 +97,7 @@ impl AppState {
     pub fn upsert_workspace(&mut self, ws: WorkspaceInfo) {
         let focused = self.panel_focus();
         let ws = self.cache_workspace(ws);
+        self.wake_tabs();
         self.panes
             .retain(|id, pane| pane.summary.workspace_id != ws.id || ws.panes.contains(id));
         if self

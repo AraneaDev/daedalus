@@ -167,7 +167,7 @@ impl Card {
         let show_location = readable_height >= (location_top + WORKSPACE_LOCATION_HEIGHT) * s;
         let condensed_title = location
             .filter(|_| !show_location)
-            .map(|location| format!("{} · {}", location.short_id, ws.name));
+            .map(|location| format!("{} · {}", location.short_id, state.rail_title(ws)));
         let location = location.filter(|_| show_location).map(|location| {
             let left = rect.x + 29. * s;
             let bounds = Rect::new(

@@ -16,7 +16,9 @@ mod palette;
 mod positions;
 mod search;
 pub mod tasks;
+mod temporary;
 mod terminals;
+mod titles;
 mod view;
 mod widgets;
 mod workspace_navigation;
@@ -145,6 +147,7 @@ pub struct TerminalTabScope {
 /// Top-level UI application state shared between input handling, daemon bridge events, and rendering.
 #[derive(Debug)]
 pub struct AppState {
+    pub titles: HashMap<WorkspaceId, crate::view_preferences::DisplayTitles>,
     pub task_views: tasks::TaskViews,
     pub persistence_health: Option<daedalus_proto::PersistenceHealth>,
     pub connection: ConnectionState,
@@ -286,6 +289,7 @@ impl AppState {
             selected_panes: HashMap::new(),
             terminal_navigation: 0,
             terminal_tab_scroll: None,
+            titles: Default::default(),
             task_views: Default::default(),
             zoomed: true,
             remote_host: None,

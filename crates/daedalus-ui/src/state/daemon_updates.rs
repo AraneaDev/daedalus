@@ -22,6 +22,7 @@ impl AppState {
         if pane.apply_snapshot(snapshot) {
             self.invalidate_history_search(pane_id);
         }
+        self.wake_tabs();
         None
     }
 
@@ -36,6 +37,7 @@ impl AppState {
                 {
                     self.invalidate_history_search(pane_id);
                 }
+                self.wake_tabs();
                 None
             }
             ServerEvent::PaneStatusChanged {

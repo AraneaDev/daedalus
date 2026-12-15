@@ -351,7 +351,8 @@ function renderSplitLayout() {
   const liveRole = livePane?.role;
   const selected = splitSelections.get(session.workspaceId) ?? { defaults: {} };
   if (liveRole && !task) {
-    selected[liveRole] = session.paneId;
+    const original = terminalTasks.placement(livePane);
+    selected[original.role] = original.id;
     splitSelections.set(session.workspaceId, selected);
   }
   const savedSplit = Boolean(state?.document.layout?.split_view);
@@ -387,7 +388,13 @@ function renderSplitLayout() {
   holder.dataset.activeRole = liveRole;
   const { slots, missing } = task
     ? { slots: new Map(panes.map(([pane], index) => [pane.id, splitRoles[index] ?? "task-" + index])), missing: {} }
-    : resolveSplitSlots(panes, livePane, selected, state.document);
+    : resolveSplitSlots(panes.map(([pane, label]) => [terminalTasks.placement(pane), label]),
+        terminalTasks.placement(livePane), selected, state.document);
+  if (!task) {
+    const original = [...slots];
+    slots.clear();
+    for (const [id, slot] of original) slots.set(terminalTasks.projectPane(id), slot);
+  }
   const liveSlot = slots.get(livePane.id);
   holder.dataset.activeSlot = liveSlot;
   const passive = panes.filter(([pane]) => pane.id !== session.paneId);

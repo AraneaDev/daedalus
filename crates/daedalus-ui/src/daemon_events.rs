@@ -758,6 +758,14 @@ impl DaedalusApp {
     fn on_worktree_submission(&mut self, session: u64, result: Result<WorkspaceInfo, String>) {
         let error = result.as_ref().err().cloned();
         let current = self.state.worktree_modal.finish_submission(session, error);
+        if current
+            && self.state.daemon_features.worktree_preview
+            && let Err(message) = &result
+        {
+            self.show_toast(message.clone(), true);
+            self.state.worktree_modal.invalidate_preview();
+            self.refresh_worktree_preview();
+        }
         if let Ok(workspace) = result {
             let message = current.then(|| {
                 if workspace.root_dir.as_os_str().is_empty() {
@@ -846,6 +854,12 @@ impl DaedalusApp {
         self.restore_session_names(&workspaces);
         let previous_navigation = self.state.terminal_navigation();
         self.state.set_workspaces(workspaces);
+        for ws in &self.state.workspaces {
+            self.state
+                .titles
+                .entry(ws.id)
+                .or_insert_with(|| self.preferences.workspace(ws.id).titles);
+        }
         self.observe_inbox_alerts();
         self.resize_requests
             .retain(|pane_id, _| self.state.panes.contains_key(pane_id));

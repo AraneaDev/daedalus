@@ -25,11 +25,21 @@ pub struct ViewPreferences {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceViewPreferences {
+    pub titles: DisplayTitles,
     pub sidebar: Option<bool>,
     pub board: Option<bool>,
     pub search_case: bool,
     /// Questions to the person dismissed on this device, by event sequence, newest last.
     pub dismissed_asks: Vec<u64>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayTitles {
+    /// None keeps the original name. Saving an empty title follows live activity.
+    pub workspace: Option<String>,
+    /// Remember the shared name at opt-in so a later rename takes precedence.
+    pub automatic_tasks: std::collections::HashMap<uuid::Uuid, String>,
 }
 
 /// How many dismissed questions a workspace remembers.
@@ -161,6 +171,7 @@ mod tests {
             board: Some(true),
             search_case: true,
             dismissed_asks: vec![7],
+            ..Default::default()
         };
         a.save_workspace(id, &view).unwrap();
         assert_eq!(
