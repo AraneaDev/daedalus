@@ -638,3 +638,28 @@ test("agent rail preserves orphans and breaks helper cycles without duplicating 
   assert.equal(await rail.locator("[aria-expanded]").count(), 1);
   assert.deepEqual(errors, []);
 });
+
+test("agent rail preserves a pending click across an unrelated status change", { timeout: 20000 }, async (t) => {
+  const { page, state, first, second, errors } = await setup(t);
+  const started = Promise.withResolvers();
+  const hold = Promise.withResolvers();
+  state.beforeActionReply = async ({ action, workspace_id }) => {
+    if (action !== "workspace.state" || workspace_id !== second.id) return;
+    state.beforeActionReply = null;
+    started.resolve();
+    await hold.promise;
+  };
+  const rail = page.locator("#agent-rail");
+  await rail.getByRole("button", { name: /Preview/ }).click();
+  await started.promise;
+  try {
+    first.panes[0].agent_state = "thinking";
+    await page.evaluate(() => refreshWorkspace(true));
+    await rail.getByRole("button", { name: /Working/ }).waitFor();
+  } finally {
+    hold.resolve();
+  }
+  await page.waitForFunction((id) => document.getElementById("pane-id").textContent === id, secondPane);
+  assert.equal(await page.evaluate(() => workspaceId), second.id);
+  assert.deepEqual(errors, []);
+});

@@ -165,6 +165,14 @@ function agentGroups(items) {
   return [...groups.values()];
 }
 
+// An unrelated update may rebuild every button while workspace.state is
+// pending. Validate the pane identity and status revision against live data.
+function currentRailItem(item) {
+  const workspace = inboxWorkspaces().find(({ id }) => id === item.workspace);
+  return membership !== null && item.connection === captureConnection() &&
+    workspace?.panes.some((pane) => pane.id === item.pane && paneItem(pane)?.key === item.key);
+}
+
 function renderRail() {
   const groups = [];
   if (membership !== null) {
@@ -205,7 +213,7 @@ function renderRail() {
     }
     for (const item of folded ? rows.slice(0, 1) : rows) {
       const name = (item.pinned ? "★ " : "") + (item.name ?? item.label);
-      const open = button(name + " · " + item.reason, () => void activate(item, () => open.isConnected));
+      const open = button(name + " · " + item.reason, () => void activate(item, () => currentRailItem(item)));
       open.dataset.focusKey = item.key;
       if (item.rank < 2) open.dataset.urgent = "";
       open.append(element("small", [item.source, item.goal].filter(Boolean).join(" · ")));
