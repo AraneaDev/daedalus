@@ -17,6 +17,7 @@ mod setup_recipes;
 pub mod terminal_grid;
 pub mod transport;
 pub mod types;
+pub mod window_capture;
 pub mod workbench;
 
 pub use activity::{ActivityCursor, ActivityEntry, ActivityKind, ActivityPage};

@@ -224,3 +224,46 @@ IDs. Terminal text, arguments, paths, and credentials stay out of feed metadata.
 
 Run `daedalus-ctl rpc events --v2` for the server's current epoch and sequence. Resume with
 `daedalus-ctl rpc events --epoch EPOCH --after SEQUENCE`.
+
+## Capture a desktop window
+
+Run `daedalus-ctl screenshot --list` locally to see window UUIDs and process IDs.
+With one Daedalus desktop open, save the next rendered frame with
+`daedalus-ctl screenshot workbench.png`. With several windows, pass
+`--window UUID` to choose one. The client refuses to overwrite an existing file.
+
+The PNG includes Daedalus panes and in-app overlays. It excludes other windows,
+the system desktop and operating system decorations. Keep the target visible.
+Capture requires a supported GPU surface and a frame within the 64 MiB limit.
+The desktop and CLI communicate through a local user-specific endpoint. Processes
+running as your user can request captures. Review images for terminal secrets
+before sharing.
+
+## Connect an external tool
+
+`daedalus-ctl rpc openrpc` prints the OpenRPC document without connecting to a
+daemon. Use `daedalus-ctl rpc stdio` for JSON-RPC 2.0 over standard streams.
+The connection uses the normal CLI endpoint and credentials. Discovery describes
+the client's v2 catalog. The daemon still checks action support and permissions.
+
+Send one JSON object per line, up to 2 MiB. Read one JSON object per line from
+stdout. Diagnostics go to stderr. The transport accepts named parameters. The
+method and the action inside `params.call.request` must match. For example, send
+the following requests in a single session.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"rpc.discover"}
+{"jsonrpc":"2.0","id":2,"method":"daemon.subscribe"}
+{"jsonrpc":"2.0","id":3,"method":"workspace.list","params":{"call":{"request":{"action":"workspace.list"}}}}
+```
+
+Keep stdin open to receive `daemon.event` notifications for new action events.
+Handle notifications separately from replies with an `id`. Stop with
+`{"jsonrpc":"2.0","id":4,"method":"daemon.unsubscribe"}`. On an event gap,
+refresh state and subscribe again. Closing stdin ends the bridge.
+
+A JSON-RPC `id` correlates a reply. Use strings or signed or unsigned 64-bit
+integers. Fractional and out-of-range numbers are rejected. Mutations also require a nonzero UUID
+in `params.call.request_id`. Keep that UUID for the same operation across a retry.
+Include `params.call.session_id` where the action requires it. The bridge
+does not run local editors, open URLs or approve operations on a person's behalf.

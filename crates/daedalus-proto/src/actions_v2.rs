@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 mod agent_bus;
 pub mod client_local;
+mod openrpc;
+pub use openrpc::openrpc;
 mod schema;
 use crate::{
     ActivityCursor, AgentState, StatusLevel,

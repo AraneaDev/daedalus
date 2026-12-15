@@ -12,6 +12,10 @@ use uuid::Uuid;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Print the OpenRPC document for the v2 stdio API.
+    Openrpc,
+    /// Bridge newline-delimited JSON-RPC 2.0 to the daemon.
+    Stdio,
     /// Print the action catalog and JSON schemas.
     List {
         #[arg(long, default_value_t = VERSION, value_parser = clap::value_parser!(u32).range(1..=2))]
@@ -121,7 +125,10 @@ pub(crate) async fn run(client: &mut DaemonClient, file: PathBuf) -> Result<bool
     Ok(result.get("error").is_none())
 }
 
-async fn execute_v2(client: &mut DaemonClient, call: ActionCall) -> Result<Value, ClientError> {
+pub(super) async fn execute_v2(
+    client: &mut DaemonClient,
+    call: ActionCall,
+) -> Result<Value, ClientError> {
     let Some(info) = v2_capabilities(client, Some(call.request.id())).await? else {
         return Ok(error(
             "unsupported",

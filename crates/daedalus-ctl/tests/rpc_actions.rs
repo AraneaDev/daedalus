@@ -188,10 +188,8 @@ async fn v2_mutations_require_a_request_id_and_reconcile_a_lost_acknowledgement(
 
     call.request_id = Some(Uuid::nil());
     let input = serde_json::to_string(&call).unwrap();
-    error_code(
-        &run(&input, vec![capabilities(None, &ids)]).await,
-        "invalid_request",
-    );
+    // Both missing and nil IDs fail schema validation before capability negotiation.
+    error_code(&run(&input, vec![]).await, "invalid_request");
 
     let request_id = Uuid::new_v4();
     call.request_id = Some(request_id);

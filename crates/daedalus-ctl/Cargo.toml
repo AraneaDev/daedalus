@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 clap.workspace = true
 daedalus-proto = { path = "../daedalus-proto" }
+serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
