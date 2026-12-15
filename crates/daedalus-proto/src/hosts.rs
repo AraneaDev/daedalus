@@ -1,5 +1,6 @@
 //! Per-profile SSH host directory shared by the desktop and command line.
 mod diagnostics;
+mod temporary;
 use crate::remote::SshTarget;
 pub use diagnostics::{
     DiagnosedHost, HostDiagnostic, MachineEndpoint, check_protocol, diagnose_host, login_command,
@@ -10,6 +11,8 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+pub use temporary::TemporaryProfile;
+pub(crate) use temporary::connect_temporary;
 use uuid::Uuid;
 
 pub const TOKEN_ENV_PREFIX: &str = "DAEDALUS_HOST_TOKEN_";
@@ -122,6 +125,20 @@ fn valid_name(name: &str) -> bool {
             .any(|reserved| name.eq_ignore_ascii_case(reserved))
 }
 
+fn validate_token_env(key: &str) -> Result<(), String> {
+    let suffix = key.strip_prefix(TOKEN_ENV_PREFIX).unwrap_or_default();
+    if suffix.is_empty()
+        || !suffix
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return Err(format!(
+            "expected a variable name starting with {TOKEN_ENV_PREFIX}"
+        ));
+    }
+    Ok(())
+}
+
 impl HostBook {
     pub fn load(profile: &Path) -> Result<Self, String> {
         let path = profile.with_extension("hosts.json");
@@ -156,16 +173,7 @@ impl HostBook {
                 return Err("duplicate SSH endpoint".into());
             }
             if let Some(key) = &host.token_env {
-                let suffix = key.strip_prefix(TOKEN_ENV_PREFIX).unwrap_or_default();
-                if suffix.is_empty()
-                    || !suffix
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                {
-                    return Err(format!(
-                        "expected a variable name starting with {TOKEN_ENV_PREFIX}"
-                    ));
-                }
+                validate_token_env(key)?;
             }
         }
         Ok(())

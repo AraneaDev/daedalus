@@ -119,6 +119,40 @@ PNG previews, the daemon reads the file from the workspace on its host and sends
 the client. See [terminal links and image previews](workspaces.md#terminal-links-and-image-previews)
 for details.
 
+## Temporary machines
+
+Use `--temporary-profile` once per machine when launching the desktop. Each
+JSON object supplies a unique display name and an argument list. The first
+element names a trusted local executable. The remaining elements are passed
+directly to it, with no local shell expansion. For example, from PowerShell 7.3+
+on Windows, connect to a daemon in a WSL distribution with `socat` installed.
+
+```powershell
+daedalus-ui.exe --temporary-profile '{"name":"Linux lab","argv":["wsl.exe","--distribution","Ubuntu","--exec","socat","-","UNIX-CONNECT:/run/user/1000/daedalus/daedalusd.sock"]}'
+```
+
+Adjust the distribution and socket path to match the running daemon. For a
+disposable sandbox, a local relay can expose its private socket directly.
+
+```sh
+daedalus-ui --temporary-profile '{"name":"Sandbox","argv":["socat","-","UNIX-CONNECT:/tmp/my-lab/daemon.sock"]}'
+```
+
+The relay must carry a binary stream on stdin and stdout without a PTY,
+prompts or banners. A Fly relay can use a preauthenticated client with
+`ssh`, `console`, `--app`, the app name, `-C` and the complete remote command
+as separate arguments. The provider controls remote command parsing.
+Pin the target machine and allow multiple independent connections for
+background requests. Keep secrets out of argv and shell history. For daemon
+authentication add a field such as `"token_env":"DAEDALUS_HOST_TOKEN_LAB"`
+and set that variable before starting the desktop.
+
+Choose the temporary entry in **Machines** to launch the relay. The desktop
+retries lost connections. **Close connection** cancels the bridge and releases
+its local relay processes. The entry stays available for this window. Quitting
+removes the registration and leaves saved SSH aliases and remote daemons alone.
+Normal desktop history and view preferences still apply.
+
 ## Saved machines
 
 Open **Machines** from the desktop command palette to set up a trusted host.
