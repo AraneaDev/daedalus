@@ -80,7 +80,7 @@ fn stop_confirmation_cancels_by_button_and_says_what_it_stops() {
         w.app.state.stopping_workspace_notice().as_deref(),
         Some(
             "This stops 3 running terminals and runs docker compose stop. \
-             Containers and volumes are kept. Start workspace brings them back."
+             Containers and volumes are kept. Stop deletes recovery entries and saved history."
         )
     );
     assert!(
@@ -99,7 +99,7 @@ fn stop_confirmation_cancels_by_button_and_says_what_it_stops() {
     assert_eq!(w.app.state.stop_workspace_modal.target, Some(ids[0]));
     assert_eq!(
         w.app.state.stopping_workspace_notice().as_deref(),
-        Some("This stops 3 running terminals. Start workspace brings them back.")
+        Some("This stops 3 running terminals. Stop deletes recovery entries and saved history.")
     );
 }
 
@@ -208,7 +208,7 @@ fn a_workspace_with_running_containers_but_no_terminals_can_still_stop() {
         w.app.state.stopping_workspace_notice().as_deref(),
         Some(
             "This runs docker compose stop for 1 running container. \
-             Containers and volumes are kept. Start workspace brings them back."
+             Containers and volumes are kept. Stop deletes recovery entries and saved history."
         )
     );
     w.app

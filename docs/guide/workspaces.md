@@ -82,6 +82,39 @@ and recent workspace actions with their actors. **Copy diagnostics** copies the 
 
 ![Desktop Diagnostics with session origin, daemon version, and recent activity](../screenshots/desktop-diagnostics.png)
 
+## Recover terminals after a restart
+
+After a daemon restart, open **Recovery** from Launch on desktop or Workspace actions
+in the browser. The workspace stays dormant until you choose what to open. You can
+inspect a saved terminal’s directory and any recorded output before deciding. Opening a
+terminal consumes its saved entry, so copy any history you want to keep first.
+
+- **Open fresh shell** starts a new shell in the saved directory with the original role.
+  Previously running commands, services and agents stay stopped. A missing directory
+  must be restored before opening the shell. Refresh the list after restoring it.
+- **Resume** appears for a recognized agent session. Check the provider and session ID
+  before choosing it. Only the selected conversation is requested. Daedalus recognizes
+  direct launches with a specific UUID, such as `codex resume <uuid>`,
+  `claude --session-id <uuid>` or `claude --resume <uuid>`. The provider must still have
+  that conversation. A fresh shell is available without resuming an agent.
+- **Discard** removes that saved entry and its history. Closing a live terminal or
+  deliberately stopping the workspace also removes the corresponding recovery entries.
+
+### Save terminal output
+
+History recording is off by default. Enable it in **Recovery** for each workspace where you
+want to keep output. Terminal output can contain secrets. Anyone with access to the
+daemon's state files may be able to read it.
+
+The daemon saves recent rendered text about every 15 seconds and on normal shutdown.
+It keeps up to 256 rows and 16 KiB per terminal, with a 256 KiB limit across workspaces.
+After a crash the latest output or directory change may be missing.
+Saved history is read-only. Opening a shell never sends the saved text to it.
+
+**Clear history** removes saved output and stops recording already-open terminals until
+they are relaunched. Turn recording off to remove saved output and stop recording future
+terminals too. Neither action clears the scrollback of a running terminal.
+
 ## Work with branches
 
 Use the **+ Worktree** button to open a branch in its own workspace. If you request Compose

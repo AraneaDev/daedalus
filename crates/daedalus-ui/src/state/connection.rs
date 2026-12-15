@@ -56,6 +56,10 @@ impl AppState {
             self.settings
                 .show_error("Connection lost before the widget save was confirmed.");
         }
+        self.daemon_features.recovery = false;
+        if self.action_palette.is_recovery() {
+            self.action_palette.close();
+        }
         self.daemon_features.workspace_activity = false;
         self.connection = ConnectionState::Reconnecting;
         self.workspace_list_loaded = false;

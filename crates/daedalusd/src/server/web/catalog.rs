@@ -78,6 +78,8 @@ pub(super) async fn catalog(registry: &Registry, scope: CatalogScope) -> Value {
                 Some("Select an available workspace.")
             } else if scope.query
                 && requires_pane
+                // Recovery targets a dormant offer, which has no live terminal.
+                && !matches!(definition.id.as_str(), "recovery.open" | "recovery.discard")
                 && pane
                     .as_ref()
                     .is_none_or(|pane| scope.workspace.is_some_and(|id| pane.workspace_id() != id))

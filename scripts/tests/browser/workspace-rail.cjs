@@ -448,7 +448,7 @@ test("stopping a workspace keeps its rail card marked stopped until Start brings
   const confirmation = page.getByRole("dialog", { name: "Stop Fixture project?", exact: true });
   await confirmation.waitFor();
   assert.equal(await confirmation.getAttribute("aria-describedby") !== null, true);
-  await confirmation.getByText("This stops 2 running terminals. Start workspace brings them back.", { exact: true }).waitFor();
+  await confirmation.getByText("This stops 2 running terminals. Stop deletes recovery entries and saved history.", { exact: true }).waitFor();
   assert(await confirmation.getByRole("button", { name: "Cancel", exact: true })
     .evaluate((node) => node === document.activeElement), "Cancel is the default");
   await page.keyboard.press("Escape");
@@ -546,7 +546,7 @@ test("a workspace with running containers but no terminals can still stop", asyn
   await palette.getByRole("button", { name: "Stop workspace", exact: true }).click();
   const confirmation = page.getByRole("dialog", { name: "Stop Fixture project?", exact: true });
   await confirmation.getByText("This runs docker compose stop for 1 running container. "
-    + "Containers and volumes are kept. Start workspace brings them back.", { exact: true }).waitFor();
+    + "Containers and volumes are kept. Stop deletes recovery entries and saved history.", { exact: true }).waitFor();
   await confirmation.getByRole("button", { name: "Stop workspace", exact: true }).click();
   await poll(() => calls.some(({ request }) => request.action === "workspace.stop"));
 });

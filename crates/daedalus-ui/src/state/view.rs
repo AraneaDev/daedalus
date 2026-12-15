@@ -89,5 +89,6 @@ pub struct ToastState {
 pub struct DaemonFeatures {
     pub worktree_discovery: bool,
     pub workbench: bool,
+    pub recovery: bool,
     pub workspace_activity: bool,
 }

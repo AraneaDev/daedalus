@@ -152,6 +152,7 @@ impl Registry {
             compose_requires_caller_environment: false,
             stopped: false,
             relaunch_assignments: Vec::new(),
+            recovery: Default::default(),
         });
         entry.slot_index = slot_index;
         Self::prepare_registered_workspace(
@@ -516,8 +517,11 @@ fn build_workspace_record(
         injected_env: plan.injected_env,
         reserved_ports: effective_host_ports,
         pane_ids: Vec::new(),
+        recovery: entry.recovery.clone(),
         default_panes: if entry.manual_launch {
             DefaultPanes::Manual
+        } else if !entry.recovery.panes.is_empty() {
+            DefaultPanes::Complete
         } else {
             DefaultPanes::Pending(HashSet::new())
         },

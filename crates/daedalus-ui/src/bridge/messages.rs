@@ -40,6 +40,11 @@ pub struct SettingsPresetLaunch {
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
+    Recovery {
+        request: Box<daedalus_proto::actions_v2::ActionRequest>,
+        session: u64,
+        navigation: u64,
+    },
     SetPinned {
         workspace_id: WorkspaceId,
         pane_id: PaneId,
@@ -361,6 +366,13 @@ pub enum UiEvent {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
         result: Box<Result<daedalus_proto::agent_bus::Board, String>>,
+    },
+    RecoveryCapability(bool),
+    Recovery {
+        workspace_id: WorkspaceId,
+        session: u64,
+        result: Result<daedalus_proto::actions_v2::RecoveryState, String>,
+        notice: Option<String>,
     },
     AgentPlanCapability(bool),
     PinCapability(bool),

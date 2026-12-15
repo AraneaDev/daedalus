@@ -61,6 +61,7 @@ impl Registry {
                 }
                 ws.relaunch_assignments = open;
             }
+            ws.recovery.panes.clear();
             ws.stopped = true;
             handles
         };
@@ -103,6 +104,11 @@ impl Registry {
                 .get_mut(&workspace_id)
                 .ok_or(ProtoError::WorkspaceNotFound(workspace_id))?;
             ws.stopped = false;
+            // Recovery suppresses automatic provisioning. An explicit Start on
+            // an empty default workspace can still provision its terminals.
+            if ws.pane_ids.is_empty() && matches!(ws.default_panes, DefaultPanes::Complete) {
+                ws.default_panes = DefaultPanes::Pending(Default::default());
+            }
             let relaunch = std::mem::take(&mut ws.relaunch_assignments);
             let manual = matches!(ws.default_panes, DefaultPanes::Manual);
             drop(workspaces);
@@ -721,6 +727,38 @@ mod tests {
             expected
         );
         registry.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_holds_default_panes_until_explicit_start() {
+        let dir = TempDir::new().unwrap();
+        let first = registry(dir.path());
+        let workspace = first
+            .create_workspace("plain".into(), dir.path().into(), HashMap::new())
+            .await
+            .unwrap();
+        first
+            .provision_panes(workspace.id, options())
+            .await
+            .unwrap();
+        first.close_all().await;
+        let second = registry(dir.path());
+        second.restore_persisted_workspaces().await.unwrap();
+        let ws = second.list_workspaces().await.remove(0);
+        assert!(ws.panes.is_empty() && !ws.needs_default_panes());
+        assert_eq!(second.recovery_list(ws.id).await.unwrap().entries.len(), 3);
+        second.start_workspace(ws.id, options()).await.unwrap();
+        assert_eq!(second.list_workspaces().await[0].panes.len(), 3);
+        second.stop_workspace(ws.id).await.unwrap();
+        assert!(
+            second
+                .recovery_list(ws.id)
+                .await
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        second.close_all().await;
     }
 
     #[tokio::test]

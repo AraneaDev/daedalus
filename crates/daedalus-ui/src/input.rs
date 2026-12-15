@@ -85,6 +85,7 @@ pub enum UiAction {
     /// Stop the active workspace's terminals and Compose containers, keeping it listed.
     StopWorkspace,
     /// Start a stopped active workspace again.
+    OpenRecovery,
     StartWorkspace,
     /// Start the active workspace when it is stopped, otherwise stop it.
     ToggleWorkspaceRunning,

@@ -12,6 +12,7 @@ pub struct ActionPaletteState {
     pub inbox_selection_removed: bool,
     pub query: String,
     pub query_focused: bool,
+    pub recovery: Option<daedalus_proto::actions_v2::RecoveryState>,
     pub commands: Vec<GlobalCommand>,
     pub manifest_actions: Vec<CustomAction>,
     pub context: (Option<WorkspaceId>, Option<PaneId>),
@@ -33,6 +34,7 @@ impl ActionPaletteState {
         self.session = self.session.wrapping_add(1);
         self.open = true;
         self.selected_index = 0;
+        self.recovery = None;
         self.session_actions = None;
         self.global = false;
         self.inbox_selection_removed = false;
@@ -76,6 +78,13 @@ impl ActionPaletteState {
         )
     }
 
+    pub fn is_recovery(&self) -> bool {
+        matches!(
+            self.session_actions.as_deref(),
+            Some([SessionAction::Recovery { .. }, ..])
+        )
+    }
+
     pub fn is_workspace_activity(&self) -> bool {
         matches!(
             self.session_actions
@@ -87,6 +96,7 @@ impl ActionPaletteState {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.recovery = None;
         self.session_actions = None;
         self.global = false;
         self.inbox_selection_removed = false;

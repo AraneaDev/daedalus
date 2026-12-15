@@ -225,8 +225,12 @@ impl Registry {
                 "The saved assignment changed. Open Launch again to review it.".into(),
             ));
         }
-        self.install_assignment(workspace_id, expected, cols, rows)
-            .await
+        let pane = self
+            .install_reviewed_assignment(workspace_id, expected, cols, rows)
+            .await?;
+        drop(_mode);
+        self.persist_state().await;
+        Ok(pane)
     }
 
     async fn setup_review(&self, workspace_id: WorkspaceId) -> Result<SetupReview, ProtoError> {
@@ -339,6 +343,7 @@ impl Registry {
             (lifecycle, mode)
         };
 
+        let mut installed = false;
         let mut outcomes = Vec::with_capacity(selected.len());
         for assignment in selected {
             let mut outcome = AssignmentOutcome {
@@ -353,11 +358,12 @@ impl Registry {
             {
                 Ok(Some(pane)) => outcome.pane = Some(pane),
                 Ok(None) => match self
-                    .install_assignment(workspace_id, assignment, cols, rows)
+                    .install_reviewed_assignment(workspace_id, assignment, cols, rows)
                     .await
                 {
                     Ok(pane) => {
                         outcome.pane = Some(pane);
+                        installed = true;
                         changed = true;
                     }
                     Err(error) => outcome.error_code = Some(setup_error_code(&error).into()),
@@ -365,6 +371,10 @@ impl Registry {
                 Err(error) => outcome.error_code = Some(setup_error_code(&error).into()),
             }
             outcomes.push(outcome);
+        }
+        drop(_mode);
+        if installed {
+            self.persist_state().await;
         }
         Ok((
             SetupLaunch {

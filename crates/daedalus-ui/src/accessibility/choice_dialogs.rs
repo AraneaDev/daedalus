@@ -201,6 +201,8 @@ impl ChoiceControls {
                 "Commands"
             } else if state.action_palette.is_replace_agent_picker() {
                 "Agent choices"
+            } else if state.action_palette.is_recovery() {
+                "Recovery"
             } else if state.action_palette.is_workspace_activity() {
                 "Recent workspace activity"
             } else if state.action_palette.is_saved_runner_picker() {
@@ -226,8 +228,16 @@ impl ChoiceControls {
                 Choice::Session(SessionAction::WorkspaceActivity { row, .. }) => Some(row),
                 _ => None,
             };
-            let enabled = activity.is_none_or(|row| row.can_activate());
+            let read_only = matches!(
+                choice,
+                Choice::Session(SessionAction::Recovery {
+                    choice: daedalus_ui::state::RecoveryChoice::Notice,
+                    ..
+                })
+            );
+            let enabled = !read_only && activity.is_none_or(|row| row.can_activate());
             let role = match activity {
+                _ if read_only => Role::Label,
                 Some(daedalus_ui::state::WorkspaceActivityRow::Notice(_)) => Role::Status,
                 Some(daedalus_ui::state::WorkspaceActivityRow::Entry {
                     has_terminal: false,

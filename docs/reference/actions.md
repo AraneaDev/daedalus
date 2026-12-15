@@ -40,6 +40,11 @@ All successful replies include an event cursor.
 | `clipboard.write_text` | Write | `text` | `client_receipt` |
 | `file.pick_open` | Write | `kind` | `client_receipt` |
 | `file.pick_save` | Write | `basename`, `kind`, `text` | `client_receipt` |
+| `recovery.clear` | Write | `workspace_id` | `Ok` |
+| `recovery.discard` | Write | `pane_id`, `workspace_id` | `Ok` |
+| `recovery.history` | Write | `enabled`, `workspace_id` | `Ok` |
+| `recovery.list` | Read | `workspace_id` | `recovery` |
+| `recovery.open` | Write | `cols`, `pane_id`, `resume`, `rows`, `workspace_id` | `PaneSpawned` |
 | `session.inspect` | Read | None | `session` |
 | `settings.get` | Read | `workspace_id` | `Workbench` |
 | `settings.update` | Write | `document`, `revision`, `scope` (optional), `workspace_id` | `Workbench` or `WorkbenchConflict` |

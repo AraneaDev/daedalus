@@ -43,9 +43,17 @@ impl TypedFixture {
         human: Option<&str>,
         automation: Option<&str>,
     ) -> Self {
-        let directory = TempDir::new().unwrap();
+        Self::bind_at(TempDir::new().unwrap(), shared, human, automation).await
+    }
+
+    async fn bind_at(
+        directory: TempDir,
+        shared: Option<&str>,
+        human: Option<&str>,
+        automation: Option<&str>,
+    ) -> Self {
         let project = directory.path().join("project");
-        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
         let socket = directory.path().join("control.sock");
         let mut server = DaemonServer::bind_with_auth(
             socket.clone(),
@@ -1826,3 +1834,6 @@ mod guardrails;
 
 #[path = "typed_workbench/coordination.rs"]
 mod coordination;
+
+#[path = "typed_workbench/recovery.rs"]
+mod recovery;

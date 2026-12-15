@@ -134,6 +134,26 @@ impl PaneCommands {
                 let changed = self.resize_owner.replace(session) != Some(session);
                 let _ = reply.send(changed);
             }
+            PaneCmd::Recovery {
+                record,
+                captured,
+                reply,
+            } => {
+                let history = output
+                    .last_output
+                    .filter(|at| record && Some(*at) != captured)
+                    .map(|at| {
+                        let engine = output.tracker.engine();
+                        let (rows, _) = engine.scrollback_page(0, super::MAX_SCROLLBACK_ROWS);
+                        // Offset zero already includes the live viewport.
+                        (at, crate::recovery::render(rows.into_iter()))
+                    });
+                let _ = reply.send(super::RecoveryUpdate {
+                    cwd: output.tracker.cwd().cloned(),
+                    failed: matches!(output.tracker.status(), daedalus_proto::PaneStatus::Exited {code} if code != Some(0)),
+                    history,
+                });
+            }
             PaneCmd::GetSnapshot { reply } => {
                 let _ = reply.send(output.snapshot());
             }

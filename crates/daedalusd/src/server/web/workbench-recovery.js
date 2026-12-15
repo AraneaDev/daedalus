@@ -1,0 +1,170 @@
+import { button, byId, element, on } from "./workbench-ui.js";
+import {
+  captureConnection, execute, paneSummary, refreshWorkspace, request, roleLabels, rpc, session,
+  setPane, showDialog, showTerminalSurface, swapDialog, terminalSize,
+} from "./workbench.js";
+
+const dialog = byId("recovery");
+const status = byId("recovery-status");
+const content = byId("recovery-content");
+let visit;
+
+function current(view) {
+  return dialog.open && visit === view && view.connection === captureConnection() &&
+    view.generation === session.workspaceGeneration && view.workspace === session.workspaceId &&
+    view.workspace === session.activeWorkspace?.id;
+}
+
+function forget() {
+  visit = null;
+  content.replaceChildren();
+  status.textContent = "";
+  byId("recovery-workspace").textContent = "";
+}
+
+on("recovery", "close", () => { if (!dialog.open) forget(); });
+for (const event of ["workbench:connection", "workbench:workspace-pending", "workbench:workspace"]) {
+  document.addEventListener(event, () => {
+    if (visit && !current(visit)) {
+      forget();
+      dialog.close();
+    }
+  });
+}
+
+function actions(...buttons) {
+  const row = element("div");
+  row.className = "dialog-actions";
+  row.append(...buttons);
+  return row;
+}
+
+function choice(view, label, action, fields, warning) {
+  const control = button(label, () => {
+    if (!current(view) || !content.contains(control)) return;
+    if (!warning) return update(view, action, fields);
+    const cancel = button("Cancel", () => {
+      prompt.replaceWith(control);
+      control.focus();
+    });
+    const confirm = button("Confirm", () => {
+      if (content.contains(confirm)) void update(view, action, fields);
+    }, action);
+    const prompt = element("div");
+    prompt.append(element("p", warning), actions(cancel, confirm));
+    control.replaceWith(prompt);
+    cancel.focus();
+  }, action);
+  return control;
+}
+
+function offer(view, entry) {
+  const section = element("section");
+  const role = roleLabels[entry.role];
+  const label = entry.name && entry.name !== role ? entry.name + " · " + role : role;
+  const heading = element("h3", label + " · " + entry.pane_id.slice(0, 8));
+  heading.title = entry.pane_id;
+  section.setAttribute("aria-label", heading.textContent + " · " + entry.cwd);
+  section.append(heading, element("p", entry.cwd));
+  if (!entry.available) section.append(element("p", "Directory unavailable. Restore the directory and refresh to open this terminal."));
+  if (entry.resume) section.append(element("p", entry.resume));
+  if (entry.history) {
+    const details = element("details");
+    const text = element("pre", entry.history.trimEnd());
+    text.tabIndex = 0;
+    details.append(element("summary", "Saved history (read-only)"), text);
+    section.append(details);
+  }
+  const pane_id = entry.pane_id;
+  const controls = [];
+  if (entry.available && view.supports.has("recovery.open")) {
+    controls.push(choice(view, "Open fresh shell", "recovery.open", { pane_id, resume: false },
+      entry.history && "Open a fresh shell and remove this terminal’s saved history?"));
+    if (entry.resume) controls.push(choice(view, "Resume session", "recovery.open", { pane_id, resume: true },
+      entry.history && "Resume this session and remove the saved terminal output?"));
+  }
+  if (view.supports.has("recovery.discard")) {
+    controls.push(choice(view, "Discard", "recovery.discard", { pane_id }, "Discard this terminal and its saved history?"));
+  }
+  section.append(actions(...controls));
+  return section;
+}
+
+function render(view, { history_enabled, entries }) {
+  const recording = history_enabled ? "on" : "off";
+  const controls = [button("Refresh", () => update(view), "recovery.list")];
+  if (view.supports.has("recovery.history")) {
+    controls.push(choice(view, history_enabled ? "Stop recording" : "Record history", "recovery.history",
+      { enabled: !history_enabled }, history_enabled ? "Stop recording and remove saved history for this workspace?" :
+        "Save terminal output on this daemon? It may include secrets. Anyone with workspace access may see it."));
+  }
+  if (view.supports.has("recovery.clear")) {
+    controls.push(choice(view, "Clear history", "recovery.clear", {},
+      "Remove saved history for this workspace? Already-open terminals will stop recording until relaunched."));
+  }
+  content.replaceChildren(element("p", "History recording is " + recording + ". Saved output may include secrets."),
+    actions(...controls), element("p", entries.length ?
+      "Opening a terminal uses its saved entry. Fresh shells start in the saved folder without running previous commands." :
+      "No saved terminals."), ...entries.map((entry) => offer(view, entry)));
+}
+
+// Fetch only on an explicit visit. Invalidate the entire displayed list before
+// any write and read it again even if another viewer already used the offer.
+async function update(view, action, fields) {
+  if (!current(view) || view.pending) return;
+  view.pending = true;
+  content.replaceChildren();
+  status.textContent = action ? "Updating recovery…" : "Loading recovery…";
+  status.focus();
+  const workspace_id = view.workspace;
+  let outcome = "";
+  try {
+    if (!view.supports) {
+      const { actions } = await request("/api/v2/actions");
+      if (!current(view)) return;
+      view.supports = new Set(actions.filter(({ available }) => available !== false).map(({ id }) => id));
+    }
+    if (!view.supports.has("recovery.list")) throw new Error("This daemon does not support recovery.");
+    if (action) {
+      const open = action === "recovery.open";
+      try {
+        const result = await execute(action, { workspace_id, ...fields, ...(open ? terminalSize() : {}) });
+        if (!current(view)) return;
+        if (open) {
+          const pane = rpc(result, "PaneSpawned");
+          await refreshWorkspace(true);
+          if (!current(view)) return;
+          if (paneSummary(pane.id)) {
+            showTerminalSurface();
+            setPane(pane.id);
+          }
+          outcome = "Terminal opened.";
+        } else outcome = "Recovery updated.";
+      } catch (error) {
+        if (!current(view)) return;
+        outcome = error.message;
+      }
+    }
+    const state = await execute("recovery.list", { workspace_id });
+    if (!current(view)) return;
+    render(view, state);
+    status.textContent = outcome;
+  } catch (error) {
+    if (current(view)) status.textContent = [outcome, error.message].filter(Boolean).join(" ");
+  } finally {
+    view.pending = false;
+  }
+}
+
+function openRecovery() {
+  const workspace = session.activeWorkspace;
+  if (!workspace || workspace.id !== session.workspaceId) return;
+  if (byId("workspace-menu").open) swapDialog("workspace-menu", dialog.id);
+  else showDialog(dialog.id);
+  byId("recovery-workspace").textContent = workspace.name + " · " + workspace.root_dir;
+  visit = { workspace: workspace.id, generation: session.workspaceGeneration, connection: captureConnection() };
+  void update(visit);
+}
+
+on("empty-recovery", "click", openRecovery);
+on("open-recovery", "click", openRecovery);

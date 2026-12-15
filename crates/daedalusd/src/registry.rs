@@ -9,6 +9,7 @@ mod panes;
 mod persistence;
 mod project_order;
 mod projects;
+mod recovery;
 mod runtime_observation;
 mod settings_actions;
 mod status;
@@ -62,6 +63,7 @@ struct WorkspaceRecord {
     injected_env: HashMap<String, String>,
     reserved_ports: HashSet<u16>,
     pane_ids: Vec<PaneId>,
+    recovery: crate::recovery::Recovery,
     default_panes: DefaultPanes,
     compose_removed: bool,
     worktree_removed: bool,
@@ -163,6 +165,7 @@ impl WorkspaceRecord {
             ),
             stopped: self.stopped,
             relaunch_assignments: self.relaunch_assignments.clone(),
+            recovery: self.recovery.clone(),
         }
     }
 

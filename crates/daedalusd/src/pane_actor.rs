@@ -119,6 +119,11 @@ enum PaneCmd {
         session: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    Recovery {
+        record: bool,
+        captured: Option<Instant>,
+        reply: oneshot::Sender<RecoveryUpdate>,
+    },
     GetSnapshot {
         reply: oneshot::Sender<GridSnapshot>,
     },
@@ -211,6 +216,13 @@ pub struct PaneActivity {
     pub last_line: Option<String>,
 }
 
+#[derive(Debug)]
+pub(crate) struct RecoveryUpdate {
+    pub failed: bool,
+    pub cwd: Option<PathBuf>,
+    pub history: Option<(Instant, String)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PaneHandle {
     id: PaneId,
@@ -218,6 +230,8 @@ pub struct PaneHandle {
     role: PaneRole,
     monitor_root: Option<MonitorRoot>,
     assignment: Option<std::sync::Arc<Assignment>>,
+    // Panel placement only. Recovery must never make an old assignment executable.
+    recovered: Option<(Option<String>, String)>,
     cmd_tx: mpsc::Sender<PaneCmd>,
 }
 
@@ -236,6 +250,7 @@ impl PaneHandle {
             role: summary.role,
             monitor_root: None,
             assignment: None,
+            recovered: None,
             cmd_tx,
         };
         tokio::spawn(async move {
@@ -368,6 +383,7 @@ impl PaneHandle {
             role,
             monitor_root,
             assignment: None,
+            recovered: None,
             cmd_tx,
         }
     }
@@ -386,6 +402,11 @@ impl PaneHandle {
 
     pub(crate) fn with_assignment(mut self, assignment: Option<Assignment>) -> Self {
         self.assignment = assignment.map(Into::into);
+        self
+    }
+
+    pub(crate) fn recovered(mut self, id: Option<String>, name: String) -> Self {
+        self.recovered = Some((id, name));
         self
     }
 
@@ -418,6 +439,23 @@ impl PaneHandle {
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?
     }
 
+    pub(crate) async fn recovery(
+        &self,
+        record: bool,
+        captured: Option<Instant>,
+    ) -> Option<RecoveryUpdate> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::Recovery {
+                record,
+                captured,
+                reply,
+            })
+            .await
+            .ok()?;
+        rx.await.ok()
+    }
+
     pub async fn summary(&self) -> Result<PaneSummary, ProtoError> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
@@ -427,6 +465,10 @@ impl PaneHandle {
         let mut summary = rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?;
         summary.assignment_id = self.assignment_id().map(str::to_owned);
         summary.session_name = self.assignment().map(|assignment| assignment.name.clone());
+        if let Some((id, name)) = &self.recovered {
+            summary.assignment_id.clone_from(id);
+            summary.session_name = Some(name.clone());
+        }
         Ok(summary)
     }
 

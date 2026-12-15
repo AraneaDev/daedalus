@@ -777,8 +777,7 @@ def exercise(binaries, scratch, screen):
             ui.wait_absent(project_name_field)
             assert cli("workspace", "list").stdout.count("panes=") == 1
             ui.click_control("Launch and workspace actions")
-            ui.wait_control("Launch or stop sessions")
-            ui.key("Return")
+            ui.activate_button("Launch or stop sessions")
             ui.wait_control("Workspace sessions")
             ui.key("Escape")
             ui.wait_control("Launch or stop sessions")

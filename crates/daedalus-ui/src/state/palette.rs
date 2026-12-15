@@ -40,6 +40,10 @@ impl AppState {
                 WorkspaceActivity,
                 connected && workspace && self.daemon_features.workspace_activity,
             ),
+            (
+                Recovery,
+                connected && workspace && self.daemon_features.recovery,
+            ),
             (WorkspaceSessions, connected && workspace),
             (RunTests, self.active_test_workspace().is_some()),
             (NextWorkspace, self.workspaces.len() > 1),
@@ -169,7 +173,7 @@ impl AppState {
         Some(match (terminals, compose) {
             (Some(terminals), true) => format!(
                 "This stops {terminals} and runs docker compose stop. \
-                 Containers and volumes are kept. Start workspace brings them back."
+                 Containers and volumes are kept. Stop deletes recovery entries and saved history."
             ),
             (None, true) => {
                 let count = running_container_count(ws);
@@ -180,13 +184,13 @@ impl AppState {
                 };
                 format!(
                     "This runs docker compose stop for {containers}. \
-                     Containers and volumes are kept. Start workspace brings them back."
+                     Containers and volumes are kept. Stop deletes recovery entries and saved history."
                 )
             }
             (Some(terminals), false) => {
-                format!("This stops {terminals}. Start workspace brings them back.")
+                format!("This stops {terminals}. Stop deletes recovery entries and saved history.")
             }
-            (None, false) => "Start workspace brings it back.".to_string(),
+            (None, false) => "Stop deletes recovery entries and saved history.".to_string(),
         })
     }
 

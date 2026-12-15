@@ -26,6 +26,9 @@ pub(super) async fn initialize_session(
     // Accept commands while terminal state loads, but publish readiness only once
     // the connection can drain its queue.
     session.send_replace(Some(cmd_tx));
+    sink.emit(UiEvent::RecoveryCapability(super::recovery::supported(
+        conn,
+    )));
     capabilities.emit(sink.as_ref());
     sink.emit(UiEvent::TerminalResizeOwnershipCapability(
         conn.supports("terminal.take_resize_ownership"),

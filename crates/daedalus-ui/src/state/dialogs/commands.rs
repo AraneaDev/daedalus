@@ -4,6 +4,25 @@ use crate::state::WorkspaceActivityRow;
 pub use crate::ui_commands::AgentReplacement;
 use daedalus_proto::{ActivityCursor, Assignment, PaneId, WorkspaceId};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryChoice {
+    Notice,
+    Refresh,
+    Back,
+    Inspect(PaneId),
+    HistoryBack(PaneId),
+    History(PaneId),
+    Fresh(PaneId),
+    Resume(PaneId),
+    Discard(PaneId),
+    Record(bool),
+    Clear,
+    ConfirmOpen { pane_id: PaneId, resume: bool },
+    ConfirmDiscard(PaneId),
+    ConfirmRecord(bool),
+    ConfirmClear,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionAction {
     Launch {
@@ -35,6 +54,10 @@ pub enum SessionAction {
         workspace: WorkspaceId,
         pane: PaneId,
         navigation: u64,
+    },
+    Recovery {
+        choice: RecoveryChoice,
+        label: String,
     },
     WorkspaceActivity {
         workspace: WorkspaceId,
@@ -84,6 +107,7 @@ impl SessionAction {
                 AgentReplacement::Saved(assignment) => format!("{} · Saved", assignment.name),
             },
             Self::ReplaceWithCustomAgent { .. } => "Custom command".into(),
+            Self::Recovery { label, .. } => label.clone(),
             Self::WorkspaceActivity { row, .. } => row.label(),
         }
     }
@@ -110,6 +134,7 @@ pub enum WorkspaceLaunchAction {
     Worktrees,
     Status,
     Diagnostics,
+    Recovery,
     Activity,
     StartDefaultTerminals,
     Close,
@@ -127,6 +152,7 @@ impl WorkspaceLaunchAction {
             Self::Worktrees => "Worktrees",
             Self::Status => "Manage status",
             Self::Diagnostics => "Diagnostics",
+            Self::Recovery => "Recovery",
             Self::Activity => "Activity",
             Self::StartDefaultTerminals => "Start default terminals",
             Self::Close => "Close workspace",
@@ -166,6 +192,7 @@ pub enum GlobalCommand {
     NewWorktree,
     WorkspaceSettings,
     WorkspaceActions,
+    Recovery,
     WorkspaceActivity,
     WorkspaceSessions,
     AddTerminal,
@@ -203,6 +230,7 @@ impl GlobalCommand {
             Self::NewWorktree => "New Git worktree",
             Self::WorkspaceSettings => "Workspace settings",
             Self::WorkspaceActions => "Workspace actions",
+            Self::Recovery => "Recovery",
             Self::WorkspaceActivity => "Workspace activity",
             Self::WorkspaceSessions => "Launch or stop sessions",
             Self::AddTerminal => "Add terminal",
@@ -252,6 +280,7 @@ impl GlobalCommand {
             Self::CloseImagePreview => "close terminal",
             Self::RunTests => "run tests saved runners",
             Self::StopWorkspace => "docker compose stop containers terminals",
+            Self::Recovery => "resume restore shell history",
             Self::StartWorkspace => "docker compose start containers terminals",
             _ => "",
         };
@@ -315,6 +344,7 @@ impl GlobalCommand {
             Self::NewWorktree => UiAction::ToggleWorktreeModal,
             Self::WorkspaceSettings => UiAction::WorkspaceSettings,
             Self::WorkspaceActions => UiAction::OpenWorkspaceActions,
+            Self::Recovery => UiAction::OpenRecovery,
             Self::WorkspaceActivity => UiAction::OpenWorkspaceActivity,
             Self::WorkspaceSessions => UiAction::OpenSessions,
             Self::AddTerminal => UiAction::OpenTerminalLaunch,

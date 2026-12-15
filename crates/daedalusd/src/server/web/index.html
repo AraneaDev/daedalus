@@ -98,6 +98,7 @@
           </div>
           <button type="button" id="empty-create-workspace" class="rail-icon" data-icon="add" data-agent-action="workspace.create_manual" hidden>Create workspace</button>
           <button type="button" id="empty-launch" class="rail-icon" data-icon="launch" hidden>Open launch options</button>
+          <button type="button" id="empty-recovery" class="rail-icon" data-icon="history" data-agent-action="recovery.list" aria-haspopup="dialog" hidden>Recovery</button>
           <button type="button" id="empty-retry" hidden>Retry</button>
         </section>
         <div id="terminal-layout" hidden>
@@ -474,6 +475,16 @@
     </form>
   </dialog>
 
+  <dialog id="recovery" aria-labelledby="recovery-heading">
+    <header>
+      <h2 id="recovery-heading" class="dialog-icon" data-icon="history">Recovery</h2>
+      <button type="button" class="dialog-icon" data-icon="close" data-close aria-label="Close" title="Close"></button>
+    </header>
+    <p id="recovery-workspace"></p>
+    <p id="recovery-status" role="status" tabindex="-1"></p>
+    <div id="recovery-content"></div>
+  </dialog>
+
   <dialog id="workspace-menu" class="workspace-action-picker" aria-labelledby="workspace-menu-heading">
     <header><h2 id="workspace-menu-heading" class="dialog-icon" data-icon="launch">Workspace actions</h2><button type="button" class="dialog-icon" data-icon="close" data-close aria-label="Close" title="Close"></button></header>
     <p class="workspace-choice-hint" aria-hidden="true">↑↓ choose · Enter opens · Esc</p>
@@ -483,6 +494,7 @@
         <button id="choose-saved-runners" type="button" data-agent-action="setup.launch_runner" hidden class="dialog-icon" data-icon="launch">Run saved tests</button>
         <button id="open-project-actions" type="button" aria-haspopup="dialog" hidden class="dialog-icon" data-icon="launch">Project actions</button>
         <button id="workspace-menu-settings" type="button" data-agent-action="settings.get" class="dialog-icon" data-icon="settings">Workspace settings</button>
+        <button id="open-recovery" type="button" aria-haspopup="dialog" class="dialog-icon" data-icon="history" data-agent-action="recovery.list">Recovery</button>
         <button id="open-worktrees" type="button" data-agent-action="worktree.list" class="dialog-icon" data-icon="branch">Worktrees</button>
         <button id="open-status-editor" type="button" data-agent-action="status.publish" class="dialog-icon" data-icon="activity">Manage status</button>
         <button id="workspace-diagnostics" type="button" data-agent-action="workspace.inspect" class="dialog-icon" data-icon="activity">Diagnostics</button>

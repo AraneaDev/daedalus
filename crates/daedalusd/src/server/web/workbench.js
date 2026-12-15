@@ -248,6 +248,7 @@ function renderWorkspaceEmptyState(kind) {
   hintNode.textContent = hint ?? "";
   hintNode.hidden = !hint;
   for (const control of empty.querySelectorAll("button")) control.hidden = control.id !== action;
+  byId("empty-recovery").hidden = kind !== "terminal";
   if (focused) {
     const target = action ? byId(action) : byId("terminals").querySelector('[aria-current="true"]');
     (target?.getClientRects().length ? target : railToggle).focus({ preventScroll: true });

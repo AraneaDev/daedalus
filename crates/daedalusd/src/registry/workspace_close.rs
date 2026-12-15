@@ -235,12 +235,20 @@ impl Registry {
                 .filter_map(|id| panes.remove(&id))
                 .collect();
             if persist {
+                // Cleanup can still fail. Keep dormant entries until the
+                // workspace itself has been successfully removed.
+                for handle in &handles {
+                    ws.recovery.remove(handle.id());
+                }
                 ws.default_panes.record_drained(&handles);
             }
             handles
         };
         let had_panes = !handles.is_empty();
         *committed = had_panes;
+        if persist && had_panes {
+            self.persist_state().await;
+        }
         for handle in handles {
             self.stop_workspace_pane(&handle).await;
         }
@@ -403,6 +411,7 @@ impl Registry {
     /// Closes all active workspaces and their PTY panes during daemon shutdown
     /// without clearing persisted `state.json`.
     pub async fn close_all(&self) {
+        self.refresh_recovery().await;
         let ws_ids: Vec<WorkspaceId> = self.workspaces.read().await.keys().copied().collect();
         for id in ws_ids {
             let _ = self

@@ -205,6 +205,11 @@ define_actions! {
     SpawnPane { workspace_id: WorkspaceId, role: PaneRole, command: Option<Vec<String>>, shell: Option<String>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows, env: HashMap<String,String> } => "terminal.spawn", true;
     ReplaceAgent { workspace_id: WorkspaceId, old_pane_id: Option<PaneId>, command: Option<Vec<String>>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "terminal.replace_agent", true;
     ClosePane { pane_id: PaneId } => "terminal.close", true;
+    RecoveryList { workspace_id: WorkspaceId } => "recovery.list", false;
+    RecoveryOpen { workspace_id: WorkspaceId, pane_id: PaneId, resume: bool, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "recovery.open", true;
+    RecoveryDiscard { workspace_id: WorkspaceId, pane_id: PaneId } => "recovery.discard", true;
+    RecoveryHistory { workspace_id: WorkspaceId, enabled: bool } => "recovery.history", true;
+    RecoveryClear { workspace_id: WorkspaceId } => "recovery.clear", true;
     TerminalSetPinned { workspace_id: WorkspaceId, pane_id: PaneId, pinned: bool } => "terminal.set_pinned", true;
     TerminalInput { pane_id: PaneId, text: String, submit: bool } => "terminal.input", true;
     TerminalBytes { pane_id: PaneId, data: Vec<u8> } => "terminal.send_bytes", true;
@@ -350,9 +355,30 @@ pub enum ActionValue {
     ClientStatus(Status),
     Provisioned(ProvisionedWorkspace),
     Setup(SetupLaunch),
+    Recovery(RecoveryState),
     Terminal(TerminalUpdate),
     ResizeOwner { owner: Option<Uuid> },
     Forwarded { exit_code: i32 },
+}
+
+/// Recovery data is returned only on explicit request, outside shared settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryState {
+    pub history_enabled: bool,
+    pub entries: Vec<RecoveryEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryEntry {
+    /// Identifies a previous terminal. A successful restore creates a new pane ID.
+    pub pane_id: PaneId,
+    pub role: PaneRole,
+    pub name: String,
+    pub cwd: String,
+    pub available: bool,
+    pub history: String,
+    /// Descriptive label only. Clients cannot supply a command or session identifier.
+    pub resume: Option<String>,
 }
 
 impl From<ResponsePayload> for ActionValue {
@@ -434,6 +460,28 @@ mod tests {
             },
         })
         .unwrap()
+    }
+
+    #[test]
+    fn recovery_schema_validates_history_and_optional_resume_label() {
+        let schema = reply_schema("recovery.list");
+        let mut reply = wire_reply(ActionValue::Recovery(RecoveryState {
+            history_enabled: true,
+            entries: vec![RecoveryEntry {
+                pane_id: PaneId::new(),
+                role: PaneRole::Agent,
+                name: "Review".into(),
+                cwd: "/project".into(),
+                available: true,
+                history: "earlier output".into(),
+                resume: None,
+            }],
+        }));
+        assert!(schema::accepts(schema, &reply));
+        reply["result"]["value"]["entries"][0]["resume"] = json!("Claude Code session");
+        assert!(schema::accepts(schema, &reply));
+        reply["result"]["value"]["entries"][0]["history"] = json!([27]);
+        assert!(!schema::accepts(schema, &reply));
     }
 
     #[test]

@@ -1115,3 +1115,89 @@ async fn native_anchored_scrollback_preserves_the_absolute_row_and_request_ticke
     ));
     conn.close().await;
 }
+
+#[tokio::test]
+async fn recovery_rejected_resume_refreshes_without_automatic_retry() {
+    use daedalus_proto::actions_v2::{
+        ActionReply, ActionRequest, ActionValue, EventCursor, RecoveryState,
+    };
+    let (stream, mut peer) = ipc_pair().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+    let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
+    let workspace_id = WorkspaceId::new();
+    let request = ActionRequest::RecoveryOpen {
+        workspace_id,
+        pane_id: PaneId::new(),
+        resume: true,
+        cols: 80,
+        rows: 24,
+    };
+    let cmd = UiCommand::Recovery {
+        request: Box::new(request.clone()),
+        session: 3,
+        navigation: 8,
+    };
+    handle_command(&conn, &sink, cmd.clone()).await.unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Ok(UiEvent::Recovery { result: Err(_), .. })
+    ));
+    conn.capabilities.action_v2_ids = [
+        "recovery.list",
+        "recovery.open",
+        "recovery.discard",
+        "recovery.history",
+        "recovery.clear",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    let server = async {
+        for expected in [request, ActionRequest::RecoveryList { workspace_id }] {
+            let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::ExecuteActionV2(call) = frame.payload else {
+                panic!("expected typed recovery call")
+            };
+            assert_eq!(call.request, expected);
+            assert_eq!(call.session_id, Some(conn.session_id));
+            assert_eq!(call.request_id.is_some(), expected.mutates());
+            let result = if expected.mutates() {
+                Err(daedalus_proto::ProtoError::InvalidRequest(
+                    "resume failed".into(),
+                ))
+            } else {
+                Ok(ResponsePayload::ActionV2(Box::new(ActionReply {
+                    cursor: EventCursor {
+                        epoch: uuid::Uuid::new_v4(),
+                        sequence: 2,
+                    },
+                    result: ActionValue::Recovery(RecoveryState {
+                        entries: vec![],
+                        history_enabled: false,
+                    }),
+                })))
+            };
+            write_frame(
+                &mut peer,
+                &ServerMessage::Response {
+                    id: frame.id,
+                    result,
+                },
+            )
+            .await
+            .unwrap();
+        }
+    };
+    tokio::time::timeout(WAIT, async {
+        let (result, ()) = tokio::join!(handle_command(&conn, &sink, cmd), server);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Ok(UiEvent::Recovery { session: 3, result: Ok(_), notice: Some(message), .. })
+            if message.contains("resume failed")
+    ));
+    conn.close().await;
+}
