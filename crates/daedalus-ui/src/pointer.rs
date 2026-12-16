@@ -579,7 +579,10 @@ impl DaedalusApp {
             let rows = pane.visible_rows();
             match daedalus_ui::links::browser_link_at(rows, row as usize, col as usize) {
                 Some(daedalus_ui::links::DetectedLink::Url(url)) => Some(url),
-                _ => daedalus_ui::links::workspace_png_at(rows, row as usize, col as usize),
+                _ => daedalus_ui::links::terminal_address_at(rows, row as usize, col as usize)
+                    .or_else(|| {
+                        daedalus_ui::links::workspace_png_at(rows, row as usize, col as usize)
+                    }),
             }
         } else {
             None

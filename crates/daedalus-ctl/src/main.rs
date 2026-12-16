@@ -20,6 +20,9 @@ const DEFAULT_DAEDALUSD_BIN: &str = "/usr/local/bin/daedalusd";
     about = "CLI control and smoke client for daedalusd"
 )]
 struct Cli {
+    /// Select a named daemon locally or on the saved SSH host.
+    #[arg(long, global = true)]
+    server: Option<String>,
     /// Saved SSH host to use instead of the default socket and auth token.
     #[arg(long, global = true)]
     host: Option<String>,
@@ -67,6 +70,11 @@ enum Commands {
     },
     /// Capture one local Daedalus window to a new PNG.
     Screenshot(commands::screenshot::Options),
+    /// Manage isolated daemons locally or on a saved SSH host.
+    Server {
+        #[command(subcommand)]
+        action: commands::server::Action,
+    },
     /// Manage saved SSH hosts for this profile.
     Host {
         #[command(subcommand)]
@@ -547,6 +555,31 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
     let profile = cli
         .config
         .unwrap_or_else(daedalus_proto::default_config_file_path);
+    if (cli.server.is_some() || matches!(cli.command, Commands::Server { .. }))
+        && (cli
+            .auth_token
+            .as_deref()
+            .is_some_and(|token| token.starts_with("dagent."))
+            || std::env::var_os("DAEDALUS_AUTH_TOKEN")
+                .is_some_and(|token| token.as_encoded_bytes().starts_with(b"dagent.")))
+    {
+        return Err("named server management requires an unscoped shell".into());
+    }
+    if cli.server.is_some()
+        && (dae
+            || matches!(
+                cli.command,
+                Commands::Service { .. }
+                    | Commands::Host { .. }
+                    | Commands::Server { .. }
+                    | Commands::Screenshot(_)
+            ))
+    {
+        return Err("this command does not accept --server".into());
+    }
+    if let Commands::Server { action } = cli.command {
+        return commands::server::execute(action, cli.host.as_deref(), &profile).await;
+    }
     if let Commands::Screenshot(options) = cli.command {
         if cli.host.is_some() || dae {
             return Err("Screenshots require the local desktop CLI.".into());
@@ -569,7 +602,16 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         }
         return commands::host::execute(action, &profile).await;
     }
-    if let Some(name) = cli.host {
+    if cli.server.is_some() {
+        if matches!(cli.command, Commands::Agent(_))
+            && ["DAEDALUS_PANE_ID", "DAEDALUS_WORKSPACE_ID"]
+                .iter()
+                .any(|key| std::env::var_os(key).is_some())
+        {
+            return Err("agent --server requires an unscoped shell".into());
+        }
+        cli.auth_token = None;
+    } else if let Some(name) = &cli.host {
         if dae || matches!(cli.command, Commands::Service { .. }) {
             return Err("this command does not accept --host".into());
         }
@@ -586,7 +628,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
                     .into(),
             );
         }
-        let (endpoint, token) = commands::host::resolve(&profile, &name)?;
+        let (endpoint, token) = commands::host::resolve(&profile, name)?;
         cli.socket = Some(endpoint);
         cli.auth_token = token;
     }
@@ -611,7 +653,11 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         return commands::rpc_actions::print_catalog(version);
     }
 
-    let mut client = DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?;
+    let mut client = if let Some(name) = cli.server {
+        commands::server::connect(&name, cli.host.as_deref(), &profile).await?
+    } else {
+        DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?
+    };
 
     match cli.command {
         Commands::Rpc {
@@ -667,7 +713,9 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         Commands::Rpc {
             action: commands::rpc_actions::Command::Stdio,
         } => commands::stdio::run(&mut client).await?,
-        Commands::Host { .. } => unreachable!("host commands exit before daemon connect"),
+        Commands::Server { .. } | Commands::Host { .. } => {
+            unreachable!("host commands exit before daemon connect")
+        }
         Commands::Service { .. } => unreachable!("service commands exit before daemon connect"),
     }
 

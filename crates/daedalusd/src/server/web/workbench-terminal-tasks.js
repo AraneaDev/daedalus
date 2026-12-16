@@ -1,3 +1,4 @@
+import { peekTarget } from "./workbench-terminal-links.js";
 import { personal } from "./workbench-personalization.js";
 import { button, byId, cycleNavigation, on, reorderControls, storageGet } from "./workbench-ui.js";
 
@@ -508,6 +509,7 @@ export function createTerminalTasks({
       selected?.role !== "agent" || selected.assignment_id || typeof selected.status !== "string";
     byId("task-labels").value = reviewed?.records?.labels[id]?.join(", ") ?? "";
     byId("task-labels").disabled = byId("task-save-labels").disabled = !id;
+    byId("task-copy-address").disabled = !addressFor(id);
     byId("task-label").value = layout().names[id] ?? "";
     byId("task-park").textContent = parked(id) ? "Restore" : "Park";
     byId("task-temporary").hidden = Boolean(view.temporary);
@@ -521,9 +523,8 @@ export function createTerminalTasks({
     byId("task-flatten").disabled = !tree();
     for (const control of ["task-right", "task-below"]) byId(control).disabled = byId("task-swap").disabled;
   }
-  function filter() {
+  function filter(selected = list.value || session.paneId) {
     const query = byId("task-search").value.trim().toLowerCase();
-    const selected = list.value || session.paneId;
     list.replaceChildren();
     for (const [pane, name] of labeledPanes(workspace().panes)) {
       const group = layout().tabs.find((tab) => tab.id === owner(pane.id));
@@ -567,10 +568,35 @@ export function createTerminalTasks({
       if (target === reviewed && organizer.open) byId("task-status").textContent = error.message;
     }
   }
-  on("task-search", "input", filter);
+  on("task-search", "input", () => filter());
   on("task-panes", "change", updateSelection);
   on("terminal-organizer", "close", resetPreview);
-  on("organize-terminals", "click", () => {
+  function addressFor(id) {
+    if (!layout() || byId("empty-state").dataset.kind === "unavailable") return null;
+    const ws = workspace();
+    const pane = ws?.panes.find((pane) => pane.id === id);
+    if (!pane || ws.id !== session.workspaceId || pane.workspace_id !== ws.id ||
+        !["starting", "idle", "busy"].includes(pane.status)) return null;
+    const address = "daedalus://peek/" + session.daemonEpoch + "/" + ws.id + "/" + id;
+    return peekTarget(address) ? address : null;
+  }
+
+  on("task-copy-address", "click", async () => {
+    const address = addressFor(list.value);
+    const status = byId("task-status");
+    if (!address) {
+      status.textContent = "Terminal unavailable.";
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(address);
+      status.textContent = "Copied terminal address.";
+    } catch {
+      status.textContent = "Clipboard unavailable.";
+    }
+  });
+
+  function organize(selected) {
     if (!layout()) return;
     reviewed = { tasks: layout(), tab: view.tab, pane: session.paneId };
     for (const id of ["task-search", "task-name"]) byId(id).value = "";
@@ -591,28 +617,45 @@ export function createTerminalTasks({
     for (const direction of ["horizontal", "vertical"]) {
       byId("task-" + direction).setAttribute("aria-pressed", String(active()?.vertical === (direction === "vertical")));
     }
-    list.value = session.paneId;
-    filter();
     byId("terminal-records").hidden = true;
+    filter(selected);
     showDialog("terminal-organizer");
     if (view.records) void loadRecords(reviewed);
     void refresh();
+  }
+  on("organize-terminals", "click", () => organize(session.paneId));
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("a[data-peek-address]");
+    if (!link || event.defaultPrevented) return;
+    event.preventDefault();
+    const address = link.dataset.peekAddress;
+    const target = peekTarget(address);
+    if (!target || addressFor(target.pane) !== address) {
+      announce("Terminal unavailable in this workspace.", true);
+      return;
+    }
+    organize(target.pane);
+    if (list.value === target.pane) void peek(target.pane, address);
   });
-  on("task-peek", "click", async () => {
-    const id = list.value;
+  on("task-peek", "click", () => peek(list.value));
+  async function peek(id, address) {
     const sequence = ++peekSequence;
     preview.hidden = false;
     preview.textContent = "Reading terminal…";
     try {
-      const grid = await actionRpc("terminal.snapshot", { pane_id: id }, "Snapshot");
+      const reply = address && await execute("terminal.snapshot", { pane_id: id }, { includeEpoch: true });
+      const grid = address ? reply.value.Snapshot : await actionRpc("terminal.snapshot", { pane_id: id }, "Snapshot");
       if (sequence !== peekSequence) return;
+      if (address && (addressFor(id) !== address || reply.epoch !== session.daemonEpoch)) {
+        throw new Error("Terminal unavailable.");
+      }
       if (!live(id) || grid.pane_id !== id) throw new Error("Terminal unavailable.");
       preview.textContent = grid.rows_data.map((row) => row.cells.map((cell) => cell.text).join("").trimEnd()).join("\n");
       preview.scrollTop = preview.scrollHeight;
     } catch (error) {
       if (sequence === peekSequence) preview.textContent = error.message;
     }
-  });
+  }
   function perform(control, run) {
     on("task-" + control, "click", (event) => {
       void inDialog("terminal-organizer", "task-status", event.currentTarget, async () => {

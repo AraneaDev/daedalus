@@ -92,6 +92,21 @@ pub struct DaemonClient {
 }
 
 impl DaemonClient {
+    pub(crate) fn from_ssh_relay(child: tokio::process::Child) -> Self {
+        Self {
+            stream: IpcStream::from_process(child),
+            connection_kind: ConnectionKind::Ssh,
+            // The remote CLI used request 1 to authenticate this stream.
+            next_id: 2,
+            pending_events: VecDeque::new(),
+            _tunnel: None,
+        }
+    }
+
+    pub(crate) fn into_stream(self) -> IpcStream {
+        self.stream
+    }
+
     #[allow(dead_code)]
     pub async fn connect(socket: &Path) -> Result<Self, ClientError> {
         Self::connect_with_auth(socket, None).await

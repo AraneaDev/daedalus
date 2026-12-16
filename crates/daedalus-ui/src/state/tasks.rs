@@ -396,6 +396,7 @@ pub enum TaskChoice {
     Return,
     HideTab,
     Peek(PaneId),
+    CopyAddress(PaneId),
     Keep(PaneId),
     Shell,
     Output,

@@ -618,6 +618,32 @@ impl DaedalusApp {
         self.task_picker(rows, None, false);
         self.request_redraw();
     }
+    fn terminal_address(&self, id: PaneId) -> Option<String> {
+        let ws = self.state.active_workspace()?;
+        let pane = &self.state.panes.get(&id)?.summary;
+        if self.state.connection != ConnectionState::Connected
+            || !ws.panes.contains(&id)
+            || pane.workspace_id != ws.id
+            || matches!(pane.status, PaneStatus::Exited { .. })
+        {
+            return None;
+        }
+        let epoch = self.action_feed.live_epoch()?;
+        Some(format!("daedalus://peek/{epoch}/{}/{id}", ws.id))
+    }
+
+    pub(super) fn peek_address(&mut self, address: &str) {
+        // Compare the entire canonical address, including the live daemon epoch.
+        if self.state.tasks().is_some()
+            && let Some((_, suffix)) = address.rsplit_once('/')
+            && let Ok(uuid) = Uuid::parse_str(suffix)
+            && self.terminal_address(PaneId(uuid)).as_deref() == Some(address)
+        {
+            self.peek_task(PaneId(uuid));
+        } else {
+            self.show_toast("Terminal unavailable in this workspace.", true);
+        }
+    }
 
     fn peek_task(&mut self, id: PaneId) {
         use TaskChoice::*;
@@ -639,6 +665,9 @@ impl DaedalusApp {
         )];
         if !self.state.parked(id) {
             rows.push((Park(id), format!("Park · {title}")));
+        }
+        if self.terminal_address(id).is_some() {
+            rows.push((CopyAddress(id), "Copy terminal address".into()));
         }
         let mut lines = pane
             .viewport_rows
@@ -819,6 +848,17 @@ impl DaedalusApp {
                 self.pointer.retire_selection_gestures(&self.state);
                 self.claim_focused_terminal_size();
                 self.schedule_resize_flush();
+                return;
+            }
+            CopyAddress(id) => {
+                let Some(address) = self.terminal_address(id) else {
+                    self.show_toast("Terminal unavailable in this workspace.", true);
+                    return;
+                };
+                match self.write_clipboard_text(address) {
+                    Ok(()) => self.show_toast("Copied terminal address", false),
+                    Err(error) => self.show_toast(error, true),
+                }
                 return;
             }
             Prompt(prompt) => {
