@@ -66,9 +66,15 @@ pub(super) async fn initialize_session(
         conn.supports("terminal.scrollback_at"),
     ));
     sink.emit(UiEvent::WorktreePreviewCapability(
-        conn.capabilities.worktree_preview_supported
-            && cfg!(unix)
+        (conn.capabilities.worktree_target_supported
+            || (cfg!(unix) && conn.capabilities.worktree_preview_supported))
             && !config.socket_path.to_string_lossy().contains("://"),
+    ));
+    sink.emit(UiEvent::CloseGroupCapability(
+        conn.capabilities.close_group_supported,
+    ));
+    sink.emit(UiEvent::WorktreeTargetCapability(
+        conn.capabilities.worktree_target_supported,
     ));
     sink.emit(UiEvent::WorktreeDiscoveryCapability(
         conn.supports("worktree.list"),

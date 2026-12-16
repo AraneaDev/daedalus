@@ -2,7 +2,7 @@ use super::super::{QuadInstance, Rect, push_control, push_focus_underline, selec
 use super::{OverlayQuads, push_modal_frame};
 use crate::layout::overlays::{
     WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
-    worktree_header, worktree_input_rect,
+    worktree_header, worktree_input_rect, worktree_target_rects,
 };
 use crate::state::WorktreeControl;
 
@@ -45,6 +45,25 @@ impl OverlayQuads<'_> {
         );
         if worktree.focus == WorktreeControl::Branch {
             push_focus_underline(quads, input_rect, scale, theme.text_muted);
+        }
+        if state.daemon_features.worktree_target {
+            for ((control, ..), rect) in worktree
+                .target_fields()
+                .into_iter()
+                .zip(worktree_target_rects(modal, s))
+            {
+                push_control(
+                    quads,
+                    rect,
+                    theme.bg_window,
+                    theme.border_unfocused,
+                    border_w,
+                    6. * scale,
+                );
+                if worktree.focus == control {
+                    push_focus_underline(quads, rect, scale, theme.text_muted);
+                }
+            }
         }
         for (intent, rect) in crate::state::WorktreeModalState::BRANCH_INTENTS
             .into_iter()

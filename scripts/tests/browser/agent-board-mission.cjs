@@ -35,13 +35,24 @@ async function openMissionBoard(t, viewport) {
 }
 
 async function regionBoxes(board) {
-  const boxes = {};
+  const regions = {};
   for (const name of mission.regions) {
     const region = board.getByRole("region", { name, exact: true });
     assert.equal(await region.count(), 1, name + " is one named region");
-    boxes[name] = await region.boundingBox();
+    regions[name] = await region.elementHandle();
   }
-  return boxes;
+  // A resize can move the board between Playwright calls. Compare all regions in one layout.
+  return board.evaluate((root, nodes) => {
+    const boxes = {};
+    for (const [name, node] of Object.entries(nodes)) {
+      const rect = node.getBoundingClientRect();
+      if (!root.contains(node) || !node.checkVisibility({ visibilityProperty: true }) || !rect.width || !rect.height) {
+        throw new Error(name + " must be visible inside the board");
+      }
+      boxes[name] = rect.toJSON();
+    }
+    return boxes;
+  }, regions);
 }
 
 test("Agent Board copy matches the shared board copy fixture", async (t) => {

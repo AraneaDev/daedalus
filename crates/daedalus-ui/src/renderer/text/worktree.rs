@@ -4,7 +4,7 @@ use super::{
 };
 use crate::layout::overlays::{
     WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_content_scale,
-    worktree_header, worktree_input_rect, worktree_submission_status,
+    worktree_header, worktree_input_rect, worktree_submission_status, worktree_target_rects,
 };
 use crate::renderer::workbench_icons::WorkbenchIcon;
 use crate::state::{ConnectionState, WorktreeControl, WorktreeModalState};
@@ -143,6 +143,57 @@ impl TextRenderer {
             ));
         }
 
+        let fields = worktree_target_rects(modal, dpi);
+        if state.daemon_features.worktree_target {
+            for ((control, label, value, placeholder), rect) in
+                worktree.target_fields().into_iter().zip(fields)
+            {
+                self.push_modal_line(label_line(
+                    label,
+                    rect.x,
+                    rect.y - 20. * s,
+                    rect.width,
+                    theme.text_muted,
+                ));
+                let width = (rect.width - 18. * s).max(0.);
+                let max_chars = (width / (8. * s).max(1.)) as usize;
+                let focused = worktree.focus == control;
+                let text = if value.is_empty() {
+                    format!("{}{placeholder}", if focused { "| " } else { "" })
+                } else {
+                    let mut text =
+                        truncate_left_with_ellipsis(value, max_chars.saturating_sub(1).max(1));
+                    if focused {
+                        text.push('|');
+                    }
+                    text
+                };
+                self.push_modal_line(ChromeLineSpec {
+                    text: &text,
+                    left: rect.x + 9. * s,
+                    top: rect.y + (rect.height - 17. * s) / 2.,
+                    max_w: width,
+                    bounds: rect,
+                    font_size_logical: 13. * font_scale,
+                    line_height_logical: 17. * font_scale,
+                    color: if value.is_empty() {
+                        theme.text_muted
+                    } else {
+                        theme.text_primary
+                    },
+                    bold: false,
+                });
+            }
+        } else {
+            self.push_modal_line(label_line(
+                "Base and exact path are unavailable on this connection.",
+                input_rect.x,
+                fields[0].y,
+                input_rect.width,
+                theme.text_muted,
+            ));
+        }
+
         let panel = list.panel;
         if state.daemon_features.worktree_discovery {
             self.push_modal_line(label_line(
@@ -229,8 +280,18 @@ impl TextRenderer {
 
         if let Some((message, error)) = worktree.submission_status() {
             let status = worktree_submission_status(modal, dpi);
+            let commit_label = worktree.commit().map(|commit| format!("Commit · {commit}"));
+            if let Some(text) = commit_label.as_deref() {
+                self.push_modal_line(label_line(
+                    text,
+                    status.x,
+                    status.y - 18. * s,
+                    status.width,
+                    theme.text_primary,
+                ));
+            }
             let limit = (status.width / (7. * s).max(1.)) as usize;
-            let text = if !error && worktree.destination().is_some() {
+            let text = if !error && worktree.review().is_some() {
                 truncate_left_with_ellipsis(message, limit)
             } else {
                 super::truncate_right_with_ellipsis(message, limit)

@@ -284,6 +284,7 @@ impl<'a> Lanes<'a> {
             repo_dir,
             branch,
             parent,
+            target,
         } = cmd
         else {
             return Some(cmd);
@@ -292,17 +293,32 @@ impl<'a> Lanes<'a> {
         let rpc = BackgroundRpc::new(self.endpoint, self.auth_token);
         let task = self.destinations.spawn(async move {
             tokio::time::sleep(Duration::from_millis(150)).await;
+            let message = match &target {
+                Some(target) => ClientMessage::PreviewWorktreeV2 {
+                    repo_dir,
+                    branch,
+                    target: target.clone(),
+                },
+                None => ClientMessage::PreviewWorktree {
+                    repo_dir,
+                    branch,
+                    parent: parent.clone(),
+                },
+            };
             let result = rpc
                 .read(
                     "worktree preview",
-                    ClientMessage::PreviewWorktree {
-                        repo_dir,
-                        branch,
-                        parent,
-                    },
+                    message,
                     Duration::from_secs(10),
-                    |reply| match reply {
-                        ResponsePayload::WorktreePreview(path) => Some(path),
+                    move |reply| match (target, reply) {
+                        (Some(target), ResponsePayload::WorktreePreviewV2(preview)) => {
+                            Some(super::WorktreeReview::Target { target, preview })
+                        }
+                        (None, ResponsePayload::WorktreePreview(expected)) => {
+                            Some(super::WorktreeReview::Destination(
+                                daedalus_proto::WorktreeDestination { parent, expected },
+                            ))
+                        }
                         _ => None,
                     },
                     "Unexpected worktree location reply.",
@@ -476,6 +492,28 @@ impl<'a> Lanes<'a> {
     }
 
     fn route_agent_team(&mut self, conn: &RpcConnection, cmd: UiCommand) -> Option<UiCommand> {
+        if let UiCommand::PreviewCloseGroup { id, ticket } = cmd {
+            let read = BackgroundRpc::new(self.endpoint, self.auth_token).read(
+                "linked workspaces",
+                ClientMessage::PreviewCloseGroup { id },
+                Duration::from_secs(15),
+                |reply| match reply {
+                    ResponsePayload::CloseGroupPreview(preview) => Some(preview),
+                    _ => None,
+                },
+                "Unexpected linked workspace reply.",
+                "Checking linked workspaces timed out.",
+            );
+            let task = self.agent_board.spawn(async move {
+                Some(UiEvent::CloseGroupPreview {
+                    ticket,
+                    result: read.await,
+                })
+            });
+            self.pending_failures
+                .insert(task.id(), LaneFailure::PreviewCloseGroup { ticket });
+            return None;
+        }
         if let UiCommand::CloseWorkspaceTeam {
             workspace_id,
             ticket,

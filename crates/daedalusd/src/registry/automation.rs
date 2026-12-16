@@ -9,7 +9,12 @@ use daedalus_proto::{
 };
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Mutex, broadcast::error::RecvError};
+use tokio::sync::{Mutex, broadcast::error::RecvError, oneshot};
+
+pub(super) struct Observer {
+    stop: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
 
 #[derive(Default)]
 pub(super) struct Rules(Vec<Entry>);
@@ -276,10 +281,15 @@ impl Registry {
             return;
         };
         let weak = Arc::downgrade(self);
-        tokio::spawn(async move {
+        let (stop, mut shutdown) = oneshot::channel();
+        let task = tokio::spawn(async move {
             let mut missed = 0u64;
             loop {
-                let event = events.recv().await;
+                let event = tokio::select! {
+                    biased;
+                    _ = &mut shutdown => break,
+                    event = events.recv() => event,
+                };
                 let Some(registry) = weak.upgrade() else {
                     break;
                 };
@@ -334,6 +344,31 @@ impl Registry {
                 }
             }
         });
+        // listen() grants the receiver to exactly one caller.
+        self.automation_observer.get_or_init(|| {
+            Mutex::new(Some(Observer {
+                stop: Some(stop),
+                task,
+            }))
+        });
+    }
+
+    /// Finish any in-flight exit save before shutdown removes workspaces from
+    /// memory. The final recovery refresh captures exits still in the queue.
+    pub(super) async fn stop_automation(&self) {
+        let Some(observer) = self.automation_observer.get() else {
+            return;
+        };
+        let mut guard = observer.lock().await;
+        if let Some(worker) = guard.as_mut() {
+            if let Some(stop) = worker.stop.take() {
+                let _ = stop.send(());
+            }
+            if let Err(error) = (&mut worker.task).await {
+                tracing::warn!(%error, "automation observer failed");
+            }
+            *guard = None;
+        }
     }
 
     // The shared queue loses pane IDs on overflow. Flag every potentially

@@ -18,6 +18,7 @@ pub(super) enum ScrollTarget {
     Recipients,
     LocalApproval,
     WorkspaceRecent,
+    CloseGroup,
     WorktreeCheckouts,
     Actions,
     Pane(PaneId),
@@ -98,6 +99,15 @@ impl DaedalusApp {
                         picker_row_stride(scale),
                     );
                     self.state.advance_failure_recipient(steps.saturating_neg());
+                    self.request_redraw();
+                }
+            }
+            ActiveOverlay::CloseWorkspace if self.state.close_modal.group.is_some() => {
+                let steps = self
+                    .wheel_scroll
+                    .steps(ScrollTarget::CloseGroup, delta, 48. * scale);
+                if steps != 0 {
+                    self.state.close_modal.change_member(steps < 0);
                     self.request_redraw();
                 }
             }

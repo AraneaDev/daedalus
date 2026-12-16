@@ -1,4 +1,5 @@
 mod agent_availability;
+mod close_linked_group;
 
 use super::workspace_close::{WorkspaceCleanupCommands, WorkspaceCloseOptions};
 use super::*;
@@ -2771,7 +2772,8 @@ async fn failed_worktree_snapshot_rolls_back_creation_and_allows_close_retry() {
     let create =
         || registry.create_worktree_workspace(repo.clone(), "topic".into(), true, HashMap::new());
     block_save();
-    assert!(matches!(create().await, Err(ProtoError::IoError(_))));
+    let error = create().await.unwrap_err();
+    assert!(matches!(error, ProtoError::IoError(_)), "{error}");
     assert_eq!(registry.list_workspaces().await.len(), 1);
     recover();
     let worktree = create().await.unwrap();
@@ -2784,7 +2786,8 @@ async fn failed_worktree_snapshot_rolls_back_creation_and_allows_close_retry() {
     assert!(
         error
             .to_string()
-            .contains("registration was retained for retry")
+            .contains("registration was retained for retry"),
+        "{error}"
     );
     assert!(!worktree.root_dir.exists());
     assert_eq!(registry.list_workspaces().await.len(), 2);

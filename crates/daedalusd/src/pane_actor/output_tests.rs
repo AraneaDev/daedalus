@@ -257,3 +257,46 @@ async fn exits_after_queued_and_late_output_and_flushes_once() {
             .contains("late")
     );
 }
+
+#[test]
+fn immediate_close_finishes_only_the_initial_conpty_cursor_query() {
+    let query = b"\x1b[6n";
+    let later = b"\x1b]133;D;0\x07\x1b[6n";
+    for split in 0..=query.len() {
+        let (tx, mut rx) = mpsc::channel(2);
+        let startup = tx.clone().try_reserve_owned().unwrap();
+        let (reply, _) = oneshot::channel();
+        assert!(
+            tx.try_send(WriteRequest {
+                written: None,
+                data: b"queued".to_vec(),
+                reply,
+            })
+            .is_ok()
+        );
+        drop(tx);
+        let rest = [&query[split..], later].concat();
+        let mut stream = conpty_reader(query[..split].chain(&rest[..]), startup);
+        assert_eq!(rx.try_recv().unwrap().data, b"queued");
+        assert_eq!(rx.try_recv().unwrap().data, b"\x1b[1;1R");
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, later);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+    for bytes in [b"".as_slice(), b"\x1b[6", b"\x1b[6H", b"before\x1b[6n"] {
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut output = Vec::new();
+        conpty_reader(bytes, tx.try_reserve_owned().unwrap())
+            .read_to_end(&mut output)
+            .unwrap();
+        assert_eq!(output, bytes);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
+    }
+}

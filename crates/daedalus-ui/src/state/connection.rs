@@ -91,6 +91,11 @@ impl AppState {
         let worktree = &mut self.worktree_modal;
         worktree.invalidate_preview();
         self.daemon_features.worktree_preview = false;
+        // A successor daemon may lack target support. Never downgrade a reviewed request.
+        if self.daemon_features.worktree_target && worktree.open {
+            worktree.close();
+        }
+        self.daemon_features.worktree_target = false;
         worktree.finish_submission(
             worktree.session(),
             Some("The daemon did not confirm the worktree. Check existing checkouts before retrying.".into()),
@@ -103,6 +108,10 @@ impl AppState {
                 "The daemon did not confirm closure. Check the terminal after reconnecting.".into(),
             );
         }
+        if self.daemon_features.close_group {
+            self.close_modal.close();
+        }
+        self.daemon_features.close_group = false;
         self.close_modal.submitting = false;
         self.stop_workspace_modal.close();
         if self.worktree_modal.discovery_pending {

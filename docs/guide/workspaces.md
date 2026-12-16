@@ -534,7 +534,22 @@ the checkout. Daedalus groups new checkouts under the repository name inside you
 chosen folder. **Use the default folder for new worktrees** restores the daemon
 default. Existing checkouts stay where they are.
 
-Use the **+ Worktree** button to open a branch in its own workspace. If you request Compose
+Use **+ Worktree** to open a branch in its own workspace. In the native dialog,
+you can choose a starting branch, tag or commit for a new branch. Leave the base
+blank to use the current commit. To override the folder preference for one checkout,
+enter an absolute path to a new directory on the connected machine. Review the
+resolved commit and path before selecting **Create**. If the branch moves or the
+destination changes, check the new preview before trying again. These fields require
+a compatible daemon and a human-authenticated session for TCP connections.
+
+When you close a primary workspace with linked workspaces in the native app, use
+**Next** and **Previous** to review each checkout, its terminals and affected teams.
+Press **Escape** to keep everything open. **Close group** becomes available on the
+last page. It stops the listed sessions and removes their workspace registrations.
+Your branches, files, local changes and Compose services stay in place. To keep the
+primary workspace open, close individual linked workspaces instead.
+
+If you request Compose
 teardown when closing it and Docker fails, Daedalus stops the panes and keeps the workspace and
 checkout so you can retry.
 

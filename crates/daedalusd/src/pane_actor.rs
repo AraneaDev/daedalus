@@ -216,6 +216,37 @@ fn read_pty_output(reader: &mut impl Read, tx: mpsc::Sender<PtyOutput>) {
     }
 }
 
+// portable-pty asks ConPTY to inherit the cursor. An immediate close can
+// discard its first query before the actor replies, blocking ClosePseudoConsole.
+// Let the reader answer that query even if the actor has already stopped.
+#[cfg(any(windows, test))]
+fn conpty_reader(mut reader: impl Read, writer: mpsc::OwnedPermit<WriteRequest>) -> impl Read {
+    const QUERY: &[u8] = b"\x1b[6n";
+    let mut prefix = Vec::with_capacity(QUERY.len());
+    for expected in QUERY {
+        let mut byte = [0];
+        if reader.read_exact(&mut byte).is_err() {
+            break;
+        }
+        prefix.push(byte[0]);
+        if byte[0] != *expected {
+            break;
+        }
+    }
+    if prefix == QUERY {
+        // A newly allocated pane starts at row 1, column 1. Consume only
+        // this request, leaving all subsequent replies to the VT engine.
+        let (reply, _) = oneshot::channel();
+        writer.send(WriteRequest {
+            written: None,
+            data: b"\x1b[1;1R".to_vec(),
+            reply,
+        });
+        prefix.clear();
+    }
+    std::io::Cursor::new(prefix).chain(reader)
+}
+
 struct WriteRequest {
     written: Option<Arc<std::sync::atomic::AtomicBool>>,
     data: Vec<u8>,
@@ -305,7 +336,7 @@ impl PaneHandle {
                         summary.status = status();
                         let _ = reply.send((summary.clone(), true));
                     }
-                    PaneCmd::VerifyStopped { reply } => {
+                    PaneCmd::VerifyStopped { reply } | PaneCmd::Close { reply } => {
                         let _ = reply.send(verify_stopped());
                     }
                     PaneCmd::GetActivity { reply } => {
@@ -362,15 +393,25 @@ impl PaneHandle {
             direct,
             launch_preset,
             master,
-            mut reader,
+            reader,
             mut writer,
             handle: proc_handle,
         } = spawned;
         let monitor_root = proc_handle.root_pid().map(MonitorRoot::new);
 
+        #[cfg(windows)]
+        let startup_writer = write_tx
+            .clone()
+            .try_reserve_owned()
+            .expect("new writer queue has a free slot");
         std::thread::Builder::new()
             .name(format!("pty-reader-{}", pane_id.short()))
-            .spawn(move || read_pty_output(&mut reader, pty_tx))
+            .spawn(move || {
+                #[cfg(windows)]
+                let reader = conpty_reader(reader, startup_writer);
+                let mut reader = reader;
+                read_pty_output(&mut reader, pty_tx);
+            })
             .expect("failed to spawn PTY reader thread");
 
         let writer_handle = std::thread::Builder::new()

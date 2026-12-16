@@ -200,6 +200,12 @@ enum WorkspaceAction {
     Update(commands::workspace_config::Update),
     Close {
         id: Uuid,
+        /// Review the primary and linked workspaces, then confirm closing them together.
+        #[arg(long, conflicts_with_all = ["compose_down", "remove_worktree", "force"])]
+        group: bool,
+        /// List the affected workspaces and terminals without closing anything.
+        #[arg(long, requires = "group")]
+        preview: bool,
         #[arg(long)]
         compose_down: bool,
         #[arg(long)]
@@ -221,6 +227,12 @@ enum WorktreeAction {
         dir: Option<PathBuf>,
         #[arg(long)]
         existing: bool,
+        /// Starting Git revision for a new branch (defaults to HEAD).
+        #[arg(long, conflicts_with = "existing")]
+        base: Option<String>,
+        /// Absolute checkout path on the daemon host, including the final folder name.
+        #[arg(long)]
+        path: Option<PathBuf>,
         #[arg(long = "env")]
         env: Vec<String>,
     },
@@ -800,6 +812,24 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn close_linked_group_disallows_cleanup() {
+        let id = Uuid::new_v4().to_string();
+        let parse = |flags: &[&str]| {
+            Cli::try_parse_from(
+                ["daedalus-ctl", "workspace", "close", &id]
+                    .into_iter()
+                    .chain(flags.iter().copied()),
+            )
+        };
+        assert!(parse(&["--group"]).is_ok());
+        assert!(parse(&["--group", "--preview"]).is_ok());
+        assert!(parse(&["--preview"]).is_err());
+        for cleanup in ["--compose-down", "--remove-worktree", "--force"] {
+            assert!(parse(&["--group", cleanup]).is_err());
+        }
+    }
+
+    #[test]
     fn level_arg_covers_every_status_level() {
         let ids = StatusLevel::ALL.iter().map(|level| level.id().to_string());
         assert_eq!(enum_names::cli::<LevelArg>(), ids.collect());
@@ -864,6 +894,36 @@ mod tests {
     }
 
     #[test]
+    fn worktree_exact_target_cli_rejects_base_for_existing_branch() {
+        assert!(
+            Cli::try_parse_from([
+                "daedalus-ctl",
+                "worktree",
+                "create",
+                "topic",
+                "--existing",
+                "--base",
+                "HEAD"
+            ])
+            .is_err()
+        );
+        let path = r"C:\projects\my checkout";
+        let cli = Cli::try_parse_from([
+            "daedalus-ctl",
+            "worktree",
+            "create",
+            "topic",
+            "--existing",
+            "--path",
+            path,
+        ])
+        .unwrap();
+        assert!(
+            matches!(cli.command, Commands::Worktree { action: WorktreeAction::Create {existing: true, path: Some(value), ..} } if value == std::path::Path::new(path))
+        );
+    }
+
+    #[test]
     fn parses_phase3_cli_subcommands_and_flags() {
         let wt_list = Cli::try_parse_from(["daedalus-ctl", "worktree", "list", "--dir", "/repo"])
             .expect("parse worktree list");
@@ -894,6 +954,7 @@ mod tests {
                         dir,
                         existing,
                         env,
+                        ..
                     },
             } => {
                 assert_eq!(branch, "feat/auth");
@@ -1020,6 +1081,8 @@ mod tests {
             Commands::Workspace {
                 action: WorkspaceAction::Close {
                     id: parsed_id,
+                    group: false,
+                    preview: false,
                     compose_down: true,
                     remove_worktree: true,
                     force: true,

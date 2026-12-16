@@ -477,7 +477,7 @@ pub(super) async fn create_worktree_and_populate_workspace(
     conn: &RpcConnection,
     sink: &Arc<dyn UiEventSink>,
     session: u64,
-    preview: Option<daedalus_proto::WorktreeDestination>,
+    preview: Option<super::WorktreeReview>,
     repo_dir: PathBuf,
     branch: String,
     intent: Option<BranchIntent>,
@@ -522,10 +522,30 @@ async fn create_worktree_workspace(
     branch: String,
     intent: Option<BranchIntent>,
     options: PaneProvisionOptions,
-    preview: Option<daedalus_proto::WorktreeDestination>,
+    preview: Option<super::WorktreeReview>,
 ) -> Result<(WorkspaceInfo, Option<Vec<PaneProvisionOutcome>>), RpcError> {
     let (intent, retry_existing) = (intent.unwrap_or(BranchIntent::Create), intent.is_none());
-    if let Some(destination) = preview {
+    if let Some(super::WorktreeReview::Target { target, preview }) = preview {
+        if !conn.capabilities.worktree_target_supported {
+            return Err(typed_actions::unexpected("worktree target preview"));
+        }
+        let response = conn
+            .call(ClientMessage::CreatePreviewedWorktreeV2 {
+                repo_dir,
+                branch,
+                target,
+                preview,
+                options: Some(options),
+                env: HashMap::new(),
+            })
+            .await?;
+        let ResponsePayload::WorktreeProvisioned(provisioned) = response else {
+            return Err(typed_actions::unexpected("worktree creation"));
+        };
+        let workspace = load_workspace(conn, provisioned.workspace_id).await?;
+        return Ok((workspace, Some(provisioned.outcomes)));
+    }
+    if let Some(super::WorktreeReview::Destination(destination)) = preview {
         if !conn.capabilities.worktree_preview_supported {
             return Err(typed_actions::unexpected("worktree preview"));
         }

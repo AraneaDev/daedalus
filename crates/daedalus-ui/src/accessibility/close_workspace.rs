@@ -7,18 +7,27 @@ use daedalus_ui::state::{
 };
 
 fn control_id(control: Control, base: NodeId) -> NodeId {
-    NodeId(base.0 + control as u64)
+    // Page controls replace cleanup controls in the same eight-node block.
+    let offset = match control {
+        Control::Previous => Control::Compose as u64,
+        Control::Next => Control::Worktree as u64,
+        _ => control as u64,
+    };
+    NodeId(base.0 + offset)
 }
 
 fn control_node(control: Control, modal: &CloseWorkspaceModalState, connected: bool) -> Node {
     let team = modal.team_worktrees_label().unwrap_or_default();
     let (label, checked) = match control {
+        Control::Previous => ("Previous workspace", None),
+        Control::Next => ("Next workspace", None),
         Control::Compose => ("Stop Docker Compose", Some(modal.compose_down)),
         Control::Worktree => ("Remove Git worktree", Some(modal.remove_worktree)),
         Control::Force => ("Force removal", Some(modal.force_remove_worktree)),
         Control::TeamWorktrees => (team.as_str(), Some(modal.remove_clean_team_worktrees)),
         Control::Cancel => ("Cancel", None),
         Control::Confirm if !connected => ("Reconnect to close", None),
+        Control::Confirm if modal.group.is_some() => ("Close group", None),
         Control::Confirm => ("Close workspace", None),
     };
     let Some(checked) = checked else {
@@ -84,7 +93,14 @@ pub(super) fn append_fields(
         dialog.set_description(team.join(" "));
     }
     let impact_id = NodeId(base.0 + 6);
-    let mut impact = named(Role::Status, modal.impact());
+    let mut impact = named(
+        Role::Status,
+        if modal.reviewing_group() {
+            modal.group_lines().join(". ")
+        } else {
+            modal.impact()
+        },
+    );
     impact.set_live(Live::Polite);
     dialog.push_child(impact_id);
     nodes.push((impact_id, impact));

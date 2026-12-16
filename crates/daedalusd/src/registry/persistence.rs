@@ -36,6 +36,10 @@ impl PersistenceWriteState {
 pub(super) enum WorkspaceChange {
     Register(Box<WorkspaceRecord>),
     Close(WorkspaceId),
+    CloseGroup {
+        primary: WorkspaceId,
+        ids: Vec<WorkspaceId>,
+    },
 }
 
 fn write_snapshot(
@@ -92,6 +96,12 @@ fn apply_workspace_change_to_snapshot(
                 .workspaces
                 .sort_by_key(|workspace| workspace.slot_index);
         }
+        WorkspaceChange::CloseGroup { ids, .. } => {
+            state.workspaces.retain(|entry| !ids.contains(&entry.id));
+            state
+                .workspace_setups
+                .retain(|setup| !ids.contains(&setup.workspace_id));
+        }
         WorkspaceChange::Close(_) => state
             .workspace_setups
             .retain(|setup| setup.workspace_id != id),
@@ -108,6 +118,7 @@ struct CommitPublication {
     recent: Vec<PersistedRecentProject>,
     workspaces: OwnedRwLockWriteGuard<HashMap<WorkspaceId, WorkspaceRecord>>,
     deferred: OwnedRwLockWriteGuard<Vec<PersistedWorkspace>>,
+    panes: Arc<RwLock<HashMap<daedalus_proto::PaneId, super::PaneHandle>>>,
     workbench_store: WorkbenchStore,
     agent_bus: crate::agent_bus::Store,
     project_setups: Arc<RwLock<ProjectSetupState>>,
@@ -124,7 +135,7 @@ impl CommitPublication {
         change: WorkspaceChange,
         store: Option<&StateStore>,
         mode: OwnedMutexGuard<PersistenceWriteState>,
-    ) -> Result<(), ProtoError> {
+    ) -> Result<Vec<daedalus_proto::PaneId>, ProtoError> {
         let Self {
             mut transfer,
             id,
@@ -132,6 +143,7 @@ impl CommitPublication {
             recent,
             mut workspaces,
             mut deferred,
+            panes,
             workbench_store,
             agent_bus,
             project_setups,
@@ -139,7 +151,8 @@ impl CommitPublication {
             retired_compose_projects,
             event_tx,
         } = self;
-        let closed = matches!(&change, WorkspaceChange::Close(_));
+        let mut closed = Vec::new();
+        let mut stopped = Vec::new();
         let discard_bus_snapshot = matches!(*mode, PersistenceWriteState::Loaded);
         match change {
             WorkspaceChange::Register(mut record) => {
@@ -169,19 +182,40 @@ impl CommitPublication {
                 }
                 deferred.retain(|entry| entry.id != id);
             }
-            WorkspaceChange::Close(_) => {
-                if let Some(record) = workspaces.remove(&id) {
-                    record.widget_commands.close();
+            WorkspaceChange::Close(id) => closed.push(id),
+            WorkspaceChange::CloseGroup { ids, .. } => {
+                deferred.retain(|entry| !ids.contains(&entry.id));
+                let mut panes = panes.blocking_write();
+                for id in &ids {
+                    if let Some(record) = workspaces.get(id) {
+                        stopped
+                            .extend(record.pane_ids.iter().filter_map(|pane| panes.remove(pane)));
+                    }
                 }
-                project_setups.blocking_write().forget_workspace(id);
+                closed = ids;
             }
+        }
+        for &id in &closed {
+            if let Some(record) = workspaces.remove(&id) {
+                record.widget_commands.close();
+            }
+            project_setups.blocking_write().forget_workspace(id);
         }
         *recent_projects.blocking_write() = recent;
         drop(deferred);
         drop(workspaces);
         let _ = event_tx.send(ServerEvent::WorkspaceMembershipChanged);
         drop(mode);
-        if closed {
+        // Group publication removes the entire board, including its running team.
+        // Never re-enter close_pane while holding the member lifecycle guards.
+        let mut unverified = Vec::new();
+        for handle in stopped {
+            if !tokio::runtime::Handle::current().block_on(handle.close_confirmed()) {
+                warn!(workspace = %handle.workspace_id(), pane = %handle.id(), "could not confirm terminal shutdown after group close");
+                unverified.push(handle.id());
+            }
+        }
+        for id in closed {
             // Readers have been retired. Eviction can wait for store I/O
             // without holding membership or persistence locks.
             workbench_store.evict_workspace(id);
@@ -189,7 +223,7 @@ impl CommitPublication {
                 warn!(workspace = %id, %error, "could not retire closed workspace agent bus state");
             }
         }
-        Ok(())
+        Ok(unverified)
     }
 }
 
@@ -212,7 +246,7 @@ impl Registry {
     pub(super) async fn commit_workspace_change(
         &self,
         change: WorkspaceChange,
-    ) -> Result<(), ProtoError> {
+    ) -> Result<Vec<daedalus_proto::PaneId>, ProtoError> {
         self.commit_with_transfer(change, None).await
     }
 
@@ -220,15 +254,17 @@ impl Registry {
         &self,
         mut change: WorkspaceChange,
         transfer: Option<move_pane::Transfer>,
-    ) -> Result<(), ProtoError> {
+    ) -> Result<Vec<daedalus_proto::PaneId>, ProtoError> {
         let mut mode = self.persist_lock.clone().lock_owned().await;
         let (id, name, root, canonical_root) = {
             let workspaces = self.workspaces.read().await;
             let record = match &change {
                 WorkspaceChange::Register(record) => record.as_ref(),
-                WorkspaceChange::Close(id) => workspaces
-                    .get(id)
-                    .ok_or(ProtoError::WorkspaceNotFound(*id))?,
+                WorkspaceChange::Close(id) | WorkspaceChange::CloseGroup { primary: id, .. } => {
+                    workspaces
+                        .get(id)
+                        .ok_or(ProtoError::WorkspaceNotFound(*id))?
+                }
             };
             (
                 record.id,
@@ -274,6 +310,7 @@ impl Registry {
             workspaces,
             transfer,
             deferred: self.deferred_workspaces.clone().write_owned().await,
+            panes: self.panes.clone(),
             workbench_store: self.workbench_store.clone(),
             agent_bus: self.agent_bus.clone(),
             project_setups: Arc::clone(&self.project_setups),
@@ -285,7 +322,7 @@ impl Registry {
         // in-memory result follows a committed write even if the caller leaves.
         tokio::task::spawn_blocking(move || {
             if let Some(store) = &store {
-                if publication.transfer.is_none() && matches!(*mode, PersistenceWriteState::Rejected) {
+                if publication.transfer.is_none() && !matches!(&change, WorkspaceChange::CloseGroup { .. }) && matches!(*mode, PersistenceWriteState::Rejected) {
                     warn!(workspace = %id, "workspace change is temporary because the startup snapshot was rejected");
                 } else {
                     write_snapshot(store, &mut mode, &snapshot_rejected, &state)

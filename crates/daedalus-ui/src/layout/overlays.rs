@@ -5,7 +5,7 @@ mod worktree;
 
 pub use worktree::{
     WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_input_rect,
-    worktree_modal_rect,
+    worktree_modal_rect, worktree_target_rects,
 };
 pub(crate) use worktree::{worktree_content_scale, worktree_header, worktree_submission_status};
 
@@ -421,14 +421,25 @@ pub fn close_modal_control_rect(
     scale: f32,
 ) -> Option<Rect> {
     match control {
+        CloseWorkspaceControl::Previous | CloseWorkspaceControl::Next => {
+            modal.group.as_ref()?;
+            let mut rect = if control == CloseWorkspaceControl::Previous {
+                close_modal_cancel_rect(dialog, scale)
+            } else {
+                close_modal_confirm_rect(dialog, scale)
+            };
+            rect.y -= rect.height + 6. * close_modal_metrics(dialog, scale).scale;
+            Some(rect)
+        }
+        CloseWorkspaceControl::Cancel => Some(close_modal_cancel_rect(dialog, scale)),
+        CloseWorkspaceControl::Confirm => Some(close_modal_confirm_rect(dialog, scale)),
+        _ if modal.reviewing_group() => None,
         CloseWorkspaceControl::Compose => Some(close_modal_compose_rect(dialog, modal, scale)),
         CloseWorkspaceControl::Worktree => close_modal_worktree_rect(dialog, modal, scale),
         CloseWorkspaceControl::Force => close_modal_force_rect(dialog, modal, scale),
         CloseWorkspaceControl::TeamWorktrees => {
             close_modal_team_worktrees_rect(dialog, modal, scale)
         }
-        CloseWorkspaceControl::Cancel => Some(close_modal_cancel_rect(dialog, scale)),
-        CloseWorkspaceControl::Confirm => Some(close_modal_confirm_rect(dialog, scale)),
     }
 }
 

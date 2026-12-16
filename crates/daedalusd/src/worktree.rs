@@ -1,6 +1,8 @@
 mod failure_context;
 mod git_command;
 mod observation;
+mod placement;
+pub(crate) use placement::{create_reviewed, preview_target};
 
 #[cfg(test)]
 pub use failure_context::git_failure_context;
@@ -278,15 +280,37 @@ pub(crate) fn create_checked_worktree(
     if expected.is_some_and(|path| path != target.path) {
         return Err("Worktree location changed. Review the destination again.".into());
     }
-    let parent_dir = target.path.parent().expect("target includes a branch slug");
+    create_prepared(target, branch, create_branch, None)
+}
+
+fn create_prepared(
+    target: WorktreeTarget,
+    branch: &str,
+    create_branch: bool,
+    commit: Option<&str>,
+) -> Result<CreatedWorktree, String> {
+    let parent_dir = target.path.parent().expect("target has a parent");
     std::fs::create_dir_all(parent_dir).map_err(|e| {
         format!(
             "failed to create worktree directory {}: {e}",
             parent_dir.display()
         )
     })?;
-    let new_branch = add_worktree(&target.repo_root, &target.path, branch, create_branch)
-        .map_err(|error| describe_failed_worktree_add(&target, error))?;
+    if commit.is_some()
+        && (canonicalize_path(parent_dir) != parent_dir
+            || target.path.try_exists().map_err(|e| e.to_string())?
+            || target.path.is_symlink())
+    {
+        return Err("Worktree location changed. Review the destination again.".into());
+    }
+    let new_branch = add_worktree(
+        &target.repo_root,
+        &target.path,
+        branch,
+        create_branch,
+        commit,
+    )
+    .map_err(|error| describe_failed_worktree_add(&target, error))?;
     confirm_created_worktree(target, new_branch)
 }
 
@@ -301,6 +325,15 @@ fn prepare_worktree_target(
     branch: &str,
     base_dir: &Path,
 ) -> Result<WorktreeTarget, String> {
+    prepare_destination(repo_dir, branch, base_dir, None)
+}
+
+fn prepare_destination(
+    repo_dir: &Path,
+    branch: &str,
+    base_dir: &Path,
+    exact: Option<&Path>,
+) -> Result<WorktreeTarget, String> {
     if !repo_dir.is_dir() {
         return Err(format!(
             "repository path is not a directory: {}",
@@ -310,8 +343,6 @@ fn prepare_worktree_target(
     if branch.starts_with('-') {
         return Err("branch name cannot start with '-'".to_string());
     }
-    let slug = sanitize_slug(branch)?;
-
     let toplevel_args = [OsStr::new("rev-parse"), OsStr::new("--show-toplevel")];
     let toplevel_out = run_git_with_timeout(repo_dir, &toplevel_args)?;
     if !toplevel_out.status.success() {
@@ -322,7 +353,10 @@ fn prepare_worktree_target(
     }
 
     let repo_root_raw = PathBuf::from(toplevel_out.stdout.trim_end_matches(['\r', '\n']));
-    let repo_root = canonicalize_path(&repo_root_raw);
+    let repo_root = repo_root_raw
+        .canonicalize()
+        .map(daedalus_proto::strip_windows_verbatim_prefix)
+        .map_err(|error| format!("Cannot resolve the source checkout: {error}"))?;
     let primary_root = primary_checkout(&repo_root).unwrap_or_else(|| repo_root.clone());
     let repo_name = primary_root
         .file_name()
@@ -335,7 +369,24 @@ fn prepare_worktree_target(
             )
         })?;
 
-    let parent_dir = base_dir.join(repo_name);
+    let (parent_dir, leaf) = match exact {
+        Some(path) => {
+            if !path.is_absolute()
+                || path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+            {
+                return Err(
+                    "Use an absolute checkout path without '..' on the daemon host.".into(),
+                );
+            }
+            let name = path
+                .file_name()
+                .ok_or("Choose a checkout folder below the filesystem root.")?;
+            (path.parent().unwrap().to_owned(), name.to_owned())
+        }
+        None => (base_dir.join(repo_name), sanitize_slug(branch)?.into()),
+    };
     // A preview must not create even an empty directory. Check the nearest
     // existing ancestor and repeat this check when the person submits.
     let ancestor = parent_dir
@@ -360,7 +411,7 @@ fn prepare_worktree_target(
     }
     let resolved =
         canonicalize_path(ancestor).join(parent_dir.strip_prefix(ancestor).unwrap_or(&parent_dir));
-    let target = resolved.join(&slug);
+    let target = resolved.join(leaf);
     if target.exists() || target.is_symlink() {
         return Err(format!(
             "worktree target directory already exists: {}",
@@ -379,24 +430,27 @@ fn add_worktree(
     target: &Path,
     branch: &str,
     create_branch: bool,
+    commit: Option<&str>,
 ) -> Result<Option<CreatedBranch>, String> {
     // Record the original tip before hooks or another Git process can change the new branch.
     let new_branch = create_branch.then(|| CreatedBranch {
         name: branch.to_owned(),
-        start: run_git_with_timeout(
-            repo_root,
-            &[
-                OsStr::new("rev-parse"),
-                OsStr::new("--verify"),
-                OsStr::new("HEAD"),
-            ],
-        )
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| out.stdout.trim().to_owned()),
+        start: commit.map(str::to_owned).or_else(|| {
+            run_git_with_timeout(
+                repo_root,
+                &[
+                    OsStr::new("rev-parse"),
+                    OsStr::new("--verify"),
+                    OsStr::new("HEAD"),
+                ],
+            )
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| out.stdout.trim().to_owned())
+        }),
     });
     let add_out = if create_branch {
-        let args = [
+        let mut args = vec![
             OsStr::new("worktree"),
             OsStr::new("add"),
             OsStr::new("-b"),
@@ -404,6 +458,7 @@ fn add_worktree(
             OsStr::new("--"),
             target.as_os_str(),
         ];
+        args.extend(commit.map(OsStr::new));
         run_git_with_timeout(repo_root, &args)?
     } else {
         let args = [
@@ -958,6 +1013,236 @@ detached\0";
                 .contains("failed to create worktree directory")
         );
         assert_eq!(discover_worktrees(&repo).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn worktree_exact_target_pins_the_commit_and_preserves_existing_branches() {
+        use daedalus_proto::{WorktreeTarget as Request, actions_v2::BranchIntent};
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "sample");
+        let parent = root.path().join("managed");
+        let path = root.path().join("other folder/topic checkout");
+        let first = discover_worktrees(&repo).unwrap()[0].head.clone();
+        run_git_test(&repo, &["branch", "release"]);
+        run_git_test(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "second",
+            ],
+        );
+        let request = Request {
+            base: Some("release".into()),
+            path: Some(path.clone()),
+            parent: None,
+            intent: BranchIntent::Create,
+        };
+        let preview = preview_target(&repo, "topic", &parent, &request).unwrap();
+        assert_eq!(
+            preview.path,
+            canonicalize_path(root.path()).join("other folder/topic checkout")
+        );
+        assert_eq!(preview.commit, first);
+        assert!(!path.parent().unwrap().exists());
+        run_git_test(&repo, &["branch", "-f", "release", "HEAD"]);
+        assert!(create_reviewed(&repo, "topic", &parent, &request, &preview).is_err());
+        assert!(!path.parent().unwrap().exists());
+        run_git_test(&repo, &["branch", "-f", "release", "HEAD~1"]);
+        let mut stale = preview.clone();
+        stale.path = root.path().join("elsewhere");
+        assert!(create_reviewed(&repo, "topic", &parent, &request, &stale).is_err());
+        assert!(!path.parent().unwrap().exists());
+        let created = create_reviewed(&repo, "topic", &parent, &request, &preview).unwrap();
+        assert_eq!(created.info.head, first);
+        assert_eq!(canonicalize_path(&path), created.canonical_target);
+        assert!(preview_target(&repo, "other", &parent, &request).is_err());
+        created.rollback().unwrap();
+        assert!(!path.exists());
+        assert!(preview_target(&repo, "topic", &parent, &request).is_ok());
+        let existing = Request {
+            base: None,
+            intent: BranchIntent::Existing,
+            ..request
+        };
+        let preview = preview_target(&repo, "release", &parent, &existing).unwrap();
+        create_reviewed(&repo, "release", &parent, &existing, &preview)
+            .unwrap()
+            .rollback()
+            .unwrap();
+        assert_eq!(
+            preview_target(&repo, "release", &parent, &existing)
+                .unwrap()
+                .commit,
+            first
+        );
+        assert!(!parent.exists());
+    }
+
+    #[test]
+    fn worktree_exact_target_accepts_a_unicode_branch_without_a_slug() {
+        use daedalus_proto::{WorktreeTarget as Request, actions_v2::BranchIntent};
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "sample");
+        let request = Request {
+            base: None,
+            path: Some(root.path().join("chosen checkout")),
+            parent: None,
+            intent: BranchIntent::Create,
+        };
+        let branch = "日本語";
+        let preview = preview_target(&repo, branch, root.path(), &request).unwrap();
+        let created = create_reviewed(&repo, branch, root.path(), &request, &preview).unwrap();
+        assert_eq!(created.info.branch.as_deref(), Some(branch));
+        assert_eq!(
+            created.canonical_target,
+            canonicalize_path(root.path()).join("chosen checkout")
+        );
+        created.rollback().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_exact_target_rejects_a_source_link_redirected_to_a_clone() {
+        use daedalus_proto::{WorktreeTarget as Request, actions_v2::BranchIntent};
+        use std::os::unix::fs::symlink;
+        let root = TempDir::new().unwrap();
+        let first = init_temp_repo(root.path(), "first");
+        run_git_test(root.path(), &["clone", "first", "second"]);
+        let second = root.path().join("second");
+        let link = root.path().join("source");
+        symlink(&first, &link).unwrap();
+        let destination = root.path().join("new/checkout");
+        let request = Request {
+            base: None,
+            path: Some(destination.clone()),
+            parent: None,
+            intent: BranchIntent::Create,
+        };
+        let preview = preview_target(&link, "topic", root.path(), &request).unwrap();
+        assert_eq!(preview.source_root, canonicalize_path(&first));
+        std::fs::remove_file(&link).unwrap();
+        symlink(&second, &link).unwrap();
+        let changed = preview_target(&link, "topic", root.path(), &request).unwrap();
+        assert_eq!(changed.source_root, canonicalize_path(&second));
+        assert_eq!(changed.path, preview.path);
+        assert_eq!(changed.commit, preview.commit);
+        assert!(create_reviewed(&link, "topic", root.path(), &request, &preview).is_err());
+        assert!(!destination.parent().unwrap().exists());
+        for repo in [first, second] {
+            assert_eq!(discover_worktrees(&repo).unwrap().len(), 1);
+            assert!(preview_target(&repo, "topic", root.path(), &request).is_ok());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_exact_target_rechecks_the_canonical_parent() {
+        use daedalus_proto::{WorktreeTarget as Request, actions_v2::BranchIntent};
+        use std::os::unix::fs::symlink;
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "sample");
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        let link = root.path().join("link");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        symlink(&first, &link).unwrap();
+        let request = Request {
+            base: None,
+            path: Some(link.join("new/checkout")),
+            parent: None,
+            intent: BranchIntent::Create,
+        };
+        let preview = preview_target(&repo, "topic", root.path(), &request).unwrap();
+        assert_eq!(preview.path, canonicalize_path(&first).join("new/checkout"));
+        std::fs::remove_file(&link).unwrap();
+        symlink(&second, &link).unwrap();
+        assert!(create_reviewed(&repo, "topic", root.path(), &request, &preview).is_err());
+        assert!(!first.join("new").exists());
+        assert!(!second.join("new").exists());
+    }
+
+    #[test]
+    fn worktree_exact_target_validates_inputs_before_making_directories() {
+        use daedalus_proto::{WorktreeTarget as Request, actions_v2::BranchIntent};
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "sample");
+        let parent = root.path().join("managed");
+        let request = Request {
+            base: None,
+            path: None,
+            parent: None,
+            intent: BranchIntent::Create,
+        };
+        let preview = |req: &Request| preview_target(&repo, "feat/topic", &parent, req);
+        assert_eq!(
+            preview(&request).unwrap().path,
+            canonicalize_path(root.path()).join("managed/sample/feat-topic")
+        );
+        for base in ["missing", "--help", "", "HEAD..HEAD", "HEAD:README.md"] {
+            assert!(
+                preview(&Request {
+                    base: Some(base.into()),
+                    ..request.clone()
+                })
+                .is_err()
+            );
+        }
+        let existing = Request {
+            intent: BranchIntent::Existing,
+            base: Some("HEAD".into()),
+            ..request.clone()
+        };
+        assert!(preview_target(&repo, "main", &parent, &existing).is_err());
+        assert!(
+            preview(&Request {
+                path: Some("relative".into()),
+                ..request.clone()
+            })
+            .is_err()
+        );
+        assert!(
+            preview(&Request {
+                path: Some(root.path().join("exact")),
+                parent: Some(root.path().into()),
+                ..request.clone()
+            })
+            .is_err()
+        );
+        #[cfg(not(windows))]
+        assert!(
+            preview(&Request {
+                path: Some(r"C:\trees\checkout".into()),
+                ..request.clone()
+            })
+            .is_err()
+        );
+        #[cfg(windows)]
+        assert!(
+            preview(&Request {
+                path: Some(r"C:relative".into()),
+                ..request.clone()
+            })
+            .is_err()
+        );
+        assert!(!parent.exists());
+        std::fs::create_dir(&parent).unwrap();
+        let original = parent.metadata().unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&parent, readonly).unwrap();
+        let result = preview(&Request {
+            path: Some(parent.join("exact")),
+            ..request
+        });
+        std::fs::set_permissions(&parent, original).unwrap();
+        assert!(result.is_err());
     }
 
     #[test]

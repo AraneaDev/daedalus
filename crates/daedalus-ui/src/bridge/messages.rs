@@ -45,6 +45,15 @@ pub enum FileReply {
     Preview(daedalus_proto::actions_v2::FilePreview),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeReview {
+    Destination(daedalus_proto::WorktreeDestination),
+    Target {
+        target: daedalus_proto::WorktreeTarget,
+        preview: daedalus_proto::WorktreeTargetPreview,
+    },
+}
+
 /// Viewer-local action to apply only after a successful, still-current reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskSelection {
@@ -107,6 +116,13 @@ pub enum UiCommand {
         ticket: uuid::Uuid,
         request: daedalus_proto::actions_v2::ActionRequest,
         scope: crate::ui_commands::WorkspaceScope,
+    },
+    PreviewCloseGroup {
+        id: WorkspaceId,
+        ticket: uuid::Uuid,
+    },
+    CloseWorkspaceGroup {
+        preview: daedalus_proto::CloseGroupPreview,
     },
     /// What the close dialog says about a workspace's team: whether one runs, and the
     /// worktrees it made. Reads only.
@@ -219,13 +235,14 @@ pub enum UiCommand {
         repo_dir: PathBuf,
         branch: String,
         parent: Option<PathBuf>,
+        target: Option<daedalus_proto::WorktreeTarget>,
     },
     DiscoverWorktrees {
         session: u64,
         repo_dir: PathBuf,
     },
     CreateWorktreeWorkspace {
-        preview: Option<daedalus_proto::WorktreeDestination>,
+        preview: Option<WorktreeReview>,
         session: u64,
         repo_dir: PathBuf,
         branch: String,
@@ -481,6 +498,11 @@ pub enum UiEvent {
         ticket: uuid::Uuid,
         result: Box<Result<daedalus_proto::agent_team::Reply, String>>,
     },
+    CloseGroupCapability(bool),
+    CloseGroupPreview {
+        ticket: uuid::Uuid,
+        result: Result<Option<daedalus_proto::CloseGroupPreview>, String>,
+    },
     /// The close dialog's read of a workspace's team. A board that could not be read counts
     /// as no team running.
     CloseWorkspaceTeam {
@@ -533,9 +555,10 @@ pub enum UiEvent {
         outcome: TerminalResizeOutcome,
     },
     WorktreePreviewCapability(bool),
+    WorktreeTargetCapability(bool),
     WorktreePreview {
         ticket: u64,
-        result: Result<PathBuf, String>,
+        result: Result<WorktreeReview, String>,
     },
     WorktreeDiscoveryCapability(bool),
     WorktreesDiscovered {
@@ -705,6 +728,8 @@ pub enum UiEvent {
         git_branch: Option<String>,
     },
     ServerEvent(ServerEvent),
+    /// The connection dropped with other commands still queued.
+    UnsentCommands,
     Toast {
         message: String,
         is_error: bool,

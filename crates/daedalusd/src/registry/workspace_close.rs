@@ -87,9 +87,30 @@ impl Registry {
         compose_down: bool,
         worktree: WorktreeRemoval,
     ) -> (Result<(), ProtoError>, bool) {
+        let registration = self.create_lock.clone().lock_owned().await;
+        if let Err(error) = self
+            .guard_primary_close(
+                workspace_id,
+                !compose_down && worktree == WorktreeRemoval::Keep,
+            )
+            .await
+        {
+            return (Err(error), false);
+        }
+        self.close_registered_workspace(workspace_id, compose_down, worktree, registration)
+            .await
+    }
+
+    pub(super) async fn close_registered_workspace(
+        &self,
+        workspace_id: WorkspaceId,
+        compose_down: bool,
+        worktree: WorktreeRemoval,
+        registration: tokio::sync::OwnedMutexGuard<()>,
+    ) -> (Result<(), ProtoError>, bool) {
         let mut committed = false;
         let result = self
-            .close_workspace_internal(
+            .close_workspace_locked(
                 workspace_id,
                 WorkspaceCloseOptions {
                     compose_down,
@@ -98,6 +119,7 @@ impl Registry {
                 },
                 WorkspaceCleanupCommands::default(),
                 &mut committed,
+                Some(registration),
             )
             .await;
         (result, committed)
@@ -110,16 +132,29 @@ impl Registry {
         commands: WorkspaceCleanupCommands,
         committed: &mut bool,
     ) -> Result<(), ProtoError> {
+        let registration = if options.worktree != WorktreeRemoval::Keep || options.compose_down {
+            Some(self.create_lock.clone().lock_owned().await)
+        } else {
+            None
+        };
+        self.close_workspace_locked(workspace_id, options, commands, committed, registration)
+            .await
+    }
+
+    async fn close_workspace_locked(
+        &self,
+        workspace_id: WorkspaceId,
+        options: WorkspaceCloseOptions,
+        commands: WorkspaceCleanupCommands,
+        committed: &mut bool,
+        create_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    ) -> Result<(), ProtoError> {
         let WorkspaceCloseOptions {
             compose_down,
             worktree,
             persist,
         } = options;
-        let create_guard = if worktree != WorktreeRemoval::Keep || compose_down {
-            Some(self.create_lock.clone().lock_owned().await)
-        } else {
-            None
-        };
+        let primary = persist && self.is_primary_workspace(workspace_id).await?;
         let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         let target = self
             .snapshot_close_target(workspace_id, compose_down, worktree)
@@ -139,9 +174,9 @@ impl Registry {
         } else {
             (create_guard, lifecycle)
         };
-        // Cleanup has recorded its effects. Other registrations can proceed
-        // while this workspace publishes its close and evicts cached state.
-        drop(create_guard);
+        // Keep registrations frozen for a primary until the close is published.
+        // For all other roots cleanup has recorded its effects and creation can resume.
+        let _primary_registration = primary.then_some(create_guard);
 
         self.finish_close(workspace_id, persist, *committed).await?;
         *committed = true;
@@ -412,6 +447,7 @@ impl Registry {
     /// Closes all active workspaces and their PTY panes during daemon shutdown
     /// without clearing persisted `state.json`.
     pub async fn close_all(&self) {
+        self.stop_automation().await;
         self.refresh_recovery().await;
         let ws_ids: Vec<WorkspaceId> = self.workspaces.read().await.keys().copied().collect();
         for id in ws_ids {

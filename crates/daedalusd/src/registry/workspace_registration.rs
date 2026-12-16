@@ -302,6 +302,52 @@ impl Registry {
             .map_err(ProtoError::InvalidRequest)
     }
 
+    pub(crate) async fn preview_worktree_target(
+        &self,
+        repo_dir: PathBuf,
+        branch: String,
+        target: daedalus_proto::WorktreeTarget,
+    ) -> Result<daedalus_proto::WorktreeTargetPreview, ProtoError> {
+        let parent = self.worktree_parent(target.parent.clone())?;
+        tokio::task::spawn_blocking(move || {
+            worktree::preview_target(&repo_dir, &branch, &parent, &target)
+        })
+        .await
+        .map_err(|e| ProtoError::Internal(format!("worktree preview task failed: {e}")))?
+        .map_err(ProtoError::InvalidRequest)
+    }
+
+    pub(crate) async fn create_worktree_target(
+        &self,
+        repo_dir: PathBuf,
+        branch: String,
+        target: daedalus_proto::WorktreeTarget,
+        preview: daedalus_proto::WorktreeTargetPreview,
+        env: HashMap<String, String>,
+        options: Option<daedalus_proto::actions::PaneProvisionOptions>,
+    ) -> Result<daedalus_proto::actions_v2::ProvisionedWorkspace, ProtoError> {
+        if let Some(options) = &options {
+            super::actions::validate_dimensions(options.cols, options.rows)?;
+        }
+        let parent = self.worktree_parent(target.parent.clone())?;
+        let name = branch.clone();
+        let wt = tokio::task::spawn_blocking(move || {
+            worktree::create_reviewed(&repo_dir, &branch, &parent, &target, &preview)
+        })
+        .await
+        .map_err(|e| ProtoError::Internal(format!("worktree creation task failed: {e}")))?
+        .map_err(ProtoError::InvalidRequest)?;
+        let workspace = self.register_created_worktree(wt, name, env).await?;
+        let outcomes = match options {
+            Some(options) => self.provision_panes(workspace.id, options).await?,
+            None => Vec::new(),
+        };
+        Ok(daedalus_proto::actions_v2::ProvisionedWorkspace {
+            workspace_id: workspace.id,
+            outcomes,
+        })
+    }
+
     pub(crate) async fn create_previewed_worktree(
         &self,
         repo_dir: PathBuf,
@@ -374,6 +420,15 @@ impl Registry {
         .map_err(|e| ProtoError::Internal(format!("worktree creation task failed: {e}")))?
         .map_err(ProtoError::InvalidRequest)?;
 
+        self.register_created_worktree(wt, branch, env).await
+    }
+
+    async fn register_created_worktree(
+        &self,
+        wt: worktree::CreatedWorktree,
+        branch: String,
+        env: HashMap<String, String>,
+    ) -> Result<WorkspaceInfo, ProtoError> {
         let path = wt.info.path.clone();
         let name = path
             .file_name()

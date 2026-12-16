@@ -1,10 +1,9 @@
 use super::super::{QuadInstance, Rect, Rgba, push_control, push_focus_underline};
 use super::{OverlayQuads, push_modal_frame};
 use crate::layout::overlays::{
-    close_dialog_rect, close_modal_cancel_rect, close_modal_compose_rect, close_modal_confirm_rect,
-    close_modal_control_rect, close_modal_dirty_banner_rect, close_modal_force_rect,
-    close_modal_metrics, close_modal_team_worktrees_rect, close_modal_worktree_rect,
-    modal_choice_box,
+    close_dialog_rect, close_modal_compose_rect, close_modal_control_rect,
+    close_modal_dirty_banner_rect, close_modal_force_rect, close_modal_metrics,
+    close_modal_team_worktrees_rect, close_modal_worktree_rect, modal_choice_box,
 };
 use crate::state::ConnectionState;
 
@@ -29,7 +28,7 @@ impl OverlayQuads<'_> {
         );
 
         // Dirty worktree warning banner
-        if state.close_modal.is_dirty {
+        if !state.close_modal.reviewing_group() && state.close_modal.is_dirty {
             let warn_rect = close_modal_dirty_banner_rect(modal, s);
             quads.push(QuadInstance::new(
                 warn_rect,
@@ -68,7 +67,7 @@ impl OverlayQuads<'_> {
         };
 
         let compose_rect = close_modal_compose_rect(modal, &state.close_modal, s);
-        if !state.close_modal.compose_teardown_unavailable {
+        if !state.close_modal.reviewing_group() && !state.close_modal.compose_teardown_unavailable {
             draw_checkbox(
                 compose_rect,
                 state.close_modal.compose_down,
@@ -76,7 +75,9 @@ impl OverlayQuads<'_> {
             );
         }
 
-        if let Some(wt_rect) = close_modal_worktree_rect(modal, &state.close_modal, s) {
+        if !state.close_modal.reviewing_group()
+            && let Some(wt_rect) = close_modal_worktree_rect(modal, &state.close_modal, s)
+        {
             draw_checkbox(
                 wt_rect,
                 state.close_modal.remove_worktree,
@@ -84,7 +85,9 @@ impl OverlayQuads<'_> {
             );
         }
 
-        if let Some(force_rect) = close_modal_force_rect(modal, &state.close_modal, s) {
+        if !state.close_modal.reviewing_group()
+            && let Some(force_rect) = close_modal_force_rect(modal, &state.close_modal, s)
+        {
             draw_checkbox(
                 force_rect,
                 state.close_modal.force_remove_worktree,
@@ -100,10 +103,16 @@ impl OverlayQuads<'_> {
             );
         }
 
-        for rect in [
-            close_modal_cancel_rect(modal, s),
-            close_modal_confirm_rect(modal, s),
+        use crate::state::CloseWorkspaceControl as Control;
+        for control in [
+            Control::Cancel,
+            Control::Confirm,
+            Control::Previous,
+            Control::Next,
         ] {
+            let Some(rect) = close_modal_control_rect(control, modal, &state.close_modal, s) else {
+                continue;
+            };
             push_control(
                 quads,
                 rect,

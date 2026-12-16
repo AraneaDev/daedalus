@@ -224,13 +224,14 @@ test("recovery.group waits for task membership before selecting a newly parked s
     if (state.workspace.panes.length) await pause;
     await route.continue();
   });
-  const pending = page.waitForRequest((request) => state.workspace.panes.length > 0 &&
-    request.url().endsWith("/api/v2/actions/terminal.tasks"));
   await page.locator("#empty-recovery").click();
   await control(dialog, "Review task · Build").click();
   state.tasksError = true;
-  await control(dialog, "Open task shells").click();
-  await pending;
+  await Promise.all([
+    page.waitForRequest((request) => state.workspace.panes.length > 0 &&
+      request.url().endsWith("/api/v2/actions/terminal.tasks")),
+    control(dialog, "Open task shells").click(),
+  ]);
   const assertParked = async () => {
     assert.equal(await page.locator("#pane-id").textContent(), "");
     assert(!calls.some(({ request }) => request.pane_id === spawnedPane &&

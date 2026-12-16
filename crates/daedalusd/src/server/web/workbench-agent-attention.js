@@ -220,6 +220,7 @@ function attentionRow(view, item, index, list, actions) {
   controls.append(action);
   for (const [label, run, agentAction] of item.more) {
     const more = button(label, run, agentAction);
+    if (agentAction === "agent.approve" && view.writing) more.setAttribute("aria-disabled", "true");
     more.dataset.focusKey = label;
     more.setAttribute("aria-describedby", title.id + " " + reason.id);
     controls.append(more);

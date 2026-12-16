@@ -203,6 +203,8 @@ fn translate_close_modal_key(key: &Key, mods: ModifiersState) -> UiAction {
         return UiAction::Ignore;
     }
     match key {
+        Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) => UiAction::CloseModalMember(false),
+        Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => UiAction::CloseModalMember(true),
         Key::Named(NamedKey::Tab) => UiAction::CloseModalCycleFocus(mods.shift_key()),
         Key::Named(NamedKey::Enter | NamedKey::Space) => UiAction::CloseModalActivate,
         Key::Character(ch) if ch == " " => UiAction::CloseModalActivate,

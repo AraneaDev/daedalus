@@ -519,12 +519,16 @@ test("Agent Board routes Needs you items to existing reviews", async (t) => {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert(!calls.some(({ request }) => request.action === "agent.plan.apply" || request.action === "agent.join"));
 
-  state.plans.write_holds[0] = { pane: spawnedPane, can_confirm: false };
-  await refreshAttentionFixture(page);
+  async function showWriterHold(pane) {
+    state.plans.write_holds[0] = { pane, can_confirm: false };
+    // A refresh shares any in-flight plan read, which may already contain the previous hold.
+    await page.evaluate(() => window.boardView.planRead);
+    await refreshAttentionFixture(page);
+  }
+  await showWriterHold(spawnedPane);
   await attention.getByText(/Terminal unavailable/).waitFor();
   assert(await attention.getByRole("button", { name: "Open terminal" }).isDisabled());
-  state.plans.write_holds[0] = { pane: fixture.pane, can_confirm: false };
-  await refreshAttentionFixture(page);
+  await showWriterHold(fixture.pane);
   await attention.getByRole("button", { name: "Open terminal" }).click();
   await board.waitFor({ state: "hidden" });
   assert(await page.locator("#terminals-view").isVisible());

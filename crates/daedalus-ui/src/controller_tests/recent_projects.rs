@@ -178,49 +178,51 @@ fn workspace_recent_projects_scroll_with_wheel_and_thumb() {
 
 #[test]
 fn worktree_checkouts_scroll_and_open_the_clicked_path() {
-    let mut w = Workbench::new();
-    w.app.state.daemon_features.worktree_discovery = true;
-    w.app.state.worktree_modal.open();
-    let session = w.app.state.worktree_modal.session();
-    w.app.handle_daemon_event(UiEvent::WorktreesDiscovered {
-        session,
-        result: Ok((0..7)
-            .map(|index| daedalus_proto::GitWorktreeInfo {
-                path: format!("/project/checkouts/{index}").into(),
-                branch: Some(format!("topic-{index}")),
-                head: "revision".into(),
-                is_primary: index == 0,
-                is_detached: false,
-            })
-            .collect()),
-    });
-    let metrics = ViewportMetrics {
-        size: (816, 493).into(),
-        scale_factor: 1.,
-        cell: (8., 16.),
-    };
-    let list = w.app.worktree_list_layout(metrics);
-    assert_eq!(list.visible, 0..4);
-    w.app.pointer.position = (list.viewport.x + 3., list.viewport.y + 3.);
-    w.app
-        .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1.));
-    let list = w.app.worktree_list_layout(metrics);
-    assert_eq!(list.visible, 1..5);
-    let (track, thumb) = list.scrollbar.unwrap();
-    w.app.pointer.position = (track.x + 1., thumb.y + thumb.height / 2.);
-    w.app.click_at(metrics);
-    w.app
-        .move_pointer(track.x + 1., track.bottom(), Some(metrics));
-    w.app.pointer.end_drag();
-    let list = w.app.worktree_list_layout(metrics);
-    assert_eq!(list.visible, 3..7);
-    let row = list.row(6);
-    w.app.pointer.position = (row.x + 3., row.y + 3.);
-    w.app.click_at(metrics);
-    assert!(
-        matches!(w.command(), UiCommand::CreateWorkspace { root_dir, .. }
+    for (height, capacity) in [(493, 3), (600, 4)] {
+        let mut w = Workbench::new();
+        w.app.state.daemon_features.worktree_discovery = true;
+        w.app.state.worktree_modal.open();
+        let session = w.app.state.worktree_modal.session();
+        w.app.handle_daemon_event(UiEvent::WorktreesDiscovered {
+            session,
+            result: Ok((0..7)
+                .map(|index| daedalus_proto::GitWorktreeInfo {
+                    path: format!("/project/checkouts/{index}").into(),
+                    branch: Some(format!("topic-{index}")),
+                    head: "revision".into(),
+                    is_primary: index == 0,
+                    is_detached: false,
+                })
+                .collect()),
+        });
+        let metrics = ViewportMetrics {
+            size: (816, height).into(),
+            scale_factor: 1.,
+            cell: (8., 16.),
+        };
+        let list = w.app.worktree_list_layout(metrics);
+        assert_eq!(list.visible, 0..capacity);
+        w.app.pointer.position = (list.viewport.x + 3., list.viewport.y + 3.);
+        w.app
+            .scroll_at(Some(metrics), MouseScrollDelta::LineDelta(0., -1.));
+        let list = w.app.worktree_list_layout(metrics);
+        assert_eq!(list.visible, 1..1 + capacity);
+        let (track, thumb) = list.scrollbar.unwrap();
+        w.app.pointer.position = (track.x + 1., thumb.y + thumb.height / 2.);
+        w.app.click_at(metrics);
+        w.app
+            .move_pointer(track.x + 1., track.bottom(), Some(metrics));
+        w.app.pointer.end_drag();
+        let list = w.app.worktree_list_layout(metrics);
+        assert_eq!(list.visible, 7 - capacity..7);
+        let row = list.row(6);
+        w.app.pointer.position = (row.x + 3., row.y + 3.);
+        w.app.click_at(metrics);
+        assert!(
+            matches!(w.command(), UiCommand::CreateWorkspace { root_dir, .. }
         if root_dir == std::path::Path::new("/project/checkouts/6"))
-    );
+        );
+    }
 }
 
 #[test]
@@ -744,6 +746,7 @@ fn recent_list_is_cleared_when_the_daemon_has_no_recent_projects() {
 
 #[test]
 fn worktree_confirmation_requires_current_preview_and_saved_parent() {
+    use daedalus_ui::bridge::WorktreeReview;
     let mut w = Workbench::new();
     w.app
         .handle_daemon_event(UiEvent::WorktreePreviewCapability(true));
@@ -766,7 +769,12 @@ fn worktree_confirmation_requires_current_preview_and_saved_parent() {
     assert!(w.idle());
     w.app.handle_daemon_event(UiEvent::WorktreePreview {
         ticket,
-        result: Ok(parent.join("project/topic")),
+        result: Ok(WorktreeReview::Destination(
+            daedalus_proto::WorktreeDestination {
+                parent: Some(parent.clone()),
+                expected: parent.join("project/topic"),
+            },
+        )),
     });
     assert!(w.app.state.can_create_worktree());
     w.app.set_worktree_parent(None);
@@ -792,11 +800,16 @@ fn worktree_confirmation_requires_current_preview_and_saved_parent() {
     let expected = w.root.path().join("project/other");
     w.app.handle_daemon_event(UiEvent::WorktreePreview {
         ticket,
-        result: Ok(expected.clone()),
+        result: Ok(WorktreeReview::Destination(
+            daedalus_proto::WorktreeDestination {
+                parent: None,
+                expected: expected.clone(),
+            },
+        )),
     });
     w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
     assert!(
-        matches!(w.command(),UiCommand::CreateWorktreeWorkspace {preview:Some(preview),..} if preview.parent.is_none() && preview.expected == expected)
+        matches!(w.command(),UiCommand::CreateWorktreeWorkspace {preview:Some(WorktreeReview::Destination(preview)),..} if preview.parent.is_none() && preview.expected == expected)
     );
     let session = w.app.state.worktree_modal.session();
     w.app
@@ -811,4 +824,105 @@ fn worktree_confirmation_requires_current_preview_and_saved_parent() {
     });
     assert!(!w.app.state.can_create_worktree());
     assert!(matches!(w.command(), UiCommand::PreviewWorktree { branch, .. } if branch == "other"));
+}
+
+#[test]
+fn worktree_exact_target_uses_host_paths_and_submits_only_the_latest_review() {
+    use daedalus_proto::actions_v2::BranchIntent;
+    use daedalus_ui::{bridge::WorktreeReview, state::WorktreeControl};
+    let mut w = Workbench::new();
+    let local_parent = w.root.path().join("local trees");
+    w.app.set_worktree_parent(Some(&local_parent));
+    w.app
+        .handle_daemon_event(UiEvent::WorktreeTargetCapability(true));
+    w.app.state.worktree_modal.open();
+    w.app.state.worktree_modal.repository = Some(r"C:\project".into());
+    w.app
+        .handle_ui_action(UiAction::WorktreeModalText("topic".into()));
+    assert!(
+        matches!(w.command(), UiCommand::PreviewWorktree {target:Some(target), ..} if target.parent.is_none() && target.base.is_none() && target.path.is_none())
+    );
+    for _ in 0..2 {
+        w.app.handle_ui_action(UiAction::WorktreeCycleFocus(false));
+    }
+    assert_eq!(w.app.state.worktree_modal.focus, WorktreeControl::Base);
+    w.app.commit_text("release".into());
+    let UiCommand::PreviewWorktree {
+        ticket: old,
+        target: Some(previous),
+        ..
+    } = w.command()
+    else {
+        panic!("missing base preview")
+    };
+    w.app.handle_ui_action(UiAction::WorktreeCycleFocus(false));
+    assert_eq!(w.app.state.worktree_modal.focus, WorktreeControl::Path);
+    let path = r"C:\my trees\topic";
+    w.app.commit_text(r"C:\my".into());
+    assert!(matches!(w.command(), UiCommand::PreviewWorktree { .. }));
+    w.app.key_pressed(
+        winit::keyboard::KeyCode::Space.into(),
+        &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Space),
+        Some(" "),
+        false,
+    );
+    assert!(matches!(w.command(), UiCommand::PreviewWorktree { .. }));
+    w.app.commit_text(r"trees\topic".into());
+    let UiCommand::PreviewWorktree {
+        ticket,
+        target: Some(target),
+        ..
+    } = w.command()
+    else {
+        panic!("missing path preview")
+    };
+    assert_eq!(target.base.as_deref(), Some("release"));
+    assert_eq!(target.path.as_deref(), Some(std::path::Path::new(path)));
+    assert_eq!(target.intent, BranchIntent::Create);
+    assert!(target.parent.is_none());
+    let preview = daedalus_proto::WorktreeTargetPreview {
+        source_root: r"C:\project".into(),
+        path: path.into(),
+        commit: "abcd".repeat(10),
+    };
+    w.app.handle_daemon_event(UiEvent::WorktreePreview {
+        ticket: old,
+        result: Ok(WorktreeReview::Target {
+            target: previous,
+            preview: preview.clone(),
+        }),
+    });
+    w.app.handle_ui_action(UiAction::WorktreeActivateFocus);
+    assert!(w.idle());
+    let review = WorktreeReview::Target {
+        target,
+        preview: preview.clone(),
+    };
+    w.app.handle_daemon_event(UiEvent::WorktreePreview {
+        ticket,
+        result: Ok(review.clone()),
+    });
+    assert_eq!(
+        w.app.state.worktree_modal.commit(),
+        Some(preview.commit.as_str())
+    );
+    assert!(w.app.state.can_create_worktree());
+    w.app
+        .handle_ui_action(UiAction::WorktreeSelectBranch(BranchIntent::Existing));
+    assert!(!w.app.state.can_create_worktree());
+    assert!(
+        matches!(w.command(), UiCommand::PreviewWorktree {target:Some(target),..} if target.intent == BranchIntent::Existing && target.base.is_some())
+    );
+    w.app.handle_ui_action(UiAction::WorktreeMoveBranch(-1));
+    let UiCommand::PreviewWorktree { ticket, .. } = w.command() else {
+        panic!("missing intent preview")
+    };
+    w.app.handle_daemon_event(UiEvent::WorktreePreview {
+        ticket,
+        result: Ok(review.clone()),
+    });
+    w.app.handle_ui_action(UiAction::WorktreeModalConfirm);
+    assert!(
+        matches!(w.command(), UiCommand::CreateWorktreeWorkspace {preview:Some(sent), ..} if sent == review)
+    );
 }

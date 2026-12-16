@@ -5,7 +5,7 @@ use daedalus_ui::layout::overlays::{
     WorktreeListLayout, close_dialog_rect, close_modal_cancel_rect, close_modal_compose_rect,
     close_modal_confirm_rect, close_modal_force_rect, close_modal_team_worktrees_rect,
     close_modal_worktree_rect, search_control_rect, worktree_branch_intents, worktree_button_rects,
-    worktree_input_rect,
+    worktree_input_rect, worktree_target_rects,
 };
 use daedalus_ui::layout::picker::{
     ChoicePickerLayout, PickerRow, action_palette_choices_layout, choice_picker_layout,
@@ -222,6 +222,17 @@ fn worktree_click(
     if worktree_input_rect(modal, scale).contains(x, y) {
         return UiAction::WorktreeFocus(daedalus_ui::state::WorktreeControl::Branch);
     }
+    if state.daemon_features.worktree_target {
+        for ((control, ..), rect) in worktree
+            .target_fields()
+            .into_iter()
+            .zip(worktree_target_rects(modal, scale))
+        {
+            if rect.contains(x, y) {
+                return UiAction::WorktreeFocus(control);
+            }
+        }
+    }
     for (intent, rect) in WorktreeModalState::BRANCH_INTENTS
         .into_iter()
         .zip(worktree_branch_intents(modal, scale))
@@ -285,6 +296,18 @@ fn close_modal_click(
         UiAction::CloseModalCancel
     } else if close_modal_confirm_rect(modal, scale).contains(x, y) {
         UiAction::CloseModalConfirm
+    } else if state.reviewing_group() {
+        use daedalus_ui::state::CloseWorkspaceControl as Control;
+        [Control::Previous, Control::Next]
+            .into_iter()
+            .find(|&control| {
+                control.enabled(state, true)
+                    && daedalus_ui::layout::overlays::close_modal_control_rect(
+                        control, modal, state, scale,
+                    )
+                    .is_some_and(|rect| rect.contains(x, y))
+            })
+            .map_or(UiAction::Ignore, Control::action)
     } else if !state.compose_teardown_unavailable
         && close_modal_compose_rect(modal, state, scale).contains(x, y)
     {
@@ -439,6 +462,30 @@ mod tests {
             Some(OverlayClick::Action(UiAction::PickerAdd))
         ));
         assert_eq!(state.picker.selected_index, 3);
+    }
+
+    #[test]
+    fn worktree_exact_target_fields_share_pointer_and_accessible_bounds() {
+        use daedalus_ui::state::WorktreeControl;
+        let mut state = AppState::new();
+        state.worktree_modal.open();
+        state.daemon_features.worktree_target = true;
+        for control in [WorktreeControl::Base, WorktreeControl::Path] {
+            state.worktree_modal.focus = control;
+            let mut controls = crate::accessibility::TerminalControls::default();
+            let tree = crate::accessibility::workbench_tree(&state, 640., 440., 1.5, &mut controls);
+            let (_, selected) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+            assert!(selected.supports_action(accesskit::Action::SetValue));
+            let bounds = selected.bounds().unwrap();
+            let target = (
+                ((bounds.x0 + bounds.x1) / 2.) as f32,
+                ((bounds.y0 + bounds.y1) / 2.) as f32,
+            );
+            assert_eq!(
+                worktree_click(&state, target, 640., 440., 1.5),
+                UiAction::WorktreeFocus(control)
+            );
+        }
     }
 
     #[test]

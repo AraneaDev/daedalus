@@ -228,3 +228,184 @@ fn close_dialog_lists_worktrees_ahead_of_base() {
         ]
     );
 }
+
+fn request_group(w: &mut Workbench) -> uuid::Uuid {
+    w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
+    let UiCommand::PreviewCloseGroup { ticket, .. } = w.command() else {
+        panic!("expected linked workspace inspection");
+    };
+    ticket
+}
+
+#[test]
+fn close_linked_group_reviews_every_member_and_rejects_stale_replies() {
+    use daedalus_proto::{CloseGroupMember, CloseGroupPane, CloseGroupPreview};
+    use daedalus_ui::layout::overlays::close_modal_control_rect;
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    let mut w = Workbench::new();
+    let mut ws = workspace("Primary");
+    ws.compose_teardown_available = Some(true);
+    let primary = ws.id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    w.app
+        .handle_daemon_event(UiEvent::CloseGroupCapability(true));
+    while !w.idle() {}
+    let stale = request_group(&mut w);
+    w.app.handle_ui_action(UiAction::CloseModalConfirm);
+    assert!(w.idle());
+    w.app.handle_ui_action(UiAction::CloseModalActivate);
+    assert!(!w.app.state.close_modal.open);
+    let ticket = request_group(&mut w);
+    w.app.handle_daemon_event(UiEvent::CloseGroupPreview {
+        ticket: stale,
+        result: Ok(None),
+    });
+    assert_eq!(w.app.state.close_modal.group_read, Some(ticket));
+    let preview = CloseGroupPreview {
+        epoch: uuid::Uuid::new_v4(),
+        primary,
+        members: vec![
+            CloseGroupMember {
+                id: primary,
+                name: "Primary".into(),
+                root: "/main".into(),
+                deferred: false,
+                team: None,
+                panes: vec![CloseGroupPane {
+                    root_pid: Some(42),
+                    id: PaneId::new(),
+                    role: PaneRole::Runner,
+                    status: PaneStatus::Busy,
+                }],
+            },
+            CloseGroupMember {
+                id: WorkspaceId::new(),
+                name: "Other".into(),
+                root: "/other".into(),
+                deferred: true,
+                team: None,
+                panes: vec![],
+            },
+        ],
+    };
+    w.app.handle_daemon_event(UiEvent::CloseGroupPreview {
+        ticket,
+        result: Ok(Some(preview.clone())),
+    });
+    w.app.handle_ui_action(UiAction::CloseModalToggleCompose);
+    w.app
+        .handle_ui_action(UiAction::CloseModalToggleTeamWorktrees);
+    w.app.handle_ui_action(UiAction::CloseModalConfirm);
+    assert!(w.idle());
+    let modal = &w.app.state.close_modal;
+    assert!(!modal.compose_down && !modal.remove_clean_team_worktrees);
+    assert_eq!(
+        modal.focused_control(true),
+        Some(CloseWorkspaceControl::Cancel)
+    );
+    assert!(modal.group_lines().join(" ").contains("Busy: 1"));
+    let mut controls = crate::accessibility::TerminalControls::default();
+    let tree = crate::accessibility::workbench_tree(&w.app.state, 400., 300., 1.25, &mut controls);
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Next workspace")
+                && node.supports_action(accesskit::Action::Click))
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Close group")
+                && !node.supports_action(accesskit::Action::Click))
+    );
+    let dialog = close_dialog_rect(400., 300., 1.25, modal);
+    let next = close_modal_control_rect(CloseWorkspaceControl::Next, dialog, modal, 1.25).unwrap();
+    w.app.handle_cursor_moved(next.x + 3., next.y + 3.);
+    w.app.click_at(ViewportMetrics {
+        size: (400, 300).into(),
+        scale_factor: 1.25,
+        cell: (10., 20.),
+    });
+    assert!(
+        w.app
+            .state
+            .close_modal
+            .group_lines()
+            .join(" ")
+            .contains("/other")
+    );
+    w.app.key_pressed(
+        PhysicalKey::Code(KeyCode::ArrowLeft),
+        &Key::Named(NamedKey::ArrowLeft),
+        None,
+        false,
+    );
+    assert!(!CloseWorkspaceControl::Confirm.enabled(&w.app.state.close_modal, true));
+    w.app.key_pressed(
+        PhysicalKey::Code(KeyCode::ArrowRight),
+        &Key::Named(NamedKey::ArrowRight),
+        None,
+        false,
+    );
+    w.app
+        .handle_ui_action(UiAction::CloseModalCycleFocus(false));
+    w.app.handle_ui_action(UiAction::CloseModalActivate);
+    assert!(
+        matches!(w.command(),UiCommand::CloseWorkspaceGroup {preview:reviewed} if reviewed == preview)
+    );
+    w.app.handle_ui_action(UiAction::CloseModalConfirm);
+    assert!(w.idle());
+}
+
+#[test]
+fn close_linked_group_failure_cannot_fall_back_to_ordinary_close() {
+    let mut w = Workbench::new();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![workspace("Primary")]));
+    w.app
+        .handle_daemon_event(UiEvent::CloseGroupCapability(true));
+    while !w.idle() {}
+    let ticket = request_group(&mut w);
+    w.app.handle_daemon_event(UiEvent::CloseGroupPreview {
+        ticket,
+        result: Err("Review failed".into()),
+    });
+    assert!(!w.app.state.close_modal.open);
+    w.app.handle_ui_action(UiAction::CloseModalConfirm);
+    assert!(w.idle());
+    let ticket = request_group(&mut w);
+    w.app.handle_daemon_event(UiEvent::CloseGroupPreview {
+        ticket,
+        result: Ok(None),
+    });
+    w.app.handle_ui_action(UiAction::CloseModalConfirm);
+    close_command(&w);
+}
+
+#[test]
+fn close_linked_group_stop_warning_survives_queued_commands_on_disconnect() {
+    let mut w = Workbench::new();
+    let warning = "Workspace group closed. A terminal stop could not be verified.";
+    w.app.handle_daemon_event(UiEvent::Toast {
+        message: warning.into(),
+        is_error: true,
+    });
+    w.app.handle_daemon_event(UiEvent::UnsentCommands);
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    let (message, is_error, _) = w.app.state.toast.current.as_ref().unwrap();
+    assert!(*is_error);
+    assert!(message.starts_with(warning));
+    assert!(message.contains("Pending commands were not sent."));
+}
+
+#[test]
+fn queued_terminal_input_warns_before_disconnect_without_an_existing_toast() {
+    let mut w = Workbench::new();
+    w.app.handle_daemon_event(UiEvent::UnsentCommands);
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    let (message, is_error, _) = w.app.state.toast.current.as_ref().unwrap();
+    assert!(*is_error);
+    assert_eq!(message, "Connection lost. Pending commands were not sent.");
+}

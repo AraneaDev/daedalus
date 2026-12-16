@@ -1289,9 +1289,19 @@ def exercise_agent_board(ui, cli, desktop_captures):
         )
 
     def report(task, result, outcome, *, open_details=False):
-        # A claimed task may already be open in the drawer.
-        if open_details and not ui.control_center("Report result"):
-            ui.click_control(task["goal"])
+        if open_details:
+            # The daemon can confirm reconnect before the drawer updates. Wait for
+            # either the restored task drawer or its clickable card in Work.
+            goal = task["goal"]
+
+            def ready_action():
+                if ui.control_center("Report result"):
+                    return "Report result"
+                return ui.control_center(goal)
+
+            center = until(f"Report result or task card for {goal}", ready_action)
+            if center != "Report result":
+                ui.click(*center)
         ui.click_control("Report result")
         edit("Result", result)
         ui.click_control(outcome)

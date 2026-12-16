@@ -95,8 +95,10 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
     use daedalus_proto::actions_v2::ActionRequest;
 
     match payload {
-        ClientMessage::CreatePreviewedWorktree { .. }
-        | ClientMessage::CreateWorktreeWorkspace { .. } => true,
+        ClientMessage::CreatePreviewedWorktreeV2 { .. }
+        | ClientMessage::CreatePreviewedWorktree { .. }
+        | ClientMessage::CreateWorktreeWorkspace { .. }
+        | ClientMessage::CloseWorkspaceGroup { .. } => true,
         ClientMessage::CloseWorkspace {
             compose_down,
             remove_worktree,
@@ -126,6 +128,8 @@ struct ConnState {
     filter: Arc<Subscription>,
     grant: Grant,
     local_socket: bool,
+    #[cfg(windows)]
+    named_pipe: bool,
     local_registration: Option<DesktopRegistration>,
     pending_command: Option<super::machine_command::Review>,
 }
@@ -153,6 +157,8 @@ pub(super) async fn handle_client(
         }
     };
     let local_socket = cfg!(unix) && !matches!(&stream, IpcStream::Tcp(_));
+    #[cfg(windows)]
+    let named_pipe = matches!(&stream, IpcStream::NamedPipeServer(_));
     let (reader, writer) = stream.into_split();
     let (out_tx, out_rx) = Outbound::channel(CLIENT_OUTBOUND_CAPACITY, CLIENT_OUTBOUND_BYTES);
     let filter = Arc::new(Subscription::default());
@@ -182,6 +188,8 @@ pub(super) async fn handle_client(
             filter,
             grant,
             local_socket,
+            #[cfg(windows)]
+            named_pipe,
             local_registration: None,
             #[cfg(unix)]
             upload: None,
@@ -331,12 +339,21 @@ async fn dispatch_connection_message(
             "This agent token only reaches agent and plan actions in its own workspace.".into()
         }));
     }
-    let local_worktrees = state.local_socket
-        && state.grant.origin != daedalus_proto::actions::ActionOrigin::AutomationAuthenticated
+    let worktrees = state.grant.origin
+        != daedalus_proto::actions::ActionOrigin::AutomationAuthenticated
         && !state
             .registry
             .managed_runner
             .load(std::sync::atomic::Ordering::Acquire);
+    let local_worktrees = worktrees && state.local_socket;
+    #[cfg(windows)]
+    let native = state.named_pipe;
+    #[cfg(not(windows))]
+    let native = state.local_socket;
+    let targets = worktrees
+        && (native
+            || state.grant
+                == Grant::full(daedalus_proto::actions::ActionOrigin::HumanAuthenticated));
     #[cfg(unix)]
     let pending = state.upload.take();
     match payload {
@@ -369,7 +386,7 @@ async fn dispatch_connection_message(
             state.grant = grant;
             ResponsePayload::Ok
         }),
-        ClientMessage::Ping if local_worktrees => {
+        ClientMessage::Ping if local_worktrees || targets => {
             let mut reply = dispatch_request(
                 &state.registry,
                 &state.filter,
@@ -378,9 +395,70 @@ async fn dispatch_connection_message(
             )
             .await?;
             if let ResponsePayload::Pong(info) = &mut reply {
-                info.worktree_preview_supported = true;
+                info.worktree_preview_supported = local_worktrees;
+                info.worktree_target_supported = targets;
+                info.close_group_supported = targets;
             }
             Ok(reply)
+        }
+        ClientMessage::PreviewCloseGroup { id } if targets => Ok(
+            ResponsePayload::CloseGroupPreview(state.registry.preview_close_group(id).await?),
+        ),
+        ClientMessage::CloseWorkspaceGroup { preview } if targets => {
+            let unverified = state.registry.close_workspace_group(&preview).await?;
+            for member in preview.members {
+                state
+                    .registry
+                    .record_action(
+                        Some(member.id),
+                        daedalus_proto::actions_v2::ActionKind::CloseWorkspace,
+                        state.grant.origin,
+                    )
+                    .await;
+            }
+            if unverified.is_empty() {
+                Ok(ResponsePayload::Ok)
+            } else {
+                let panes = unverified
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Ok(ResponsePayload::CloseGroupWarning(format!(
+                    "Workspace group closed. The daemon could not confirm that these terminals stopped: {panes}. Check for running processes on the host."
+                )))
+            }
+        }
+        ClientMessage::PreviewWorktreeV2 {
+            repo_dir,
+            branch,
+            target,
+        } if targets => state
+            .registry
+            .preview_worktree_target(repo_dir, branch, target)
+            .await
+            .map(ResponsePayload::WorktreePreviewV2),
+        ClientMessage::CreatePreviewedWorktreeV2 {
+            repo_dir,
+            branch,
+            target,
+            preview,
+            options,
+            env,
+        } if targets => {
+            let provisioned = state
+                .registry
+                .create_worktree_target(repo_dir, branch, target, preview, env, options)
+                .await?;
+            state
+                .registry
+                .record_action(
+                    Some(provisioned.workspace_id),
+                    daedalus_proto::actions_v2::ActionKind::CreateWorktree,
+                    state.grant.origin,
+                )
+                .await;
+            Ok(ResponsePayload::WorktreeProvisioned(provisioned))
         }
         ClientMessage::PreviewWorktree {
             repo_dir,
@@ -778,6 +856,8 @@ mod tests {
             filter: Arc::default(),
             grant: credentials.grant_ipc(&token).unwrap(),
             local_socket: true,
+            #[cfg(windows)]
+            named_pipe: false,
             local_registration: None,
             #[cfg(unix)]
             upload: None,
@@ -830,6 +910,64 @@ mod tests {
             "the daemon token lifts the scope"
         );
         state.local_socket = false;
+        let preview = || ClientMessage::PreviewWorktreeV2 {
+            repo_dir: runtime.path().into(),
+            branch: "topic".into(),
+            target: daedalus_proto::WorktreeTarget {
+                base: None,
+                parent: None,
+                path: None,
+                intent: daedalus_proto::actions_v2::BranchIntent::Create,
+            },
+        };
+        assert!(matches!(
+            dispatch_connection_message(&mut state, preview()).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        use daedalus_proto::actions::ActionOrigin;
+        let shared = state.grant;
+        for (origin, supported) in [
+            (ActionOrigin::DaemonRpc, false),
+            (ActionOrigin::AutomationAuthenticated, false),
+            (ActionOrigin::HumanAuthenticated, true),
+        ] {
+            state.grant = Grant::full(origin);
+            let ResponsePayload::Pong(info) =
+                dispatch_connection_message(&mut state, ClientMessage::Ping)
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected ping response")
+            };
+            assert_eq!(info.worktree_target_supported, supported);
+            assert_eq!(info.close_group_supported, supported);
+            for request in [
+                ClientMessage::PreviewCloseGroup { id: own },
+                ClientMessage::CloseWorkspaceGroup {
+                    preview: daedalus_proto::CloseGroupPreview {
+                        epoch: uuid::Uuid::nil(),
+                        primary: own,
+                        members: Vec::new(),
+                    },
+                },
+            ] {
+                let result = dispatch_connection_message(&mut state, request).await;
+                assert!(result.is_err(), "missing workspace cannot be closed");
+                assert_eq!(
+                    matches!(result, Err(ProtoError::Unauthorized(_))),
+                    !supported
+                );
+            }
+            assert!(!info.worktree_preview_supported);
+            assert_eq!(
+                matches!(
+                    dispatch_connection_message(&mut state, preview()).await,
+                    Err(ProtoError::Unauthorized(_))
+                ),
+                !supported
+            );
+        }
+        state.grant = shared;
         assert!(matches!(
             dispatch_connection_message(
                 &mut state,

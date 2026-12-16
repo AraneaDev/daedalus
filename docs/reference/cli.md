@@ -31,6 +31,43 @@ jq -cn --arg root_dir "$PWD" \
 For a direct TCP connection, pass an absolute path on the daemon host to commands that select
 a workspace by directory. Commands that accept a workspace ID can use it without a local path.
 
+## Choose a worktree base and destination
+
+Pass `--base` to start a new branch at a specific commit, branch or tag. Use `--path` to
+choose the exact checkout directory on the daemon host. The path must be absolute, contain
+no `..` components and point to a new directory. Without `--path`, the daemon chooses a
+directory under its configured worktree folder.
+
+```sh
+daedalus-ctl worktree create feat/billing --dir . --base main --path "$HOME/checkouts/billing"
+daedalus-ctl worktree create review --dir . --existing --path "$HOME/checkouts/review"
+```
+
+An existing branch already has a starting commit, so `--existing` cannot be combined
+with `--base`. The daemon checks the resolved destination and commit again before creating
+the checkout. If they change, review the target and retry. A connected TCP daemon needs
+a human-authenticated session for these options.
+
+## Close a group of linked workspaces
+
+Closing a primary workspace while linked workspaces are registered lists the affected
+workspaces and leaves them open. You can close a linked workspace on its own. To close
+the group together, use the primary workspace ID from `daedalus-ctl workspace list`.
+
+```sh
+daedalus-ctl workspace close "$primary_id" --group --preview
+daedalus-ctl workspace close "$primary_id" --group
+```
+
+The first command only lists the affected registrations, terminals and teams. The second
+shows a fresh list and asks you to type `close`. Any other answer cancels. If membership,
+checkout paths or terminal identities change, review the group again. A TCP connection
+requires a human token.
+
+Group close stops terminals and teams and forgets the workspace registrations. Git
+branches, checkout directories, uncommitted changes and Compose services are kept.
+You cannot combine `--group` with `--compose-down`, `--remove-worktree` or `--force`.
+
 ## Shell completions
 
 Generate completions locally with `daedalus-ctl completions <shell>`. This works

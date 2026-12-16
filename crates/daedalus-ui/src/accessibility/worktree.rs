@@ -6,6 +6,7 @@ use accesskit::{
 use daedalus_ui::input::{UiAction, filter_modal_text};
 use daedalus_ui::layout::overlays::{
     WorktreeListLayout, worktree_branch_intents, worktree_button_rects, worktree_input_rect,
+    worktree_target_rects,
 };
 use daedalus_ui::state::{AppState, ConnectionState, WorktreeControl, WorktreeModalState};
 
@@ -14,7 +15,7 @@ pub(super) const BRANCH_TEXT: NodeId = NodeId(13);
 
 pub(super) fn worktree_controls(state: &AppState) -> (NodeId, NodeId, NodeId) {
     // Queued platform actions from a prior dialog must not affect its successor.
-    let first = 100 + state.worktree_modal.session() * 8;
+    let first = 100 + state.worktree_modal.session() * 16;
     (NodeId(first), NodeId(first + 1), NodeId(first + 2))
 }
 
@@ -24,6 +25,24 @@ pub(super) fn action(
     controls: &TerminalControls,
 ) -> Option<UiAction> {
     let (branch, cancel, create) = worktree_controls(state);
+    if state.daemon_features.worktree_target && !state.worktree_modal.submitting {
+        for (index, (control, ..)) in state.worktree_modal.target_fields().into_iter().enumerate() {
+            if request.target_node == NodeId(branch.0 + 8 + index as u64) {
+                return match (&request.action, &request.data) {
+                    (Action::Focus, _) => Some(UiAction::WorktreeFocus(control)),
+                    (Action::SetValue, Some(ActionData::Value(value))) => {
+                        let text = if value.is_empty() {
+                            String::new()
+                        } else {
+                            filter_modal_text(value, control == WorktreeControl::Path)?
+                        };
+                        Some(UiAction::WorktreeTargetSetText(control, text))
+                    }
+                    _ => None,
+                };
+            }
+        }
+    }
     if request.target_node == branch && request.action == Action::SetValue {
         let Some(ActionData::Value(value)) = &request.data else {
             return None;
@@ -160,6 +179,42 @@ pub(super) fn append_fields(
             focus = id;
         }
     }
+    if state.daemon_features.worktree_target {
+        for (index, ((control, label, value, placeholder), rect)) in worktree
+            .target_fields()
+            .into_iter()
+            .zip(worktree_target_rects(modal, scale))
+            .enumerate()
+        {
+            let id = NodeId(branch.0 + 8 + index as u64);
+            let text_id = NodeId(id.0 + 2);
+            let mut field = named(Role::TextInput, label);
+            field.set_bounds(bounds(rect));
+            field.set_placeholder(placeholder);
+            let run = text_run(value);
+            let caret = TextPosition {
+                node: text_id,
+                character_index: run.character_lengths().len(),
+            };
+            field.push_child(text_id);
+            field.set_text_selection(TextSelection {
+                anchor: caret,
+                focus: caret,
+            });
+            if worktree.submitting {
+                field.set_disabled();
+            } else {
+                field.add_action(Action::SetValue);
+                field.add_action(Action::Focus);
+            }
+            node.push_child(id);
+            nodes.push((text_id, run));
+            nodes.push((id, field));
+            if worktree.focus == control {
+                focus = id;
+            }
+        }
+    }
     let context_id = NodeId(branch.0 + 5);
     let repository = worktree.repository_context();
     let context = if state.daemon_features.worktree_discovery {
@@ -232,6 +287,10 @@ pub(super) fn append_fields(
     }
     if let Some((message, error)) = worktree.submission_status() {
         let id = NodeId(branch.0 + 3);
+        let message = match worktree.commit() {
+            Some(commit) if !worktree.submitting => format!("Commit {commit} · {message}"),
+            _ => message.to_owned(),
+        };
         let mut status = named(if error { Role::Alert } else { Role::Status }, message);
         status.set_live(if error { Live::Assertive } else { Live::Polite });
         node.push_child(id);

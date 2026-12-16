@@ -199,7 +199,15 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
         } else {
             "Choose an action. Escape to cancel.".to_owned()
         });
-        (CLOSE, "Close workspace?", detail.join(". "))
+        (
+            CLOSE,
+            if modal.group.is_some() {
+                "Close workspace group?"
+            } else {
+                "Close workspace?"
+            },
+            detail.join(". "),
+        )
     } else if overlay == Some(ActiveOverlay::CloseTerminal) {
         let target = state.closing_terminal_label();
         let notice = state.closing_terminal_notice();
