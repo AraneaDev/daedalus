@@ -509,7 +509,7 @@ test("scoped reports share a source without sharing clear controls", async (t) =
     manifest: { sidebar_widgets: [{ title: "Checks", provider: "ci", statuses: ["build"] }] },
     external_statuses: [report, { ...report, pane_id: fixture.pane }],
   });
-  const rail = page.getByRole("navigation", { name: "Workspaces" });
+  const rail = page.getByRole("navigation", { name: "Workspaces" }).getByTestId("workspace-list");
   await rail.getByText("OK · build · Workspace · Passed", { exact: true }).waitFor();
   await rail.getByText("OK · build · Pane " + fixture.pane.slice(0, 8) + " · Passed", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace actions" }).click();
