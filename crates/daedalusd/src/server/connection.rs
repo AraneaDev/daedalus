@@ -842,6 +842,7 @@ mod tests {
             actions::ActionOrigin,
             machine_file::{Operation, Request},
         };
+        use std::time::Duration;
         use std::{fs, os::unix::fs::PermissionsExt};
 
         let runtime = tempfile::TempDir::new().unwrap();
@@ -939,7 +940,19 @@ mod tests {
         dispatch(&mut owner, append.clone()).await.unwrap();
         dispatch(&mut owner, commit.clone()).await.unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"ok");
-        assert!(dispatch(&mut owner, begin.clone()).await.is_err());
+        // A create-only collision is decided atomically at publication.
+        dispatch(&mut owner, begin.clone()).await.unwrap();
+        dispatch(
+            &mut owner,
+            request(Operation::Append {
+                offset: 0,
+                bytes: b"no".to_vec(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(dispatch(&mut owner, commit.clone()).await.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"ok");
         fs::remove_file(&target).unwrap();
         dispatch(&mut owner, begin).await.unwrap();
         dispatch(&mut owner, append).await.unwrap();
