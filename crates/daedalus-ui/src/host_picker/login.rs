@@ -38,7 +38,7 @@ impl Session {
         if !cfg!(target_os = "linux") {
             return Err(MANUAL.into());
         }
-        let mut builder = tempfile::Builder::new();
+        let builder = &mut tempfile::Builder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
