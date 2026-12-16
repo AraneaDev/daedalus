@@ -79,14 +79,37 @@ test("a changed daemon discards an in-flight automation reply without replaying 
   const { page, state, requests, dialog } = await open(t);
   let release;
   state.automationPause = new Promise((resolve) => { release = resolve; });
+  // Network completion can precede JSON parsing. Watch just the rule response
+  // and let its transport and dialog continuations finish before checking the UI.
+  const reply = await page.evaluateHandle(() => {
+    const marker = { handled: false, mutations: 0 };
+    const fetch = window.fetch;
+    window.fetch = async (...args) => {
+      if (args[0] !== "/api/v2/actions/automation.rule") return fetch(...args);
+      marker.mutations++;
+      if (marker.mutations > 1) return fetch(...args);
+      const response = await fetch(...args);
+      const json = response.json.bind(response);
+      response.json = async () => {
+        const body = await json();
+        requestAnimationFrame(() => { window.fetch = fetch; marker.handled = true; });
+        return body;
+      };
+      return response;
+    };
+    return marker;
+  });
   await page.getByRole("button", { name: "Enable rule" }).click();
   await poll(() => requests.length === 2);
   state.daemonCursor = { ...fixture.cursor, epoch: crypto.randomUUID() };
   await dialog.waitFor({ state: "hidden" });
-  const reply = page.waitForResponse("**/api/v2/actions/automation.rule");
+  // The dialog becomes hidden before its queued close handler clears the old controls.
+  await page.waitForFunction(() => !document.getElementById("automation-summary").hasChildNodes());
   release();
-  await (await reply).finished();
-  assert.equal(requests.length, 2);
+  await page.waitForFunction((marker) => marker.handled, reply);
+  assert.equal(await reply.evaluate((marker) => marker.mutations), 1);
+  assert.equal(await page.evaluate(() => daemonEpoch), state.daemonCursor.epoch);
+  assert.deepEqual(requests.map(({ request }) => request.action), ["automation.status", "automation.rule"]);
   assert.equal(await page.locator("#automation-summary").innerText(), "");
 });
 
