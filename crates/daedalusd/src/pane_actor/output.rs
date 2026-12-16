@@ -430,15 +430,18 @@ impl PaneOutput {
         self.publish_status(state);
     }
 
-    pub(super) fn tick_runner_metadata(&mut self) {
+    pub(super) fn tick_runner_metadata(&mut self) -> Option<daedalus_proto::RunnerInsight> {
         let insight = self.tracker.runner_insight();
         self.runner_metadata_dirty |= match &self.last_frame {
             Some(old) => old.insight != insight,
             None => {
                 self.direct_runner.is_some()
-                    && insight.is_some_and(|insight| insight.elapsed_secs > 0)
+                    && insight
+                        .as_ref()
+                        .is_some_and(|insight| insight.elapsed_secs > 0)
             }
         };
+        insight
     }
 
     pub(super) fn flush_delta(&mut self) {
@@ -533,11 +536,16 @@ impl PaneOutput {
     }
 
     pub(super) fn snapshot(&mut self) -> GridSnapshot {
-        // A snapshot and journal anchor with the same sequence describe the same frame.
+        // Elapsed time can change between timer ticks. Publish any change before
+        // taking the snapshot and use the exact sample associated with its sequence.
+        let initial_insight = self.tick_runner_metadata();
         self.flush_delta();
         let mut snapshot = self.tracker.engine().snapshot(self.pane_id, self.seq);
         snapshot.activity = self.tracker.activity().cloned();
-        snapshot.insight = self.tracker.runner_insight();
+        snapshot.insight = match &self.last_frame {
+            Some(frame) => frame.insight.clone(),
+            None => initial_insight,
+        };
         bound_viewport(&mut snapshot.rows_data, snapshot.cols, snapshot.rows);
         snapshot
     }
@@ -653,6 +661,48 @@ impl PaneOutput {
 mod tests {
     use super::*;
     use tokio::sync::broadcast;
+
+    #[test]
+    fn runner_snapshot_sequences_elapsed_time_before_periodic_tick() {
+        let cases = [false, true].map(|silent| {
+            let (events, _receiver) = broadcast::channel(4);
+            let mut output = PaneOutput::new(
+                WorkspaceId::new(),
+                PaneId::new(),
+                PaneRole::Runner,
+                8,
+                2,
+                EventPublisher::new(events),
+                Default::default(),
+            );
+            output.direct_runner = Some(DirectRunner {
+                command: None,
+                cwd: None,
+            });
+            output.tracker.start_direct_command();
+            if !silent {
+                let (writer, _writes) = mpsc::channel(8);
+                output.feed_at(b"running", &writer, Instant::now(), 0);
+            }
+            let before = output.snapshot();
+            assert_eq!(before.seq, if silent { 0 } else { 1 });
+            (output, before)
+        });
+        // No actor loop is running, so the metadata timer cannot fire.
+        std::thread::sleep(Duration::from_secs(1));
+        for (mut output, before) in cases {
+            let after = output.snapshot();
+            assert_eq!(after.rows_data, before.rows_data);
+            assert!(
+                after.insight.as_ref().unwrap().elapsed_secs > before.insight.unwrap().elapsed_secs
+            );
+            assert_eq!(after.seq, before.seq + 1);
+            let replay = output.updates(Some(before.seq), None);
+            assert_eq!(replay.deltas.len(), 1);
+            assert!(replay.deltas[0].dirty_rows.is_empty());
+            assert_eq!(replay.deltas[0].insight, after.insight);
+        }
+    }
 
     #[test]
     fn program_status_respects_overrides_and_never_issues_input() {
