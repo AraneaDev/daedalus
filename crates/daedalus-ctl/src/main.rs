@@ -80,6 +80,14 @@ enum Commands {
         #[command(subcommand)]
         action: commands::host::Action,
     },
+    /// Transfer a bounded file using a daemon owner credential and an explicit folder grant.
+    MachineFile {
+        machine: String,
+        #[command(subcommand)]
+        action: commands::host::FileAction,
+    },
+    /// Review and confirm one command on an enabled daemon as the authenticated owner.
+    MachineCommand(commands::machine_command::Options),
     Ping,
     /// Discover or run typed workbench actions.
     Rpc {
@@ -513,6 +521,14 @@ async fn cli_main() -> std::process::ExitCode {
     let cli = Cli::parse_from(args);
     match run(cli, dae).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) if error.is::<commands::machine_command::Exit>() => {
+            std::process::ExitCode::from(
+                error
+                    .downcast_ref::<commands::machine_command::Exit>()
+                    .unwrap()
+                    .0,
+            )
+        }
         // `dae` is typed by agents, so it prints the message alone, not a Debug dump.
         Err(error) if dae => {
             eprintln!("{error}");
@@ -676,6 +692,12 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
             action: commands::rpc_actions::Command::List { .. },
         } => {
             unreachable!("catalog listing exits before daemon connect")
+        }
+        Commands::MachineFile { machine, action } => {
+            commands::host::transfer(&mut client, machine, action).await?
+        }
+        Commands::MachineCommand(options) => {
+            commands::machine_command::execute(&mut client, options).await?
         }
         Commands::Ping => match client.request(ClientMessage::Ping).await? {
             ResponsePayload::Pong(daedalus_proto::PongInfo {

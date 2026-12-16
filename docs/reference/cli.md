@@ -377,3 +377,46 @@ integers. Fractional and out-of-range numbers are rejected. Mutations also requi
 in `params.call.request_id`. Keep that UUID for the same operation across a retry.
 Include `params.call.session_id` where the action requires it. The bridge
 does not run local editors, open URLs or approve operations on a person's behalf.
+
+## Machine files
+
+A Unix daemon owner can grant access to specific folders on that machine. Configure
+a distinct `DAEDALUS_HUMAN_TOKEN` for the daemon and use that value as the CLI's
+`DAEDALUS_AUTH_TOKEN` or the saved SSH host's token. Use a private socket or SSH.
+Shared credentials, automation, agent panes and the web workbench cannot use this
+RPC. Named servers currently have only a shared credential.
+
+Create a private JSON file next to the daemon state, appending `.files.json` to
+the state filename. The default is
+`~/.local/state/daedalus/state.json.files.json` unless `XDG_STATE_HOME` or the
+state path is overridden. Use absolute paths without symlinks. The daemon user
+must own the settings directory and file. Use modes `0700` and `0600` respectively.
+Choose a unique machine ID for each daemon and keep the state directory outside
+the folders you grant.
+
+```json
+{
+  "machine": "build-01",
+  "read": ["/srv/reports", "/srv/drafts"],
+  "write": ["/srv/drafts", "/srv/inbox"]
+}
+```
+
+Reads require a read grant. Uploads create new files only and require a write
+grant. Edits replace an existing file and require both grants and its SHA-256
+revision. Each grant includes subfolders. The daemon checks the ID and reloads
+the settings at each step. Remove a folder or the settings file to revoke access.
+
+```bash
+revision=$(daedalus-ctl --host build machine-file build-01 read /srv/drafts/note.txt note.txt)
+# Edit the new local copy before sending it back.
+daedalus-ctl --host build machine-file build-01 edit note.txt /srv/drafts/note.txt --revision "$revision"
+daedalus-ctl --host build machine-file build-01 upload report.txt /srv/inbox/report.txt
+```
+
+Files must be regular files with a single link, up to 2 MiB. Transfers use one
+connection with 64 KiB upload chunks and a 60-second upload deadline. Incomplete
+uploads stay in memory until cancellation or timeout. The daemon publishes a
+private file atomically, so edits replace the original permissions and metadata.
+The revision check serializes daemon edits. An external process writing between
+the check and replacement can still race it.

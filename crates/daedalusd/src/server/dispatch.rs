@@ -42,6 +42,9 @@ async fn dispatch(
                 "Worktree destinations require a local desktop connection.".into(),
             ))
         }
+        ClientMessage::MachineFile(_) => Err(ProtoError::Unauthorized(
+            "Machine files require a direct owner connection.".into(),
+        )),
         ClientMessage::RegisterDesktopClient { .. } | ClientMessage::LocalClient(_) => Err(
             ProtoError::Unauthorized("A live registered desktop connection is required.".into()),
         ),
@@ -136,6 +139,11 @@ async fn dispatch(
                 persistence_health: registry.persistence_health(),
                 home_dir: std::env::home_dir(),
             }))
+        }
+        ClientMessage::ReviewMachineCommand(_) | ClientMessage::ConfirmMachineCommand { .. } => {
+            Err(ProtoError::Unauthorized(
+                "Machine commands require direct IPC.".into(),
+            ))
         }
         ClientMessage::Authenticate { .. } => Ok(ResponsePayload::Ok),
         ClientMessage::CreateManualWorkspace { name, root_dir } => {

@@ -8,6 +8,7 @@ pub mod board_copy;
 pub mod codec;
 pub mod hosts;
 mod launch_presets;
+pub mod machine_file;
 mod paste;
 pub mod programs;
 pub mod project;

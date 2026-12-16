@@ -22,6 +22,17 @@ pub(super) struct Grant {
 }
 
 impl Grant {
+    #[cfg(unix)]
+    pub(super) fn require_file_owner(self) -> Result<(), ProtoError> {
+        if self == Self::full(ActionOrigin::HumanAuthenticated) {
+            Ok(())
+        } else {
+            Err(ProtoError::Unauthorized(
+                "Machine files require an authenticated owner.".into(),
+            ))
+        }
+    }
+
     pub(super) fn full(origin: ActionOrigin) -> Self {
         Self {
             origin,
@@ -204,5 +215,37 @@ fn ipc_origin_and_explicit_authentication_follow_the_credential_configuration() 
     assert_eq!(
         credentials.authenticate_ipc("shared key").unwrap(),
         ActionOrigin::DaemonRpc
+    );
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn only_authenticated_humans_can_transfer_machine_files() {
+    let mut credentials = Credentials::shared(Some("shared".into()));
+    credentials
+        .configure_roles(Some("owner".into()), Some("automation".into()))
+        .unwrap();
+    assert!(
+        credentials
+            .grant_ipc("owner")
+            .unwrap()
+            .require_file_owner()
+            .is_ok()
+    );
+    for token in ["shared", "automation"] {
+        assert!(
+            credentials
+                .grant_ipc(token)
+                .unwrap()
+                .require_file_owner()
+                .is_err()
+        );
+    }
+    assert!(
+        Credentials::default()
+            .grant_ipc("owner")
+            .unwrap()
+            .require_file_owner()
+            .is_err()
     );
 }
