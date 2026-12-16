@@ -51,6 +51,12 @@ main() {
                     fail 'No supported package manager. Try --portable for the desktop client.'
                 fi
             fi ;;
+        Linux-aarch64|Linux-arm64)
+            target=linux-arm64
+            package=arm64.deb
+            if ! "$portable" && { [[ ! -f /etc/debian_version ]] || ! command -v apt-get >/dev/null; }; then
+                fail 'No supported package manager. Try --portable for the desktop client.'
+            fi ;;
         Darwin-arm64) target=macos-arm64; package=arm64.pkg ;;
         Darwin-x86_64) target=macos-x86_64; package=x86_64.pkg ;;
         *) fail 'Unsupported operating system or architecture' ;;
@@ -82,6 +88,13 @@ main() {
         fail "SHA-256 verification failed for $asset"
 
     if "$portable"; then
+        if [[ $target == linux-* ]]; then
+            local header machine=3e00
+            [[ $target != linux-arm64 ]] || machine=b700
+            header=$(od -An -tx1 -N20 "$tmp/$asset" | tr -d '[:space:]')
+            [[ ${header:0:12} == 7f454c460201 && ${header:36:4} == "$machine" ]] ||
+                fail "Expected a 64-bit executable for $target"
+        fi
         install_portable
     else
         case "$asset" in

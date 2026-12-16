@@ -23,6 +23,9 @@ pub enum MachineChoice {
     Rename(Uuid),
     SaveName(Uuid),
     Test(Uuid),
+    Maintenance(Uuid),
+    CancelProbe(Uuid),
+    ApplyPackage(daedalus_proto::hosts::SavedHost, String),
     TokenVariable(Uuid),
     SaveTokenVariable(Uuid),
     Review {

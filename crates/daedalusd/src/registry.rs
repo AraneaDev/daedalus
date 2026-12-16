@@ -551,7 +551,13 @@ impl Registry {
             manifest: None,
             project: Default::default(),
         };
-        self.workspaces.write().await.insert(ws.id, ws);
+        let mut workspaces = self.workspaces.write().await;
+        let workspace = workspaces.entry(ws.id).or_insert(ws);
+        if !workspace.pane_ids.contains(&pane.id()) {
+            workspace.pane_ids.push(pane.id());
+            workspace.name = "Live terminals".into();
+        }
+        drop(workspaces);
         self.panes.write().await.insert(pane.id(), pane);
         self.managed_runner
             .store(true, std::sync::atomic::Ordering::Release);

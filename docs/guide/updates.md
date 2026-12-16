@@ -1,26 +1,33 @@
 # Desktop client updates
 
 Press **Ctrl+K** (**Cmd+K** on macOS) and search for **client updates**.
-**Show current mode** displays your saved choice. **Open release notes** opens
-the [latest stable release](https://github.com/AraneaDev/daedalus/releases/latest)
-in your browser.
+**Show current mode** displays your saved mode and release channel. Stable
+is the default. **Include preview releases** considers both stable and preview
+versions among the latest 30 published releases. **Use stable releases**
+returns to stable checks. Switching channels does not downgrade the client.
+**Open release notes** opens the stable release or the full release list
+for the preview channel.
 
-| Mode | What happens when you launch Daedalus |
+Notify and automatic modes check at launch and every six hours while
+the desktop stays open. Changing channels alone never enables polling.
+
+| Mode | Update behavior |
 | --- | --- |
 | Manual checks only (default) | No network request for updates. Select **Check for client updates** to check once. |
-| Notify only | The desktop checks GitHub in the background and shows a notice when a newer stable version is available. |
+| Notify only | The desktop checks GitHub in the background and shows a notice when a newer version is available. |
 | Automatically update portable client for next launch | The desktop checks in the background and installs a verified newer client for the next time you open it. Your current window stays open. |
-| Use package manager | Both startup and manual checks are disabled. Use your normal package channel. |
+| Use package manager | Checks and client downloads are disabled. Use your normal package channel. |
 
 A manual check only reports availability, even in automatic mode. You can open
 release notes in any mode. Choosing a mode saves it for this user in
 `update-mode.json` under `~/.local/share/daedalus` or `%LOCALAPPDATA%\Daedalus`.
+The channel lives in `update-channel.json` in the same directory.
 You can switch modes at any time.
 
 ## Portable clients
 
 Only the [portable desktop installer](./getting-started.md) creates a managed
-installation eligible for automatic replacement. Start the executable from
+installation eligible for replacement. Start the executable from
 the following location to enable automatic updates.
 
 - Linux and macOS use `~/.local/share/daedalus/portable/daedalus-ui`.
@@ -31,11 +38,23 @@ The updater checks ownership, the installation path and the adjacent
 a full archive can still check for updates. They remain on their existing
 installation channel, including when another copy enabled automatic updates.
 
+Choose **Download portable client for next launch** for a one-time update.
+It leaves your mode unchanged. The desktop checks that the release's `.api`
+file matches the current action API and runs the normal compatibility handshake
+with the machine selected when the check started. Missing metadata, incompatible
+APIs and unreachable daemons block replacement. Older daemons that omit the
+optional API field follow the normal legacy handshake.
+
 The desktop downloads the matching executable and its SHA-256 checksum over
 HTTPS from the same GitHub release. The checksum detects damaged or incomplete
-downloads. It provides no independent signature. A failed verification leaves
+downloads. It provides no independent signature. Linux also checks the ELF
+header for a 64-bit executable matching the running architecture. A failed verification leaves
 the installed client in place. If the desktop reports an error, check the
 connection, disk space and file permissions before trying again.
+
+After a successful download, keep working or choose **Restart desktop now**
+and confirm. Restart reuses your original launch options. Save unfinished edits
+first. No background check restarts the desktop.
 
 After replacement, the previous executable is available as
 `daedalus-ui.previous` in the same directory. To roll back, select **Manual
@@ -45,3 +64,17 @@ to return to manual mode.
 
 Client updates never request administrator access, replace the CLI or change
 a local or remote daemon. Running jobs continue on their existing daemon.
+
+## Update a local live daemon
+
+For a [managed live session](../reference/runtime.md) on Linux, first install
+a trusted compatible daemon at its original path. With that session selected,
+choose **Update local live daemon from disk** and confirm. This requests a
+handoff from the supervisor. Check its log for readiness and verify the outcome
+of any pending commands before retrying them. A failed candidate leaves the old
+daemon serving the session.
+
+This action requires a local Unix socket, a same-user supervisor, Linux process
+descriptors and access to process information in `/proc`. It never downloads a
+daemon or restarts an ordinary service. For other installations, finish jobs
+before updating and restarting the daemon through your usual package manager.

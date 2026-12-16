@@ -36,6 +36,7 @@ winit.workspace = true
 nix.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process"] }
 futures-lite = "2"
 zbus = "6.6"
 

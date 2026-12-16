@@ -36,6 +36,7 @@ Download the installer for your machine from
 | Platform | Asset | Installation |
 | --- | --- | --- |
 | Ubuntu 24.04 or compatible Debian-based Linux, x86-64 | `.deb` | Run `sudo apt install ./daedalus-<version>-amd64.deb`. Launch **Daedalus** from the applications menu. |
+| Ubuntu 24.04 or compatible Debian-based Linux, ARM64 | `.deb` | Run `sudo apt install ./daedalus-<version>-arm64.deb`. Launch **Daedalus** from the applications menu. |
 | Arch Linux, x86-64 | `.pkg.tar.zst` | Run `sudo pacman -U ./daedalus-<version>-1-x86_64.pkg.tar.zst`. Launch **Daedalus** from the applications menu. |
 | macOS, Apple Silicon or Intel | `*-arm64.pkg` or `*-x86_64.pkg` | Open the package, follow Installer, then open **Daedalus** from Applications. CLI tools are linked in `/usr/local/bin`. |
 | Windows, x64 | `.msi` | Open the setup wizard, choose **Install**, then launch **Daedalus** from Start. Open a new terminal to use the CLI. |

@@ -1,4 +1,4 @@
-//! A single Runner whose PTY and screen belong to a small, stable supervisor.
+//! Live terminals whose PTYs and screens belong to a small, stable supervisor.
 //! Daemon generations never inherit the PTY itself or replay a launch command.
 use daedalus_proto::{
     ClientMessage, PaneId, PaneRole, PaneSummary, Request, ResponsePayload, ServerEvent,
@@ -30,12 +30,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 #[derive(Serialize, Deserialize)]
 struct Init {
     protocol: u32,
-    summary: PaneSummary,
-    pid: u32,
+    panes: Vec<(PaneSummary, u32)>,
     cwd: PathBuf,
     socket: PathBuf,
     token: Option<String>,
@@ -80,8 +79,7 @@ struct Keeper {
     binary: PathBuf,
     cwd: PathBuf,
     token: Option<String>,
-    pane: PaneHandle,
-    pid: u32,
+    panes: Vec<(PaneHandle, u32)>,
     events: broadcast::Sender<ServerEvent>,
 }
 
@@ -94,10 +92,13 @@ impl Keeper {
         {
             return Err(io::Error::other("Replacement must be a trusted executable"));
         }
+        let mut panes = Vec::new();
+        for (pane, pid) in &self.panes {
+            panes.push((pane.summary().await.map_err(io::Error::other)?, *pid));
+        }
         let init = Init {
             protocol: PROTOCOL,
-            summary: self.pane.summary().await.map_err(io::Error::other)?,
-            pid: self.pid,
+            panes,
             cwd: self.cwd.clone(),
             socket: candidate.into(),
             token: self.token.clone(),
@@ -123,7 +124,7 @@ impl Keeper {
         let identity = owned_socket(candidate)?;
         let relay = tokio::spawn(live::serve(
             endpoint,
-            self.pane.clone(),
+            self.panes.iter().map(|(pane, _)| pane.clone()).collect(),
             self.events.subscribe(),
         ));
         let mut generation = Generation {
@@ -131,14 +132,16 @@ impl Keeper {
             relay,
             identity,
         };
-        self.probe(candidate).await?;
+        for (pane, _) in &self.panes {
+            self.probe(candidate, pane).await?;
+        }
         if generation.child.try_wait()?.is_some() || generation.relay.is_finished() {
             return Err(io::Error::other("Replacement exited during startup"));
         }
         Ok(generation)
     }
-    async fn probe(&self, socket: &Path) -> io::Result<()> {
-        let before = self.pane.snapshot().await.map_err(io::Error::other)?;
+    async fn probe(&self, socket: &Path, pane: &PaneHandle) -> io::Result<()> {
+        let before = pane.snapshot().await.map_err(io::Error::other)?;
         if self.token.is_some() {
             let mut anonymous = IpcStream::connect(socket).await?;
             write_frame(
@@ -306,7 +309,14 @@ fn check_directory(socket: &Path) -> io::Result<&Path> {
     Ok(dir)
 }
 
-pub async fn start(socket: PathBuf, token: Option<String>, argv: Vec<String>) -> io::Result<()> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub role: PaneRole,
+    pub argv: Vec<String>,
+}
+
+pub async fn start(socket: PathBuf, token: Option<String>, jobs: Vec<Job>) -> io::Result<()> {
     use std::os::unix::{fs::OpenOptionsExt, net::SocketAddr};
     SocketAddr::from_pathname(&socket)?;
     SocketAddr::from_pathname(staging(&socket))?;
@@ -319,58 +329,76 @@ pub async fn start(socket: PathBuf, token: Option<String>, argv: Vec<String>) ->
         .custom_flags(nix::libc::O_NOFOLLOW)
         .open(socket.with_added_extension("lock"))?;
     session_lock.try_lock().map_err(io::Error::other)?;
-    if socket.try_exists()? || socket.is_symlink() || argv.is_empty() {
+    if socket.try_exists()?
+        || socket.is_symlink()
+        || !(1..=16).contains(&jobs.len())
+        || jobs.iter().any(|j| {
+            j.argv.first().is_none_or(|s| s.is_empty())
+                || j.argv.iter().any(|arg| arg.contains('\0'))
+        })
+    {
         return Err(io::Error::other(
             "Live Runner needs a command and an unused socket path",
         ));
     }
     let binary = std::env::current_exe()?;
     let cwd = std::env::current_dir()?;
-    let launch = ShellLaunchSpec {
-        direct: true,
-        program: argv[0].clone(),
-        args: argv[1..].to_vec(),
-        extra_env: Default::default(),
-    };
     let id = WorkspaceId::new();
-    let pane_id = PaneId::new();
-    let spawned = Supervisor::detect()
-        .spawn_pty(
-            id,
-            pane_id,
-            PaneRole::Runner,
-            &cwd,
-            120,
-            32,
-            &launch,
-            &Default::default(),
-        )
-        .map_err(io::Error::other)?;
-    let pid = spawned
-        .handle
-        .root_pid()
-        .ok_or_else(|| io::Error::other("Missing Runner PID"))?;
     let (events, _) = broadcast::channel(1024);
-    let pane = PaneHandle::spawn(
-        id,
-        pane_id,
-        PaneRole::Runner,
-        120,
-        32,
-        spawned,
-        events.clone(),
-    );
+    let supervisor = Supervisor::detect();
+    let mut panes = Vec::new();
+    let spawn = |Job { role, argv }: Job| -> io::Result<_> {
+        let launch = ShellLaunchSpec {
+            direct: true,
+            program: argv[0].clone(),
+            args: argv[1..].to_vec(),
+            extra_env: Default::default(),
+        };
+
+        let pane_id = PaneId::new();
+        let spawned = supervisor
+            .spawn_pty(
+                id,
+                pane_id,
+                role,
+                &cwd,
+                120,
+                32,
+                &launch,
+                &Default::default(),
+            )
+            .map_err(io::Error::other)?;
+        let pid = spawned
+            .handle
+            .root_pid()
+            .ok_or_else(|| io::Error::other("Missing Runner PID"))?;
+
+        let pane = PaneHandle::spawn(id, pane_id, role, 120, 32, spawned, events.clone());
+        Ok((pane, pid))
+    };
+    for job in jobs {
+        match spawn(job) {
+            Ok(pane) => panes.push(pane),
+            Err(error) => {
+                for (pane, _) in panes {
+                    pane.close().await;
+                }
+                return Err(error);
+            }
+        }
+    }
     let keeper = Keeper {
         socket,
         binary,
         cwd,
         token,
-        pane,
-        pid,
+        panes,
         events,
     };
     let result = keeper.run().await;
-    keeper.pane.close().await;
+    for (pane, _) in keeper.panes {
+        pane.close().await;
+    }
     result
 }
 
@@ -401,8 +429,9 @@ pub async fn worker() -> io::Result<()> {
         .await
         .map_err(io::Error::other)?;
     let (tx, mut rx) = broadcast::channel(1024);
-    let pane = live::attach(stream, init.summary, init.pid, tx);
-    server.attach_runner(init.cwd, pane).await?;
+    for pane in live::attach(stream, init.panes, tx) {
+        server.attach_runner(init.cwd.clone(), pane).await?;
+    }
     tokio::select! {
         result=server.serve_runner(&mut rx)=>result,
         _=async {while nix::unistd::getppid().as_raw() as u32==parent {sleep(Duration::from_secs(1)).await;}}=>Ok(()),

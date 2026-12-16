@@ -62,10 +62,11 @@ struct Watch {
 
 pub(super) struct Machines {
     pub profile: PathBuf,
-    primary: BridgeConfig,
+    pub(super) primary: BridgeConfig,
     pub tokens: HashMap<String, String>,
     book: HostBook,
     temporary: Vec<TemporaryProfile>,
+    pub(super) package_busy: bool,
     pub reload_at: Instant,
     read_error: Option<String>,
     active: Uuid,
@@ -96,6 +97,7 @@ impl Machines {
             read_error: book.as_ref().err().cloned(),
             book: book.unwrap_or_default(),
             temporary: Vec::new(),
+            package_busy: false,
             reload_at: Instant::now() + Duration::from_secs(5),
             active: PRIMARY,
             generation: Uuid::new_v4(),
@@ -145,6 +147,19 @@ impl Machines {
         Ok(())
     }
 
+    pub(super) fn package_host(
+        &self,
+        id: Uuid,
+    ) -> Result<daedalus_proto::hosts::SavedHost, String> {
+        let book = HostBook::load(&self.profile)?;
+        let host = book
+            .hosts
+            .into_iter()
+            .find(|h| h.id == id && h.enabled && self.book.hosts.contains(h))
+            .ok_or("Saved machine changed. Review again.")?;
+        self.endpoint(id)?;
+        Ok(host)
+    }
     fn temporary(&self, id: Uuid) -> Option<&TemporaryProfile> {
         self.temporary.iter().find(|h| h.id() == id)
     }
@@ -810,6 +825,7 @@ impl DaedalusApp {
         std::mem::swap(&mut self.notify, &mut next.notify);
         // Never revive a deferred notification on returning to a parked host.
         self.pending_alerts = super::notifications::Pending::new();
+        std::mem::swap(&mut self.updates, &mut next.updates);
         self.focused = false;
         self.state.recap.focus(false);
         self.pointer.cancel_gestures();
@@ -830,6 +846,7 @@ impl DaedalusApp {
         m.book = self.machines.book.clone();
         m.read_error = self.machines.read_error.take();
         m.temporary = std::mem::take(&mut self.machines.temporary);
+        m.package_busy = std::mem::take(&mut self.machines.package_busy);
         m.tokens = std::mem::take(&mut self.machines.tokens);
         m.parked = std::mem::take(&mut self.machines.parked);
         m.inactive_receipts = std::mem::take(&mut self.machines.inactive_receipts);

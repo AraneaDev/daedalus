@@ -1,14 +1,15 @@
 //! Snapshot the catalog when the palette opens. A monitor update must never
 //! move a different host under a pending Enter or accessibility activation.
-use super::{DaedalusApp, host_runtime::MachineRow};
+use super::{AppEvent, DaedalusApp, host_runtime::MachineRow, ssh_package};
 use daedalus_proto::{
     AgentState, PaneStatus,
-    hosts::HostEdit,
+    hosts::{HostEdit, SavedHost},
     types::{ProgramState, ProgramStatus},
 };
 use daedalus_ui::state::{
     MachineChoice as Choice, MachinePicker, SessionAction, inbox::InboxStatus,
 };
+use uuid::Uuid;
 
 fn row(choice: Choice, label: impl Into<String>) -> SessionAction {
     SessionAction::Machine {
@@ -80,6 +81,10 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
                 edits.push(row(
                     Choice::Test(id),
                     format!("Test connection · Refresh SSH credentials · {name}"),
+                ));
+                edits.push(row(
+                    Choice::Maintenance(id),
+                    format!("Review SSH install or upgrade · {name}"),
                 ));
                 if !active {
                     edits.push(row(
@@ -222,6 +227,21 @@ impl DaedalusApp {
                 workspace,
                 pane,
             } => self.choose_machine(id, connection, workspace, pane),
+            Choice::Maintenance(id) => {
+                let host = self.machines.package_host(id)?;
+                let ticket = self.start_package(host, None)?;
+                self.show_machine_picker(MachinePicker {
+                    title: "Checking SSH package",
+                    hint: "Reading version and release checksum",
+                    search: false,
+                    choices: vec![row(Choice::CancelProbe(ticket), "Cancel")],
+                });
+            }
+            Choice::CancelProbe(_) => self.open_machines(),
+            Choice::ApplyPackage(host, package) => {
+                self.start_package(host, Some(package))?;
+                self.show_toast("Installing via SSH…", false);
+            }
             Choice::Test(id) => self.test_machine(id)?,
             Choice::TokenVariable(id) => self.machine_field(
                 "Change token variable",
@@ -336,5 +356,102 @@ impl DaedalusApp {
             }
         }
         Ok(())
+    }
+}
+
+impl DaedalusApp {
+    fn start_package(&mut self, host: SavedHost, proposal: Option<String>) -> Result<Uuid, String> {
+        if self.machines.package_busy {
+            return Err("SSH maintenance already in progress.".into());
+        }
+        if self.machines.package_host(host.id)? != host {
+            return Err("Machine changed. Review again.".into());
+        }
+        let proxy = self.proxy.clone().ok_or("Desktop event loop unavailable")?;
+        let ticket = Uuid::new_v4();
+        let apply = proposal.is_some();
+        std::thread::Builder::new()
+            .name("ssh-package".into())
+            .spawn(move || {
+                let result = ssh_package::run(&host.endpoint, proposal.as_deref());
+                let _ = proxy.send_event(AppEvent::Package(ticket, host, apply, result));
+            })
+            .map_err(|_| "Cannot start SSH worker")?;
+        self.machines.package_busy = true;
+        Ok(ticket)
+    }
+
+    pub(super) fn package_finished(
+        &mut self,
+        ticket: Uuid,
+        host: SavedHost,
+        apply: bool,
+        result: Result<String, String>,
+        refresh: impl FnOnce(&mut Self, Uuid) -> Result<(), String>,
+    ) {
+        self.machines.package_busy = false;
+        if !apply {
+            // Esc, switching machines or another picker invalidates this review.
+            let choice = self
+                .state
+                .action_palette
+                .machine_picker
+                .as_ref()
+                .and_then(|picker| picker.choices.first());
+            let waiting = matches!(choice, Some(SessionAction::Machine {
+                choice: Choice::CancelProbe(id), ..
+            }) if *id == ticket);
+            if !waiting {
+                return;
+            }
+            self.state.action_palette.close();
+        }
+        let finish = || -> Result<(), String> {
+            let package = result?;
+            if self.machines.package_host(host.id)? != host {
+                return Err("Saved machine changed. Check package state manually.".into());
+            }
+            if apply {
+                self.show_toast(
+                    format!("{} installed · testing connection", ssh_package::VERSION),
+                    false,
+                );
+                return refresh(self, host.id);
+            }
+            let [old, arch, digest] = ssh_package::fields(&package)?;
+            let action = if old == "absent" {
+                "Install".into()
+            } else {
+                format!("Upgrade {old} to")
+            };
+            let label = format!(
+                "{action} {} · system package + dependencies",
+                ssh_package::VERSION
+            );
+            self.show_machine_picker(MachinePicker {
+                title: "Review SSH maintenance",
+                hint: "sudo apt-get · No daemon restart",
+                search: false,
+                choices: vec![
+                    row(Choice::Refresh, "Cancel"),
+                    row(
+                        Choice::Refresh,
+                        format!("{} · {}", host.endpoint, host.name),
+                    ),
+                    row(
+                        Choice::Refresh,
+                        format!("GitHub release · {arch} · SHA-256"),
+                    ),
+                    row(Choice::Refresh, &digest[..32]),
+                    row(Choice::Refresh, &digest[32..]),
+                    row(Choice::ApplyPackage(host.clone(), package), label),
+                ],
+            });
+            Ok(())
+        };
+        if let Err(error) = finish() {
+            self.show_toast(format!("{} · {error}", host.name), true);
+        }
+        self.request_redraw();
     }
 }
