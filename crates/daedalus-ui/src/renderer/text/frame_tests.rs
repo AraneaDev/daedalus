@@ -76,6 +76,7 @@ impl Frame {
 fn release_notes_once_tracks_only_frames_with_scrollable_notes() {
     let mut frame = Frame::new();
     frame.state.release_notes = Some(crate::state::ReleaseNotes {
+        session: uuid::Uuid::new_v4(),
         title: "What changed in Daedalus 1.0.0".into(),
         text: "Offline release notes\n".repeat(40),
         scroll: 0,

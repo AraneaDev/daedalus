@@ -10,6 +10,7 @@ use accesskit::{Node, NodeId, Role};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
+const RELEASE_NOTES: NodeId = NodeId(46);
 const FEEDBACK: NodeId = NodeId(50);
 
 pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
@@ -44,7 +45,7 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
             "{}. Use Up and Down to scroll. Escape closes.",
             notes.text
         ));
-        return Some((NodeId(46), dialog));
+        return Some((RELEASE_NOTES, dialog));
     }
     if overlay == Some(ActiveOverlay::StopWorkspace) {
         let title = state.stopping_workspace_title();
@@ -274,6 +275,19 @@ pub(super) fn append(
     search_geometry: (Option<Rect>, Option<u16>),
 ) -> NodeId {
     let focus = match id {
+        RELEASE_NOTES => {
+            let notes = state.release_notes.as_ref().expect("visible release notes");
+            let close = controls.register_release_notes(notes.session);
+            let (frame, [_, rect]) =
+                daedalus_ui::layout::overlays::confirmation_rects(width, height, scale);
+            node.set_bounds(super::bounds(frame));
+            let mut button = named(Role::Button, "Close");
+            button.set_bounds(super::bounds(rect));
+            button.add_action(accesskit::Action::Click);
+            node.push_child(close);
+            nodes.push((close, button));
+            close
+        }
         FEEDBACK => {
             use daedalus_ui::state::feedback::{Control, Layout};
             let draft = state.feedback.as_ref().expect("visible draft");

@@ -16,6 +16,11 @@ pub(super) fn translate(
         ActiveOverlay::Worktree => translate_worktree_modal_key(key, text, mods, is_macos),
         ActiveOverlay::ReleaseNotes => match key {
             Key::Named(NamedKey::Escape | NamedKey::Enter) => UiAction::ReleaseNotes(None),
+            Key::Named(NamedKey::Space)
+                if !mods.control_key() && !mods.alt_key() && !mods.super_key() =>
+            {
+                UiAction::ReleaseNotes(None)
+            }
             Key::Named(NamedKey::ArrowUp) => UiAction::ReleaseNotes(Some(-1)),
             Key::Named(NamedKey::ArrowDown) => UiAction::ReleaseNotes(Some(1)),
             Key::Named(NamedKey::PageUp) => UiAction::ReleaseNotes(Some(-6)),

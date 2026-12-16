@@ -27,6 +27,7 @@ fn replay(version: &str) -> io::Result<ReleaseNotes> {
         return Err(io::Error::other(format!("No release notes for {version}")));
     }
     Ok(ReleaseNotes {
+        session: uuid::Uuid::new_v4(),
         title: format!("What changed in Daedalus {version}"),
         text: notes,
         scroll: 0,

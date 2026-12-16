@@ -149,6 +149,8 @@ pub struct TerminalTabScope {
 
 #[derive(Debug)]
 pub struct ReleaseNotes {
+    /// Distinguish replays so delayed accessibility clicks cannot close a new dialog.
+    pub session: uuid::Uuid,
     pub title: String,
     pub text: String,
     pub scroll: usize,

@@ -11,6 +11,7 @@ pub(crate) struct ModalIds {
     close_modal: Option<(u64, NodeId)>,
     close_terminal: Option<(u64, NodeId)>,
     stop_workspace: Option<(u64, NodeId)>,
+    release_notes: Option<(uuid::Uuid, NodeId)>,
     local_prompt: Option<(uuid::Uuid, NodeId)>,
     search: Option<(u64, NodeId)>,
     dividers: Option<(WorkspaceId, Vec<daedalus_ui::layout::Divider>, NodeId)>,
@@ -19,6 +20,25 @@ pub(crate) struct ModalIds {
 }
 
 impl ModalIds {
+    pub(super) fn register_release_notes(
+        &mut self,
+        session: uuid::Uuid,
+        serial: &mut u64,
+    ) -> NodeId {
+        if let Some(id) = self.release_notes_close(session) {
+            return id;
+        }
+        let id = next_control_group(serial);
+        self.release_notes = Some((session, id));
+        id
+    }
+
+    pub(super) fn release_notes_close(&self, session: uuid::Uuid) -> Option<NodeId> {
+        self.release_notes
+            .filter(|(opened, _)| *opened == session)
+            .map(|(_, id)| id)
+    }
+
     pub(super) fn register_local_prompt(
         &mut self,
         approval: uuid::Uuid,

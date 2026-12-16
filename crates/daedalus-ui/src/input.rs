@@ -1455,6 +1455,27 @@ mod tests {
     }
 
     #[test]
+    fn release_notes_space_activates_close_without_intercepting_shortcuts() {
+        let space = |mods| {
+            translate_overlay_key(
+                &named_key(NamedKey::Space),
+                Some(" "),
+                mods,
+                Some(ActiveOverlay::ReleaseNotes),
+                false,
+            )
+        };
+        assert_eq!(space(ModifiersState::empty()), UiAction::ReleaseNotes(None));
+        for modifier in [
+            ModifiersState::CONTROL,
+            ModifiersState::ALT,
+            ModifiersState::SUPER,
+        ] {
+            assert_eq!(space(modifier), UiAction::Ignore);
+        }
+    }
+
+    #[test]
     fn search_mode_captures_query_ime_navigation_and_cancel() {
         assert_eq!(
             translate_search_key(
