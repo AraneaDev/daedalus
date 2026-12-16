@@ -523,12 +523,24 @@ impl Registry {
         merged_env.extend(pane_env);
 
         let resume = Session::recognize(role, command.as_deref());
+        let scope = |provider: &str| {
+            crate::recovery::Scope::capture(
+                workspace_id,
+                pane_id,
+                &root_dir,
+                cwd.as_deref().unwrap_or(&root_dir),
+                provider,
+                &merged_env,
+            )
+        };
+        let binding = resume.and_then(|session| scope(session.provider())?.bind(session));
         let reporter = crate::agent_detector::session_provider(role, command.as_deref())
             .filter(|_| resume.is_none())
-            .map(|provider| {
+            .and_then(|provider| scope(provider).map(|scope| (provider, scope)))
+            .map(|(provider, scope)| {
                 let token = uuid::Uuid::new_v4();
                 merged_env.insert("DAEDALUS_SESSION_TOKEN".into(), token.to_string());
-                (provider, token)
+                (provider, token, scope)
             });
         let selected = cwd
             .as_deref()
@@ -650,6 +662,7 @@ impl Registry {
                 resume,
                 history: String::new(),
                 reporter,
+                binding,
                 previous: String::new(),
                 excluded: false,
                 captured: None,

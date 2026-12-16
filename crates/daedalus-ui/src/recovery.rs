@@ -258,6 +258,10 @@ impl DaedalusApp {
                     let Some(session) = &e.resume else { return };
                     lines(&mut rows, session);
                     lines(&mut rows, &e.cwd);
+                    lines(
+                        &mut rows,
+                        "Check the provider’s signed-in account before resuming.",
+                    );
                 }
                 if !e.history.is_empty() {
                     rows.push(row(
@@ -281,6 +285,11 @@ impl DaedalusApp {
             }
             Fresh(pane_id) | ConfirmOpen { pane_id, .. } => {
                 let resume = matches!(choice, ConfirmOpen { resume: true, .. });
+                if resume && !palette.session_actions.as_ref().is_some_and(|rows| {
+                    rows.iter().any(|row| matches!(row, SessionAction::Recovery { choice: offered, .. } if *offered == choice))
+                }) {
+                    return;
+                }
                 let Some(e) =
                     entry(pane_id).filter(|e| e.available && (!resume || e.resume.is_some()))
                 else {

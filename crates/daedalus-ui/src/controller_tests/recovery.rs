@@ -358,3 +358,27 @@ fn agy_confirmation_is_cancelled_on_escape_or_machine_change() {
         );
     }
 }
+
+#[test]
+fn resume_provider_identity_cancel_invalidates_confirmation_and_confirm_sends_once() {
+    let state = saved();
+    let pane_id = state.entries[0].pane_id;
+    let (mut w, _) = load(state);
+    let confirm = ConfirmOpen {
+        pane_id,
+        resume: true,
+    };
+    choose(&mut w, Inspect(pane_id));
+    choose(&mut w, Resume(pane_id));
+    choose(&mut w, Inspect(pane_id));
+    w.app.activate_recovery(confirm);
+    assert!(w.idle());
+    choose(&mut w, Resume(pane_id));
+    choose(&mut w, confirm);
+    assert!(matches!(
+        request(&w).0,
+        ActionRequest::RecoveryOpen { resume: true, .. }
+    ));
+    w.app.activate_recovery(confirm);
+    assert!(w.idle());
+}

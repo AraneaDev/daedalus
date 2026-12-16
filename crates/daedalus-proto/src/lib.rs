@@ -16,6 +16,7 @@ pub mod remote;
 pub mod rpc;
 mod runtime_paths;
 mod setup_recipes;
+pub use setup_recipes::{diagnostic_executables, diagnostic_provider};
 pub mod task_tree;
 pub mod terminal_grid;
 pub mod transport;

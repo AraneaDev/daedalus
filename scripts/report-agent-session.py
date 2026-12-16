@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import sys
 import uuid
@@ -34,7 +35,8 @@ def main():
     }
     message = (json.dumps(report) + "\n").encode()
     if os.name == "nt":
-        if not endpoint.startswith("\\\\.\\pipe\\"):
+        endpoint = endpoint.replace("/", "\\")
+        if not re.fullmatch(r"\\\\\.\\pipe\\[\w.-]+", endpoint):
             raise ValueError
         with open(endpoint, "r+b", buffering=0) as pipe:
             pipe.write(message)
@@ -48,6 +50,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RecursionError):
         # Hook stderr must never contain a token, provider input or transcript.
         print("Daedalus could not report this session.", file=sys.stderr)
