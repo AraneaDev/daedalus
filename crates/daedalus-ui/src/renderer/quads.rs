@@ -266,7 +266,7 @@ impl QuadPipeline {
             instance_buffer,
             instance_capacity: INITIAL_INSTANCE_CAPACITY,
             instance_count: 0,
-            is_srgb: format.is_srgb(),
+            is_srgb: format.has_srgb_suffix(),
         }
     }
 
@@ -378,6 +378,7 @@ mod tests {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&Default::default());
             let instances = vec![

@@ -174,6 +174,7 @@ impl GpuRenderer {
                     experimental_features: wgpu::ExperimentalFeatures::disabled(),
                     memory_hints: wgpu::MemoryHints::Performance,
                     trace: wgpu::Trace::Off,
+                    default_queue: Default::default(),
                 })
                 .await
                 .map_err(|err| format!("failed to request GPU device: {err}"))?;
@@ -186,7 +187,7 @@ impl GpuRenderer {
             .formats
             .iter()
             .copied()
-            .find(wgpu::TextureFormat::is_srgb)
+            .find(wgpu::TextureFormat::has_srgb_suffix)
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| "surface reported no supported texture formats".to_string())?;
 
@@ -405,7 +406,7 @@ impl GpuRenderer {
             });
 
         let clear_color =
-            rgba_to_wgpu_clear_color(self.theme.bg_window, self.config.format.is_srgb());
+            rgba_to_wgpu_clear_color(self.theme.bg_window, self.config.format.has_srgb_suffix());
 
         let draw = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView| {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
