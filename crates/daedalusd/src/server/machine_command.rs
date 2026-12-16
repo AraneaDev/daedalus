@@ -58,6 +58,14 @@ fn local_drive_path(path: &str) -> bool {
         if drive.is_ascii_alphabetic() && !rest.contains(&b':'))
 }
 
+#[cfg(windows)]
+fn pin_command_paths(
+    command: &MachineCommand,
+) -> Result<super::machine_windows::CommandPaths, ProtoError> {
+    super::machine_windows::command_paths(Path::new(&command.argv[0]), Path::new(&command.directory))
+        .map_err(|_| ProtoError::InvalidRequest("Use existing, exact-case paths on fixed local drives without junctions or symbolic links.".into()))
+}
+
 impl Review {
     pub(super) fn prepare(
         registry: &Registry,
@@ -100,6 +108,8 @@ impl Review {
                 "Windows commands require a drive-qualified path to a native .exe.".into(),
             ));
         }
+        #[cfg(windows)]
+        drop(pin_command_paths(&command)?);
         Ok(Self {
             command,
             instance: instance.to_owned(),
@@ -139,9 +149,12 @@ pub(super) async fn confirm(
     review: Option<Review>,
     challenge: Uuid,
 ) -> Result<ResponsePayload, ProtoError> {
-    let command = review
-        .ok_or_else(denied)?
-        .consume(registry, grant, challenge)?;
+    let review = review.ok_or_else(denied)?;
+    // Reopen after interactive review and keep both paths pinned through
+    // process creation. Recheck the grant, policy and deadline before launch.
+    #[cfg(windows)]
+    let _paths = pin_command_paths(&review.command)?;
+    let command = review.consume(registry, grant, challenge)?;
     crate::process::one_shot::run(command)
         .await
         .map(ResponsePayload::MachineCommandOutput)
@@ -195,6 +208,70 @@ mod owner_command_bound {
                 .open("marker")
                 .unwrap();
             file.write_all(b"$literal").unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn junction_swap_after_review_blocks_both_command_paths() {
+        use crate::{
+            persistence::StateStore,
+            shell_integration::ShellIntegration,
+            supervisor::{IsolationMode, Supervisor},
+        };
+        use daedalus_proto::actions::ActionOrigin;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root =
+            daedalus_proto::strip_windows_verbatim_prefix(dir.path().canonicalize().unwrap());
+        protect_fixture(&root);
+        let policy = root.join("state.commands.json");
+        fs::write(&policy, r#"{"machine":"lab","enabled":true}"#).unwrap();
+        protect_fixture(&policy);
+        let registry = Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::WindowsProcessTree),
+            ShellIntegration::prepare(&root).unwrap(),
+            tokio::sync::broadcast::channel(16).0,
+            Some(StateStore::acquire(root.join("state")).unwrap()),
+        );
+        let owner = Grant::full(ActionOrigin::HumanAuthenticated);
+        let alias = root.join("bin");
+        fs::create_dir(&alias).unwrap();
+        let file = alias.join("tool.exe");
+        fs::write(&file, b"fixture").unwrap();
+        fs::hard_link(&file, root.join("tool.exe")).unwrap();
+        let prepare = |program: &Path, directory: &Path| {
+            Review::prepare(
+                &registry,
+                owner,
+                MachineCommand {
+                    machine: "lab".into(),
+                    directory: directory.to_str().unwrap().into(),
+                    argv: vec![program.to_str().unwrap().into()],
+                    timeout_seconds: 3,
+                },
+            )
+        };
+        let executable = prepare(&file, &root).unwrap();
+        let directory = prepare(&root.join("tool.exe"), &alias).unwrap();
+        fs::rename(&alias, root.join("original")).unwrap();
+        assert!(
+            std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J", "bin", "original"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(alias.join("tool.exe").is_file());
+        assert!(prepare(&file, &root).is_err());
+        assert!(prepare(&root.join("tool.exe"), &alias).is_err());
+        for review in [executable, directory] {
+            let challenge = review.challenge;
+            assert!(matches!(
+                confirm(&registry, owner, Some(review), challenge).await,
+                Err(ProtoError::InvalidRequest(_))
+            ));
         }
     }
 

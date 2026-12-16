@@ -21,7 +21,9 @@ saved SSH host whose token environment variable holds that credential.
 For a [named server](reference/cli.md#machine-files), provision its owner
 credential first and pass `--server NAME --owner` before `machine-command`.
 On Windows, use an absolute local `.exe` path and pass `--directory` with
-a drive-qualified local path. Place the private policy next to the selected
+a drive-qualified local path. Use exact case, an uppercase drive letter and
+backslashes. Both paths must be on fixed local drives without junctions or
+symbolic links. Place the private policy next to the selected
 instance's state file. Disable permission inheritance on the policy and
 its directory and grant access only to the daemon account.
 
@@ -39,7 +41,7 @@ Remove the file or set `enabled` to false to prevent
 new executions. File permissions granted through machine file access do
 not enable commands.
 
-Use `--directory /absolute/path` before `--` to choose the working directory
+On Unix, use `--directory /absolute/path` before `--` to choose the working directory
 (default `/`). The program runs directly with only `PATH=/usr/bin:/bin`, closed
 input, no PTY and no saved session. Use an absolute executable and at most
 256 argument strings including the executable, totaling at most 32 KiB.

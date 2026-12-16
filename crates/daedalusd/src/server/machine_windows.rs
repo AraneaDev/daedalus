@@ -87,6 +87,13 @@ pub(super) fn valid(path: &Path) -> bool {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Directory,
+    Content,
+    Executable,
+}
+
 // Keep the entire chain open without FILE_SHARE_DELETE so a checked ancestor
 // cannot be moved out from under an upload.
 #[derive(Clone)]
@@ -99,7 +106,12 @@ impl Directory {
         self.ancestors.last().expect("drive root")
     }
     fn open(path: &Path) -> Result<Self, ProtoError> {
-        if !valid(path) {
+        Self::open_directory(path, false)
+    }
+
+    fn open_directory(path: &Path, allow_root: bool) -> Result<Self, ProtoError> {
+        let root_only = matches!(path.as_os_str().as_encoded_bytes(), [drive, b':', b'\\'] if drive.is_ascii_uppercase());
+        if !(valid(path) || allow_root && root_only) {
             return Err(denied());
         }
         let root = &path.to_str().ok_or_else(denied)?[..3];
@@ -114,7 +126,7 @@ impl Directory {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(root)
             .map_err(|_| denied())?;
-        check(&file, Path::new(root), true)?;
+        check(&file, Path::new(root), Entry::Directory)?;
         // A grant can live on a different volume than its policy. Mount points
         // below this root are rejected during the component walk.
         let mut flags = 0;
@@ -155,7 +167,7 @@ impl Directory {
     }
 
     fn descend(&mut self, name: &Path, create: bool) -> Result<Option<()>, ProtoError> {
-        let Some(file) = self.child(name, true, create)? else {
+        let Some(file) = self.child(name, Entry::Directory, create)? else {
             return Ok(None);
         };
         self.path.push(name);
@@ -171,12 +183,8 @@ impl Directory {
         Ok(dir)
     }
 
-    fn child(
-        &self,
-        name: &Path,
-        directory: bool,
-        create: bool,
-    ) -> Result<Option<File>, ProtoError> {
+    fn child(&self, name: &Path, entry: Entry, create: bool) -> Result<Option<File>, ProtoError> {
+        let directory = entry == Entry::Directory;
         if !name.to_str().is_some_and(component) {
             return Err(denied());
         }
@@ -242,7 +250,7 @@ impl Directory {
             }
             // SAFETY: the successful call transfers one owned file handle.
             let file = unsafe { File::from_raw_handle(raw) };
-            let checked = check(&file, &self.path.join(name), directory);
+            let checked = check(&file, &self.path.join(name), entry);
             if !create {
                 checked?;
                 return Ok(Some(file));
@@ -264,7 +272,9 @@ impl Directory {
                 // delete sharing. Reopen through the pinned parent and require
                 // the same private directory before continuing the walk.
                 drop(file);
-                let pinned = self.child(name, true, false)?.ok_or_else(denied)?;
+                let pinned = self
+                    .child(name, Entry::Directory, false)?
+                    .ok_or_else(denied)?;
                 if file_identity(&pinned)? != created {
                     return Err(denied());
                 }
@@ -298,12 +308,12 @@ fn final_name(file: &File, flags: u32) -> Result<String, ProtoError> {
     String::from_utf16(&buffer[..len]).map_err(|_| denied())
 }
 
-fn check(file: &File, path: &Path, directory: bool) -> Result<(), ProtoError> {
+fn check(file: &File, path: &Path, entry: Entry) -> Result<(), ProtoError> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: info is writable and the handle remains borrowed.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
         || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (!directory && info.nNumberOfLinks != 1)
+        || (entry == Entry::Content && info.nNumberOfLinks != 1)
         || final_name(file, 0)?.strip_prefix(r"\\?\") != path.to_str()
     {
         return Err(denied());
@@ -347,7 +357,23 @@ pub(super) fn resolve(root: &Path, parent: &Path) -> Result<(Directory, PathBuf)
 }
 
 pub(super) fn open_content(dir: &Directory, name: &Path) -> Result<File, ProtoError> {
-    dir.child(name, false, false)?.ok_or_else(denied)
+    dir.child(name, Entry::Content, false)?.ok_or_else(denied)
+}
+
+pub(super) type CommandPaths = (Directory, File, Directory);
+
+/// Pin the paths passed to CreateProcess. System binaries may have hard
+/// links, but every component must still be local and free of reparse points.
+pub(super) fn command_paths(program: &Path, cwd: &Path) -> Result<CommandPaths, ProtoError> {
+    if !valid(program) {
+        return Err(denied());
+    }
+    let parent = Directory::open_directory(program.parent().ok_or_else(denied)?, true)?;
+    let name = Path::new(program.file_name().ok_or_else(denied)?);
+    let executable = parent
+        .child(name, Entry::Executable, false)?
+        .ok_or_else(denied)?;
+    Ok((parent, executable, Directory::open_directory(cwd, true)?))
 }
 
 fn with_user<T>(f: impl FnOnce(PSID) -> Result<T, ProtoError>) -> Result<T, ProtoError> {
@@ -467,7 +493,7 @@ impl<'a> Temporary<'a> {
     pub(super) fn new(dir: &'a Directory) -> Result<Self, ProtoError> {
         let name = format!(".daedalus-{}", uuid::Uuid::new_v4());
         let file = dir
-            .child(Path::new(&name), false, true)?
+            .child(Path::new(&name), Entry::Content, true)?
             .ok_or_else(denied)?;
         Ok(Self {
             dir,
