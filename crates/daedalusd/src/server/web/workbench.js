@@ -460,7 +460,7 @@ const {
   terminal, currentTerminalGrid, invalidateTerminalNavigation, captureTerminalHistoryRequest,
   captureTerminalNavigation, resetPaneState, terminalSelectionRange, selectedTerminalText, drawTerminal,
   reconcileTerminalRows, terminalGridSize, updateTerminalMeta, followLive, followLiveForInput, resetHistory,
-  pollTerminal, scrollHistory, showTerminalRow, metrics, terminalViewportSize, terminalSize, scheduleResize,
+  pollTerminal, scrollHistory, copyHistoryPage, showTerminalRow, metrics, terminalViewportSize, terminalSize, scheduleResize,
   resizeOwnedTerminal,
 } = createTerminalView({
   session, sessionId, screen, viewport, capture, execute, rpc, request, announce, refreshWorkspace,
@@ -542,6 +542,8 @@ const { toggleSearch, clearFindResults, savedCaseSensitive } = createTerminalFin
 });
 
 const terminalInput = createTerminalInput({
+  terminal, drawTerminal, copyHistoryPage,
+  openTerminalMenu: () => showTerminalMenu(),
   screen, viewport, capture,
   currentPane: () => session.paneId,
   currentGrid: () => terminal.grid,

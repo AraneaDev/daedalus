@@ -6,6 +6,7 @@ export function createTerminalMenu({
   let menuPane;
   let menuNavigation;
   let menuSelection;
+  let sendRightClick;
   let terminalMenuOpening = 0;
   function terminalMenuIsCurrent() {
     return byId("terminal-menu").open && paneId() === menuPane && menuNavigation?.() && Boolean(paneSummary());
@@ -40,6 +41,8 @@ export function createTerminalMenu({
     menuNavigation = captureTerminalNavigation(workspaceId());
     const text = selectedTerminalText();
     menuSelection = text === null ? null : { text, isCurrent: menuNavigation };
+    sendRightClick = !terminalInput.rightClickProgram();
+    byId("right-click-route").textContent = sendRightClick ? "Send right-click to program" : "Open menu on right-click";
     byId("copy-selection").disabled = !menuSelection;
     const exited = typeof pane.status !== "string";
     const inputBlocked = exited || terminalInput.isCopyMode();
@@ -58,6 +61,11 @@ export function createTerminalMenu({
     terminalMenuChoices.querySelector(terminalMenuRowSelector)?.focus();
   }
   on("terminal-tools", "click", showTerminalMenu);
+  on("right-click-route", "click", () => {
+    if (rejectStaleTerminalMenu()) return;
+    byId("terminal-menu").close();
+    terminalInput.setRightClickProgram(sendRightClick);
+  });
   on("interrupt", "click", () => {
     if (rejectStaleTerminalMenu()) return;
     byId("terminal-menu").close();

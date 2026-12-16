@@ -51,6 +51,11 @@ impl DaedalusApp {
         if let Some(rows) = rendered_rows {
             pane.set_rendered_rows(rows);
         }
+        if pane.in_copy_mode() {
+            self.run_copy_action(pane_id, daedalus_ui::pane_view::CopyAction::Scroll(delta));
+            self.request_redraw();
+            return;
+        }
         let delta = pane.scroll_shifted_live(delta);
         if delta > 0 && !pane.has_history_page_bounds() {
             // Older daemons omit history length from deltas. Let the daemon clamp the request.

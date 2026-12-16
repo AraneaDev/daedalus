@@ -85,6 +85,7 @@ export function createTerminalView({
   }
 
   function selectedTerminalText(output = screen) {
+    if (output === screen && terminal.copy) return terminal.copy.text();
     const range = terminalSelectionRange(output);
     if (!range) return null;
     const parts = [];
@@ -116,7 +117,7 @@ export function createTerminalView({
       return;
     }
     renderDeferred = false;
-    const rows = terminal.history ?? grid.rows_data;
+    const rows = terminal.copy?.rows ?? terminal.history ?? grid.rows_data;
     const highlights = terminal.matches.length ? new Map(rows.filter(Boolean).map((row) => [row.abs_row, []])) : null;
     if (highlights) {
       terminal.matches.forEach((match, index) => {
@@ -125,7 +126,7 @@ export function createTerminalView({
         }
       });
     }
-    reconcileTerminalRows(screen, rows, capture, terminal.history ? null : grid.cursor, highlights);
+    reconcileTerminalRows(screen, rows, capture, terminal.copy || terminal.history ? null : grid.cursor, highlights);
     if (terminal.revealCursor && !terminal.history) {
       const request = terminal.historyRequest;
       // Text entry can scroll the hidden input into view after its event handler.
@@ -291,6 +292,7 @@ export function createTerminalView({
       resetHistory();
     }
     terminal.grid = grid;
+    terminal.copy?.checkGrid();
     updateTerminalMeta();
     if (update.snapshot || update.deltas.length) {
       drawTerminal();
@@ -406,6 +408,32 @@ export function createTerminalView({
       anchoredHistoryCapability = lookup;
     }
     return anchoredHistoryCapability.result;
+  }
+
+  async function copyHistoryPage(grid, first, offset, isCurrent, needOlder = false) {
+    const anchored = await supportsAnchoredHistory();
+    if (!isCurrent()) return null;
+    const args = { pane_id: grid.pane_id, count: 256 };
+    if (!anchored) {
+      // With a full scrollback buffer the length no longer tells us how far
+      // output moved. Try the adjacent older page once, overlapping one row.
+      for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
+        const result = rpc(await execute("terminal.scrollback", {
+          ...args, offset_from_bottom: offset,
+        }), "ScrollbackRows");
+        if (result.pane_id !== grid.pane_id) return null;
+        const index = result.rows.findIndex((row) => row.abs_row === first);
+        if (index >= (needOlder ? 1 : 0)) return result.rows;
+        if (result.rows.length < 2 || result.page?.oldest_offset <= offset) break;
+        offset += result.rows.length - 1;
+      }
+      return null;
+    }
+    const result = rpc(await execute("terminal.scrollback_at", {
+      ...args, abs_row: first, history_generation: grid.history_generation,
+    }), "ScrollbackAt");
+    return result.pane_id === grid.pane_id && result.history_generation === grid.history_generation
+      ? result.rows : null;
   }
 
   function hasLiveRow(row) {
@@ -576,7 +604,7 @@ export function createTerminalView({
     terminal, currentTerminalGrid, invalidateTerminalNavigation, captureTerminalHistoryRequest,
     captureTerminalNavigation, resetPaneState, terminalSelectionRange, selectedTerminalText, drawTerminal,
     reconcileTerminalRows, terminalGridSize, updateTerminalMeta, followLive, followLiveForInput, resetHistory,
-    pollTerminal, scrollHistory, showTerminalRow, metrics, terminalViewportSize, terminalSize, scheduleResize,
+    pollTerminal, scrollHistory, copyHistoryPage, showTerminalRow, metrics, terminalViewportSize, terminalSize, scheduleResize,
     resizeOwnedTerminal,
   };
 }
