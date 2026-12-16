@@ -3,6 +3,7 @@ mod capture;
 mod footer_widget;
 mod frame_quads;
 mod image_preview;
+mod inline_image;
 mod overlay_quads;
 mod paint;
 mod pane;
@@ -514,6 +515,7 @@ pub(crate) mod tests {
 
         let red = Color::Rgb(200, 30, 30);
         let row = GridRow {
+            images: Vec::new(),
             links: Vec::new(),
             wraps: false,
             wrap_column: None,

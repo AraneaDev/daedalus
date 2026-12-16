@@ -1,5 +1,5 @@
 import { printedTerminalLinks } from "./workbench-terminal-links.js";
-import { rowNode } from "./workbench-terminal-render.js";
+import { rowNode, terminalImageBudget } from "./workbench-terminal-render.js";
 import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import { byId, on } from "./workbench-ui.js";
 
@@ -162,6 +162,7 @@ export function createTerminalView({
       imagePath: focused.dataset.previewImage,
     } : null;
     const printedLinks = printedTerminalLinks(rows);
+    const admitImages = terminalImageBudget();
     rows.forEach((row, index) => {
       if (!row) return;
       const column = cursor?.visible && index === cursor.row ? cursor.col : null;
@@ -170,9 +171,12 @@ export function createTerminalView({
       const links = printedLinks.get(row);
       const printed = links ? JSON.stringify(links) : null;
       const old = output.children[index];
-      if (old?.row === row && old.cursor === column && old.highlight === highlight && old.printed === printed) return;
-      const node = rowNode(row, column, spans, links);
-      Object.assign(node, { row, cursor: column, highlight, printed });
+      const count = admitImages(row);
+      const remaining = count ? rows.length - index : 0;
+      if (old?.row === row && old.imageCount === count && old.remaining === remaining
+        && old.cursor === column && old.highlight === highlight && old.printed === printed) return;
+      const node = rowNode(row, column, spans, links, count, remaining);
+      Object.assign(node, { row, cursor: column, highlight, printed, imageCount: count, remaining });
       if (old) old.replaceWith(node);
       else output.append(node);
     });

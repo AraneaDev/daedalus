@@ -1,6 +1,9 @@
 pub mod builtin;
 #[cfg(feature = "ghostty-vt")]
 pub mod ghostty;
+mod graphics;
+#[cfg(test)]
+mod graphics_tests;
 mod program_status;
 mod runner;
 mod search;

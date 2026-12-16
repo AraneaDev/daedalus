@@ -93,6 +93,7 @@ fn search_rejects_stale_results_and_routes_input_and_scrollback_to_the_selected_
         cursor: Default::default(),
         rows_data: (0..24)
             .map(|n| GridRow {
+                images: Vec::new(),
                 links: Vec::new(),
                 wraps: false,
                 wrap_column: None,
@@ -222,6 +223,7 @@ fn tall_terminal_find_and_scrolling_share_the_bounded_history_page() {
     ws.panes[0].rows = 400;
     w.app.state.set_workspaces(vec![ws]);
     let row = |index: u16, abs_row: u64| GridRow {
+        images: Vec::new(),
         row_index: index,
         abs_row,
         wraps: false,
@@ -343,6 +345,7 @@ fn anchored_find_survives_a_deferred_snapshot_and_refreshes_for_resize() {
         w.app
             .handle_daemon_event(UiEvent::AnchoredScrollbackCapability(true));
         let row = |abs_row| GridRow {
+            images: Vec::new(),
             abs_row,
             row_index: 0,
             wraps: false,
@@ -512,6 +515,7 @@ fn capped_terminal_history_navigation_uses_the_returned_page_offsets() {
                 newer_offset: newer,
             }),
             rows: vec![daedalus_proto::GridRow {
+                images: Vec::new(),
                 abs_row: (56 - offset) as u64,
                 row_index: 0,
                 cells: Vec::new(),
@@ -621,6 +625,7 @@ fn advertised_history_find_requests_an_anchored_page_and_ignores_retired_replies
     let generation = search.generation;
     let view = w.app.state.panes.get_mut(&pane_id).unwrap();
     view.viewport_rows.push(GridRow {
+        images: Vec::new(),
         abs_row: 9000,
         ..test_grid_row()
     });
@@ -654,6 +659,7 @@ fn advertised_history_find_requests_an_anchored_page_and_ignores_retired_replies
         offset_from_bottom,
         page: None,
         rows: vec![GridRow {
+            images: Vec::new(),
             abs_row: 103,
             ..test_grid_row()
         }],
@@ -691,6 +697,7 @@ fn advertised_history_find_requests_an_anchored_page_and_ignores_retired_replies
 
     fn test_grid_row() -> GridRow {
         GridRow {
+            images: Vec::new(),
             abs_row: 0,
             row_index: 0,
             cells: Vec::new(),

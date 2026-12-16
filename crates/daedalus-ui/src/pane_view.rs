@@ -228,6 +228,7 @@ impl PaneViewState {
             if idx >= self.viewport_rows.len() {
                 for fill_idx in self.viewport_rows.len()..=idx {
                     self.viewport_rows.push(GridRow {
+                        images: Vec::new(),
                         links: Vec::new(),
                         wraps: false,
                         wrap_column: None,

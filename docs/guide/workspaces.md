@@ -655,3 +655,21 @@ The title follows the focused terminal in the desktop window or browser tab.
 Values are plain text. Control characters are stripped and output is limited to
 256 characters. The client sends no title commands to the shell. Paths in a title
 can be visible to others during screen sharing.
+
+## Inline terminal graphics
+
+Applications using the Kitty graphics protocol can send images directly to a terminal.
+The desktop and browser clip each image to its pane. Copying terminal text leaves the
+image out. The desktop samples large images to limit drawing work.
+
+Use direct transfers (`t=d`) with RGB, RGBA or PNG data. The terminal accepts transmit,
+display, query and delete commands, including chunked transfers. Specify cell columns
+and rows for predictable sizing. Without them it assumes an 8 by 16 pixel cell.
+Placements follow absolute rows. Reflow and partial scrolling regions can shift content
+relative to an image.
+
+Each terminal supports up to 64 stored images and 64 placements. A single image can
+occupy up to 1,048,576 pixels, with at most 2048 pixels per side. Visible placements
+share a 2 MiB encoded budget and a 4,194,304 pixel budget. External files, shared
+memory, compressed transfers, animation, cropping, stacking and virtual placements
+are unsupported.

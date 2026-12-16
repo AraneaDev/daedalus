@@ -90,7 +90,22 @@ impl LinkSpan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineImage {
+    pub id: u32,
+    pub col: u16,
+    pub cols: u16,
+    pub rows: u16,
+    /// Number of placement rows above the first row in this window.
+    pub row_offset: u16,
+    /// Base64 encoded RGBA8 PNG, normalized by the terminal engine.
+    pub png: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GridRow {
+    /// Placements anchored to their first visible row in this window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<InlineImage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<LinkSpan>,
     #[serde(default)]

@@ -320,6 +320,7 @@ fn pointer_drag_selects_cells_from_a_visible_terminal_row() {
     let app = &mut workbench.app;
     app.state.set_workspaces(vec![ws]);
     app.state.panes.get_mut(&agent).unwrap().viewport_rows = vec![GridRow {
+        images: Vec::new(),
         row_index: 0,
         abs_row: 42,
         wraps: false,
@@ -367,6 +368,7 @@ fn terminal_copy_and_paste_use_the_real_clipboard_and_focused_pane() {
 
     let pane = workbench.app.state.panes.get_mut(&agent).unwrap();
     pane.viewport_rows = vec![GridRow {
+        images: Vec::new(),
         row_index: 0,
         abs_row: 0,
         wraps: false,
