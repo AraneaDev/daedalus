@@ -1,5 +1,8 @@
 //! Snapshot the catalog when the palette opens. A monitor update must never
 //! move a different host under a pending Enter or accessibility activation.
+mod launchers;
+pub(super) mod login;
+pub(super) mod servers;
 use super::{AppEvent, DaedalusApp, host_runtime::MachineRow, ssh_package};
 use daedalus_proto::{
     AgentState, PaneStatus,
@@ -81,6 +84,14 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
                 edits.push(row(
                     Choice::Test(id),
                     format!("Test connection · Refresh SSH credentials · {name}"),
+                ));
+                edits.push(row(
+                    Choice::Servers(Some(id)),
+                    format!("Named servers · {name}"),
+                ));
+                edits.push(row(
+                    Choice::Login(id),
+                    format!("Sign in with system SSH and check installation · {name}"),
                 ));
                 edits.push(row(
                     Choice::Maintenance(id),
@@ -168,7 +179,9 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
 impl DaedalusApp {
     pub(super) fn open_machines(&mut self) {
         self.reload_machines();
-        let choices = machine_choices(self.machine_rows());
+        let mut choices = machine_choices(self.machine_rows());
+        self.append_launcher_choices(&mut choices);
+        choices.push(row(Choice::Servers(None), "Named servers · This computer"));
         self.show_machine_picker(MachinePicker {
             title: "Machines",
             hint: "Search machines, workspaces, pane IDs or actions",
@@ -227,9 +240,38 @@ impl DaedalusApp {
                 workspace,
                 pane,
             } => self.choose_machine(id, connection, workspace, pane),
-            Choice::Maintenance(id) => {
+            Choice::Launcher(action) => self.run_launcher(*action, value)?,
+            Choice::Servers(id) => self.start_servers(
+                id.map(|id| self.machines.package_host(id)).transpose()?,
+                None,
+            )?,
+            Choice::ReviewServer(id, server) => self.review_server(id, *server)?,
+            Choice::DeleteServer(id, server) => self.start_servers(id, Some(*server))?,
+            Choice::Login(id) => {
                 let host = self.machines.package_host(id)?;
-                let ticket = self.start_package(host, None)?;
+                self.show_machine_picker(MachinePicker {
+                    title: "Review SSH sign-in",
+                    hint: "Enter secrets only in the system terminal. Installation needs a separate review.",
+                    search: false,
+                    choices: vec![
+                        row(Choice::Refresh,"Cancel"),
+                        row(Choice::ConfirmLogin(host.clone()),format!("Sign in and check installation · {} · {}", host.name,host.endpoint)),
+                    ]
+                });
+            }
+            Choice::ConfirmLogin(_) | Choice::Maintenance(_) => {
+                let (id, interactive) = match &choice {
+                    Choice::ConfirmLogin(approved) => {
+                        if self.machines.package_host(approved.id)? != *approved {
+                            return Err("Machine changed. Review sign-in again.".into());
+                        }
+                        (approved.id, true)
+                    }
+                    Choice::Maintenance(id) => (*id, false),
+                    _ => unreachable!(),
+                };
+                let host = self.machines.package_host(id)?;
+                let ticket = self.start_package(host, None, interactive)?;
                 self.show_machine_picker(MachinePicker {
                     title: "Checking SSH package",
                     hint: "Reading version and release checksum",
@@ -237,9 +279,13 @@ impl DaedalusApp {
                     choices: vec![row(Choice::CancelProbe(ticket), "Cancel")],
                 });
             }
-            Choice::CancelProbe(_) => self.open_machines(),
+            Choice::CancelServers(_) => self.open_machines(),
+            Choice::CancelProbe(_) => {
+                self.machines.login = None;
+                self.open_machines();
+            }
             Choice::ApplyPackage(host, package) => {
-                self.start_package(host, Some(package))?;
+                self.start_package(host, Some(package), false)?;
                 self.show_toast("Installing via SSH…", false);
             }
             Choice::Test(id) => self.test_machine(id)?,
@@ -360,7 +406,35 @@ impl DaedalusApp {
 }
 
 impl DaedalusApp {
-    fn start_package(&mut self, host: SavedHost, proposal: Option<String>) -> Result<Uuid, String> {
+    pub(super) fn cancel_closed_login(&mut self) {
+        if self.machines.login.is_some()
+            && !self
+                .state
+                .action_palette
+                .machine_picker
+                .as_ref()
+                .is_some_and(|picker| {
+                    picker.choices.iter().any(|entry| {
+                        matches!(
+                            entry,
+                            SessionAction::Machine {
+                                choice: Choice::CancelProbe(_) | Choice::ApplyPackage(..),
+                                ..
+                            }
+                        )
+                    })
+                })
+        {
+            self.machines.login = None;
+        }
+    }
+
+    fn start_package(
+        &mut self,
+        host: SavedHost,
+        proposal: Option<String>,
+        interactive: bool,
+    ) -> Result<Uuid, String> {
         if self.machines.package_busy {
             return Err("SSH maintenance already in progress.".into());
         }
@@ -370,11 +444,35 @@ impl DaedalusApp {
         let proxy = self.proxy.clone().ok_or("Desktop event loop unavailable")?;
         let ticket = Uuid::new_v4();
         let apply = proposal.is_some();
+        if !apply {
+            self.machines.login = interactive
+                .then(|| login::Session::new(&host))
+                .transpose()?;
+        }
+        let session = self.machines.login.as_ref().map(login::Session::worker);
+        let token = host
+            .token_env
+            .as_ref()
+            .and_then(|name| self.machines.tokens.get(name))
+            .cloned();
+        let keep_alive = if apply {
+            self.machines.login.take()
+        } else {
+            None
+        };
         std::thread::Builder::new()
             .name("ssh-package".into())
             .spawn(move || {
-                let result = ssh_package::run(&host.endpoint, proposal.as_deref());
-                let _ = proxy.send_event(AppEvent::Package(ticket, host, apply, result));
+                let _keep_alive = keep_alive;
+                let mut daemon = None;
+                let result = login::run(
+                    &host,
+                    proposal.as_deref(),
+                    session.as_ref(),
+                    token,
+                    &mut daemon,
+                );
+                let _ = proxy.send_event(AppEvent::Package(ticket, host, apply, result, daemon));
             })
             .map_err(|_| "Cannot start SSH worker")?;
         self.machines.package_busy = true;
@@ -387,6 +485,7 @@ impl DaedalusApp {
         host: SavedHost,
         apply: bool,
         result: Result<String, String>,
+        daemon: Option<Result<String, String>>,
         refresh: impl FnOnce(&mut Self, Uuid) -> Result<(), String>,
     ) {
         self.machines.package_busy = false;
@@ -402,23 +501,38 @@ impl DaedalusApp {
                 choice: Choice::CancelProbe(id), ..
             }) if *id == ticket);
             if !waiting {
+                self.machines.login = None;
                 return;
             }
             self.state.action_palette.close();
         }
         let finish = || -> Result<(), String> {
-            let package = result?;
             if self.machines.package_host(host.id)? != host {
                 return Err("Saved machine changed. Check package state manually.".into());
             }
+            let status = daemon.map(|result| match result {
+                Ok(version) => format!("Connected · daemon {version}"),
+                Err(error) => format!("Daemon check failed · {error}"),
+            });
+            let package = result.map_err(|error| match &status {
+                Some(status) => format!("{status} · {error}"),
+                None => error,
+            })?;
             if apply {
+                if let Some(status) = status {
+                    self.show_toast(
+                        format!("{} installed · {status}", ssh_package::VERSION),
+                        false,
+                    );
+                    return Ok(());
+                }
                 self.show_toast(
                     format!("{} installed · testing connection", ssh_package::VERSION),
                     false,
                 );
                 return refresh(self, host.id);
             }
-            let [old, arch, digest] = ssh_package::fields(&package)?;
+            let [old, arch, digest] = login::fields(&package)?;
             let action = if old == "absent" {
                 "Install".into()
             } else {
@@ -442,6 +556,10 @@ impl DaedalusApp {
                         Choice::Refresh,
                         format!("GitHub release · {arch} · SHA-256"),
                     ),
+                    row(
+                        Choice::Refresh,
+                        status.unwrap_or_else(|| "Review package checksum".into()),
+                    ),
                     row(Choice::Refresh, &digest[..32]),
                     row(Choice::Refresh, &digest[32..]),
                     row(Choice::ApplyPackage(host.clone(), package), label),
@@ -450,6 +568,7 @@ impl DaedalusApp {
             Ok(())
         };
         if let Err(error) = finish() {
+            self.machines.login = None;
             self.show_toast(format!("{} · {error}", host.name), true);
         }
         self.request_redraw();

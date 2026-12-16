@@ -110,11 +110,13 @@ enum AppEvent {
     CustomAlertFailed(&'static str),
     NotificationTestFailed,
     SoundPreviewFailed(uuid::Uuid, u64),
+    Servers(host_picker::servers::Reply),
     Package(
         uuid::Uuid,
         daedalus_proto::hosts::SavedHost,
         bool,
         Result<String, String>,
+        Option<Result<String, String>>,
     ),
     Monitor(uuid::Uuid, daedalus_ui::machines::HostSnapshot),
     Accessibility(accesskit_winit::Event),

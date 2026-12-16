@@ -42,8 +42,9 @@ pub use rpc::{
 };
 pub use rpc::{CloseGroupMember, CloseGroupPane, CloseGroupPreview};
 pub use runtime_paths::{
-    NamedServer, default_config_file_path, default_events_socket_path, default_runtime_dir,
-    default_socket_path, default_state_file_path, strip_windows_verbatim_prefix,
+    NamedServer, NamedServerPreview, default_config_file_path, default_events_socket_path,
+    default_runtime_dir, default_socket_path, default_state_file_path,
+    strip_windows_verbatim_prefix,
 };
 pub use terminal_grid::{
     Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds,

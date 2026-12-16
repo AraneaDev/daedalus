@@ -153,6 +153,25 @@ its local relay processes. The entry stays available for this window. Quitting
 removes the registration and leaves saved SSH aliases and remote daemons alone.
 Normal desktop history and view preferences still apply.
 
+## Saved custom launchers
+
+In **Machines**, choose **Add custom launcher** and enter a JSON object with a
+display name and an argument array. Use the same format as a temporary profile.
+
+```json
+{"name":"Lab","argv":["socat","-","UNIX-CONNECT:/tmp/my-lab/daemon.sock"]}
+```
+
+Check the executable and every argument before saving. Saving or editing a
+launcher does not connect it. Select the saved entry and confirm the invocation
+to connect. Changing the saved definition invalidates the previous approval.
+The CLI host selector remains SSH-only.
+
+Launchers run with your account's permissions. Only save trusted programs.
+Keep credentials out of the name and argument list. The launcher checks common
+credential formats but cannot recognize every secret. Use the optional
+`token_env` field for the name of a Daedalus token variable.
+
 ## Saved machines
 
 Open **Machines** from the desktop command palette to set up a trusted host.
@@ -179,6 +198,16 @@ on the remote host and restart the service. Use the distribution package on Linu
 the `.pkg` on macOS or the `.msi` on Windows. The platform hint uses the daemon’s
 home path when available. Confirm the OS before installing. The test checks the
 advertised action protocol and accepts older peers that omit this field.
+
+### Interactive sign-in
+
+On Linux, choose **Sign in with system SSH** and review the destination.
+The system SSH client uses xterm, GNOME Terminal or Konsole. Verify the host
+key before entering a password or one-time code in that terminal. The desktop
+checks the selected daemon over a private SSH session and prepares a fresh
+installation review. Cancel the review to end the session. Installation needs
+separate confirmation. For other desktops or missing terminal programs,
+follow the manual sign-in steps above.
 
 ### Install or upgrade over SSH
 
@@ -303,6 +332,23 @@ letters, digits, hyphens and underscores. The name `default` is reserved.
 subsequent command. Stopping a server ends its running processes. Creating it
 again reuses its saved workspace state. To see startup diagnostics in the
 foreground, run `daedalusd --server blue` without any path or token overrides.
+
+The list includes running and stopped names. In **Machines**, choose
+**Named servers** for this computer or a saved SSH machine. Review the
+machine identifier, name and state path before deleting a stopped server.
+The CLI prints a preview when run without confirmation arguments.
+
+```sh
+daedalus-ctl server list --json
+daedalus-ctl server delete blue
+daedalus-ctl server delete blue --machine "$MACHINE" --confirm "$DIGEST"
+```
+
+Use the values from the reviewed preview. A restart or changed state
+invalidates them. Deletion removes the server's own saved state and
+credentials. Checkout files, machine policy and lock files remain.
+Use a direct SSH destination for maintenance. Forwarding to a different
+machine does not authorize changes on the gateway.
 
 For a saved SSH host, add `--host` to the same commands.
 

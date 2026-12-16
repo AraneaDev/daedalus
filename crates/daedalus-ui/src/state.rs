@@ -30,9 +30,9 @@ pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentPickerChoice, AgentReplacement, AutomationChoice,
     CloseTerminalModalState, CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup,
-    FileChoice, GlobalCommand, ImageUpload, MachineChoice, MachinePicker, PickerState,
-    RecoveryChoice, RuleKind, SessionAction, StopWorkspaceModalState, TerminalMenuAction,
-    WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
+    FileChoice, GlobalCommand, ImageUpload, LauncherChoice, MachineChoice, MachinePicker,
+    PickerState, RecoveryChoice, RuleKind, SessionAction, StopWorkspaceModalState,
+    TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
 pub use search::{SearchControl, SearchState};
 pub use view::{
