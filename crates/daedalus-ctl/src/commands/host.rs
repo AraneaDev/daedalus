@@ -1,6 +1,9 @@
+use super::document_io::read_limited;
 use crate::client::ClientError;
 use daedalus_proto::hosts::{HostBook, HostEdit, SavedHost};
 use daedalus_proto::hosts::{MachineEndpoint, diagnose_host};
+use daedalus_proto::machine_file::{CHUNK, LIMIT, MAX_EDITS, Operation, Reply, Request};
+use daedalus_proto::{ClientMessage, PaneId, ResponsePayload};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, clap::Subcommand)]
@@ -147,7 +150,33 @@ pub(crate) enum FileAction {
     /// Save to a new local file and print the SHA-256 revision.
     Read { remote: String, local: PathBuf },
     /// Upload to a new remote file.
-    Upload { local: PathBuf, remote: String },
+    Upload {
+        local: PathBuf,
+        #[arg(required_unless_present = "pane")]
+        remote: Option<String>,
+        /// Use the local filename in this live pane's current directory.
+        #[arg(long, conflicts_with_all = ["remote", "parents"])]
+        pane: Option<uuid::Uuid>,
+        /// Create missing directories inside the write grant.
+        #[arg(long)]
+        parents: bool,
+    },
+    /// Read up to 2 MiB from stdin and create a new remote file.
+    Write {
+        remote: String,
+        /// Create missing directories inside the write grant.
+        #[arg(long)]
+        parents: bool,
+    },
+    /// Apply ordered, unique text replacements in one atomic edit.
+    Replace {
+        remote: String,
+        #[arg(long)]
+        revision: String,
+        /// JSON array of {old, new} objects. Use - for stdin.
+        #[arg(long)]
+        edits: PathBuf,
+    },
     /// Replace a remote file at the revision returned by read.
     Edit {
         local: PathBuf,
@@ -162,13 +191,9 @@ pub(crate) async fn transfer(
     machine: String,
     action: FileAction,
 ) -> Result<(), ClientError> {
-    use daedalus_proto::{
-        ClientMessage, ResponsePayload,
-        machine_file::{CHUNK, LIMIT, Operation, Reply, Request},
-    };
-    use std::io::{Read, Write};
+    use std::io::Write;
 
-    let (path, local, revision) = match action {
+    let (path, begin, bytes) = match action {
         FileAction::Read { remote, local } => {
             let response = client
                 .request(ClientMessage::MachineFile(Request {
@@ -190,23 +215,78 @@ pub(crate) async fn transfer(
             println!("{revision}");
             return Ok(());
         }
-        FileAction::Upload { local, remote } => (remote, local, None),
+        FileAction::Replace {
+            remote,
+            revision,
+            edits,
+        } => {
+            if !valid_revision(&revision) {
+                return Err("expected a SHA-256 revision".into());
+            }
+            let input = if edits == Path::new("-") {
+                read_limited(std::io::stdin().lock(), LIMIT)?
+            } else {
+                local_bytes(&edits)?
+            };
+            let edits: Vec<daedalus_proto::machine_file::Replacement> =
+                serde_json::from_slice(&input)?;
+            if !(1..=MAX_EDITS).contains(&edits.len())
+                || edits.iter().any(|edit| edit.old.is_empty())
+            {
+                return Err(format!(
+                    "expected 1 to {MAX_EDITS} replacements with nonempty old strings"
+                )
+                .into());
+            }
+            let response = client
+                .request(ClientMessage::MachineFile(Request {
+                    machine,
+                    path: remote,
+                    operation: Operation::Replace { revision, edits },
+                }))
+                .await?;
+            return print_written(response);
+        }
+        FileAction::Write { remote, parents } => (
+            remote,
+            Operation::BeginCreate { parents },
+            read_limited(std::io::stdin().lock(), LIMIT)?,
+        ),
+        FileAction::Upload {
+            local,
+            remote,
+            pane,
+            parents,
+        } => {
+            let (path, begin) = match (remote, pane, parents) {
+                (Some(path), None, false) => (path, Operation::Begin { revision: None }),
+                (Some(path), None, true) => (path, Operation::BeginCreate { parents: true }),
+                (None, Some(id), false) => (
+                    local
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or("expected a UTF-8 filename")?
+                        .to_owned(),
+                    Operation::BeginPaneUpload {
+                        pane_id: PaneId(id),
+                    },
+                ),
+                _ => return Err("specify a remote path or --pane".into()),
+            };
+            (path, begin, local_bytes(&local)?)
+        }
         FileAction::Edit {
             local,
             remote,
             revision,
-        } => (remote, local, Some(revision)),
+        } => (
+            remote,
+            Operation::Begin {
+                revision: Some(revision),
+            },
+            local_bytes(&local)?,
+        ),
     };
-    let mut bytes = Vec::new();
-    if !local.metadata()?.is_file() {
-        return Err("expected a regular file".into());
-    }
-    std::fs::File::open(local)?
-        .take((LIMIT + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > LIMIT {
-        return Err("file exceeds 2 MiB".into());
-    }
     let request = |operation| {
         ClientMessage::MachineFile(Request {
             machine: machine.clone(),
@@ -214,13 +294,12 @@ pub(crate) async fn transfer(
             operation,
         })
     };
-    let steps =
-        std::iter::once(Operation::Begin { revision }).chain(bytes.chunks(CHUNK).enumerate().map(
-            |(i, part)| Operation::Append {
-                offset: (i * CHUNK) as u64,
-                bytes: part.to_vec(),
-            },
-        ));
+    let steps = std::iter::once(begin).chain(bytes.chunks(CHUNK).enumerate().map(|(i, part)| {
+        Operation::Append {
+            offset: (i * CHUNK) as u64,
+            bytes: part.to_vec(),
+        }
+    }));
     for operation in steps {
         if !matches!(
             client.request(request(operation)).await?,
@@ -234,6 +313,17 @@ pub(crate) async fn transfer(
             length: bytes.len() as u64,
         }))
         .await?;
+    print_written(response)
+}
+
+fn local_bytes(path: &Path) -> Result<Vec<u8>, ClientError> {
+    if !path.metadata()?.is_file() {
+        return Err("expected a regular file".into());
+    }
+    Ok(read_limited(std::fs::File::open(path)?, LIMIT)?)
+}
+
+fn print_written(response: ResponsePayload) -> Result<(), ClientError> {
     match response {
         ResponsePayload::MachineFile(Reply::Written { revision }) if valid_revision(&revision) => {
             println!("{revision}");

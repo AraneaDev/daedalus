@@ -327,6 +327,82 @@ async fn reader_task(
     drop(out_tx);
 }
 
+// OSC 7 is terminal output. Only an OS sample of the live PTY root may
+// determine the destination of an owner-authorized upload.
+#[cfg(unix)]
+fn pane_upload_target(pid: u32, basename: &str) -> Result<String, ProtoError> {
+    use super::machine_file::denied;
+    if std::path::Path::new(basename).file_name() != Some(std::ffi::OsStr::new(basename))
+        || basename.contains('\\')
+        || basename.chars().any(char::is_control)
+    {
+        return Err(denied());
+    }
+    let dir = process_directory(pid)
+        .filter(|dir| dir.is_absolute())
+        .ok_or_else(denied)?;
+    dir.join(basename)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| denied())
+}
+
+#[cfg(target_os = "linux")]
+fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let proc = format!("/proc/{pid}/cwd");
+    let path = std::fs::read_link(&proc).ok()?;
+    let actual = std::fs::metadata(&proc).ok()?;
+    let resolved = std::fs::metadata(&path).ok()?;
+    ((actual.dev(), actual.ino()) == (resolved.dev(), resolved.ino())).then_some(path)
+}
+
+#[cfg(target_os = "macos")]
+fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
+    use nix::libc;
+    use std::os::unix::ffi::OsStringExt;
+    let mut buffer = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let size = i32::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: proc_pidinfo gets a writable buffer of the requested type and exact size.
+    let bytes = unsafe {
+        libc::proc_pidinfo(
+            pid.try_into().ok()?,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            buffer.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if bytes != size {
+        return None;
+    }
+    // SAFETY: the initialized structure is entirely numeric, with a fixed-size path array.
+    let path = unsafe { buffer.assume_init() }.pvi_cdir.vip_path;
+    let bytes: Vec<u8> = path.into_iter().flatten().map(|b| b as u8).collect();
+    let end = bytes.iter().position(|&b| b == 0)?;
+    Some(std::ffi::OsString::from_vec(bytes[..end].to_vec()).into())
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn process_directory(_: u32) -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn granted_file_transaction_uses_only_the_live_directory_and_a_basename() {
+    let pid = std::process::id();
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(
+        std::path::PathBuf::from(pane_upload_target(pid, "log 1.txt").unwrap()),
+        cwd.join("log 1.txt")
+    );
+    for bad in ["", "..", ".", "../secret", "/tmp/x", "x/", "a\\b", "x\n"] {
+        assert!(pane_upload_target(pid, bad).is_err());
+    }
+    assert!(pane_upload_target(u32::MAX, "file").is_err());
+}
+
 /// Answers the messages that read or change this connection's own state,
 /// and hands everything else to the shared router.
 async fn dispatch_connection_message(
@@ -373,7 +449,8 @@ async fn dispatch_connection_message(
     let pending = state.upload.take();
     match payload {
         #[cfg(unix)]
-        ClientMessage::MachineFile(request) => {
+        ClientMessage::MachineFile(mut request) => {
+            use daedalus_proto::machine_file::Operation;
             state.grant.require_file_owner()?;
             if state
                 .registry
@@ -389,8 +466,39 @@ async fn dispatch_connection_message(
                 .state_path()
                 .ok_or_else(super::machine_file::denied)?
                 .to_owned();
+            let pane = match &request.operation {
+                Operation::BeginPaneUpload { pane_id } => Some(*pane_id),
+                Operation::Append { .. } | Operation::Commit { .. } => {
+                    pending.as_ref().and_then(|upload| upload.pane)
+                }
+                _ => None,
+            };
+            let root = if let Some(id) = pane {
+                let handle = state.registry.get_pane(id).await?;
+                Some(
+                    handle
+                        .monitor_root()
+                        .ok_or_else(super::machine_file::denied)?,
+                )
+            } else {
+                None
+            };
             let (response, upload) = tokio::task::spawn_blocking(move || {
-                super::machine_file::execute(&path, request, pending)
+                if let Some(root) = root {
+                    let pid = root.live_pid().ok_or_else(super::machine_file::denied)?;
+                    request.path = pane_upload_target(pid, &request.path)?;
+                    if !root.is_current() {
+                        return Err(super::machine_file::denied());
+                    }
+                    if matches!(request.operation, Operation::BeginPaneUpload { .. }) {
+                        request.operation = Operation::Begin { revision: None };
+                    }
+                }
+                let (reply, mut upload) = super::machine_file::execute(&path, request, pending)?;
+                if let Some(upload) = &mut upload {
+                    upload.pane = pane;
+                }
+                Ok((reply, upload))
             })
             .await
             .map_err(|_| ProtoError::Internal("File worker failed.".into()))??;
@@ -723,6 +831,121 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn granted_file_transaction_checks_live_pane_and_grants_at_commit() {
+        use crate::persistence::StateStore;
+        use daedalus_proto::{
+            PaneRole,
+            actions::ActionOrigin,
+            machine_file::{Operation, Request},
+        };
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let runtime = tempfile::TempDir::new().unwrap();
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let allowed = runtime.path().canonicalize().unwrap().join("allowed");
+        fs::create_dir(&allowed).unwrap();
+        let policy = runtime.path().join("state.files.json");
+        let enable = || {
+            fs::write(
+                &policy,
+                serde_json::json!({"machine":"lab","read":[allowed],"write":[allowed]}).to_string(),
+            )
+            .unwrap()
+        };
+        enable();
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(runtime.path()).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::new(
+                runtime.path().canonicalize().unwrap().join("state"),
+            )),
+        ));
+        let connection = |origin| ConnState {
+            registry: registry.clone(),
+            credentials: Arc::default(),
+            filter: Arc::default(),
+            grant: Grant::full(origin),
+            local_socket: true,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+        };
+        let ws = registry
+            .create_workspace("Upload".into(), allowed.clone(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let pane_id = registry
+            .spawn_pane(
+                ws,
+                PaneRole::Agent,
+                Some(vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    r"printf '\033]7;file://localhost/tmp\007'; touch ready; exec sleep 60".into(),
+                ]),
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !allowed.join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let request = |operation| {
+            ClientMessage::MachineFile(Request {
+                machine: "lab".into(),
+                path: "one file".into(),
+                operation,
+            })
+        };
+        let begin = request(Operation::BeginPaneUpload { pane_id });
+        let append = request(Operation::Append {
+            offset: 0,
+            bytes: b"ok".to_vec(),
+        });
+        let commit = request(Operation::Commit { length: 2 });
+        let dispatch = dispatch_connection_message;
+        assert!(
+            dispatch(
+                &mut connection(ActionOrigin::AutomationAuthenticated),
+                begin.clone()
+            )
+            .await
+            .is_err()
+        );
+        let mut owner = connection(ActionOrigin::HumanAuthenticated);
+        let target = allowed.join("one file");
+        dispatch(&mut owner, begin.clone()).await.unwrap();
+        dispatch(&mut owner, append.clone()).await.unwrap();
+        fs::write(&policy, "{}").unwrap();
+        assert!(dispatch(&mut owner, commit.clone()).await.is_err());
+        assert!(!target.exists());
+        enable();
+        dispatch(&mut owner, begin.clone()).await.unwrap();
+        dispatch(&mut owner, append.clone()).await.unwrap();
+        dispatch(&mut owner, commit.clone()).await.unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"ok");
+        assert!(dispatch(&mut owner, begin.clone()).await.is_err());
+        fs::remove_file(&target).unwrap();
+        dispatch(&mut owner, begin).await.unwrap();
+        dispatch(&mut owner, append).await.unwrap();
+        registry.close_pane(pane_id).await.unwrap();
+        assert!(dispatch(&mut owner, commit).await.is_err());
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]

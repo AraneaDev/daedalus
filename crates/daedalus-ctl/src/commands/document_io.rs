@@ -19,7 +19,7 @@ fn read_document(input: impl Read) -> io::Result<String> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn read_limited(input: impl Read, max_bytes: usize) -> io::Result<Vec<u8>> {
+pub(super) fn read_limited(input: impl Read, max_bytes: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     input
         .take((max_bytes as u64).saturating_add(1))
