@@ -297,6 +297,13 @@ async fn participants_carry_their_panes_agent_state_and_last_line() {
 #[tokio::test]
 async fn timeline_rechecks_workspace_after_waiting_for_close() {
     let fixture = AvailabilityFixture::new().await;
+    // Use a known primary so the first poll queues close on the lifecycle
+    // mutex. An uncached root can yield for a filesystem probe before it queues.
+    {
+        let mut workspaces = fixture.registry.workspaces.write().await;
+        let ws = workspaces.get_mut(&fixture.workspace).unwrap();
+        ws.project.repository = Some(ws.canonical_root_dir.clone());
+    }
     let guard = fixture
         .registry
         .lock_workspace_lifecycle(fixture.workspace)
