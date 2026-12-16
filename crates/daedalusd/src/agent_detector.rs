@@ -271,6 +271,14 @@ impl AgentStateDetector {
         String::from_utf8_lossy(&out).into_owned()
     }
 
+    /// Expose only the provider-filtered prompt window, never pending escape data.
+    pub(crate) fn detection_window(&self) -> String {
+        recent_tail_window(&self.tail)
+            .chars()
+            .filter(|&ch| ch == '\n' || !ch.is_control())
+            .collect()
+    }
+
     /// Observes raw PTY output bytes at `now`, returning `Some(new_state)` only on transitions.
     pub fn observe_output(&mut self, bytes: &[u8], now: Instant) -> Option<AgentState> {
         let clean = self.strip_chunk(bytes);

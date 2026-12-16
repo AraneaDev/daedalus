@@ -499,3 +499,157 @@ async fn finished_records_survive_restart_independently_of_recovery() {
     assert!(recovery.entries.is_empty());
     daemon.finish().await;
 }
+
+#[tokio::test]
+async fn move_live_target() {
+    use daedalus_proto::task_tree::{Direction, PaneDestination};
+    let mut daemon = TypedFixture::start().await;
+    daemon.evidence_scenario = Some("move_live_target");
+    let source = daemon.workspace().await;
+    let pane = daemon.spawn(source, PaneRole::Agent).await.id;
+    let root_dir = daemon.project.join("target");
+    std::fs::create_dir(&root_dir).unwrap();
+    let Reply::WorkspaceCreated(other) = daemon
+        .rpc(Action::CreateManualWorkspace {
+            root_dir,
+            name: "Other".into(),
+        })
+        .await
+    else {
+        panic!()
+    };
+    let other = other.id;
+    let neighbor = daemon.spawn(other, PaneRole::Service).await.id;
+    let mut target = tasks(&mut daemon, other).await;
+    target.tabs.push(TerminalTask {
+        id: Uuid::new_v4(),
+        name: "Build".into(),
+        panes: vec![neighbor],
+        vertical: false,
+        ratio: 50,
+    });
+    daemon
+        .action(Action::TerminalSaveTasks {
+            workspace_id: other,
+            tasks: target,
+        })
+        .await
+        .unwrap();
+    let target = tasks(&mut daemon, other).await;
+    let original = tasks(&mut daemon, source).await;
+    let place = |workspace_id, pane_id, revision, destination| Action::TerminalPlacePane {
+        workspace_id,
+        pane_id,
+        revision,
+        destination,
+    };
+    let split = |workspace_id, revision, neighbor, ratio| PaneDestination::Split {
+        workspace_id,
+        revision,
+        neighbor,
+        direction: Direction::Up,
+        ratio,
+    };
+    let valid = split(other, target.revision, neighbor, 35);
+    for destination in [
+        split(other, target.revision, daedalus_proto::PaneId::new(), 35),
+        split(other, target.revision, neighbor, 86),
+        split(WorkspaceId::new(), target.revision, neighbor, 35),
+        split(other, target.revision + 1, neighbor, 35),
+    ] {
+        assert!(
+            daemon
+                .action(place(source, pane, original.revision, destination))
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        daemon
+            .action(place(source, pane, original.revision + 1, valid.clone()))
+            .await
+            .is_err()
+    );
+    assert!(
+        daemon
+            .action(place(
+                other,
+                neighbor,
+                target.revision,
+                PaneDestination::NewWorkspace {
+                    name: "Bound".into()
+                }
+            ))
+            .await
+            .is_err()
+    );
+    assert_eq!(tasks(&mut daemon, source).await, original);
+    assert_eq!(tasks(&mut daemon, other).await, target);
+    #[cfg(unix)]
+    {
+        daemon
+            .rpc(Action::TerminalBytes {
+                pane_id: pane,
+                data: b"move_cookie=preserved; echo move-$(echo ready)\r".to_vec(),
+            })
+            .await;
+        daemon.wait_for_text(pane, "move-ready").await;
+    }
+    assert_eq!(
+        daemon
+            .action(place(source, pane, original.revision, valid))
+            .await
+            .unwrap(),
+        ActionValue::PanePlaced {
+            workspace_id: other
+        }
+    );
+    assert!(daemon.state(source).await.panes.is_empty());
+    let split = tasks(&mut daemon, other).await;
+    assert_eq!(split.tabs[0].panes, [pane, neighbor]);
+    assert!(split.tabs[0].vertical);
+    assert_eq!(split.tabs[0].ratio, 35);
+    let tab = PaneDestination::NewTab {
+        workspace_id: other,
+        revision: split.revision,
+        name: "Shell".into(),
+    };
+    daemon
+        .action(place(other, pane, split.revision, tab))
+        .await
+        .unwrap();
+    let moved = tasks(&mut daemon, other).await;
+    assert_eq!(moved.revision, split.revision + 1);
+    assert_eq!(moved.tabs[0].panes, [neighbor]);
+    assert_eq!(moved.tabs[1].panes, [pane]);
+    let create = PaneDestination::NewWorkspace {
+        name: "Separate".into(),
+    };
+    let ActionValue::PanePlaced { workspace_id } = daemon
+        .action(place(other, pane, moved.revision, create))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_ne!(workspace_id, other);
+    let saved = tasks(&mut daemon, workspace_id).await;
+    assert_eq!(saved.tabs[0].panes, [pane]);
+    assert_eq!(daemon.state(workspace_id).await.panes[0].id, pane);
+    let previous = tasks(&mut daemon, other).await;
+    assert!(previous.tabs[1].panes.is_empty());
+    #[cfg(unix)]
+    {
+        daemon
+            .rpc(Action::TerminalBytes {
+                pane_id: pane,
+                data: b"echo cookie-$move_cookie\r".to_vec(),
+            })
+            .await;
+        daemon.wait_for_text(pane, "cookie-preserved").await;
+    }
+    let mut daemon = recovery::restart(daemon).await;
+    assert_eq!(tasks(&mut daemon, workspace_id).await, saved);
+    assert_eq!(tasks(&mut daemon, other).await, previous);
+    daemon.finish().await;
+}

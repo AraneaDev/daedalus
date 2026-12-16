@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use uuid::Uuid;
 
-fn valid_label(label: &str) -> bool {
+pub(super) fn valid_label(label: &str) -> bool {
     !label.trim().is_empty() && label.chars().count() <= 120 && label.chars().all(plain)
 }
 
@@ -65,6 +65,10 @@ impl Recovery {
 
     pub(crate) fn update_task_pane(&mut self, old: PaneId, new: Option<PaneId>) {
         self.remap_labels(old, new);
+        self.remap_task_membership(old, new);
+    }
+
+    pub(super) fn remap_task_membership(&mut self, old: PaneId, new: Option<PaneId>) {
         let tasks = &mut self.tasks;
         let mut changed = false;
         for ids in tasks
@@ -185,6 +189,20 @@ impl Registry {
         })
         .await?;
         Ok(saved)
+    }
+
+    pub(super) async fn valid_pane_view(
+        &self,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        revision: u64,
+    ) -> bool {
+        self.live_terminal(workspace, pane).await.is_ok()
+            && self.terminal_tasks(workspace).await.is_ok_and(|tasks| {
+                tasks.revision == revision
+                    && !tasks.parked.contains(&pane)
+                    && tasks.tabs.iter().any(|tab| tab.panes.contains(&pane))
+            })
     }
 
     async fn live_terminal(

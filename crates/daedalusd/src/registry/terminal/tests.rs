@@ -516,3 +516,90 @@ async fn moving_across_recording_preferences_never_recaptures_private_output() {
         reg.close_all().await;
     }
 }
+
+#[tokio::test]
+async fn move_live_target_checks_capacity_and_rolls_back_registration_on_io_failure() {
+    use daedalus_proto::task_tree::PaneDestination;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, source, destination) = fixture(dir.path()).await;
+    let pane = registry
+        .new_shell(source, None, None, 80, 24)
+        .await
+        .unwrap()
+        .id;
+    let handle = registry.get_pane(pane).await.unwrap();
+    let pid = handle.monitor_root().unwrap().live_pid().unwrap();
+    let labels = vec!["local-build".to_owned()];
+    registry
+        .save_terminal_records(source, 0, pane, Some(labels.clone()), None, false)
+        .await
+        .unwrap();
+    let tabs = (0..128)
+        .map(|i| TerminalTask {
+            id: Uuid::new_v4(),
+            name: format!("Task {i}"),
+            panes: Vec::new(),
+            vertical: false,
+            ratio: 50,
+        })
+        .collect();
+    let full = registry
+        .save_terminal_tasks(
+            destination,
+            TerminalTasks {
+                tabs,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let request = PaneDestination::NewTab {
+        workspace_id: destination,
+        revision: full.revision,
+        name: "Overflow".into(),
+    };
+    assert!(matches!(
+        registry.place_pane(source, pane, 0, request).await,
+        Err(ProtoError::InvalidRequest(_))
+    ));
+    assert_eq!(registry.terminal_tasks(destination).await.unwrap(), full);
+    let path = dir.path().join("private/state.json");
+    let backup = dir.path().join("backup");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    let create = || {
+        registry.place_pane(
+            source,
+            pane,
+            0,
+            PaneDestination::NewWorkspace { name: "New".into() },
+        )
+    };
+    assert!(matches!(create().await, Err(ProtoError::IoError(_))));
+    assert_eq!(registry.list_workspaces().await.len(), 2);
+    assert_eq!(handle.workspace_id(), source);
+    assert_eq!(registry.terminal_tasks(source).await.unwrap().revision, 0);
+    assert_eq!(
+        registry.terminal_records(source).await.unwrap().labels[&pane.to_string()],
+        labels
+    );
+    fs::remove_dir(&path).unwrap();
+    fs::rename(backup, &path).unwrap();
+    let created = create().await.unwrap();
+    assert_eq!(handle.workspace_id(), created);
+    assert_eq!(handle.monitor_root().unwrap().live_pid(), Some(pid));
+    assert_eq!(
+        registry.terminal_records(created).await.unwrap().labels[&pane.to_string()],
+        labels
+    );
+    assert!(
+        registry
+            .terminal_records(source)
+            .await
+            .unwrap()
+            .labels
+            .is_empty()
+    );
+    registry.close_all().await;
+}

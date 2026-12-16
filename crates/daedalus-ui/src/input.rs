@@ -86,6 +86,7 @@ pub enum UiAction {
     ToggleCommandPalette,
     OpenMachines,
     OpenInbox,
+    JumpAgent(crate::state::inbox::AgentJump),
     OpenInboxRow(uuid::Uuid),
     PinInbox,
     ReadInbox,

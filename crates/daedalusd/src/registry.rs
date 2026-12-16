@@ -359,6 +359,15 @@ impl Registry {
         command: daedalus_proto::actions_v2::client_local::ClientCommand,
     ) -> Result<daedalus_proto::actions_v2::client_local::ClientReply, ProtoError> {
         use daedalus_proto::actions_v2::client_local::ClientCommand;
+        if let ClientCommand::Begin { approval_id } = command
+            && let Some((workspace, pane, revision)) =
+                self.client_local.pending_view(owner, client, approval_id)
+            && !self.valid_pane_view(workspace, pane, revision).await
+        {
+            self.client_local
+                .command(owner, client, ClientCommand::Decline { approval_id })?;
+            return Err(ProtoError::InvalidRequest("Stale pane view.".into()));
+        }
         if matches!(command, ClientCommand::Finish { .. }) {
             // Publish the result and its redacted event without yielding between them.
             let mut log = self.action_log.lock().await;

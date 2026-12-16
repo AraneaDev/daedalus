@@ -302,6 +302,11 @@ arrives in **Workspace** with its name, working directory, scrollback and proces
 Its environment still contains the original launch settings, including the workspace ID.
 Open a new shell in the destination if you need that workspace’s environment.
 
+For a specific destination, choose a split beside a terminal in a task, a new task tab
+or a new workspace. Choose the neighbor and direction for a split. The percentage controls
+the left or top pane, regardless of which pane you moved. A new workspace starts
+with the same project root and a task named after the workspace.
+
 The original workspace can stay open with no terminals. A split closes around the
 remaining terminals. Saved restart information follows the shell. If either workspace has
 recording disabled, the move clears saved output and excludes this shell from recording

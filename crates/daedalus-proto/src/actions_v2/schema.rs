@@ -244,6 +244,21 @@ impl<T: Shape> Shape for BTreeMap<String, T> {
 }
 
 shape!(
+    crate::task_tree::PaneDestination,
+    json!({"anyOf": [
+        fields(json!({"kind": {"const": "split"}, "workspace_id": WorkspaceId::shape(),
+            "revision": u64::shape(), "neighbor": PaneId::shape(),
+            "direction": {"enum": ["left", "right", "up", "down"]},
+            "ratio": {"type":"integer","minimum":15,"maximum":85,
+                "description":"Percentage of the left or top child."}})),
+        fields(json!({"kind": {"const": "new_tab"}, "workspace_id": WorkspaceId::shape(),
+            "revision": u64::shape(), "name": {"type":"string","minLength":1,"maxLength":120}})),
+        fields(json!({"kind": {"const": "new_workspace"},
+            "name": {"type":"string","minLength":1,"maxLength":120}}))
+    ]})
+);
+
+shape!(
     EventCursor,
     fields(json!({"epoch": Uuid::shape(), "sequence": u64::shape()}))
 );
@@ -342,6 +357,7 @@ fn description(kind: ActionKind) -> &'static str {
         PickOpen => "Request approval to choose and read a local TOML file",
         PickSave => "Request approval to save TOML through the selected client",
         OpenUrl => "Request approval to open an HTTP or HTTPS URL",
+        PaneView => "Focus a live task pane in one viewer, optionally setting zoom",
         OpenEditor => "Request approval to open a regular local file in the desktop editor",
         InspectSession => "Identify the calling UI session and its attribution",
         LaunchAssignment => "Start a new terminal from a reviewed saved assignment",
@@ -373,6 +389,9 @@ fn description(kind: ActionKind) -> &'static str {
         AutomationStatus => "Read live workspace rules, outcomes and approved helpers",
         AutomationRule => "Set or disable a built-in automation rule for specific terminals",
         AutomationLifetime => "Choose whether an approved helper stops when its parent exits",
+        TerminalPlacePane => {
+            "Move a running shell to a split, new tab or new workspace on this daemon"
+        }
         TerminalMovePane => "Move a running shell to another workspace on this daemon",
         TerminalRecords => "Read terminal labels and finished records",
         TerminalSaveRecords => {
@@ -518,9 +537,8 @@ fn output(kind: ActionKind) -> Value {
                 ]}}))
             ]}),
         ),
-        ClipboardReadText | ClipboardWriteText | PickOpen | PickSave | OpenUrl | OpenEditor => {
-            result("client_receipt", Uuid::shape())
-        }
+        ClipboardReadText | ClipboardWriteText | PickOpen | PickSave | OpenUrl | OpenEditor
+        | PaneView => result("client_receipt", Uuid::shape()),
         WorkspaceList => rpc("Workspaces", Vec::<WorkspaceInfo>::shape()),
         RecentProjects => rpc("RecentProjects", Vec::<crate::RecentProject>::shape()),
         WorkspaceState => rpc("WorkspaceResolved", WorkspaceInfo::shape()),
@@ -615,6 +633,10 @@ fn output(kind: ActionKind) -> Value {
         TerminalRecords | TerminalSaveRecords => {
             result("records", super::TerminalRecords::reply_shape())
         }
+        TerminalPlacePane => result(
+            "pane_placed",
+            fields(json!({"workspace_id": WorkspaceId::shape()})),
+        ),
         TerminalMovePane | TerminalTaskTrees | TerminalSaveTaskTrees => {
             result("task_trees", crate::task_tree::TaskLayout::reply_shape())
         }

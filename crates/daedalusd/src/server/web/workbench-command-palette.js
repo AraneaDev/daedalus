@@ -135,6 +135,8 @@ export function createCommandPalette({
         command("New workspace", features().setup.askWorkspace, true, "workspace.create_manual"),
         command("Workspace settings", () => byId("open-settings").click(), true, "settings.get"),
         command("Agent inbox", features().openInbox, true, null, { icon: "board", keywords: "waiting pending review approvals" }),
+        command("Next agent", () => features().jumpAgent("next"), hasWorkspace, null, { icon: "board" }),
+        command("Previous agent", () => features().jumpAgent("previous"), hasWorkspace, null, { icon: "board" }),
         command("Agent Board", () => byId("open-board").click(), hasWorkspace, "agent.board"),
         // Start a team or Add agents to the team, Add an agent and Stop team, as the board's team allows.
         ...(features().board.teamCommands?.() ?? []).map(({ label, run, available, action, icon }) =>
@@ -209,6 +211,10 @@ export function createCommandPalette({
     const hasWorkspace = Boolean(activeWorkspace());
     const hasTerminal = terminalView && Boolean(paneId());
     const groups = commandGroups({ terminalView, hasWorkspace, hasTerminal });
+    if (hasWorkspace && /^agent [1-9][0-9]*$/.test(query)) {
+      const index = Number(query.slice(6));
+      groups.Workspace.push(command("Agent " + index, () => features().jumpAgent(index), true, null, { icon: "board" }));
+    }
     const order = hasTerminal ? ["Terminal", "Workspace", "App"] : ["Workspace", "Terminal", "App"];
     const matchedGroups = matchCommands(groups, order, query);
     const signature = JSON.stringify(matchedGroups.map(([group, matches]) => [group, matches.map(({ label }) => label)]));

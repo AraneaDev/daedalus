@@ -102,6 +102,7 @@ fn apply_workspace_change_to_snapshot(
 /// The membership state a saved workspace change is published into, with
 /// its write guards already held.
 struct CommitPublication {
+    transfer: Option<(move_pane::Transfer, crate::recovery::Recovery)>,
     id: WorkspaceId,
     previous: Option<PersistedState>,
     recent: Vec<PersistedRecentProject>,
@@ -125,6 +126,7 @@ impl CommitPublication {
         mode: OwnedMutexGuard<PersistenceWriteState>,
     ) -> Result<(), ProtoError> {
         let Self {
+            mut transfer,
             id,
             previous,
             recent,
@@ -162,6 +164,9 @@ impl CommitPublication {
                         .insert(label.clone());
                 }
                 workspaces.insert(id, *record);
+                if let Some((transfer, outgoing)) = &mut transfer {
+                    transfer.publish(&mut workspaces, std::mem::take(outgoing), id);
+                }
                 deferred.retain(|entry| entry.id != id);
             }
             WorkspaceChange::Close(_) => {
@@ -208,6 +213,14 @@ impl Registry {
         &self,
         change: WorkspaceChange,
     ) -> Result<(), ProtoError> {
+        self.commit_with_transfer(change, None).await
+    }
+
+    async fn commit_with_transfer(
+        &self,
+        mut change: WorkspaceChange,
+        transfer: Option<move_pane::Transfer>,
+    ) -> Result<(), ProtoError> {
         let mut mode = self.persist_lock.clone().lock_owned().await;
         let (id, name, root, canonical_root) = {
             let workspaces = self.workspaces.read().await;
@@ -238,6 +251,18 @@ impl Registry {
             }
             _ => None,
         };
+        let workspaces = self.workspaces.clone().write_owned().await;
+        let transfer = if let Some(transfer) = transfer {
+            let WorkspaceChange::Register(record) = &mut change else {
+                return Err(ProtoError::Internal(
+                    "Transfer requires registration".into(),
+                ));
+            };
+            let outgoing = transfer.stage(&workspaces, record, &mut state)?;
+            Some((transfer, outgoing))
+        } else {
+            None
+        };
         apply_workspace_change_to_snapshot(&mut state, &change, id, &recent);
 
         let store = self.state_store.clone();
@@ -246,7 +271,8 @@ impl Registry {
             id,
             previous,
             recent,
-            workspaces: self.workspaces.clone().write_owned().await,
+            workspaces,
+            transfer,
             deferred: self.deferred_workspaces.clone().write_owned().await,
             workbench_store: self.workbench_store.clone(),
             agent_bus: self.agent_bus.clone(),
@@ -259,7 +285,7 @@ impl Registry {
         // in-memory result follows a committed write even if the caller leaves.
         tokio::task::spawn_blocking(move || {
             if let Some(store) = &store {
-                if matches!(*mode, PersistenceWriteState::Rejected) {
+                if publication.transfer.is_none() && matches!(*mode, PersistenceWriteState::Rejected) {
                     warn!(workspace = %id, "workspace change is temporary because the startup snapshot was rejected");
                 } else {
                     write_snapshot(store, &mut mode, &snapshot_rejected, &state)

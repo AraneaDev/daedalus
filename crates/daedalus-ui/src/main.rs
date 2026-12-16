@@ -623,6 +623,7 @@ impl DaedalusApp {
             UiAction::OpenWorkspaceActions => self.open_workspace_actions(),
             UiAction::OpenTerminalLaunch => self.open_terminal_form(),
             UiAction::OpenInbox => self.open_inbox(),
+            UiAction::JumpAgent(jump) => self.jump_agent(jump),
             UiAction::OpenInboxRow(key) => self.open_inbox_row(key),
             UiAction::PinInbox => self.inbox_shortcut(true),
             UiAction::ReadInbox => self.inbox_shortcut(false),

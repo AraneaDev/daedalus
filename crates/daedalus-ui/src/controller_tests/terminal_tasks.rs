@@ -62,6 +62,143 @@ fn fixture() -> (Workbench, WorkspaceInfo, TerminalTasks) {
     (w, ws, tasks)
 }
 
+#[test]
+fn pane_view_target_rejects_parked_machine_generation() {
+    use daedalus_proto::actions_v2::client_local::{Completion, Failure, Prompt};
+    use daedalus_proto::hosts::HostEdit;
+
+    let (mut w, ws, tasks) = fixture();
+    let app = &mut w.app;
+    let local = app.machines.generation;
+    let panes = &tasks.tabs[0].panes;
+    app.state.select_session(ws.id, PaneRole::Agent, panes[0]);
+    assert!(app.state.task_membership_verified(ws.id));
+    assert!(!app.state.zoomed());
+    app.edit_machine(HostEdit::Add {
+        name: "Build".into(),
+        endpoint: "ssh://build".into(),
+        token_env: None,
+    })
+    .unwrap();
+    let remote = app.machine_rows()[1].id;
+    app.choose_machine(remote, None, None, None);
+    assert_ne!(app.machines.generation, local);
+    // Give both hosts the same workspace and pane IDs to exercise routing.
+    app.state.set_workspaces(vec![ws.clone()]);
+    app.state.update_tasks(ws.id, tasks.clone());
+    app.state.select_session(ws.id, PaneRole::Agent, panes[1]);
+    assert!(!app.state.zoomed());
+
+    let registration = std::sync::Arc::new(());
+    let approval_id = Uuid::new_v4();
+    app.route_machine_event(
+        local,
+        UiEvent::ApplyPaneView {
+            prompt: Box::new(Prompt {
+                approval_id,
+                requester: daedalus_proto::actions::ActionOrigin::HumanAuthenticated,
+                request: ActionRequest::PaneView {
+                    workspace_id: ws.id,
+                    pane_id: panes[3],
+                    revision: tasks.revision,
+                    zoom: Some(true),
+                },
+                expires_in_ms: 5000,
+            }),
+            registration: std::sync::Arc::downgrade(&registration),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+        },
+    );
+    assert_eq!(app.state.focused_pane_id(), Some(panes[1]));
+    assert!(!app.state.zoomed());
+    assert!(w.commands.try_iter().any(|command| matches!(command,
+        UiCommand::FinishLocalAction {
+            approval_id: id,
+            outcome: Completion::Failed(Failure::Unavailable),
+        } if id == approval_id
+    )));
+    app.choose_machine(Uuid::nil(), None, None, None);
+    assert_eq!(app.machines.generation, local);
+    assert_eq!(app.state.focused_pane_id(), Some(panes[0]));
+    assert!(!app.state.zoomed());
+}
+
+#[test]
+fn pane_view_target_native() {
+    use daedalus_proto::actions_v2::client_local::{Completion, Output, Prompt};
+    let (mut w, ws, tasks) = fixture();
+    let mut second = Workbench::new();
+    second.app.state.set_workspaces(vec![ws.clone()]);
+    second.app.state.update_tasks(ws.id, tasks.clone());
+    second.app.state.switch_task(Some(tasks.tabs[0].id));
+    let untouched = second.app.state.focused_pane_id();
+    let registration = std::sync::Arc::new(());
+    let event = |pane_id, revision, zoom| UiEvent::ApplyPaneView {
+        prompt: Box::new(Prompt {
+            approval_id: Uuid::new_v4(),
+            requester: daedalus_proto::actions::ActionOrigin::HumanAuthenticated,
+            request: ActionRequest::PaneView {
+                workspace_id: ws.id,
+                pane_id,
+                revision,
+                zoom,
+            },
+            expires_in_ms: 5000,
+        }),
+        registration: std::sync::Arc::downgrade(&registration),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+    };
+    let pane = tasks.tabs[0].panes[3];
+    w.app
+        .handle_daemon_event(event(pane, tasks.revision, Some(true)));
+    assert!(matches!(
+        w.command(),
+        UiCommand::FinishLocalAction {
+            outcome: Completion::Completed(Output::Done),
+            ..
+        }
+    ));
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+    assert!(w.app.state.zoomed());
+    w.app.handle_daemon_event(event(
+        tasks.tabs[0].panes[0],
+        tasks.revision - 1,
+        Some(false),
+    ));
+    assert!(matches!(
+        w.command(),
+        UiCommand::FinishLocalAction {
+            outcome: Completion::Failed(_),
+            ..
+        }
+    ));
+    assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+    assert!(w.app.state.zoomed());
+    for settings in [true, false] {
+        w.app.state.settings.open = settings;
+        w.app.sync_agent_board_workspace();
+        w.app.state.agent_board.visible = Some(!settings);
+        assert_eq!(w.app.state.has_input_overlay(), settings);
+        assert_eq!(w.app.state.agent_board_visible(), !settings);
+        w.app
+            .handle_daemon_event(event(tasks.tabs[0].panes[0], tasks.revision, Some(false)));
+        assert!(matches!(
+            w.command(),
+            UiCommand::FinishLocalAction {
+                outcome: Completion::Failed(
+                    daedalus_proto::actions_v2::client_local::Failure::Unavailable
+                ),
+                ..
+            }
+        ));
+        assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+        assert!(w.app.state.zoomed());
+    }
+    assert_eq!(w.app.state.tasks(), Some(&tasks));
+    assert_eq!(second.app.state.focused_pane_id(), untouched);
+    assert!(!second.app.state.zoomed());
+}
+
 fn choose(w: &mut Workbench, target: TaskChoice) {
     if !w.app.state.action_palette.open {
         w.app.open_tasks();
@@ -1095,6 +1232,110 @@ fn temporary_view_blocks_slot_edits_and_retires_when_parked() {
         w.app.state.pane_id_at(PaneRole::Agent),
         Some(ws.panes[0].id)
     );
+}
+
+#[test]
+fn native_place_shell_reviews_destination() {
+    use daedalus_proto::task_tree::{Direction, PaneDestination};
+    let (mut w, source, tasks) = fixture();
+    let pane_id = w.app.state.focused_pane_id().unwrap();
+    let mut target = workspace("Other");
+    target.panes.push(PaneSummary {
+        id: PaneId::new(),
+        ..target.panes[0].clone()
+    });
+    let neighbor = target.panes[3].id;
+    let destination = target.id;
+    let mut indexed = tasks.clone();
+    indexed.revision = 42;
+    indexed.tabs[0].panes = target.panes.iter().map(|pane| pane.id).collect();
+    w.app.state.set_workspaces(vec![source.clone(), target]);
+    w.app
+        .handle_daemon_event(UiEvent::PlacePaneCapability(true));
+    w.app.state.inbox.task_index.insert(destination, indexed);
+    let prompt = TaskPrompt::PlaceSplit(destination, 42, neighbor, Direction::Up);
+    choose(&mut w, TaskChoice::Prompt(prompt));
+    w.app
+        .state
+        .inbox
+        .task_index
+        .get_mut(&destination)
+        .unwrap()
+        .revision += 1;
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText("35".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    loop {
+        let UiCommand::TerminalTasks {
+            request, select, ..
+        } = w.command()
+        else {
+            panic!()
+        };
+        if matches!(*request, ActionRequest::TerminalTasks { .. }) {
+            continue;
+        }
+        assert!(select.is_none());
+        assert_eq!(
+            *request,
+            ActionRequest::TerminalPlacePane {
+                workspace_id: source.id,
+                pane_id,
+                revision: tasks.revision,
+                destination: PaneDestination::Split {
+                    workspace_id: destination,
+                    revision: 42,
+                    neighbor,
+                    direction: Direction::Up,
+                    ratio: 35,
+                },
+            }
+        );
+        break;
+    }
+}
+
+#[test]
+fn native_place_shell_repairs_focus_in_either_order() {
+    for layout_first in [true, false] {
+        let (mut w, mut source, mut tasks) = fixture();
+        let task = tasks.tabs[0].id;
+        let sibling = source.panes[1].id;
+        let borrowed = source.panes[4].id;
+        let mut other = Workbench::new();
+        other.app.state.set_workspaces(vec![source.clone()]);
+        other.app.state.update_tasks(source.id, tasks.clone());
+        w.app.state.switch_task(Some(task));
+        other
+            .app
+            .state
+            .select_session(source.id, PaneRole::Agent, sibling);
+        other.app.state.substitute_terminal(borrowed);
+        assert_eq!(other.app.state.return_target(), Some(sibling));
+        let mut target = workspace("Destination");
+        let mut departing = source.panes.remove(0);
+        assert_eq!(w.app.state.focused_pane_id(), Some(departing.id));
+        departing.workspace_id = target.id;
+        target.panes.push(departing);
+        tasks.tabs[0].panes.remove(0);
+        tasks.revision += 1;
+        for viewer in [&mut w, &mut other] {
+            if layout_first {
+                viewer.app.state.update_tasks(source.id, tasks.clone());
+            }
+            viewer
+                .app
+                .state
+                .set_workspaces(vec![source.clone(), target.clone()]);
+            if !layout_first {
+                viewer.app.state.update_tasks(source.id, tasks.clone());
+            }
+        }
+        assert_eq!(w.app.state.focused_pane_id(), Some(sibling));
+        assert!(w.app.state.terminal_input_notice().is_some());
+        assert_eq!(other.app.state.focused_pane_id(), Some(borrowed));
+        assert_eq!(other.app.state.return_terminal(), Some(sibling));
+    }
 }
 
 #[test]

@@ -23,6 +23,7 @@ pub(super) async fn execute(
     use ActionRequest::*;
     let workspace_id = match &request {
         TerminalTasks { workspace_id }
+        | TerminalPlacePane { workspace_id, .. }
         | TerminalMovePane { workspace_id, .. }
         | TerminalRecords { workspace_id }
         | TerminalSaveRecords { workspace_id, .. }
@@ -35,7 +36,20 @@ pub(super) async fn execute(
     let shell = matches!(request, TerminalNewShell { .. });
     let records = matches!(request, TerminalRecords { .. } | TerminalSaveRecords { .. });
     let saved = matches!(request, TerminalSaveRecords { .. });
+    let placing = matches!(request, TerminalPlacePane { .. });
     let reply = split_rpc_error(conn.action(request).await)?;
+    // Keep this viewer on its workspace. Apply the refreshed layout through
+    // normal focus reconciliation even when membership did not change.
+    let reply = if placing && matches!(reply, Ok(ActionValue::PanePlaced { .. })) {
+        let read = if trees_supported(conn) {
+            TerminalTaskTrees { workspace_id }
+        } else {
+            TerminalTasks { workspace_id }
+        };
+        split_rpc_error(conn.action(read).await)?
+    } else {
+        reply
+    };
     if records {
         let result = reply.and_then(|value| match value {
             ActionValue::Records(records) => Ok(records),

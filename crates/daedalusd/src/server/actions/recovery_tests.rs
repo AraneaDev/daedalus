@@ -236,6 +236,14 @@ async fn typed_terminal_actions_require_person_even_for_recovery_and_layout_read
     let pane_id = PaneId::new();
     for request in [
         ActionRequest::TerminalTasks { workspace_id },
+        ActionRequest::TerminalPlacePane {
+            workspace_id,
+            pane_id,
+            revision: 0,
+            destination: daedalus_proto::task_tree::PaneDestination::NewWorkspace {
+                name: "Separate".into(),
+            },
+        },
         ActionRequest::TerminalSaveTasks {
             workspace_id,
             tasks: Default::default(),

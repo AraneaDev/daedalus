@@ -53,6 +53,51 @@ impl DaedalusApp {
 
     fn perform_local_action(&mut self, request: ActionRequest) -> Result<Option<Output>, Failure> {
         let output = match request {
+            ActionRequest::PaneView {
+                workspace_id,
+                pane_id,
+                revision,
+                zoom,
+            } => {
+                if self.machines.background
+                    || self.state.active_workspace_id != Some(workspace_id)
+                    || !self.state.task_membership_verified(workspace_id)
+                    || self.state.terminal_input_notice().is_some()
+                    || self
+                        .state
+                        .tasks()
+                        .is_none_or(|tasks| tasks.revision != revision)
+                    || self.state.task_of(pane_id).is_none()
+                    || self.state.parked(pane_id)
+                    || self.state.return_target().is_some()
+                    || self.state.has_input_overlay()
+                    || self.state.agent_board_visible()
+                {
+                    return Err(Failure::Unavailable);
+                }
+                let pane = &self
+                    .state
+                    .panes
+                    .get(&pane_id)
+                    .ok_or(Failure::Unavailable)?
+                    .summary;
+                if pane.workspace_id != workspace_id
+                    || matches!(pane.status, daedalus_proto::PaneStatus::Exited { .. })
+                {
+                    return Err(Failure::Unavailable);
+                }
+                self.state.select_session(workspace_id, pane.role, pane_id);
+                if self.state.focused_pane_id() != Some(pane_id) {
+                    return Err(Failure::Unavailable);
+                }
+                if zoom.is_some_and(|value| value != self.state.zoomed()) {
+                    self.state.toggle_zoom();
+                }
+                self.pointer.retire_selection_gestures(&self.state);
+                self.schedule_resize_flush();
+                self.request_redraw();
+                Output::Done
+            }
             ActionRequest::ClipboardReadText {} => {
                 let text = self
                     .read_clipboard_text()

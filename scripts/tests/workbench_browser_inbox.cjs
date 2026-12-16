@@ -25,6 +25,46 @@ async function open(page) {
   await page.locator("#agent-inbox[aria-busy=false]").waitFor();
 }
 
+test("agent_jump_order follows filtered panes, wraps and rejects missing indices", async (t) => {
+  const { page, first, errors } = await setup(t);
+  const jump = async (key, pane) => {
+    await page.keyboard.press("Alt+Shift+" + key);
+    await page.waitForFunction((id) => document.getElementById("pane-id").textContent === id &&
+      !document.getElementById("agent-inbox").dataset.busy, pane, { timeout: 3000 });
+  };
+  await open(page);
+  const query = page.locator("#inbox-query");
+  await query.fill("missing");
+  await jump("PageDown", fixture.pane);
+  await query.fill("Preview");
+  await jump("Digit2", fixture.pane);
+  await jump("Digit1", secondPane);
+  await open(page);
+  await query.fill("Reviewer");
+  await jump("PageDown", fixture.pane);
+  await jump("PageUp", secondPane);
+  first.panes[0].id = replacementPane;
+  await page.keyboard.press("Alt+Shift+Digit1");
+  await page.getByText(/This pane or its status is no longer available/).first().waitFor({ timeout: 3000 });
+  assert.equal(await page.locator("#pane-id").textContent(), secondPane);
+  assert.deepEqual(errors, []);
+});
+
+test("agent_jump_order palette accepts a one-based index and keeps shortcuts out of other inputs", async (t) => {
+  const { page, errors } = await setup(t);
+  for (const [command, expected] of [["Agent 2", secondPane], ["Next agent", fixture.pane], ["Previous agent", secondPane]]) {
+    await page.locator("#open-commands").click();
+    const query = page.locator("#command-query");
+    await query.fill(command);
+    await query.press("Alt+Shift+PageDown");
+    assert.equal(await query.inputValue(), command);
+    await page.getByRole("button", { name: command, exact: true }).click();
+    await page.waitForFunction((id) => document.getElementById("pane-id").textContent === id &&
+      !document.getElementById("agent-inbox").dataset.busy, expected, { timeout: 3000 });
+  }
+  assert.deepEqual(errors, []);
+});
+
 test("browser inbox cycles same-name agents by ID and rejects a replaced pane", async (t) => {
   const { page, first, errors } = await setup(t);
   await open(page);

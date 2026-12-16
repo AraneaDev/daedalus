@@ -39,6 +39,7 @@ pub struct TaskViews {
     pub records_supported: bool,
     pub trees_supported: bool,
     pub move_supported: bool,
+    pub place_supported: bool,
     pub trees: HashMap<WorkspaceId, daedalus_proto::task_tree::Trees>,
     pub refresh_at: Option<Instant>,
     pub pending: Option<WorkspaceId>,
@@ -352,7 +353,13 @@ impl AppState {
         if Some(workspace) != self.active_workspace_id {
             return;
         }
-        if let Some(id) = focus.filter(|id| !self.parked(*id)) {
+        // Layout can precede membership on a cross-workspace move. Keep
+        // a surviving sibling until an explicit selection changes tasks.
+        let lost_leaf = self.task().is_some()
+            && self.return_target().is_none()
+            && focus.is_some_and(|id| self.task_of(id).is_none())
+            && self.task_members().next().is_some();
+        if let Some(id) = focus.filter(|id| !lost_leaf && !self.parked(*id)) {
             self.select_position(self.panes[&id].summary.role, id);
         } else {
             self.restore_task_focus();
@@ -405,6 +412,14 @@ pub enum TaskChoice {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskPrompt {
     Create,
+    PlaceWorkspace,
+    PlaceTab(WorkspaceId, u64),
+    PlaceSplit(
+        WorkspaceId,
+        u64,
+        PaneId,
+        daedalus_proto::task_tree::Direction,
+    ),
     WorkspaceTitle,
     Rename,
     Labels(PaneId, u64),
@@ -429,6 +444,9 @@ impl TaskPicker {
     pub fn labels(&self) -> (&'static str, &'static str) {
         use TaskPrompt::*;
         match self.prompt {
+            Some(PlaceWorkspace) => ("Move shell to new workspace", "Workspace name"),
+            Some(PlaceTab(..)) => ("Move shell to new task", "Task name"),
+            Some(PlaceSplit(..)) => ("Move shell into split", "First pane’s share (15–85%)"),
             Some(Create) => ("New task", "Task name"),
             Some(WorkspaceTitle) => ("Set workspace title", "Leave blank for automatic title"),
             Some(Rename) => ("Rename task", "Leave blank for automatic title"),

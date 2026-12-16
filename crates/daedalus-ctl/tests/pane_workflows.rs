@@ -185,6 +185,18 @@ async fn mixed_task_navigation_and_edits_reject_stale_targets() {
     )
     .await;
     assert_eq!(app.run(&["pane", "focus", &ws, &a, "right"]).await, b);
+    // The target does not own a registered viewer. Neither command can
+    // silently report success or fall back to another client.
+    let disconnected = session.to_string();
+    for args in [
+        vec!["pane", "focus", &ws, &a, "right", "--viewer", &disconnected],
+        vec!["pane", "zoom", &ws, &a, "--viewer", &disconnected, "--off"],
+    ] {
+        let output = app.command(&args).output().await.unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("disconnected"));
+    }
     app.run(&["pane", "divider", &ws, &b, "down", "35", "--revision", "1"])
         .await;
     assert_eq!(app.run(&["pane", "focus", &ws, &a, "right"]).await, c);
@@ -212,5 +224,59 @@ async fn mixed_task_navigation_and_edits_reject_stale_targets() {
         app.rpc(read, session).await["tasks"]["tabs"][0]["panes"],
         json!([a, b])
     );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn pane_view_target_read_joins_history_and_exposes_only_plain_detector_text() {
+    let (app, ws) = App::start().await;
+    let pane = app.run(&[
+        "pane", "spawn", &ws, "--cols", "10", "--", "sh", "-c",
+        "printf 'old\\none\\ntwo\\n\\033]52;c;hidden\\007\\033[31m0123456789ABC\\033[0m\\nlast\\nend'; exec cat",
+    ]).await;
+    let read = |source, format| {
+        [
+            "pane",
+            "read",
+            pane.as_str(),
+            "--source",
+            source,
+            "--format",
+            format,
+        ]
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !app.run(&read("visible", "plain")).await.ends_with("end") {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let geometry = ["pane", "geometry", &pane, "--json"];
+    let before = app.run(&geometry).await;
+    assert_eq!(app.run(&read("visible", "plain")).await, "ABC\nlast\nend");
+    assert_eq!(
+        app.run(&read("recent", "plain")).await,
+        "old\none\ntwo\n0123456789\nABC\nlast\nend"
+    );
+    assert_eq!(
+        app.run(&read("recent-unwrapped", "plain")).await,
+        "old\none\ntwo\n0123456789ABC\nlast\nend"
+    );
+    let ansi = app.run(&read("recent-unwrapped", "ansi")).await;
+    assert!(ansi.contains("m0123456789ABC\x1b[0m\nlast"), "{ansi:?}");
+    assert!(!ansi.contains("hidden"));
+    assert_eq!(
+        app.run(&read("detection", "plain")).await,
+        "two\n0123456789ABC\nlast\nend"
+    );
+    let rejected = app
+        .command(&read("detection", "ansi"))
+        .output()
+        .await
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    assert_eq!(app.run(&geometry).await, before);
     app.finish().await;
 }

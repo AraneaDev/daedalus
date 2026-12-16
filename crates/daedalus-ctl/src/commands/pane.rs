@@ -1,3 +1,6 @@
+mod read;
+pub(crate) use read::{ReadFormat, ReadSource};
+
 use super::common::fetch_failure_trace;
 use crate::{
     PaneAction,
@@ -167,18 +170,50 @@ pub(crate) async fn execute(
         }
         PaneAction::Read {
             pane_id,
+            source,
+            format,
             scrollback,
             offset,
             ..
         } => {
-            let snap = snapshot(client, PaneId(pane_id)).await?;
-            if let Some(count) = scrollback {
-                print_rows(history(client, &snap, count, offset.unwrap_or_default()).await?);
-            } else {
-                print_rows(snap.rows_data);
-            }
+            read::execute(
+                client,
+                PaneId(pane_id),
+                source,
+                format,
+                scrollback,
+                offset.unwrap_or_default(),
+            )
+            .await?
         }
-        PaneAction::Focus(target) => navigate(client, target, Edit::Focus).await?,
+        PaneAction::Focus { target, viewer } => {
+            navigate(client, target, Edit::Focus(viewer)).await?
+        }
+        PaneAction::Zoom {
+            workspace_id,
+            pane_id,
+            viewer,
+            off,
+            revision,
+        } => {
+            let workspace_id = WorkspaceId(workspace_id);
+            let layout =
+                layout_action(client, ActionRequest::TerminalTaskTrees { workspace_id }).await?;
+            if revision.is_some_and(|expected| expected != layout.tasks.revision) {
+                return Err("Terminal tasks changed. Refresh and retry.".into());
+            }
+            view(
+                client,
+                viewer,
+                workspace_id,
+                PaneId(pane_id),
+                layout.tasks.revision,
+                Some(!off),
+            )
+            .await?;
+            println!("{pane_id}");
+        }
+        PaneAction::Move(args) => move_pane(client, args).await?,
         PaneAction::Swap(target) => navigate(client, target, Edit::Swap).await?,
         PaneAction::Divider { target, percent } => {
             navigate(client, target, Edit::Divider(percent)).await?
@@ -190,7 +225,10 @@ pub(crate) async fn execute(
                 })
                 .await?
             {
-                ResponsePayload::Snapshot(snap) => print_rows(snap.rows_data),
+                ResponsePayload::Snapshot(snap) => print!(
+                    "{}",
+                    read::render(&snap.rows_data, false, ReadFormat::Plain)
+                ),
                 other => return Err(unexpected_response(other)),
             }
         }
@@ -207,13 +245,6 @@ pub(crate) async fn execute(
         },
     }
     Ok(())
-}
-
-fn print_rows(rows: Vec<GridRow>) {
-    for row in rows {
-        let line: String = row.cells.iter().map(|c| c.text.as_str()).collect();
-        println!("{}", line.trim_end());
-    }
 }
 
 async fn check_turn(
@@ -243,9 +274,17 @@ async fn action(
     client: &mut DaemonClient,
     request: ActionRequest,
 ) -> Result<ActionValue, ClientError> {
+    session_action(client, request, None).await
+}
+
+async fn session_action(
+    client: &mut DaemonClient,
+    request: ActionRequest,
+    session_id: Option<Uuid>,
+) -> Result<ActionValue, ClientError> {
     let call = ActionCall {
         request_id: request.mutates().then(Uuid::new_v4),
-        session_id: None,
+        session_id,
         request,
     };
     match client
@@ -306,6 +345,152 @@ async fn history(
     Err("Terminal history changed. Read the page again.".into())
 }
 
+#[cfg(test)]
+#[test]
+fn move_live_target_cli_requires_one_destination_and_a_bounded_ratio() {
+    use clap::Parser;
+
+    let source = Uuid::new_v4().to_string();
+    let pane = Uuid::new_v4().to_string();
+    let destination = Uuid::new_v4().to_string();
+    let neighbor = Uuid::new_v4().to_string();
+    let parse = |args: &[&str]| {
+        crate::Cli::try_parse_from(
+            [
+                "daedalus-ctl",
+                "pane",
+                "move",
+                &source,
+                &pane,
+                "--revision",
+                "0",
+            ]
+            .into_iter()
+            .chain(args.iter().copied()),
+        )
+    };
+    assert!(
+        parse(&[
+            "split",
+            &destination,
+            &neighbor,
+            "left",
+            "--ratio",
+            "85",
+            "--destination-revision",
+            "1"
+        ])
+        .is_ok()
+    );
+    assert!(parse(&["split", &destination, &neighbor, "right", "--ratio", "86"]).is_err());
+    assert!(parse(&["new-tab", &source, "Build"]).is_ok());
+    assert!(parse(&["new-workspace", "Separate"]).is_ok());
+    assert!(parse(&[]).is_err());
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct Move {
+    workspace_id: Uuid,
+    pane_id: Uuid,
+    /// Require this source revision instead of reading the current one.
+    #[arg(long)]
+    revision: Option<u64>,
+    #[command(subcommand)]
+    destination: Destination,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum Destination {
+    /// Split the selected live neighbor's tile in a shared tab.
+    Split {
+        workspace_id: Uuid,
+        neighbor: Uuid,
+        direction: Compass,
+        /// Percentage taken by the left or top pane.
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(15..=85))]
+        ratio: u16,
+        #[arg(long)]
+        destination_revision: Option<u64>,
+    },
+    /// Create a tab in an existing workspace.
+    NewTab {
+        workspace_id: Uuid,
+        name: String,
+        #[arg(long)]
+        destination_revision: Option<u64>,
+    },
+    /// Create a manual workspace at the source workspace's root.
+    NewWorkspace { name: String },
+}
+
+async fn task_revision(
+    client: &mut DaemonClient,
+    workspace_id: WorkspaceId,
+    expected: Option<u64>,
+) -> Result<u64, ClientError> {
+    if let Some(revision) = expected {
+        return Ok(revision);
+    }
+    Ok(
+        layout_action(client, ActionRequest::TerminalTaskTrees { workspace_id })
+            .await?
+            .tasks
+            .revision,
+    )
+}
+
+async fn move_pane(client: &mut DaemonClient, args: Move) -> Result<(), ClientError> {
+    use daedalus_proto::task_tree::PaneDestination;
+    let workspace_id = WorkspaceId(args.workspace_id);
+    let revision = task_revision(client, workspace_id, args.revision).await?;
+    let destination = match args.destination {
+        Destination::NewWorkspace { name } => PaneDestination::NewWorkspace { name },
+        Destination::Split {
+            workspace_id: id,
+            neighbor,
+            direction,
+            ratio,
+            destination_revision,
+        } => PaneDestination::Split {
+            workspace_id: WorkspaceId(id),
+            revision: task_revision(
+                client,
+                WorkspaceId(id),
+                destination_revision.or((id == args.workspace_id).then_some(revision)),
+            )
+            .await?,
+            neighbor: PaneId(neighbor),
+            direction: direction.into(),
+            ratio,
+        },
+        Destination::NewTab {
+            workspace_id: id,
+            name,
+            destination_revision,
+        } => PaneDestination::NewTab {
+            workspace_id: WorkspaceId(id),
+            revision: task_revision(
+                client,
+                WorkspaceId(id),
+                destination_revision.or((id == args.workspace_id).then_some(revision)),
+            )
+            .await?,
+            name,
+        },
+    };
+    let request = ActionRequest::TerminalPlacePane {
+        workspace_id,
+        pane_id: PaneId(args.pane_id),
+        revision,
+        destination,
+    };
+    let ActionValue::PanePlaced { workspace_id } = action(client, request).await? else {
+        return Err("Unexpected placement response.".into());
+    };
+    println!("{workspace_id}");
+    Ok(())
+}
+
 #[derive(Debug, clap::Args)]
 pub(crate) struct Target {
     workspace_id: Uuid,
@@ -335,8 +520,41 @@ impl From<Compass> for Direction {
     }
 }
 
+async fn view(
+    client: &mut DaemonClient,
+    viewer: Uuid,
+    workspace_id: WorkspaceId,
+    pane_id: PaneId,
+    revision: u64,
+    zoom: Option<bool>,
+) -> Result<(), ClientError> {
+    use daedalus_proto::actions_v2::client_local::{Output, Status};
+    use std::time::Duration;
+    let request = ActionRequest::PaneView {
+        workspace_id,
+        pane_id,
+        revision,
+        zoom,
+    };
+    let ActionValue::ClientReceipt(receipt) = session_action(client, request, Some(viewer)).await?
+    else {
+        return Err("Expected viewer receipt.".into());
+    };
+    tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let request = ActionRequest::ClientRequestStatus { receipt: receipt.clone() };
+            match action(client, request).await? {
+                ActionValue::ClientStatus(Status::Completed(Output::Done)) => return Ok(()),
+                ActionValue::ClientStatus(Status::Pending | Status::Running) => tokio::time::sleep(Duration::from_millis(100)).await,
+                ActionValue::ClientStatus(Status::Indeterminate) => return Err("Viewer disconnected or timed out before confirming the change.".into()),
+                _ => return Err("Viewer unavailable or stale. Refresh terminal tasks and check the active workspace.".into()),
+            }
+        }
+    }).await.map_err(|_| "Timed out waiting for the viewer to acknowledge the change.")?
+}
+
 enum Edit {
-    Focus,
+    Focus(Option<Uuid>),
     Swap,
     Divider(u16),
 }
@@ -398,7 +616,18 @@ async fn navigate(
         .and_then(|tree| neighbor(&tree, source, target.direction.into()))
         .ok_or("No live neighbor in that direction.")?;
     match edit {
-        Edit::Focus => {
+        Edit::Focus(viewer) => {
+            if let Some(viewer) = viewer {
+                view(
+                    client,
+                    viewer,
+                    workspace_id,
+                    other,
+                    layout.tasks.revision,
+                    None,
+                )
+                .await?;
+            }
             println!("{other}");
             return Ok(());
         }
@@ -463,6 +692,10 @@ fn same_history_view(before: &GridSnapshot, after: &GridSnapshot) -> bool {
     before.rows == after.rows
         && before.cols == after.cols
         && before.history_generation == after.history_generation
+        // The viewport can scroll while history generation stays unchanged.
+        && before.scrollback_len == after.scrollback_len
+        && before.rows_data.first().map(|row| row.abs_row)
+            == after.rows_data.first().map(|row| row.abs_row)
         && before.terminal_modes.alternate_screen == after.terminal_modes.alternate_screen
 }
 

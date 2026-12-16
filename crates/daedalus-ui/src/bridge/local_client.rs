@@ -21,6 +21,7 @@ impl Lane {
         endpoint: &Path,
         auth_token: Option<&str>,
         session: Uuid,
+        viewer: bool,
         events: mpsc::Sender<UiEvent>,
     ) -> Self {
         let (commands, receiver) = mpsc::channel(8);
@@ -28,6 +29,7 @@ impl Lane {
             endpoint.to_owned(),
             auth_token.map(str::to_owned),
             session,
+            viewer,
             events,
             receiver,
         ));
@@ -49,6 +51,7 @@ async fn run(
     endpoint: PathBuf,
     auth_token: Option<String>,
     session: Uuid,
+    viewer: bool,
     events: mpsc::Sender<UiEvent>,
     mut commands: mpsc::Receiver<UiCommand>,
 ) {
@@ -61,7 +64,9 @@ async fn run(
                     while let Ok(command) = commands.try_recv() {
                         let _ = events.send(unavailable(&command)).await;
                     }
-                    approval.serve(&mut conn, &events, &mut commands).await
+                    approval
+                        .serve(&mut conn, &events, &mut commands, viewer)
+                        .await
                 }
                 Err(error) => Err(error),
             };
@@ -140,7 +145,9 @@ impl Approval {
         conn: &mut ControlConnection,
         events: &mpsc::Sender<UiEvent>,
         commands: &mut mpsc::Receiver<UiCommand>,
+        viewer: bool,
     ) -> Result<(), String> {
+        let registration = std::sync::Arc::new(());
         let mut poll = tokio::time::interval(POLL_INTERVAL);
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -150,8 +157,10 @@ impl Approval {
                     self.handle(conn, events, command).await?;
                 }
                 _ = poll.tick(), if self.running.is_none() => {
+                    let started = std::time::Instant::now();
+                    let command = if viewer { ClientCommand::PollViewer } else { ClientCommand::Poll };
                     let prompt = match conn
-                        .call(ClientMessage::LocalClient(ClientCommand::Poll))
+                        .call(ClientMessage::LocalClient(command))
                         .await?
                     {
                         Ok(ResponsePayload::LocalClient(ClientReply::Prompt(prompt))) => prompt,
@@ -161,6 +170,30 @@ impl Approval {
                         }
                         Ok(_) => return Err("Unexpected local approval poll reply.".into()),
                     };
+                    if viewer && prompt.as_ref().is_some_and(|p| matches!(p.request, daedalus_proto::actions_v2::ActionRequest::PaneView { .. })) {
+                        let prompt = prompt.expect("checked pane view");
+                        let approval_id = prompt.approval_id;
+                        // A short-lived navigation can be polled ahead of an
+                        // approval already on screen. Keep that approval intact.
+                        if self.prompt.is_some() {
+                            match conn.call(ClientMessage::LocalClient(ClientCommand::Decline { approval_id })).await? {
+                                Ok(ResponsePayload::LocalClient(ClientReply::Ok)) | Err(_) => continue,
+                                _ => return Err("Unexpected pane view decline reply.".into()),
+                            }
+                        }
+                        let deadline = started + Duration::from_millis(prompt.expires_in_ms.min(5000));
+                        match conn.call(ClientMessage::LocalClient(ClientCommand::Begin { approval_id })).await? {
+                            Ok(ResponsePayload::LocalClient(ClientReply::Ok)) => {
+                                self.running = Some(approval_id);
+                                let _ = events.send(UiEvent::ApplyPaneView {
+                                    prompt, deadline, registration: std::sync::Arc::downgrade(&registration),
+                                }).await;
+                            }
+                            Err(_) => continue,
+                            _ => return Err("Unexpected pane view acknowledgement.".into()),
+                        }
+                        continue;
+                    }
                     let identity = |prompt: &Option<Box<Prompt>>|
                         prompt.as_ref().map(|prompt| prompt.approval_id);
                     if identity(&self.prompt) != identity(&prompt) {

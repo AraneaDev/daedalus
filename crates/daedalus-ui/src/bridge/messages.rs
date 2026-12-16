@@ -48,6 +48,7 @@ pub enum FileReply {
 /// Viewer-local action to apply only after a successful, still-current reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskSelection {
+    Inbox(uuid::Uuid),
     Focus(Option<uuid::Uuid>, Option<PaneId>),
     RevealSplit {
         task: uuid::Uuid,
@@ -397,6 +398,11 @@ pub struct AnchoredScrollback {
 #[allow(clippy::large_enum_variant)]
 pub enum UiEvent {
     LocalPrompt(Option<Box<daedalus_proto::actions_v2::client_local::Prompt>>),
+    ApplyPaneView {
+        prompt: Box<daedalus_proto::actions_v2::client_local::Prompt>,
+        deadline: std::time::Instant,
+        registration: std::sync::Weak<()>,
+    },
     RunLocalAction(Box<daedalus_proto::actions_v2::client_local::Prompt>),
     AgentBoardDetail {
         workspace_id: WorkspaceId,
@@ -423,6 +429,7 @@ pub enum UiEvent {
     },
     TasksCapability(bool),
     MovePaneCapability(bool),
+    PlacePaneCapability(bool),
     TaskTreesCapability(bool),
     TerminalTaskTrees {
         workspace_id: WorkspaceId,

@@ -2769,6 +2769,15 @@ async fn held_terminal_reads_leave_input_and_primary_connection_available() {
 
 #[tokio::test]
 async fn held_local_approval_poll_does_not_delay_terminal_input() {
+    exercise_local_approval(false).await;
+}
+
+#[tokio::test]
+async fn pane_view_declines_navigation_during_clipboard_approval() {
+    exercise_local_approval(true).await;
+}
+
+async fn exercise_local_approval(viewer: bool) {
     use daedalus_proto::actions::ActionOrigin;
     use daedalus_proto::actions_v2::ActionRequest;
     use daedalus_proto::actions_v2::client_local::{
@@ -2802,7 +2811,7 @@ async fn held_local_approval_poll_does_not_delay_terminal_input() {
         loop {
             let request: Request = read_frame(peer).await.unwrap().unwrap();
             match request.payload {
-                ClientMessage::LocalClient(ClientCommand::Poll) => {
+                ClientMessage::LocalClient(ClientCommand::Poll | ClientCommand::PollViewer) => {
                     respond(peer, request, prompt(approval_id)).await;
                 }
                 ClientMessage::LocalClient(ClientCommand::Begin {
@@ -2831,13 +2840,22 @@ async fn held_local_approval_poll_does_not_delay_terminal_input() {
         Arc::new(ChannelSink { tx }),
     );
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let poll_command = ClientMessage::LocalClient(if viewer {
+        ClientCommand::PollViewer
+    } else {
+        ClientCommand::Poll
+    });
+    let mut actions = vec!["client.sessions.list".into()];
+    if viewer {
+        actions.push("pane.view".into());
+    }
+    tokio::time::timeout(Duration::from_secs(8), async {
         let (mut main, _) = listener.accept().await.unwrap();
         let auth = ClientMessage::Authenticate { token: token.into() };
         for (payload, response) in [
             (auth.clone(), ResponsePayload::Ok),
             (ClientMessage::Ping, ResponsePayload::Pong(daedalus_proto::PongInfo {
-                action_v2_ids: vec!["client.sessions.list".into()],
+                action_v2_ids: actions,
                 ..Default::default()
             })),
             (ClientMessage::Subscribe { pane_ids: None, project_setup_events: false }, ResponsePayload::Ok),
@@ -2861,7 +2879,7 @@ async fn held_local_approval_poll_does_not_delay_terminal_input() {
         assert!(matches!(registered.payload, ClientMessage::RegisterDesktopClient { .. }));
         respond(&mut local, registered, ResponsePayload::Ok).await;
         let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
-        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+        assert_eq!(poll.payload, poll_command);
 
         let pane_id = PaneId::new();
         let data = b"input during local approval poll".to_vec();
@@ -2881,7 +2899,7 @@ async fn held_local_approval_poll_does_not_delay_terminal_input() {
 
         let poll: Request = read_frame(&mut local).await.unwrap()
             .expect("refusal must preserve the registered approval socket");
-        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+        assert_eq!(poll.payload, poll_command);
 
         let approval_id = uuid::Uuid::new_v4();
         respond(&mut local, poll, prompt(approval_id)).await;
@@ -2892,13 +2910,42 @@ async fn held_local_approval_poll_does_not_delay_terminal_input() {
                 _ => {}
             }
         }
-        assert!(bridge.send(UiCommand::DecideLocalAction { approval_id, approved: true }));
+        if viewer {
+            // The daemon prioritizes the shorter navigation deadline, even
+            // while the clipboard approval is still visible.
+            let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
+            assert_eq!(poll.payload, poll_command);
+            let navigation = uuid::Uuid::new_v4();
+            let view = Prompt {
+                approval_id: navigation,
+                requester: ActionOrigin::DaemonRpc,
+                request: ActionRequest::PaneView {
+                    workspace_id: daedalus_proto::WorkspaceId::new(),
+                    pane_id,
+                    revision: 3,
+                    zoom: Some(true),
+                },
+                expires_in_ms: 5000,
+            };
+            respond(&mut local, poll, ResponsePayload::LocalClient(ClientReply::Prompt(Some(Box::new(view))))).await;
+            let decline: Request = read_frame(&mut local).await.unwrap().unwrap();
+            assert_eq!(decline.payload, ClientMessage::LocalClient(ClientCommand::Decline { approval_id: navigation }));
+            // Queue the user's decision before the refusal has returned.
+            assert!(bridge.send(UiCommand::DecideLocalAction { approval_id, approved: true }));
+            respond(&mut local, decline, ResponsePayload::LocalClient(ClientReply::Ok)).await;
+        } else {
+            assert!(bridge.send(UiCommand::DecideLocalAction { approval_id, approved: true }));
+        }
         let begin = expect_begin(&mut local, approval_id).await;
         respond(&mut local, begin, ResponsePayload::LocalClient(ClientReply::Ok)).await;
         loop {
-            if let UiEvent::RunLocalAction(prompt) = events.recv().await.unwrap() {
-                assert_eq!(prompt.approval_id, approval_id);
-                break;
+            match events.recv().await.unwrap() {
+                UiEvent::RunLocalAction(prompt) => {
+                    assert_eq!(prompt.approval_id, approval_id);
+                    break;
+                }
+                UiEvent::ApplyPaneView { .. } => panic!("navigation displaced an open approval"),
+                _ => {}
             }
         }
         assert!(bridge.send(UiCommand::FinishLocalAction { approval_id, outcome: Completion::Cancelled }));
@@ -2907,7 +2954,7 @@ async fn held_local_approval_poll_does_not_delay_terminal_input() {
         respond(&mut local, finish, ResponsePayload::LocalClient(ClientReply::Ok)).await;
 
         let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
-        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+        assert_eq!(poll.payload, poll_command);
         let data = b"input awaiting a reply".to_vec();
         assert!(bridge.send(UiCommand::SendInput { pane_id, data: data.clone() }));
         let unresolved: Request = read_frame(&mut main).await.unwrap().unwrap();
@@ -2918,7 +2965,7 @@ async fn held_local_approval_poll_does_not_delay_terminal_input() {
         // The next poll proves the worker processed the previous prompt while the
         // primary session was still waiting for a command acknowledgement.
         let poll: Request = read_frame(&mut local).await.unwrap().unwrap();
-        assert_eq!(poll.payload, ClientMessage::LocalClient(ClientCommand::Poll));
+        assert_eq!(poll.payload, poll_command);
         drop(main);
         loop {
             match events.recv().await.unwrap() {

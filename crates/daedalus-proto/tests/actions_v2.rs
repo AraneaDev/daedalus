@@ -192,6 +192,24 @@ fn client_local_actions_require_an_explicit_target_and_request_id() {
 }
 
 #[test]
+fn pane_view_requires_a_session_request_and_revision() {
+    use daedalus_proto::actions_v2::ActionCall;
+    use serde_json::json;
+    use uuid::Uuid;
+    let call = json!({
+        "session_id": Uuid::new_v4(),
+        "request_id": Uuid::new_v4(),
+        "request": {"action":"pane.view", "workspace_id":Uuid::new_v4(), "pane_id":Uuid::new_v4(), "revision":7}
+    });
+    assert!(ActionCall::from_json(call.to_string().as_bytes()).is_ok());
+    for property in ["/session_id", "/request_id", "/request/revision"] {
+        let mut invalid = call.clone();
+        *invalid.pointer_mut(property).unwrap() = serde_json::Value::Null;
+        assert!(ActionCall::from_json(invalid.to_string().as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn plan_actions_use_strict_command_shapes_and_an_additive_reply() {
     use daedalus_proto::actions_v2::{ActionCall, catalog};
     use serde_json::json;

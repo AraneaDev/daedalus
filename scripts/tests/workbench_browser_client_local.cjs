@@ -37,6 +37,73 @@ async function daemon(t) {
   });
 }
 
+test("pane view targets one connected browser and acknowledges focus and zoom", { timeout: 45000 }, async (t) => {
+  const launch = await daemon(t);
+  const browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM });
+  t.after(() => browser.close());
+  const project = mkdtempSync(join(tmpdir(), "daedalus-view-"));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const post = (request, session_id, token = launch.hash.slice(1)) => fetch(
+    launch.origin + "/api/v2/actions/" + request.action, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ request, session_id, request_id: randomUUID() }),
+    });
+  const action = async (request, session) => {
+    const response = await post(request, session);
+    assert.equal(response.status, 200, await response.clone().text());
+    return (await response.json()).result.value;
+  };
+  const waitFor = async (read, ready) => {
+    for (let i = 0; i < 80; ++i) {
+      const result = await read();
+      if (ready(result)) return result;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.fail("Timed out waiting for viewer");
+  };
+  const workspace_id = (await action({ action: "workspace.create_manual", name: "View", root_dir: project })).WorkspaceCreated.id;
+  const spawn = async (role) => (await action({
+    action: "terminal.spawn", workspace_id, role, shell: "/bin/sh", command: null, env: {}, cols: 80, rows: 24,
+  })).PaneSpawned.id;
+  const panes = [await spawn("agent"), await spawn("service")];
+  const read = () => action({ action: "terminal.tasks", workspace_id });
+  const tasks = await read();
+  tasks.tabs.push({ id: randomUUID(), name: "Review", panes, ratio: 50, vertical: false });
+  const saved = await action({ action: "terminal.save_tasks", workspace_id, tasks });
+  const open = async () => {
+    const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await page.goto(launch.href);
+    await page.locator('[data-task-count="2"]').waitFor();
+    await page.getByTestId("terminal-" + panes[0]).click();
+    return page;
+  };
+  const one = await open();
+  const [target] = await waitFor(() => action({ action: "client.sessions.list" }),
+    (sessions) => sessions.some((session) => session.capabilities.includes("pane.view")));
+  const two = await open();
+  const request = { action: "pane.view", workspace_id, pane_id: panes[1], revision: saved.revision, zoom: true };
+  assert.equal((await post(request, target.session_id, "browser-local-fixture")).status, 403);
+  const send = async (changes) => {
+    const receipt = await action({ ...request, ...changes }, target.session_id);
+    return waitFor(() => action({ action: "client.request.status", receipt }),
+      ({ state }) => !["pending", "running"].includes(state));
+  };
+  const active = (page, id) => page.locator('#terminals [aria-current="true"][data-id="' + id + '"]').waitFor();
+  assert.equal((await send({ revision: saved.revision - 1 })).state, "declined");
+  await active(one, panes[0]);
+  assert.deepEqual(await send({}), { state: "completed", result: { type: "done" } });
+  await active(one, panes[1]);
+  await active(two, panes[0]);
+  assert.equal(await one.locator("#split-terminals").isVisible(), false);
+  assert.equal(await two.locator("#split-terminals").isVisible(), true);
+  assert.equal(await one.evaluate((id) => localStorage.getItem("daedalus.browser.pane." + id), workspace_id), panes[0]);
+  assert.equal((await send({ zoom: false })).state, "completed");
+  assert.equal((await send({ pane_id: panes[0], zoom: null })).state, "completed");
+  await active(one, panes[0]);
+  assert.deepEqual(await read(), saved);
+});
+
 test("browser approval requires activation and handles clipboard, TOML, links and editor restriction", { timeout: 45000 }, async (t) => {
   const launch = await daemon(t);
   const browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM });
@@ -44,6 +111,12 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   const context = await browser.newContext({ acceptDownloads: true });
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: launch.origin });
   const page = await context.newPage();
+  // A legacy daemon registers a private credential without viewer negotiation.
+  await page.route("**/api/v2/client/register", async (route) => {
+    const response = await route.fetch();
+    const { credential } = await response.json();
+    await route.fulfill({ response, json: { credential } });
+  });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(launch.href);
@@ -160,5 +233,6 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   assert.equal(await popup.evaluate(() => window.opener), null);
   await popup.close();
   assert.deepEqual(await settled(openUrl), { state: "completed", result: { type: "done" } });
+  assert(!(await sessions()).find((item) => item.session_id === session.session_id).capabilities.includes("pane.view"));
   assert.deepEqual(errors, []);
 });

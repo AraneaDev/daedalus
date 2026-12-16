@@ -680,6 +680,79 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
     );
     drop(desktop);
 
+    {
+        use daedalus_proto::actions_v2::client_local::{
+            ClientCommand, ClientReply, Completion, Output, Status,
+        };
+        let mut viewer = IpcStream::connect(&socket).await.unwrap();
+        send_rpc(
+            &mut viewer,
+            1,
+            ClientMessage::RegisterDesktopClient { session_id },
+        )
+        .await;
+        let poll = ClientMessage::LocalClient(ClientCommand::PollViewer);
+        send_rpc(&mut viewer, 2, poll.clone()).await;
+        let ActionValue::Tasks(mut tasks) = call(Action::TerminalTasks { workspace_id }).await
+        else {
+            panic!()
+        };
+        tasks.tabs.push(daedalus_proto::actions_v2::TerminalTask {
+            id: Uuid::new_v4(),
+            name: "View".into(),
+            panes: vec![pane_id],
+            vertical: false,
+            ratio: 50,
+        });
+        let ActionValue::Tasks(saved) = call(Action::TerminalSaveTasks {
+            workspace_id,
+            tasks,
+        })
+        .await
+        else {
+            panic!()
+        };
+        let request = Action::PaneView {
+            workspace_id,
+            pane_id,
+            revision: saved.revision,
+            zoom: Some(true),
+        };
+        let ActionValue::ClientReceipt(receipt) = call(request.clone()).await else {
+            panic!()
+        };
+        let ResponsePayload::LocalClient(ClientReply::Prompt(Some(prompt))) =
+            send_rpc(&mut viewer, 3, poll).await
+        else {
+            panic!()
+        };
+        assert_eq!(prompt.request, request);
+        let approval_id = prompt.approval_id;
+        send_rpc(
+            &mut viewer,
+            4,
+            ClientMessage::LocalClient(ClientCommand::Begin { approval_id }),
+        )
+        .await;
+        send_rpc(
+            &mut viewer,
+            5,
+            ClientMessage::LocalClient(ClientCommand::Finish {
+                approval_id,
+                outcome: Completion::Completed(Output::Done),
+            }),
+        )
+        .await;
+        assert_eq!(
+            call(Action::ClientRequestStatus { receipt }).await,
+            ActionValue::ClientStatus(Status::Completed(Output::Done))
+        );
+        assert_eq!(
+            call(Action::TerminalTasks { workspace_id }).await,
+            ActionValue::Tasks(saved)
+        );
+    }
+
     assert!(
         matches!(call(Action::TakeResizeOwnership { pane_id }).await,
         ActionValue::ResizeOwner { owner: Some(owner) } if owner == session_id)

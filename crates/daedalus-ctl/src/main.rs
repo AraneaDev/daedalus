@@ -407,9 +407,15 @@ enum PaneAction {
         #[arg(long)]
         json: bool,
     },
-    /// Print visible rows (default) or a bounded page above the viewport.
+    /// Print terminal text without resizing the pane.
     Read {
         pane_id: Uuid,
+        /// Recent includes up to 256 history rows. Detection reads the agent's plain prompt window.
+        #[arg(long, value_enum, default_value_t = commands::pane::ReadSource::Visible, conflicts_with_all = ["visible", "scrollback"])]
+        source: commands::pane::ReadSource,
+        /// ANSI reconstructs cell styling only.
+        #[arg(long, value_enum, default_value_t = commands::pane::ReadFormat::Plain)]
+        format: commands::pane::ReadFormat,
         #[arg(long, conflicts_with = "scrollback")]
         visible: bool,
         /// Number of history rows to read, newest page first.
@@ -419,8 +425,27 @@ enum PaneAction {
         #[arg(long, requires = "scrollback")]
         offset: Option<usize>,
     },
-    /// Print the neighboring pane ID. Each viewer keeps its own focus.
-    Focus(commands::pane::Target),
+    /// Print the neighboring pane ID, optionally focusing it in one viewer.
+    Focus {
+        #[command(flatten)]
+        target: commands::pane::Target,
+        /// Connected session ID from client.sessions.list.
+        #[arg(long)]
+        viewer: Option<Uuid>,
+    },
+    /// Focus a task pane and set zoom in one connected viewer.
+    Zoom {
+        workspace_id: Uuid,
+        pane_id: Uuid,
+        #[arg(long)]
+        viewer: Uuid,
+        #[arg(long)]
+        off: bool,
+        #[arg(long)]
+        revision: Option<u64>,
+    },
+    /// Move an independent live shell and print the destination workspace ID.
+    Move(commands::pane::Move),
     /// Exchange two neighboring panes in a shared task.
     Swap(commands::pane::Target),
     /// Set the left or top share of the specified divider (15–85 percent).

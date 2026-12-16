@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 const MAX_SESSIONS: usize = 64;
 const MAX_REQUESTS: usize = 256;
+const VIEW_TTL: Duration = Duration::from_secs(5);
 const APPROVAL_TTL: Duration = Duration::from_secs(60);
 const RESULT_TTL: Duration = Duration::from_secs(300);
 const BROWSER_LEASE: Duration = Duration::from_secs(90);
@@ -170,6 +171,30 @@ impl ClientLocal {
         }
     }
 
+    // A caller can only inspect a pending navigation on its own registration.
+    pub(super) fn pending_view(
+        &self,
+        owner: Uuid,
+        client: ClientType,
+        approval: Uuid,
+    ) -> Option<(daedalus_proto::WorkspaceId, daedalus_proto::PaneId, u64)> {
+        let state = self.lock();
+        let request = state.requests.values().find(|r| r.approval == approval)?;
+        let session = state.sessions.get(&request.session)?;
+        if session.owner != owner || session.info.client_type != client {
+            return None;
+        }
+        match request.payload.as_ref()? {
+            ActionRequest::PaneView {
+                workspace_id,
+                pane_id,
+                revision,
+                ..
+            } => Some((*workspace_id, *pane_id, *revision)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn command(
         &self,
         owner: Uuid,
@@ -192,7 +217,19 @@ impl ClientLocal {
             state.disconnect(owner, now);
             return Ok((ClientReply::Ok, None));
         }
-        if command == ClientCommand::Poll {
+        if command == ClientCommand::PollViewer
+            && !session
+                .info
+                .capabilities
+                .iter()
+                .any(|id| id == ActionKind::PaneView.id())
+        {
+            session
+                .info
+                .capabilities
+                .push(ActionKind::PaneView.id().into());
+        }
+        if matches!(command, ClientCommand::Poll | ClientCommand::PollViewer) {
             let prompt = state
                 .requests
                 .values()
@@ -213,7 +250,9 @@ impl ClientLocal {
             ClientCommand::Begin { approval_id }
             | ClientCommand::Decline { approval_id }
             | ClientCommand::Finish { approval_id, .. } => approval_id,
-            ClientCommand::Poll | ClientCommand::Disconnect => unreachable!(),
+            ClientCommand::Poll | ClientCommand::PollViewer | ClientCommand::Disconnect => {
+                unreachable!()
+            }
         };
         let request = state
             .requests
@@ -312,7 +351,12 @@ impl State {
                 action,
                 payload: Some(call.request),
                 status: Status::Pending,
-                deadline: now + APPROVAL_TTL,
+                deadline: now
+                    + if action == ActionKind::PaneView {
+                        VIEW_TTL
+                    } else {
+                        APPROVAL_TTL
+                    },
             },
         );
         Ok(receipt)
@@ -337,11 +381,13 @@ impl State {
 
     fn sweep(&mut self, now: Instant) {
         self.requests.retain(|_, request| {
-            if request.status == Status::Running || request.deadline > now {
+            if (request.status == Status::Running && request.action != ActionKind::PaneView)
+                || request.deadline > now
+            {
                 return true;
             }
             match request.status {
-                Status::Pending => request.settle(Status::Expired, request.deadline),
+                Status::Running => request.settle(Status::Indeterminate, request.deadline),
                 Status::Expired => return false,
                 _ => request.settle(Status::Expired, request.deadline),
             }
@@ -401,7 +447,7 @@ fn validate_output(
         (PickOpen, Output::SelectedFile { basename, text }) => {
             valid_basename(basename) && text.len() <= MAX_TEXT_BYTES
         }
-        (ClipboardWriteText | OpenUrl | OpenEditor | PickSave, Output::Done) => true,
+        (ClipboardWriteText | OpenUrl | OpenEditor | PickSave | PaneView, Output::Done) => true,
         (PickSave, Output::DownloadStarted) => client == ClientType::Browser,
         _ => false,
     };
@@ -430,6 +476,61 @@ mod tests {
             request_id: Some(Uuid::new_v4()),
             request,
         }
+    }
+
+    #[test]
+    fn pane_view_target() {
+        let local = ClientLocal::default();
+        let id = Uuid::new_v4();
+        let target = local.register_desktop(id).unwrap();
+        let other = local.register_desktop(Uuid::new_v4()).unwrap();
+        let origin = ActionOrigin::HumanAuthenticated;
+        let view = || {
+            call(
+                id,
+                ActionRequest::PaneView {
+                    workspace_id: daedalus_proto::WorkspaceId::new(),
+                    pane_id: daedalus_proto::PaneId::new(),
+                    revision: 1,
+                    zoom: Some(true),
+                },
+            )
+        };
+        let send = |owner, command| local.command(owner, ClientType::Desktop, command);
+        assert!(local.execute(view(), origin).is_err());
+        send(target.owner, ClientCommand::PollViewer).unwrap();
+        let first = view();
+        local.execute(first.clone(), origin).unwrap();
+        assert_eq!(
+            send(other.owner, ClientCommand::PollViewer).unwrap().0,
+            ClientReply::Prompt(None)
+        );
+        let ClientReply::Prompt(Some(prompt)) =
+            send(target.owner, ClientCommand::PollViewer).unwrap().0
+        else {
+            panic!("missing navigation")
+        };
+        assert_eq!(prompt.request, first.request);
+        assert!(prompt.expires_in_ms <= 5000);
+        let begin = ClientCommand::Begin {
+            approval_id: prompt.approval_id,
+        };
+        assert!(send(other.owner, begin.clone()).is_err());
+        send(target.owner, begin).unwrap();
+        let mut state = local.lock();
+        let key = first.request_id.unwrap();
+        let deadline = state.requests[&key].deadline;
+        state.sweep(deadline);
+        assert_eq!(state.requests[&key].status, Status::Indeterminate);
+        drop(state);
+        let pending = view();
+        local.execute(pending.clone(), origin).unwrap();
+        drop(target);
+        assert_eq!(
+            local.lock().requests[&pending.request_id.unwrap()].status,
+            Status::Cancelled
+        );
+        assert!(local.execute(view(), origin).is_err());
     }
 
     #[test]

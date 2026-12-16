@@ -124,6 +124,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       if (state.changes) actions.push({ id: "changes.list" }, { id: "changes.diff" });
       if (state.files) actions.push({ id: "files.list" }, { id: "files.preview" });
       if (state.images) actions.push({ id: "terminal.paste_image" });
+      if (state.placeShell) actions.push({ id: "terminal.place_pane" });
       if (state.moveShell) actions.push({ id: "terminal.move_pane" });
       if (state.records) actions.push({ id: "terminal.records" }, { id: "terminal.save_records" });
       if (state.trees) actions.push({ id: "terminal.task_trees" }, { id: "terminal.save_task_trees" });
@@ -619,6 +620,9 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
       case "files.preview":
         result = { type: data.action === "files.list" ? "files" : "file_preview", value: await state.files(data) };
         break;
+      case "terminal.place_pane":
+        result = { type: "pane_placed", value: state.placeShell(data) };
+        break;
       case "terminal.move_pane":
         result = { type: "task_trees", value: state.moveShell(data) };
         break;
@@ -653,7 +657,7 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
           send({ error: { code: "unavailable", message: "Unavailable" } }, 503);
           return;
         }
-        result = { type: "tasks", value: state.tasks };
+        result = { type: "tasks", value: state.destinationTasks?.[data.workspace_id] ?? state.tasks };
         break;
       case "terminal.save_tasks":
         if (state.tasks.revision !== data.tasks.revision) {
