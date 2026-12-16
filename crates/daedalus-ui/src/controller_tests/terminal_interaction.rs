@@ -1749,3 +1749,61 @@ fn copy_history_range() {
     assert_eq!(selected(&w), "other");
     assert!(w.idle());
 }
+
+#[test]
+fn copy_mode_page_commands_keep_the_anchor_and_queue_copy_until_history_arrives() {
+    use daedalus_proto::{Cell, GridRow};
+    use daedalus_ui::bridge::AnchoredScrollback;
+
+    let mut w = Workbench::new();
+    let ws = workspace("Page commands");
+    let id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.anchored_scrollback_supported = true;
+    w.app.captured_clipboard = Some("previous".into());
+    let row = |abs_row: u64| GridRow {
+        abs_row,
+        row_index: (abs_row % 2) as u16,
+        wraps: false,
+        wrap_column: None,
+        cells: vec![Cell {
+            text: abs_row.to_string(),
+            width: 1,
+            ..Default::default()
+        }],
+        images: vec![],
+        links: vec![],
+    };
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    pane.viewport_rows = vec![row(2), row(3)];
+    pane.set_rendered_size(1, 2);
+    pane.scrollback_len = 2;
+    for action in [UiAction::ScrollPageDown, UiAction::ScrollToBottom] {
+        let pane = w.app.state.panes.get_mut(&id).unwrap();
+        pane.begin_copy_mode();
+        assert_eq!(pane.selected_text().unwrap(), "2");
+        w.app.handle_ui_action(action);
+        let pane = &w.app.state.panes[&id];
+        assert!(pane.in_copy_mode());
+        assert_eq!(pane.selected_text().unwrap(), "2\n3");
+    }
+    w.app.handle_ui_action(UiAction::ScrollPageUp);
+    let UiCommand::RequestScrollbackAt { ticket, .. } = w.command() else {
+        panic!("paging up must request older rows");
+    };
+    w.app.handle_ui_action(UiAction::CopySelection);
+    assert_eq!(w.app.captured_clipboard.as_deref(), Some("previous"));
+    w.app.handle_daemon_event(UiEvent::ScrollbackAt {
+        pane_id: id,
+        ticket,
+        result: Ok(AnchoredScrollback {
+            history_generation: 0,
+            total_scrollback: 2,
+            offset_from_bottom: Some(0),
+            page: None,
+            rows: vec![row(0), row(1), row(2)],
+        }),
+    });
+    assert_eq!(w.app.captured_clipboard.as_deref(), Some("1\n2"));
+    assert!(w.idle());
+}
