@@ -57,7 +57,7 @@ fn sidecar(body: impl Read) -> io::Result<String> {
     Ok(text)
 }
 
-fn prepare_with<R: Read>(
+pub(super) fn prepare_with<R: Read>(
     dir: &Path,
     exe: &Path,
     current: &str,

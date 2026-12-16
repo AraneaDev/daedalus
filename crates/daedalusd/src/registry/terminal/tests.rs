@@ -789,7 +789,7 @@ async fn terminal_label_query_retains_kept_records_and_immediate_exit_labels() {
         .spawn_labeled_pane(
             id,
             PaneRole::Runner,
-            Some(vec!["/bin/true".into()]),
+            Some(vec!["/bin/sh".into(), "-c".into(), "exit 0".into()]),
             None,
             80,
             24,

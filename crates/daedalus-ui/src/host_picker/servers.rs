@@ -286,3 +286,6 @@ mod tests {
         assert!(stopped(&s).is_err());
     }
 }
+
+#[cfg(test)]
+mod controller_tests;

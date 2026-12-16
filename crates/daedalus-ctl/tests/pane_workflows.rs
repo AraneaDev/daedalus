@@ -667,3 +667,226 @@ async fn terminal_label_query_omits_open_exited_pane_after_record_removal() {
     assert_eq!(rows, json!([]));
     app.finish().await;
 }
+
+#[tokio::test]
+async fn pane_moves_preserve_identity_and_labels_and_reject_stale_destinations() {
+    let (app, ws) = App::start().await;
+    let spawn = [
+        "pane", "spawn", &ws, "--label", "team=qa", "--shell", "/bin/sh",
+    ];
+    let pane = app.run(&spawn).await;
+    let neighbor = app.run(&spawn).await;
+    assert_eq!(
+        app.run(&["pane", "move", &ws, &neighbor, "new-tab", &ws, "Tools"])
+            .await,
+        ws
+    );
+    let stale = app
+        .command(&[
+            "pane",
+            "move",
+            &ws,
+            &pane,
+            "split",
+            &ws,
+            &neighbor,
+            "down",
+            "--destination-revision",
+            "0",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!stale.status.success());
+    assert_eq!(
+        app.run(&[
+            "pane", "move", &ws, &pane, "split", &ws, &neighbor, "down", "--ratio", "35"
+        ])
+        .await,
+        ws
+    );
+    assert_eq!(
+        app.run(&["pane", "focus", &ws, &pane, "up"]).await,
+        neighbor
+    );
+    let other = app
+        .run(&["pane", "move", &ws, &pane, "new-workspace", "Separate"])
+        .await;
+    assert_ne!(other, ws);
+    let list = app
+        .run(&[
+            "pane",
+            "list",
+            "--workspace",
+            &other,
+            "--label",
+            "team=qa",
+            "--json",
+        ])
+        .await;
+    let rows: Vec<Value> = serde_json::from_str(&list).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["pane_id"], pane);
+    assert_eq!(
+        app.run(&["pane", "move", &other, &pane, "new-tab", &ws, "Return"])
+            .await,
+        ws
+    );
+    assert_eq!(app.run(&["pane", "trace", &pane]).await, "no failure trace");
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn interactive_commands_wait_for_the_selected_viewer_and_propagate_cancellation() {
+    use daedalus_proto::actions_v2::{
+        ActionRequest,
+        client_local::{ClientCommand, ClientReply, Completion, Output},
+    };
+    use daedalus_proto::{
+        ClientMessage, Request, ResponsePayload, ServerMessage, read_frame, transport::IpcStream,
+        write_frame,
+    };
+    use std::time::Duration;
+
+    async fn request(stream: &mut IpcStream, id: u64, payload: ClientMessage) -> ResponsePayload {
+        write_frame(stream, &Request { id, payload }).await.unwrap();
+        loop {
+            match read_frame::<_, ServerMessage>(stream)
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                ServerMessage::Response { id: reply, result } => {
+                    assert_eq!(reply, id);
+                    return result.unwrap();
+                }
+                ServerMessage::Event(_) => continue,
+            }
+        }
+    }
+
+    let (app, ws) = App::start().await;
+    let pane = app.run(&["pane", "spawn", &ws, "--shell", "/bin/sh"]).await;
+    app.run(&["pane", "move", &ws, &pane, "new-tab", &ws, "Review"])
+        .await;
+    let session_id = Uuid::new_v4();
+    let viewer = session_id.to_string();
+    let mut stream = IpcStream::connect(&app.socket).await.unwrap();
+    request(
+        &mut stream,
+        1,
+        ClientMessage::RegisterDesktopClient { session_id },
+    )
+    .await;
+    let poll = ClientMessage::LocalClient(ClientCommand::PollInteractive);
+    request(&mut stream, 2, poll.clone()).await;
+    let mut id = 2;
+    for (idx, args) in [
+        vec![
+            "notification",
+            "show",
+            "--viewer",
+            &viewer,
+            "--event-id",
+            "done",
+            "--title",
+            "Build",
+            "--body",
+            "Passed",
+            "--corner",
+            "top-right",
+            "--sound",
+            "false",
+        ],
+        vec!["pane", "zoom", &ws, &pane, "--viewer", &viewer],
+        vec![
+            "feedback",
+            "draft",
+            "--viewer",
+            &viewer,
+            "--text",
+            "Please review",
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut command = app.command(&args);
+        let run = command.output();
+        let respond = async {
+            let prompt = loop {
+                id += 1;
+                match request(&mut stream, id, poll.clone()).await {
+                    ResponsePayload::LocalClient(ClientReply::Prompt(Some(prompt))) => {
+                        break prompt;
+                    }
+                    ResponsePayload::LocalClient(ClientReply::Prompt(None)) => {
+                        tokio::time::sleep(Duration::from_millis(20)).await
+                    }
+                    _ => panic!("unexpected viewer response"),
+                }
+            };
+            match prompt.request {
+                ActionRequest::NotificationShow {
+                    event_id,
+                    title,
+                    body,
+                    corner,
+                    sound,
+                } => {
+                    assert_eq!(idx, 0);
+                    assert_eq!(
+                        (event_id.as_str(), title.as_str(), body.as_str()),
+                        ("done", "Build", "Passed")
+                    );
+                    assert_eq!(corner.as_deref(), Some("top-right"));
+                    assert_eq!(sound, Some(false));
+                }
+                ActionRequest::PaneView { pane_id, zoom, .. } => {
+                    assert_eq!(idx, 1);
+                    assert_eq!(pane_id.to_string(), pane);
+                    assert_eq!(zoom, Some(true));
+                }
+                ActionRequest::FeedbackDraft { origin, text } => {
+                    assert_eq!(idx, 2);
+                    assert_eq!(origin, "agent");
+                    assert_eq!(text, "Please review");
+                }
+                _ => panic!("unexpected request"),
+            }
+            let approval_id = prompt.approval_id;
+            let outcome = if idx == 2 {
+                Completion::Cancelled
+            } else {
+                Completion::Completed(Output::Done)
+            };
+            for cmd in [
+                ClientCommand::Begin { approval_id },
+                ClientCommand::Finish {
+                    approval_id,
+                    outcome,
+                },
+            ] {
+                id += 1;
+                request(&mut stream, id, ClientMessage::LocalClient(cmd)).await;
+            }
+        };
+        let (output, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(run, respond)
+        })
+        .await
+        .unwrap();
+        let output = output.unwrap();
+        assert_eq!(
+            output.status.success(),
+            idx != 2,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if idx == 2 {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("Viewer unavailable"));
+        }
+    }
+    drop(stream);
+    app.finish().await;
+}

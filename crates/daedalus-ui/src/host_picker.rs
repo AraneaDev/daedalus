@@ -574,3 +574,6 @@ impl DaedalusApp {
         self.request_redraw();
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -205,16 +205,28 @@ pub(crate) struct Review {
 }
 
 pub(super) fn stage(host: &MachineEndpoint) -> io::Result<super::Outcome> {
+    stage_with(host, &super::data_dir()?, super::daemon_stage::prepare)
+}
+
+fn stage_with(
+    host: &MachineEndpoint,
+    dir: &std::path::Path,
+    prepare: impl FnOnce(
+        &std::path::Path,
+        &std::path::Path,
+        &str,
+        super::Policy,
+    ) -> io::Result<Option<super::daemon_stage::Staged>>,
+) -> io::Result<super::Outcome> {
     use super::{Channel, Mode, Outcome, Policy, Request};
-    let dir = super::data_dir()?;
     let session = inspect(host)?;
     let policy = Policy {
-        mode: Mode::load(&dir)?,
-        channel: Channel::load(&dir)?,
+        mode: Mode::load(dir)?,
+        channel: Channel::load(dir)?,
         request: Request::Download,
     };
     use std::os::fd::AsRawFd;
-    super::daemon_stage::eligible(&dir, &session.exe, policy)?;
+    super::daemon_stage::eligible(dir, &session.exe, policy)?;
     session.check_disk()?;
     let old = capabilities(std::path::Path::new(&format!(
         "/proc/self/fd/{}",
@@ -225,8 +237,7 @@ pub(super) fn stage(host: &MachineEndpoint) -> io::Result<super::Outcome> {
             "Live transfer unavailable. Save your work and restart the daemon explicitly.",
         ));
     }
-    let Some(staged) = super::daemon_stage::prepare(&dir, &session.exe, &session.version, policy)?
-    else {
+    let Some(staged) = prepare(dir, &session.exe, &session.version, policy)? else {
         return Ok(Outcome::Message(
             "No newer compatible daemon release".into(),
         ));
@@ -360,3 +371,6 @@ mod tests {
         assert!(managed(b"daedalusd\0--live-runner\0sh\0"));
     }
 }
+
+#[cfg(test)]
+mod session_tests;

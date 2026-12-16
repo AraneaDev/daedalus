@@ -1200,3 +1200,6 @@ impl DaedalusApp {
         self.machines.pending = None;
     }
 }
+
+#[cfg(test)]
+mod tests;

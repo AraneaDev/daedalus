@@ -15,6 +15,11 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     fs::create_dir(&folder).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(folder.join("daemon-managed-v1"), b"daedalusd-v1\n").unwrap();
+    fs::set_permissions(
+        folder.join("daemon-managed-v1"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
     let exe = folder.join("daedalusd");
     fs::write(&exe, b"working").unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();

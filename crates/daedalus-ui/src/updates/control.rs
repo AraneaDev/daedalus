@@ -265,3 +265,6 @@ impl DaedalusApp {
         }
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests;
