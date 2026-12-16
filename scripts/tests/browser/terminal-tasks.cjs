@@ -565,6 +565,108 @@ test("temporary view handles lost return targets and agent terminal wake", async
   assert.deepEqual(errors, []);
 });
 
+test("terminal placement targets all neighbors with the reviewed destination revision", async (t) => {
+  const destination = crypto.randomUUID();
+  const ids = Array.from({ length: 5 }, () => crypto.randomUUID());
+  const { page, calls, state, errors } = await start(t, userWorkspace, async (page, state) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    state.tasks = empty();
+    state.workspaces = [state.workspace, { ...userWorkspace, id: destination, name: "Other",
+      panes: ids.map((id) => ({ ...userWorkspace.panes[0], id, workspace_id: destination })) }];
+    state.destinationTasks = { [destination]: { ...empty(), revision: 42, tabs: [task(ids)] } };
+    state.placeShell = () => ({ workspace_id: destination });
+  });
+  await organize(page);
+  await page.selectOption("#task-place-workspace", destination);
+  await page.selectOption("#task-neighbor", ids[4]);
+  assert.equal(await page.locator("#task-neighbor option").count(), ids.length);
+  state.destinationTasks[destination].revision++;
+  await page.selectOption("#task-direction", "up");
+  await page.fill("#task-share", "35");
+  await page.click("#task-place");
+  await poll(() => calls.some(({ request }) => request.action === "terminal.place_pane"));
+  assert.deepEqual(calls.find(({ request }) => request.action === "terminal.place_pane").request, {
+    action: "terminal.place_pane", pane_id: fixture.pane, workspace_id: fixture.workspace, revision: 1,
+    destination: { kind: "split", workspace_id: destination, revision: 42, neighbor: ids[4], direction: "up", ratio: 35 },
+  });
+  for (const target of [
+    { kind: "new_tab", workspace_id: fixture.workspace, revision: 1, name: "Review" },
+    { kind: "new_workspace", name: "Investigation" },
+  ]) {
+    await page.locator("#terminal-organizer").waitFor({ state: "hidden" });
+    await organize(page);
+    await page.selectOption("#task-place-kind", target.kind);
+    await page.fill("#task-place-name", target.name);
+    await page.click("#task-place");
+    await poll(() => calls.some(({ request }) => request.destination?.kind === target.kind));
+    const { request } = calls.find(({ request }) => request.destination?.kind === target.kind);
+    assert.deepEqual(request.destination, target);
+  }
+  assert.deepEqual(errors, []);
+});
+
+for (const layoutFirst of [true, false]) {
+  test("terminal placement repairs focus with " + (layoutFirst ? "layout" : "membership") + " first", async (t) => {
+    const destination = crypto.randomUUID();
+    const source = task([fixture.pane, secondPane]);
+    const borrowed = { ...task([spawnedPane]), name: "Other" };
+    const ws = { ...userWorkspace, panes: [...source.panes, spawnedPane].map((id) => ({ ...userWorkspace.panes[0], id })) };
+    const moved = { ...empty(), revision: 2, tabs: [{ ...source, name: "After move", panes: [secondPane] }, borrowed] };
+    const reply = Promise.withResolvers();
+    const { page, state, errors } = await start(t, ws, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [source, borrowed] };
+      state.placeShell = ({ pane_id }) => {
+        const pane = state.workspace.panes.find(({ id }) => id === pane_id);
+        state.workspace = { ...ws, panes: ws.panes.filter(({ id }) => id !== pane_id) };
+        state.workspaces = [state.workspace, { ...ws, id: destination, panes: [{ ...pane, workspace_id: destination }] }];
+        if (layoutFirst) state.tasks = moved;
+        return { workspace_id: destination };
+      };
+      state.beforeActionReply = ({ action }) => action === "terminal.place_pane" && reply.promise;
+    });
+    const viewer = await page.context().browser().newPage();
+    viewer.setDefaultTimeout(5000);
+    await viewer.goto(page.url() + "#" + "b".repeat(32));
+    await viewer.getByTestId("terminal-" + secondPane).click();
+    await organize(viewer);
+    await select(viewer, spawnedPane);
+    await viewer.click("#task-temporary");
+    await active(viewer, spawnedPane);
+    await active(page, fixture.pane);
+    await organize(page);
+    await page.selectOption("#task-place-kind", "new_workspace");
+    await page.fill("#task-place-name", "Investigation");
+    const notify = (client) => client.evaluate((workspace_id) => {
+      document.dispatchEvent(new CustomEvent("workbench:events", {
+        detail: { events: [{ workspace_id, action: "terminal.place_pane" }] },
+      }));
+    }, fixture.workspace);
+    try {
+      await page.click("#task-place");
+      await poll(() => state.workspace.panes.length === 2);
+      if (layoutFirst) await notify(page);
+      else await page.evaluate(() => refreshWorkspace(true));
+      await active(page, secondPane);
+      state.tasks = moved;
+    } finally {
+      reply.resolve();
+    }
+    await page.locator("#terminal-organizer").waitFor({ state: "hidden" });
+    await active(page, secondPane);
+    await viewer.evaluate(() => refreshWorkspace(true));
+    await notify(viewer);
+    for (const client of [page, viewer]) {
+      await client.locator('#task-tabs [aria-current]').filter({ hasText: "After move" }).waitFor();
+    }
+    await active(viewer, spawnedPane);
+    await organize(viewer);
+    await viewer.click("#task-return");
+    await active(viewer, secondPane);
+    assert.deepEqual(errors, []);
+  });
+}
+
 test("move a running shell to a workspace on this machine", async (t) => {
   const destination = crypto.randomUUID();
   const { page, calls, errors } = await start(t, userWorkspace, async (page, state) => {

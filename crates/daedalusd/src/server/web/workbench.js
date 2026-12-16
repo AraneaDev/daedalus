@@ -473,7 +473,7 @@ function updateInputAvailability() {
   capture.readOnly = typeof paneSummary()?.status !== "string";
 }
 
-function setPane(id, { automatic = false } = {}) {
+function setPane(id, { automatic = false, persist = true } = {}) {
   if (id && terminalTasks.parked(id)) {
     announce("This terminal is parked. Restore it in Organize.", true);
     return;
@@ -503,7 +503,7 @@ function setPane(id, { automatic = false } = {}) {
   review.sync();
   byId("case-sensitive").checked = savedCaseSensitive(session.workspaceId);
   updateInputAvailability();
-  if (session.paneId && session.workspaceId) storageSet(localStorage, "daedalus.browser.pane." + session.workspaceId, session.paneId);
+  if (persist && session.paneId && session.workspaceId) storageSet(localStorage, "daedalus.browser.pane." + session.workspaceId, session.paneId);
   Object.assign(terminal, {
     generation: terminal.generation + 1, grid: null, owner: null, history: null, historyPage: null, historyOffset: 0,
     revealCursor: false,
@@ -649,7 +649,8 @@ const { paneRequest, openPaneForm, parseEnvironment } = createPaneForm({
   terminalMenuIsCurrent: (...args) => terminalMenuIsCurrent(...args),
   terminalSize,
 });
-const supportsImage = () => !terminalInput.isCopyMode() && terminalTasks.supportsImage();
+export const isCopyMode = terminalInput.isCopyMode;
+const supportsImage = () => !isCopyMode() && terminalTasks.supportsImage();
 const { menuPane, terminalMenuIsCurrent, rejectStaleTerminalMenu, showTerminalMenu, terminalExitLabel, askCloseTerminal } = createTerminalMenu({
   supportsImage,
   paneId: () => session.paneId,

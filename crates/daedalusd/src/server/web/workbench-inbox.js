@@ -6,7 +6,7 @@ import { clearAlerts, dismissAlert, syncAlerts } from "./workbench-inbox-alerts.
 import { button, byId, element, on, stableList, storageGet, storageSet } from "./workbench-ui.js";
 import { workspaceGroups, workspaceLabel } from "./workbench-workspace-rail-model.js";
 import {
-  announce, captureConnection, captureTerminalNavigation, execute, focusTerminalCapture, labeledPanes, refreshWorkspace, request, rpc,
+  announce, captureConnection, captureTerminalNavigation, execute, focusTerminalCapture, isCopyMode, labeledPanes, refreshWorkspace, request, rpc,
   selectInboxWorkspace, session, showDialog, sidebarWorkspaces, terminalTasks,
 } from "./workbench.js";
 
@@ -460,6 +460,36 @@ async function scanBoards(pass) {
   pruneReceipts(inboxWorkspaces(), retained);
   render();
 }
+
+export function jumpAgent(jump) {
+  const agents = (dialog.open ? visible : rows()).filter(({ kind }) => kind === "pane");
+  const currentIndex = agents.findIndex((item) => item.workspace === session.workspaceId && item.pane === session.paneId);
+  let index;
+  if (jump === "next") index = currentIndex + 1 === agents.length ? 0 : currentIndex + 1;
+  else if (jump === "previous") index = currentIndex <= 0 ? agents.length - 1 : currentIndex - 1;
+  else index = jump - 1;
+  const item = agents[index];
+  if (!item) {
+    const message = agents.length ? "No agent at that position" : "No matching agents";
+    if (dialog.open) status.textContent = message;
+    else announce(message);
+    return;
+  }
+  void activate(item, dialog.open ? null : () => currentRailItem(item));
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.keyCode === 229 || !event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey ||
+      (!dialog.open && (isCopyMode() || document.querySelector("dialog[open]"))) ||
+      (event.target !== query && event.target !== byId("terminal-capture") &&
+        event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]"))) return;
+  const jump = event.key === "PageDown" ? "next" : event.key === "PageUp" ? "previous" :
+    /^Digit[1-9]$/.test(event.code) ? Number(event.code.at(-1)) : null;
+  if (!jump) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) jumpAgent(jump);
+}, { capture: true });
 
 export function openInbox() {
   ++visit;

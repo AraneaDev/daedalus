@@ -1166,7 +1166,8 @@ def exercise_agent_board(ui, cli, desktop_captures):
         ui.key("Home")
         ui.key("Delete")
         field_holds("Name", name)
-        # Return submits the form; the Team button with the same label stays put.
+        # A background board read hides Submit and disables Return while pending.
+        ui.wait_control(BOARD_COPY["team_and_work_labels"]["add_to_board"])
         ui.key("Return")
         until(
             f"registered participant {name}",

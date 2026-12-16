@@ -45,6 +45,12 @@ workspaces](../guide/agent-coordination.md#agent-inbox). Use ↑ and ↓ to move
 Enter to open the selected item and Escape to close the inbox. Press **Ctrl+P** to pin or unpin
 an agent and **Ctrl+R** to mark a completion read.
 
+Use **Alt+Shift+Page Down** or **Alt+Shift+Page Up** to jump to the next or previous
+agent in inbox order. **Alt+Shift+1** through **Alt+Shift+9** jump directly to positions
+one through nine. These shortcuts use the current inbox filter and skip non-agent rows.
+For a later position, enter **Agent 12** in the command palette with the desired number.
+The browser lists agents on its connected daemon.
+
 Click **Workspaces** to show or hide the sidebar. In narrow windows, the panes stack
 vertically. Scroll over a long sidebar list or use its page arrows.
 

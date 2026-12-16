@@ -175,7 +175,7 @@ export function createTerminalTasks({
       if (workspace.panes.some(({ id }) => !live(id))) {
         const tasks = await read(v);
         if (!current(v)) return;
-        publish(v, tasks);
+        publish(v, tasks, workspace);
         v.membership = membership;
         v.lastRead = Date.now();
       }
@@ -210,6 +210,7 @@ export function createTerminalTasks({
   function features(actions) {
     const has = (key) => actions.some(({ id, available }) => id === key && available !== false);
     return {
+      placement: has("terminal.place_pane"),
       transfer: has("terminal.move_pane"),
       records: has("terminal.records") && has("terminal.save_records"),
       nested: has("terminal.task_trees") && has("terminal.save_task_trees"),
@@ -264,7 +265,17 @@ export function createTerminalTasks({
         v.trees = tasks.trees;
         v.initial = true;
         if (session.paneId && !parked(session.paneId)) follow(session.paneId);
-      } else publish(v, tasks);
+      } else if (current(v)) {
+        const next = v.nested ? tasks.tasks : tasks;
+        const focus = projectPane(session.paneId);
+        // A removed leaf can mean either unassignment or a move to another
+        // workspace. Resolve membership before following it out of its tab.
+        if (v.tasks && next.revision > v.tasks.revision && owner(focus) &&
+            !next.tabs.some((tab) => tab.panes.includes(focus))) {
+          if (!await refreshWorkspace(true)) return;
+        }
+        publish(v, tasks);
+      }
     } catch (error) {
       if (current(v)) {
         catalog = null;
@@ -277,21 +288,36 @@ export function createTerminalTasks({
   }
   document.addEventListener("workbench:events", ({ detail }) => {
     if (detail.gap || detail.events.some((event) =>
-      event.workspace_id === session.workspaceId && ["terminal.save_tasks", "terminal.save_task_trees", "terminal.move_pane"].includes(event.action))) void refresh();
+      event.workspace_id === session.workspaceId && ["terminal.save_tasks", "terminal.save_task_trees", "terminal.move_pane", "terminal.place_pane"].includes(event.action))) void refresh();
   });
   document.addEventListener("workbench:view", () => void refresh());
 
-  function publish(v, result) {
+  function publish(v, result, membership = workspace()) {
     const tasks = v.nested ? result.tasks : result;
     if (!current(v) || (v.tasks && tasks.revision <= v.tasks.revision)) return;
     v.tasks = tasks;
     v.trees = result.trees;
     if (!active()) v.tab = "";
-    if (session.paneId && !parked(session.paneId)) follow(session.paneId);
+    if (membership?.panes.some(({ id }) => id === session.paneId) && !parked(session.paneId)) follow(session.paneId);
     const lostFocus = parked(session.paneId) && document.activeElement === byId("terminal-capture");
     // render switches panes and retires the IME range before moving focus.
     render();
     if (lostFocus) byId("organize-terminals").focus({ preventScroll: true });
+  }
+
+  function applyView({ workspace_id, pane_id, revision, zoom }) {
+    const tasks = layout();
+    if (!tasks || workspace_id !== session.workspaceId ||
+        tasks.revision !== revision || view.temporary || parked(pane_id) || !owner(pane_id) ||
+        !workspace()?.panes.some((pane) => pane.id === pane_id && typeof pane.status === "string") ||
+        document.querySelector("dialog[open]")) return false;
+    setPane(pane_id, { persist: false });
+    if (session.paneId !== pane_id) return false;
+    if (zoom === true) view.zoom.add(view.tab);
+    if (zoom === false) view.zoom.delete(view.tab);
+    render();
+    focusTerminalCapture();
+    return true;
   }
 
   function follow(id) {
@@ -505,8 +531,10 @@ export function createTerminalTasks({
       byId(key).disabled = !id;
     }
     const selected = workspace().panes.find((pane) => pane.id === id);
-    byId("task-transfer-controls").hidden = !view.transfer || !byId("task-workspace").length ||
-      selected?.role !== "agent" || selected.assignment_id || typeof selected.status !== "string";
+    const shell = selected?.role === "agent" && !selected.assignment_id && typeof selected.status === "string";
+    byId("task-transfer-controls").hidden = !view.transfer || !byId("task-workspace").length || !shell;
+    byId("task-placement").hidden = !view.placement || !shell || Boolean(view.temporary);
+    showNeighbors();
     byId("task-labels").value = reviewed?.records?.labels[id]?.join(", ") ?? "";
     byId("task-labels").disabled = byId("task-save-labels").disabled = !id;
     byId("task-copy-address").disabled = !addressFor(id);
@@ -605,6 +633,16 @@ export function createTerminalTasks({
     destination.replaceChildren(new Option("Workspace", ""));
     for (const task of layout().tabs) destination.add(new Option(taskTitle(task), task.id));
     destination.value = view.tab;
+    if (view.placement) {
+      const destinations = byId("task-place-workspace");
+      destinations.replaceChildren(new Option("This workspace", view.id));
+      for (const ws of session.moveDestinations ?? []) {
+        if (!ws.stopped && ws.id !== view.id) destinations.add(new Option(ws.name + " (" + ws.id.slice(0, 8) + ")", ws.id));
+      }
+      byId("task-place-name").value = "";
+      byId("task-place-kind").value = "split";
+      void loadDestination();
+    }
     const target = byId("task-workspace");
     target.replaceChildren();
     for (const ws of session.moveDestinations ?? []) {
@@ -680,6 +718,71 @@ export function createTerminalTasks({
   perform("save-record-labels", () => saveLabels(selectedRecord().pane_id, "task-record-labels"));
   perform("retain", () => saveRecord(selectedRecord().pane_id, { kept: !selectedRecord().kept }));
   perform("forget", () => saveRecord(selectedRecord().pane_id, { remove: true }));
+  function showNeighbors() {
+    if (!view.placement) return;
+    const neighbors = byId("task-neighbor");
+    const previous = neighbors.value;
+    neighbors.replaceChildren();
+    const tasks = reviewed?.destination?.tasks;
+    for (const tab of tasks?.tabs ?? []) {
+      for (const id of tab.panes) {
+        if (id === list.value || tasks.parked.includes(id)) continue;
+        neighbors.add(new Option([tab.name, tasks.names[id], id].filter(Boolean).join(" · "), id));
+      }
+    }
+    if (previous && [...neighbors.options].some(({ value }) => value === previous)) neighbors.value = previous;
+    const kind = byId("task-place-kind").value;
+    byId("task-place").disabled = kind !== "new_workspace" && (!tasks || (kind === "split" && !neighbors.length));
+    if (kind === "split" && tasks && !neighbors.length) neighbors.add(new Option("No other terminals in tasks", ""));
+  }
+
+  async function loadDestination() {
+    const kind = byId("task-place-kind").value;
+    const target = byId("task-place-workspace");
+    target.hidden = kind === "new_workspace";
+    byId("task-place-split").hidden = kind !== "split";
+    const name = byId("task-place-name");
+    name.hidden = kind === "split";
+    name.placeholder = kind === "new_workspace" ? "Workspace name" : "Task name";
+    const snapshot = reviewed.destination = { workspace_id: target.value };
+    showNeighbors();
+    if (target.hidden) return;
+    try {
+      snapshot.tasks = target.value === view.id ? reviewed.tasks :
+        await execute("terminal.tasks", { workspace_id: snapshot.workspace_id });
+      if (reviewed?.destination === snapshot) showNeighbors();
+    } catch (error) {
+      if (reviewed?.destination === snapshot) byId("task-status").textContent = error.message;
+    }
+  }
+  on("task-place-kind", "change", loadDestination);
+  on("task-place-workspace", "change", loadDestination);
+  perform("place", async (pane_id) => {
+    const v = view;
+    const kind = byId("task-place-kind").value;
+    const destination = { kind };
+    if (kind !== "new_workspace") {
+      const snapshot = reviewed.destination;
+      if (!snapshot.tasks || snapshot.workspace_id !== byId("task-place-workspace").value) {
+        throw new Error("Review the destination again.");
+      }
+      destination.workspace_id = snapshot.workspace_id;
+      destination.revision = snapshot.tasks.revision;
+    }
+    if (kind === "split") {
+      destination.neighbor = byId("task-neighbor").value;
+      destination.direction = byId("task-direction").value;
+      const share = byId("task-share");
+      if (!share.value || !share.validity.valid) throw new Error("Enter a whole percentage from 15 to 85.");
+      destination.ratio = share.valueAsNumber;
+    } else {
+      destination.name = byId("task-place-name").value.trim();
+      if (!destination.name) throw new Error("Enter a name.");
+    }
+    await execute("terminal.place_pane", { workspace_id: v.id, pane_id, revision: reviewed.tasks.revision, destination });
+    if (current(v)) await refreshWorkspace(true);
+    if (current(v)) await refresh();
+  });
   perform("transfer", async (pane_id) => {
     const original = reviewed;
     const destination = byId("task-workspace").value;
@@ -791,7 +894,7 @@ export function createTerminalTasks({
   change("vertical", (_, tab) => { tab.vertical = true; }, true);
   change("horizontal", (_, tab) => { tab.vertical = false; }, true);
 
-  return { placement, projectPane, prepare, forSelection, installSelection, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
+  return { applyView, placement, projectPane, prepare, forSelection, installSelection, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
     resizeTree,
     visibleTree,
     supportsImage: () => current(view) && view.image,

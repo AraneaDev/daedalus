@@ -72,9 +72,10 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
 
 fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
     match command {
-        GlobalCommand::AgentInbox | GlobalCommand::InboxRow(_) | GlobalCommand::AgentBoard => {
-            Some(WorkbenchIcon::Board)
-        }
+        GlobalCommand::AgentInbox
+        | GlobalCommand::JumpAgent(_)
+        | GlobalCommand::InboxRow(_)
+        | GlobalCommand::AgentBoard => Some(WorkbenchIcon::Board),
         GlobalCommand::Terminals => Some(WorkbenchIcon::TerminalActions),
         GlobalCommand::NewWorkspace => Some(WorkbenchIcon::Folder),
         GlobalCommand::NewWorktree => Some(WorkbenchIcon::Branch),

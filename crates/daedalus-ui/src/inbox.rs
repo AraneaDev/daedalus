@@ -4,10 +4,10 @@ use super::DaedalusApp;
 use daedalus_proto::{WorkspaceId, actions_v2::ActionRequest, agent_bus::Request};
 use daedalus_ui::{
     agent_board::WorkspaceScope,
-    bridge::{AgentBoardCheck, UiCommand},
+    bridge::{AgentBoardCheck, TaskSelection, UiCommand},
     state::{
         ConnectionState, GlobalCommand,
-        inbox::{Destination, InboxStatus, Target},
+        inbox::{AgentJump, Destination, InboxPane, InboxStatus, PendingAgent, Target},
     },
 };
 use std::time::{Duration, Instant};
@@ -204,10 +204,72 @@ impl DaedalusApp {
         }
     }
 
-    pub(crate) fn open_inbox_terminal(
+    pub(crate) fn open_inbox_terminal(&mut self, agent: &InboxPane) -> bool {
+        self.state.inbox.pending_agent = None;
+        let workspace_id = agent.workspace;
+        if !self.state.current_inbox_pane(agent) {
+            return false;
+        }
+        // An inactive workspace could have been reorganized since our last visit.
+        if self.state.inbox_needs_tasks(workspace_id)
+            || (self.state.task_views.supported
+                && self.state.active_workspace_id != Some(workspace_id))
+        {
+            let ticket = Uuid::new_v4();
+            let request = if self.state.task_views.trees_supported {
+                ActionRequest::TerminalTaskTrees { workspace_id }
+            } else {
+                ActionRequest::TerminalTasks { workspace_id }
+            };
+            if !self.send_command(UiCommand::TerminalTasks {
+                request: Box::new(request),
+                navigation: self.state.terminal_navigation(),
+                select: Some(TaskSelection::Inbox(ticket)),
+            }) {
+                return false;
+            }
+            let palette = &self.state.action_palette;
+            self.state.inbox.pending_agent = Some(PendingAgent {
+                ticket,
+                target: agent.clone(),
+                palette: palette.inbox.then(|| palette.session()),
+            });
+            return true;
+        }
+        self.focus_inbox_terminal(agent)
+    }
+
+    pub(super) fn finish_inbox_jump(
         &mut self,
-        agent: &daedalus_ui::state::inbox::InboxPane,
-    ) -> bool {
+        ticket: Uuid,
+        navigation: u64,
+        workspace: WorkspaceId,
+        verified: bool,
+    ) {
+        let pending = &mut self.state.inbox.pending_agent;
+        if pending.as_ref().is_none_or(|item| item.ticket != ticket) {
+            return;
+        }
+        let item = pending.take().unwrap();
+        let palette = &self.state.action_palette;
+        if item.target.workspace != workspace
+            || navigation != self.state.terminal_navigation()
+            || item.palette != palette.inbox.then(|| palette.session())
+            || (!palette.inbox && self.state.active_overlay().is_some())
+        {
+            return;
+        }
+        if !verified || !self.focus_inbox_terminal(&item.target) {
+            if self.state.action_palette.inbox {
+                self.state.inbox.notice = Some("Agent is no longer available");
+                self.request_redraw();
+            } else {
+                self.show_toast("Agent is no longer available", true);
+            }
+        }
+    }
+
+    fn focus_inbox_terminal(&mut self, agent: &InboxPane) -> bool {
         if !self.state.open_inbox_pane(agent) {
             return false;
         }
@@ -222,12 +284,45 @@ impl DaedalusApp {
         true
     }
 
+    pub(crate) fn jump_agent(&mut self, jump: AgentJump) {
+        self.state.inbox.pending_agent = None;
+        if !self.state.action_palette.inbox {
+            self.sync_machine_inbox();
+            self.state.rebuild_inbox();
+        }
+        let Some(target) = self.state.agent_jump_target(jump) else {
+            if self.state.action_palette.inbox {
+                self.state.inbox.notice = Some("No matching agent at that position");
+                self.request_redraw();
+            } else {
+                self.show_toast("No matching agent at that position", false);
+            }
+            return;
+        };
+        self.state.inbox.opening = None;
+        self.state.inbox.selection = Some(target.clone());
+        match target.destination {
+            Destination::Agent(agent) => {
+                if !self.open_inbox_terminal(&agent) {
+                    self.show_toast("Agent is no longer available", true);
+                }
+            }
+            Destination::Machine(remote) => {
+                let query = self.state.inbox.query.clone();
+                self.choose_machine_result(remote);
+                self.state.inbox.query = query;
+            }
+            _ => unreachable!("agent jumps only select terminals"),
+        }
+    }
+
     pub(crate) fn open_inbox_row(&mut self, key: Uuid) {
         if !self.state.action_palette.inbox {
             return;
         }
         self.state.inbox.notice = None;
         self.state.inbox.opening = None;
+        self.state.inbox.pending_agent = None;
         if let Some(target) = self.state.inbox.target(key) {
             self.state.inbox.query = self.state.action_palette.query.clone();
             self.state.inbox.selection = Some(target.clone());

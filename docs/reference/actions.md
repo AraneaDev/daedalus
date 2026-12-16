@@ -50,6 +50,7 @@ All successful replies include an event cursor.
 | `file.pick_save` | Write | `basename`, `kind`, `text` | `client_receipt` |
 | `files.list` | Read | `offset`, `pane_id`, `relative` (optional), `workspace_id` | `files` |
 | `files.preview` | Read | `pane_id`, `relative`, `workspace_id` | `file_preview` |
+| `pane.view` | Write | `pane_id`, `revision`, `workspace_id`, `zoom` (optional) | `client_receipt` |
 | `recovery.clear` | Write | `workspace_id` | `Ok` |
 | `recovery.discard` | Write | `pane_id`, `workspace_id` | `Ok` |
 | `recovery.group` | Write | `cols`, `rows`, `selected`, `workspace_id` | `recovered` |
@@ -91,6 +92,7 @@ All successful replies include an event cursor.
 | `terminal.new_shell` | Write | `cols`, `cwd` (optional), `rows`, `sibling` (optional), `workspace_id` | `PaneSpawned` |
 | `terminal.paste` | Write | `pane_id`, `text` | `Ok` |
 | `terminal.paste_image` | Write | `pane_id`, `png`, `workspace_id` | `Ok` |
+| `terminal.place_pane` | Write | `destination`, `pane_id`, `revision`, `workspace_id` | `pane_placed` |
 | `terminal.preview_image` | Read | `path`, `workspace_id` | `ImagePreview` |
 | `terminal.records` | Read | `workspace_id` | `records` |
 | `terminal.replace_agent` | Write | `cols`, `command` (optional), `old_pane_id` (optional), `rows`, `workspace_id` | `PaneSpawned` |

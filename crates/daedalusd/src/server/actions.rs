@@ -19,6 +19,9 @@ pub(super) async fn execute(
         ));
     }
     let kind = call.request.kind();
+    if kind == ActionKind::PaneView {
+        require_terminal_person(origin)?;
+    }
     if kind.is_client_local()
         || matches!(
             kind,
@@ -291,6 +294,24 @@ async fn execute_domain(
                 .await?;
             Ok((
                 ActionValue::Automation(registry.automation_status(workspace_id).await?),
+                Some(workspace_id),
+                true,
+            ))
+        }
+        ActionRequest::TerminalPlacePane {
+            workspace_id,
+            pane_id,
+            revision,
+            destination,
+        } => {
+            require_terminal_person(origin)?;
+            let target = registry
+                .place_pane(workspace_id, pane_id, revision, destination)
+                .await?;
+            Ok((
+                ActionValue::PanePlaced {
+                    workspace_id: target,
+                },
                 Some(workspace_id),
                 true,
             ))

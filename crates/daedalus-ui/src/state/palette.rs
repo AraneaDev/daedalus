@@ -14,6 +14,7 @@ impl AppState {
     }
 
     pub fn global_palette_commands(&self) -> Vec<GlobalCommand> {
+        use super::inbox::AgentJump;
         use crate::input::UpdateCommand;
         use GlobalCommand::*;
         if self.action_palette.inbox {
@@ -42,6 +43,8 @@ impl AppState {
             (WorkspaceSettings, true),
             (AgentBoard, workspace && !board),
             (AgentInbox, connected),
+            (JumpAgent(AgentJump::Next), connected),
+            (JumpAgent(AgentJump::Previous), connected),
             (StartTeam(team == Some(true)), team.is_some()),
             (AddAgent, team == Some(false)),
             (StopTeam, team == Some(true)),
@@ -127,6 +130,14 @@ impl AppState {
         .into_iter()
         .filter_map(|(command, enabled)| (enabled && command.matches(&query)).then_some(command))
         .collect();
+        if connected
+            && let Some(index) = query
+                .strip_prefix("agent ")
+                .and_then(|n| n.parse::<usize>().ok())
+                .filter(|n| *n > 0)
+        {
+            commands.push(JumpAgent(AgentJump::Index(index)));
+        }
         commands.sort_by_key(|command| match command.group() {
             CommandGroup::Terminal => u8::from(!terminal),
             CommandGroup::Workspace => u8::from(terminal),
@@ -299,7 +310,11 @@ impl AppState {
     pub fn set_palette_query(&mut self, query: String) {
         self.inbox.notice = None;
         self.inbox.opening = None;
+        self.inbox.pending_agent = None;
         self.action_palette.set_query(query);
+        if self.action_palette.inbox {
+            self.inbox.query.clone_from(&self.action_palette.query);
+        }
         if !self.action_palette.global {
             self.action_palette.filter_session_choices();
             return;
@@ -312,7 +327,11 @@ impl AppState {
     pub fn edit_palette_query(&mut self, append: Option<&str>) {
         self.inbox.notice = None;
         self.inbox.opening = None;
+        self.inbox.pending_agent = None;
         self.action_palette.edit_query(append);
+        if self.action_palette.inbox {
+            self.inbox.query.clone_from(&self.action_palette.query);
+        }
         if !self.action_palette.global {
             self.action_palette.filter_session_choices();
             return;

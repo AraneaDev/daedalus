@@ -1,6 +1,6 @@
 use crate::agent_board::{DraftMode, TeamAction};
 use crate::input::UiAction;
-use crate::state::WorkspaceActivityRow;
+use crate::state::{WorkspaceActivityRow, inbox::AgentJump};
 pub use crate::ui_commands::AgentReplacement;
 use daedalus_proto::{ActivityCursor, Assignment, PaneId, WorkspaceId};
 
@@ -263,6 +263,7 @@ impl CommandGroup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalCommand {
     AgentInbox,
+    JumpAgent(AgentJump),
     InboxRow(uuid::Uuid),
     AgentBoard,
     /// "Start a team", or "Add agents to the team" while a team runs (`true`).
@@ -307,6 +308,9 @@ pub enum GlobalCommand {
 impl GlobalCommand {
     pub fn label(self) -> &'static str {
         match self {
+            Self::JumpAgent(AgentJump::Next) => "Next agent",
+            Self::JumpAgent(AgentJump::Previous) => "Previous agent",
+            Self::JumpAgent(AgentJump::Index(_)) => "Jump to agent",
             Self::AgentBoard => "Agent Board",
             Self::AgentInbox | Self::InboxRow(_) => "Agent inbox",
             Self::StartTeam(false) => daedalus_proto::agent_team::START_A_TEAM,
@@ -404,6 +408,8 @@ impl GlobalCommand {
             Self::NewWorktree => ("Cmd+Shift+W", "Ctrl+Shift+W"),
             Self::WorkspaceSettings => ("Cmd+Shift+S", "Ctrl+Shift+S"),
             Self::WorkspaceSessions => ("Cmd+Shift+U", "Ctrl+Shift+U"),
+            Self::JumpAgent(AgentJump::Next) => return Some("Alt+Shift+PageDown"),
+            Self::JumpAgent(AgentJump::Previous) => return Some("Alt+Shift+PageUp"),
             Self::NextWorkspace => ("Ctrl+Tab", "Ctrl+Tab"),
             Self::PreviousWorkspace => ("Ctrl+Shift+Tab", "Ctrl+Shift+Tab"),
             Self::StopWorkspace | Self::StartWorkspace => ("Cmd+Shift+O", "Ctrl+Shift+O"),
@@ -434,6 +440,7 @@ impl GlobalCommand {
         match self {
             Self::AgentBoard | Self::Terminals => UiAction::ToggleAgentBoard,
             Self::AgentInbox => UiAction::OpenInbox,
+            Self::JumpAgent(jump) => UiAction::JumpAgent(jump),
             Self::InboxRow(id) => UiAction::OpenInboxRow(id),
             Self::StartTeam(grow) => team_action(TeamAction::Open(if grow {
                 DraftMode::AddToTeam

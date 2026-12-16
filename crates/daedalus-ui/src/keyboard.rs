@@ -17,6 +17,24 @@ pub(super) struct Composition {
     invalidated: bool,
 }
 
+fn agent_jump_key(
+    key: winit::keyboard::PhysicalKey,
+) -> Option<daedalus_ui::state::inbox::AgentJump> {
+    use daedalus_ui::state::inbox::AgentJump;
+    use winit::keyboard::{KeyCode::*, PhysicalKey::Code};
+    match key {
+        Code(PageDown) => Some(AgentJump::Next),
+        Code(PageUp) => Some(AgentJump::Previous),
+        Code(code) => [
+            Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+        ]
+        .iter()
+        .position(|digit| *digit == code)
+        .map(|i| AgentJump::Index(i + 1)),
+        _ => None,
+    }
+}
+
 impl DaedalusApp {
     pub(super) fn invalidate_input(&mut self) {
         self.chord = Default::default();
@@ -187,6 +205,18 @@ impl DaedalusApp {
         {
             self.key_repeats.suppress(physical_key);
             self.run_binding(binding);
+            return;
+        }
+        if (overlay.is_none()
+            || (overlay == Some(ActiveOverlay::ActionPalette) && self.state.action_palette.inbox))
+            && self.composition.is_none()
+            && self.modifiers == (ModifiersState::ALT | ModifiersState::SHIFT)
+            && let Some(jump) = agent_jump_key(physical_key)
+        {
+            self.key_repeats.suppress(physical_key);
+            if !repeat {
+                self.jump_agent(jump);
+            }
             return;
         }
         let terminal_shortcut = if cfg!(target_os = "windows") && overlay.is_none() {

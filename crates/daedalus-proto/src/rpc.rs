@@ -354,6 +354,9 @@ pub enum ClientMessage {
     ConfirmMachineCommand {
         challenge: uuid::Uuid,
     },
+    GetDetectionWindow {
+        pane_id: PaneId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,6 +548,10 @@ pub enum ResponsePayload {
         command: MachineCommand,
     },
     MachineCommandOutput(CommandOutput),
+    DetectionWindow {
+        pane_id: PaneId,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

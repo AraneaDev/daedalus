@@ -2,7 +2,7 @@ use super::DaedalusApp;
 use daedalus_proto::{
     PaneId, PaneStatus, WorkspaceId,
     actions_v2::{ActionRequest, TerminalTask, TerminalTasks},
-    task_tree::{Axis, SplitNode, TaskLayout, Trees, from_flat},
+    task_tree::{Axis, Direction, PaneDestination, SplitNode, TaskLayout, Trees, from_flat},
 };
 use daedalus_ui::{
     bridge::{TaskSelection, UiCommand},
@@ -150,6 +150,10 @@ impl DaedalusApp {
         let TaskLayout { tasks, trees } = match result {
             Ok(tasks) => tasks,
             Err(error) => {
+                if let Some(TaskSelection::Inbox(ticket)) = select {
+                    self.finish_inbox_jump(ticket, navigation, workspace, false);
+                    return;
+                }
                 if self.state.active_workspace_id == Some(workspace) {
                     self.show_toast(error, true);
                     self.state.task_views.refresh_at =
@@ -197,7 +201,10 @@ impl DaedalusApp {
         }
         self.state.task_views.trees.insert(workspace, trees);
         self.state.update_tasks(workspace, tasks);
-        match select.filter(|_| current) {
+        match select.filter(|choice| current || matches!(choice, TaskSelection::Inbox(_))) {
+            Some(TaskSelection::Inbox(ticket)) => {
+                self.finish_inbox_jump(ticket, navigation, workspace, true);
+            }
             Some(TaskSelection::Focus(task, pane)) => {
                 self.state.switch_task(task);
                 if let Some(id) =
@@ -471,24 +478,70 @@ impl DaedalusApp {
             rows.push((Prompt(Name(id)), format!("Rename terminal · {name}")));
             rows.push((Park(id), format!("Park · {name}")));
             let pane = &self.state.panes[&id].summary;
-            if self.state.task_views.move_supported
+            if (self.state.task_views.move_supported || self.state.task_views.place_supported)
                 && pane.role == daedalus_proto::PaneRole::Agent
                 && pane.assignment_id.is_none()
                 && !matches!(pane.status, PaneStatus::Exited { .. })
             {
+                let place =
+                    self.state.task_views.place_supported && self.state.return_target().is_none();
+                if place {
+                    rows.push((
+                        Prompt(PlaceWorkspace),
+                        "Move shell to new workspace…".into(),
+                    ));
+                }
                 for destination in &self.state.workspaces {
-                    if destination.id != ws.id
-                        && !destination.stopped
-                        && let Some(target) = self.state.searchable_tasks(destination.id)
-                    {
+                    if destination.stopped {
+                        continue;
+                    }
+                    let Some(target) = self.state.searchable_tasks(destination.id) else {
+                        continue;
+                    };
+                    let label = format!("{} ({})", destination.name, destination.id.short());
+                    if destination.id != ws.id && self.state.task_views.move_supported {
                         rows.push((
                             Transfer(id, destination.id, target.revision),
-                            format!(
-                                "Move shell to workspace · {} ({})",
-                                destination.name,
-                                destination.id.short()
-                            ),
+                            format!("Move shell to workspace · {label}"),
                         ));
+                    }
+                    if !place {
+                        continue;
+                    }
+                    rows.push((
+                        Prompt(PlaceTab(destination.id, target.revision)),
+                        format!("Move shell to new task · {label}"),
+                    ));
+                    for tab in &target.tabs {
+                        for &neighbor in &tab.panes {
+                            if neighbor == id || target.parked.contains(&neighbor) {
+                                continue;
+                            }
+                            let title = target
+                                .names
+                                .get(&neighbor.to_string())
+                                .map_or("", String::as_str);
+                            for (direction, side) in [
+                                (Direction::Left, "left of"),
+                                (Direction::Right, "right of"),
+                                (Direction::Up, "above"),
+                                (Direction::Down, "below"),
+                            ] {
+                                rows.push((
+                                    Prompt(PlaceSplit(
+                                        destination.id,
+                                        target.revision,
+                                        neighbor,
+                                        direction,
+                                    )),
+                                    format!(
+                                        "Move shell {side} {title} ({}) · {} · {label}",
+                                        neighbor.short(),
+                                        tab.name
+                                    ),
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -730,19 +783,23 @@ impl DaedalusApp {
                 Labels(..) => {
                     palette.query.chars().count() <= daedalus_ui::state::tasks::LABEL_INPUT_LIMIT
                 }
-                Ratio => query.parse::<u16>().is_ok_and(|v| (15..=85).contains(&v)),
+                Ratio | PlaceSplit(..) => {
+                    query.parse::<u16>().is_ok_and(|v| (15..=85).contains(&v))
+                }
                 Directory => !query.is_empty() && query.chars().count() < 240,
                 WorkspaceTitle | Rename | Name(_) => {
                     query.chars().count() <= 120 && !query.chars().any(char::is_control)
                 }
-                Create => !query.is_empty() && query.chars().count() <= 120,
+                PlaceWorkspace | PlaceTab(..) | Create => {
+                    !query.is_empty() && query.chars().count() <= 120
+                }
             };
             if !valid {
                 self.state.action_palette.session_actions = Some(vec![SessionAction::Task {
                     choice,
                     label: match prompt {
                         Labels(..) => "Enter up to eight labels in 334 characters",
-                        Ratio => "Enter a number between 15 and 85",
+                        Ratio | PlaceSplit(..) => "Enter a number between 15 and 85",
                         Directory => "Enter a directory shorter than 240 characters",
                         _ => "Enter a name of 1–120 characters",
                     }
@@ -771,6 +828,45 @@ impl DaedalusApp {
             return;
         }
         match choice {
+            Apply(prompt @ (PlaceWorkspace | PlaceTab(..) | PlaceSplit(..))) => {
+                let Some(pane_id) = self.state.focused_pane_id() else {
+                    return;
+                };
+                let destination = match prompt {
+                    PlaceWorkspace => PaneDestination::NewWorkspace { name: query },
+                    PlaceTab(workspace_id, revision) => PaneDestination::NewTab {
+                        workspace_id,
+                        revision,
+                        name: query,
+                    },
+                    PlaceSplit(workspace_id, revision, neighbor, direction) => {
+                        PaneDestination::Split {
+                            workspace_id,
+                            revision,
+                            neighbor,
+                            direction,
+                            ratio: query.parse().expect("validated split"),
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                if !self.state.task_views.place_supported
+                    || self.state.return_target().is_some()
+                    || !self.state.task_membership_verified(workspace_id)
+                    || !self.task_request(
+                        ActionRequest::TerminalPlacePane {
+                            workspace_id,
+                            pane_id,
+                            revision: tasks.revision,
+                            destination,
+                        },
+                        None,
+                    )
+                {
+                    self.show_toast("Refresh workspaces before moving a shell.", true);
+                }
+                return;
+            }
             Transfer(pane_id, destination, destination_revision) => {
                 if !self.state.task_membership_verified(workspace_id)
                     || self.state.focused_pane_id() != Some(pane_id)

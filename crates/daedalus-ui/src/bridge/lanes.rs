@@ -55,7 +55,13 @@ impl<'a> Lanes<'a> {
         deferred: Vec<PaneId>,
     ) -> Self {
         let local_client = conn.supports("client.sessions.list").then(|| {
-            local_client::Lane::start(endpoint, auth_token, conn.session_id, worker_events.clone())
+            local_client::Lane::start(
+                endpoint,
+                auth_token,
+                conn.session_id,
+                conn.supports("pane.view"),
+                worker_events.clone(),
+            )
         });
         let hydration = session_init::start_deferred_hydration(
             conn,

@@ -103,6 +103,28 @@ impl DaedalusApp {
         );
         match event {
             UiEvent::LocalPrompt(prompt) => self.on_local_prompt(prompt),
+            UiEvent::ApplyPaneView {
+                prompt,
+                deadline,
+                registration,
+            } => {
+                if registration.upgrade().is_some() {
+                    if std::time::Instant::now() < deadline
+                        && matches!(
+                            prompt.request,
+                            daedalus_proto::actions_v2::ActionRequest::PaneView { .. }
+                        )
+                    {
+                        self.run_local_action(*prompt);
+                    } else {
+                        self.send_command(UiCommand::FinishLocalAction {
+                            approval_id: prompt.approval_id,
+                            outcome:
+                                daedalus_proto::actions_v2::client_local::Completion::Cancelled,
+                        });
+                    }
+                }
+            }
             UiEvent::RunLocalAction(prompt) => self.run_local_action(*prompt),
             UiEvent::AgentBoardDetail {
                 workspace_id,
@@ -200,6 +222,9 @@ impl DaedalusApp {
                         Err(error) => self.show_toast(error, true),
                     }
                 }
+            }
+            UiEvent::PlacePaneCapability(supported) => {
+                self.state.task_views.place_supported = supported
             }
             UiEvent::MovePaneCapability(supported) => {
                 self.state.task_views.move_supported = supported
