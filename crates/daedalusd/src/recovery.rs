@@ -149,6 +149,32 @@ pub(crate) fn validated_resume(provider: &str, session: &str) -> Option<Session>
     }
 }
 
+/// Fixed resume commands cannot reproduce a different profile, account or
+/// directory. Apply the same rule before issuing a SessionStart credential.
+pub(crate) fn session_program<'a>(program: &'a str, args: &[String]) -> Option<&'a str> {
+    let name = Path::new(program).file_name()?.to_str()?;
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    let overrides_scope = args.iter().take_while(|arg| *arg != "--").any(|arg| {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(key, _)| key);
+        match flag {
+            "--account" | "--profile" | "--remote" | "--cwd" | "--cd" => true,
+            "--config" | "--remote-auth-token-env" if name == "codex" => true,
+            "--settings" | "--setting-sources" | "--worktree" | "--cloud" | "--teleport"
+                if name == "claude" =>
+            {
+                true
+            }
+            // Short options can carry their value in the same argument.
+            _ if name == "codex" => {
+                flag.starts_with("-C") || flag.starts_with("-p") || flag.starts_with("-c")
+            }
+            _ if name == "claude" => flag.starts_with("-w"),
+            _ => false,
+        }
+    });
+    (!overrides_scope).then_some(name)
+}
+
 impl Session {
     pub(crate) fn recognize(role: PaneRole, argv: Option<&[String]>) -> Option<Self> {
         if role != PaneRole::Agent {
@@ -166,8 +192,7 @@ impl Session {
             }
             return OpenCodeId::parse(id).map(Self::OpenCode);
         }
-        let program = Path::new(program).file_name()?.to_str()?;
-        let program = program.strip_suffix(".exe").unwrap_or(program);
+        let program = session_program(program, args)?;
         let id = match (program, args) {
             ("codex", [verb, id, ..]) if verb == "resume" => id.as_str(),
             // Restrict Agy to an unambiguous local conversation. A project,

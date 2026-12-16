@@ -172,7 +172,9 @@ under **Previous output**, above the **Terminal restarted** divider.
 
 Session offers expire after 30 days. Daedalus checks the saved session, workspace,
 pane, directory, local account, host and provider profile location again before
-launch. Older entries without this binding still offer a fresh shell. Check the
+launch. For Codex and Claude Code, recognized command-line overrides for the
+profile, account, directory or remote session leave only a fresh shell available.
+Older entries without this binding still offer a fresh shell. Check the
 signed-in provider account yourself if you changed accounts within the same
 profile. Daedalus does not read provider credentials.
 

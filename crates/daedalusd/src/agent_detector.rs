@@ -54,10 +54,74 @@ pub(crate) fn session_provider(
     if role != daedalus_proto::PaneRole::Agent {
         return None;
     }
-    match std::path::Path::new(argv?.first()?).file_name()?.to_str()? {
-        "codex" | "codex.exe" => Some("codex"),
-        "claude" | "claude.exe" => Some("claude"),
+    let (program, args) = argv?.split_first()?;
+    match crate::recovery::session_program(program, args)? {
+        "codex" => Some("codex"),
+        "claude" => Some("claude"),
         _ => None,
+    }
+}
+
+#[test]
+fn resume_provider_identity_rejects_scope_overrides_for_ids_and_reports() {
+    use crate::recovery::Session;
+    use daedalus_proto::PaneRole;
+
+    let role = PaneRole::Agent;
+    let id = uuid::Uuid::new_v4().to_string();
+    for (program, selector, options) in [
+        (
+            "codex.exe",
+            "resume",
+            &[
+                "--profile=other",
+                "-pother",
+                "-C/tmp",
+                "--cd",
+                "-c",
+                "--config",
+                "--remote",
+                "--account",
+            ][..],
+        ),
+        (
+            "/bin/claude",
+            "--resume",
+            &[
+                "--settings=other",
+                "--setting-sources",
+                "--worktree",
+                "-wbranch",
+                "--cwd",
+                "--remote",
+                "--cloud",
+                "--teleport",
+                "--account",
+            ][..],
+        ),
+    ] {
+        for option in options {
+            let mut argv = vec![program.to_owned(), option.to_string(), "other".into()];
+            assert!(session_provider(role, Some(&argv)).is_none(), "{option}");
+            argv.splice(1..1, [selector.to_owned(), id.clone()]);
+            assert!(Session::recognize(role, Some(&argv)).is_none(), "{option}");
+            assert!(session_provider(role, Some(&argv)).is_none(), "{option}");
+            assert!(explain_provider(&argv).contains("fresh shell only"));
+        }
+    }
+    for (program, option) in [
+        ("codex", "--model"),
+        ("claude", "-p"),
+        ("claude", "-c"),
+        ("claude", "--remote-control"),
+    ] {
+        let argv = [
+            program.to_owned(),
+            option.into(),
+            "--".into(),
+            "--profile".into(),
+        ];
+        assert_eq!(session_provider(role, Some(&argv)), Some(program));
     }
 }
 
