@@ -171,6 +171,12 @@ impl DaedalusApp {
                 ticket,
                 result,
             } => self.receive_agent_team(workspace_id, ticket, *result),
+            UiEvent::CloseGroupCapability(supported) => {
+                self.state.daemon_features.close_group = supported
+            }
+            UiEvent::CloseGroupPreview { ticket, result } => {
+                self.receive_close_group(ticket, result)
+            }
             UiEvent::CloseWorkspaceTeam {
                 workspace_id,
                 ticket,
@@ -345,6 +351,9 @@ impl DaedalusApp {
             UiEvent::WorktreePreviewCapability(supported) => {
                 self.state.daemon_features.worktree_preview = supported;
             }
+            UiEvent::WorktreeTargetCapability(supported) => {
+                self.state.daemon_features.worktree_target = supported;
+            }
             UiEvent::WorktreePreview { ticket, result } => {
                 self.state.worktree_modal.finish_preview(ticket, result);
             }
@@ -447,7 +456,11 @@ impl DaedalusApp {
             UiEvent::Disconnected => self.on_daemon_disconnected(),
             UiEvent::WorkspaceCloseFinished(id) => {
                 if self.state.close_modal.workspace_id == Some(id) {
-                    self.state.close_modal.submitting = false;
+                    if self.state.close_modal.group.is_some() && self.state.close_modal.submitting {
+                        self.state.close_modal.close();
+                    } else {
+                        self.state.close_modal.submitting = false;
+                    }
                 }
             }
             UiEvent::WorkspacesLoaded(workspaces) => self.load_workspaces(workspaces),
@@ -657,6 +670,17 @@ impl DaedalusApp {
                 );
             }
             UiEvent::ServerEvent(server_event) => self.apply_terminal_event(server_event),
+            UiEvent::UnsentCommands => {
+                // Preserve the last command's outcome, especially a committed
+                // close whose membership refresh lost the connection.
+                let notice = "Connection lost. Pending commands were not sent.";
+                let message = match &self.state.toast.current {
+                    Some((previous, true, _)) if previous.ends_with(notice) => previous.clone(),
+                    Some((previous, true, _)) => format!("{previous} {notice}"),
+                    _ => notice.to_owned(),
+                };
+                self.state.show_toast(message, true);
+            }
             UiEvent::Toast { message, is_error } => {
                 self.state.show_toast(message, is_error);
             }
@@ -836,7 +860,8 @@ impl DaedalusApp {
         let error = result.as_ref().err().cloned();
         let current = self.state.worktree_modal.finish_submission(session, error);
         if current
-            && self.state.daemon_features.worktree_preview
+            && (self.state.daemon_features.worktree_preview
+                || self.state.daemon_features.worktree_target)
             && let Err(message) = &result
         {
             self.show_toast(message.clone(), true);

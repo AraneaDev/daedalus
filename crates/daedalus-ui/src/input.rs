@@ -163,6 +163,7 @@ pub enum UiAction {
     PickerCancel,
     WorktreeModalText(String),
     WorktreeModalSetText(String),
+    WorktreeTargetSetText(crate::state::WorktreeControl, String),
     WorktreeModalBackspace,
     WorktreeSelectBranch(daedalus_proto::actions_v2::BranchIntent),
     WorktreeCycleFocus(bool),
@@ -181,6 +182,7 @@ pub enum UiAction {
     CloseModalToggleForce,
     /// The close dialog's "Remove {n} clean worktrees" for the team's worktrees.
     CloseModalToggleTeamWorktrees,
+    CloseModalMember(bool),
     CloseModalConfirm,
     CloseModalActivate,
     CloseModalCycleFocus(bool),
@@ -220,6 +222,8 @@ pub struct KeyRepeatGuard {
 impl CloseWorkspaceControl {
     pub fn action(self) -> UiAction {
         match self {
+            Self::Previous => UiAction::CloseModalMember(false),
+            Self::Next => UiAction::CloseModalMember(true),
             Self::Compose => UiAction::CloseModalToggleCompose,
             Self::Worktree => UiAction::CloseModalToggleWorktree,
             Self::Force => UiAction::CloseModalToggleForce,
@@ -317,6 +321,7 @@ impl KeyRepeatGuard {
                 | UiAction::DecideLocalAction(_)
                 | UiAction::FocusLocalAction(_)
                 | UiAction::ActivateLocalAction
+                | UiAction::CloseModalMember(_)
                 | UiAction::CloseModalConfirm
                 | UiAction::CloseModalActivate
                 | UiAction::CloseModalCancel

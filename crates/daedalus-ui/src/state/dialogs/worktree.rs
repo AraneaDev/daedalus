@@ -1,3 +1,4 @@
+use crate::bridge::WorktreeReview;
 use crate::state::remove_last_grapheme;
 use daedalus_proto::actions_v2::BranchIntent;
 
@@ -6,6 +7,8 @@ pub enum WorktreeControl {
     #[default]
     Branch,
     Intent,
+    Base,
+    Path,
     Checkouts,
     Cancel,
     Create,
@@ -17,9 +20,10 @@ pub struct WorktreeModalState {
     session: u64,
     pub open: bool,
     pub branch_input: String,
-    pub parent: Option<std::path::PathBuf>,
+    pub base_input: String,
+    pub path_input: String,
     preview_ticket: u64,
-    preview: Option<Result<std::path::PathBuf, String>>,
+    preview: Option<Result<WorktreeReview, String>>,
     preview_label: Option<String>,
     pub intent: Option<BranchIntent>,
     pub focus: WorktreeControl,
@@ -36,6 +40,27 @@ pub struct WorktreeModalState {
 }
 
 impl WorktreeModalState {
+    pub fn target_fields(&self) -> [(WorktreeControl, &'static str, &str, &'static str); 2] {
+        [
+            (
+                WorktreeControl::Base,
+                "Base ref",
+                &self.base_input,
+                if self.branch_intent() == BranchIntent::Create {
+                    "HEAD"
+                } else {
+                    "Leave blank"
+                },
+            ),
+            (
+                WorktreeControl::Path,
+                "Exact path on host",
+                &self.path_input,
+                "Default destination",
+            ),
+        ]
+    }
+
     pub const BRANCH_INTENTS: [BranchIntent; 2] = [BranchIntent::Create, BranchIntent::Existing];
 
     pub fn branch_intent(&self) -> BranchIntent {
@@ -71,7 +96,8 @@ impl WorktreeModalState {
     pub fn open(&mut self) {
         self.session += 1;
         self.invalidate_preview();
-        self.parent = None;
+        self.base_input.clear();
+        self.path_input.clear();
         self.open = true;
         self.branch_input.clear();
         self.source_branch = None;
@@ -105,10 +131,18 @@ impl WorktreeModalState {
         }
     }
 
-    pub fn cycle_focus(&mut self, backwards: bool, checkouts_enabled: bool, create_enabled: bool) {
+    pub fn cycle_focus(
+        &mut self,
+        backwards: bool,
+        target_enabled: bool,
+        checkouts_enabled: bool,
+        create_enabled: bool,
+    ) {
         let available: Vec<_> = [
             Some(WorktreeControl::Branch),
             Some(WorktreeControl::Intent),
+            target_enabled.then_some(WorktreeControl::Base),
+            target_enabled.then_some(WorktreeControl::Path),
             checkouts_enabled.then_some(WorktreeControl::Checkouts),
             Some(WorktreeControl::Cancel),
             create_enabled.then_some(WorktreeControl::Create),
@@ -124,6 +158,19 @@ impl WorktreeModalState {
         };
     }
 
+    pub fn target(&self, parent: Option<std::path::PathBuf>) -> daedalus_proto::WorktreeTarget {
+        daedalus_proto::WorktreeTarget {
+            base: (!self.base_input.is_empty()).then(|| self.base_input.clone()),
+            path: (!self.path_input.is_empty()).then(|| self.path_input.clone().into()),
+            parent: if self.path_input.is_empty() {
+                parent
+            } else {
+                None
+            },
+            intent: self.branch_intent(),
+        }
+    }
+
     pub fn invalidate_preview(&mut self) {
         self.preview_ticket += 1;
         self.preview = None;
@@ -134,29 +181,36 @@ impl WorktreeModalState {
         self.invalidate_preview();
         self.submission_error = None;
         self.preview_label = Some(if self.branch_input.trim().is_empty() {
-            "Set the worktree folder in Preferences".into()
+            "Enter a branch to preview the destination".into()
         } else {
             "Checking destination…".into()
         });
         self.preview_ticket
     }
 
-    pub fn finish_preview(&mut self, ticket: u64, result: Result<std::path::PathBuf, String>) {
+    pub fn finish_preview(&mut self, ticket: u64, result: Result<WorktreeReview, String>) {
         if self.open && ticket == self.preview_ticket {
-            self.preview_label = result
-                .as_ref()
-                .ok()
-                .map(|path| format!("Destination · {}", path.display()));
+            self.preview_label = result.as_ref().ok().map(|review| match review {
+                WorktreeReview::Destination(destination) => {
+                    format!("Destination · {}", destination.expected.display())
+                }
+                WorktreeReview::Target { preview, .. } => {
+                    format!("Destination · {}", preview.path.display())
+                }
+            });
             self.preview = Some(result);
         }
     }
 
-    pub fn destination(&self) -> Option<&std::path::Path> {
-        self.preview
-            .as_ref()?
-            .as_ref()
-            .ok()
-            .map(|path| path.as_path())
+    pub fn review(&self) -> Option<&WorktreeReview> {
+        self.preview.as_ref()?.as_ref().ok()
+    }
+
+    pub fn commit(&self) -> Option<&str> {
+        match self.review()? {
+            WorktreeReview::Target { preview, .. } => Some(&preview.commit),
+            WorktreeReview::Destination(_) => None,
+        }
     }
 
     pub fn start_submission(&mut self) {
@@ -248,18 +302,33 @@ impl WorktreeModalState {
         self.show_missing_branch = false;
     }
 
-    pub fn push_text(&mut self, text: &str) {
+    fn input_mut(&mut self) -> Option<&mut String> {
         if self.submitting {
-            return;
+            return None;
         }
-        self.branch_input.push_str(text);
-        self.show_missing_branch = false;
+        self.invalidate_preview();
+        match self.focus {
+            WorktreeControl::Branch | WorktreeControl::Intent => {
+                self.show_missing_branch = false;
+                Some(&mut self.branch_input)
+            }
+            WorktreeControl::Base => Some(&mut self.base_input),
+            WorktreeControl::Path => Some(&mut self.path_input),
+            _ => None,
+        }
+    }
+
+    pub fn push_text(&mut self, text: &str) {
+        if let Some(input) = self.input_mut() {
+            input.push_str(text);
+        }
     }
 
     pub fn set_text(&mut self, text: String) {
         if self.submitting {
             return;
         }
+        self.invalidate_preview();
         self.branch_input = text;
         self.show_missing_branch = false;
     }
@@ -279,10 +348,9 @@ impl WorktreeModalState {
     }
 
     pub fn pop_char(&mut self) {
-        if self.submitting {
-            return;
+        if let Some(input) = self.input_mut() {
+            remove_last_grapheme(input);
         }
-        remove_last_grapheme(&mut self.branch_input);
     }
 }
 
@@ -309,6 +377,12 @@ mod tests {
 #[cfg(test)]
 mod destination_tests {
     use super::*;
+    fn destination(expected: &str) -> WorktreeReview {
+        WorktreeReview::Destination(daedalus_proto::WorktreeDestination {
+            parent: None,
+            expected: expected.into(),
+        })
+    }
     #[test]
     fn only_latest_destination_can_be_submitted() {
         let mut modal = WorktreeModalState::default();
@@ -317,16 +391,13 @@ mod destination_tests {
         let first = modal.begin_preview();
         modal.set_text("two".into());
         let next = modal.begin_preview();
-        modal.finish_preview(first, Ok("/wrong".into()));
-        assert!(modal.destination().is_none());
-        modal.finish_preview(next, Ok("/new folder/repo/two".into()));
-        assert_eq!(
-            modal.destination(),
-            Some(std::path::Path::new("/new folder/repo/two"))
-        );
+        modal.finish_preview(first, Ok(destination("/wrong")));
+        assert!(modal.review().is_none());
+        modal.finish_preview(next, Ok(destination("/new folder/repo/two")));
+        assert_eq!(modal.review(), Some(&destination("/new folder/repo/two")));
         modal.close();
         modal.open();
-        modal.finish_preview(next, Ok("/stale".into()));
-        assert!(modal.destination().is_none());
+        modal.finish_preview(next, Ok(destination("/stale")));
+        assert!(modal.review().is_none());
     }
 }

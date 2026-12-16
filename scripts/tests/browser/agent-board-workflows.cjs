@@ -2079,6 +2079,42 @@ test("Agent Board shows cancellation progress and the resulting Activity entry",
   if (capture) await page.screenshot({ path: join(capture, "browser-agent-board-cancel-conversation.png") });
 });
 
+test("Agent Board waits for approval refresh before offering another claim", async (t) => {
+  const { page, calls, state } = await start(t);
+  state.board.orchestrator = "lead";
+  state.board.participants = [{ name: "lead", pane: fixture.pane, online: true }];
+  const proposal = { ...waitingProposal, from: "lead", to: "lead" };
+  state.board.proposals = [proposal];
+  state.board.tasks = [{ ...proposal, id: "99999999-9999-4999-8999-999999999999", goal: "Queued assignment" }];
+  let releaseRefresh;
+  const refresh = new Promise((resolve) => { releaseRefresh = resolve; });
+  t.after(releaseRefresh);
+  let approved = false;
+  state.agentAfterRequest = ({ action }) => {
+    if (action === "agent.approve") approved = true;
+    if (approved && action === "agent.board") return refresh;
+  };
+
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const board = page.getByRole("region", { name: "Agent Board", exact: true });
+  await reviewTask(page, board, proposal.goal).click();
+  await board.getByRole("button", { name: "Approve task", exact: true }).click();
+  await board.getByText("Task approved.", { exact: true }).waitFor();
+  assert(await board.locator("#board-attention-list").getByRole("button", { name: "Approve task", exact: true }).isDisabled());
+  await board.getByRole("button", { name: "Details · lead", exact: true }).click();
+  const claim = board.getByRole("region", { name: "lead", exact: true })
+    .getByRole("button", { name: "Claim next", exact: true });
+  assert(await claim.isDisabled());
+  await claim.focus();
+  await page.keyboard.press("Enter");
+  assert(await claim.evaluate((button) => button === document.activeElement));
+  assert.equal(calls.filter(({ request }) => request.action === "agent.claim").length, 0);
+  releaseRefresh();
+  await claim.click();
+  await board.getByText("Claimed Queued assignment.", { exact: true }).waitFor();
+  assert.equal(calls.filter(({ request }) => request.action === "agent.claim").length, 1);
+});
+
 test("Agent Board keeps a newer draft when an earlier cancellation or claim is confirmed", async (t) => {
   const { page, calls, state } = await start(t);
   const task = {

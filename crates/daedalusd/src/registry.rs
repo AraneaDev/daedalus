@@ -22,6 +22,7 @@ mod workbench_config;
 mod workbench_import;
 mod workspace_actions;
 mod workspace_close;
+mod workspace_group;
 mod workspace_power;
 mod workspace_registration;
 
@@ -218,6 +219,7 @@ pub struct Registry {
     supervisor: Supervisor,
     shell_integration: ShellIntegration,
     event_tx: crate::event_broadcast::EventPublisher,
+    automation_observer: std::sync::OnceLock<Mutex<Option<automation::Observer>>>,
     state_store: Option<StateStore>,
     agent_bus: crate::agent_bus::Store,
     /// Saved team shapes and the worktrees teams left behind.
@@ -255,7 +257,7 @@ pub struct Registry {
     recent_checks_in_flight: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
     worktrees_dir: std::sync::RwLock<Option<PathBuf>>,
     workspaces: Arc<RwLock<HashMap<WorkspaceId, WorkspaceRecord>>>,
-    panes: RwLock<HashMap<PaneId, PaneHandle>>,
+    panes: Arc<RwLock<HashMap<PaneId, PaneHandle>>>,
 }
 
 impl Registry {
@@ -293,6 +295,7 @@ impl Registry {
             supervisor,
             shell_integration,
             event_tx: crate::event_broadcast::EventPublisher::new(event_tx),
+            automation_observer: Default::default(),
             state_store,
             agent_bus,
             team_store: crate::agent_teams::store::TeamsStore::new(teams_path),
@@ -317,7 +320,7 @@ impl Registry {
             recent_checks_in_flight: Default::default(),
             worktrees_dir: std::sync::RwLock::new(None),
             workspaces: Default::default(),
-            panes: RwLock::new(HashMap::new()),
+            panes: Arc::default(),
         }
     }
 

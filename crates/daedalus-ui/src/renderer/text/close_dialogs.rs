@@ -27,7 +27,11 @@ impl TextRenderer {
         let s = metrics.scale;
         let font_scale = s / dpi;
         self.push_dialog_title(
-            "Close workspace?",
+            if cm.group.is_some() {
+                "Close workspace group?"
+            } else {
+                "Close workspace?"
+            },
             WorkbenchIcon::Close,
             metrics.header(modal),
             theme.text_primary,
@@ -39,6 +43,58 @@ impl TextRenderer {
         let left = modal.x + inset;
         let top = metrics.header(modal).bottom() + if metrics.compact { 0. } else { 8. } * s;
         let width = (modal.width - 2. * inset).max(0.);
+        if cm.reviewing_group() {
+            use crate::state::CloseWorkspaceControl as Control;
+            let connected = state.connection == crate::state::ConnectionState::Connected;
+            let pitch = if metrics.compact { 17. } else { 23. } * s;
+            let mut lines = cm.group_lines();
+            if let Some(path) = lines.get_mut(1) {
+                // Keep the checkout name visible even under a long common parent.
+                let columns = (width / (if metrics.compact { 6.5 } else { 8.5 } * s)) as usize;
+                *path = super::truncate_left_with_ellipsis(path, columns);
+            }
+            for (index, text) in lines.iter().enumerate() {
+                let y = top + index as f32 * pitch;
+                self.push_modal_line(ChromeLineSpec {
+                    text,
+                    left,
+                    top: y,
+                    max_w: width,
+                    bounds: Rect::new(left, y, width, pitch),
+                    font_size_logical: if metrics.compact { 10. } else { 13. } * font_scale,
+                    line_height_logical: 16. * font_scale,
+                    color: if index == 2 {
+                        theme.status_busy
+                    } else {
+                        theme.text_primary
+                    },
+                    bold: index == 0,
+                });
+            }
+            for (control, label) in [(Control::Previous, "Previous"), (Control::Next, "Next")] {
+                if let Some(rect) =
+                    crate::layout::overlays::close_modal_control_rect(control, modal, cm, dpi)
+                {
+                    self.push_modal_button(ChromeLineSpec {
+                        text: label,
+                        left: rect.x,
+                        top: rect.y + (rect.height - 16. * s) * 0.5,
+                        max_w: rect.width,
+                        bounds: rect,
+                        font_size_logical: 12. * font_scale,
+                        line_height_logical: 16. * font_scale,
+                        color: if control.enabled(cm, connected) {
+                            theme.text_primary
+                        } else {
+                            theme.text_muted
+                        },
+                        bold: false,
+                    });
+                }
+            }
+            self.close_workspace_footer(state, theme, modal);
+            return;
+        }
         self.push_modal_line(ChromeLineSpec {
             text: &cm.workspace_name,
             left,
@@ -200,6 +256,15 @@ impl TextRenderer {
             );
         }
 
+        self.close_workspace_footer(state, theme, modal);
+    }
+
+    fn close_workspace_footer(&mut self, state: &AppState, theme: &Theme, modal: Rect) {
+        let cm = &state.close_modal;
+        let dpi = self.scale_factor;
+        let metrics = close_modal_metrics(modal, dpi);
+        let s = metrics.scale;
+        let font_scale = s / dpi;
         let button_pad = if metrics.compact { 5.0 } else { 12.0 } * s;
         let cancel_rect = close_modal_cancel_rect(modal, dpi);
         self.push_modal_button(ChromeLineSpec {
@@ -224,6 +289,10 @@ impl TextRenderer {
                 "Closing…"
             } else if state.connection != crate::state::ConnectionState::Connected {
                 "Reconnect to close"
+            } else if cm.group_read.is_some() {
+                "Checking…"
+            } else if cm.group.is_some() {
+                "Close group"
             } else if metrics.compact {
                 "Close"
             } else {
@@ -232,7 +301,13 @@ impl TextRenderer {
             confirm_rect,
             WorkbenchIcon::Close,
             s,
-            theme.status_err,
+            if cm.reviewing_group()
+                && !crate::state::CloseWorkspaceControl::Confirm.enabled(cm, true)
+            {
+                theme.text_muted
+            } else {
+                theme.status_err
+            },
         );
 
         if metrics.compact || cm.submitting {

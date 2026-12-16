@@ -523,8 +523,11 @@ When the daemon has a token, each agent terminal it starts receives its own `DAE
 instead of the daemon's. That token reaches the agent and plan commands of its own workspace
 only. It can propose a goal plan, claim, report, message and ask for another agent, but
 approving a task or a plan, rejecting a task, changing the approval mode, and starting, growing
-or stopping a team stay with you. Terminals opened before the upgrade get the token when they
-restart.
+or stopping a team stay with you.
+
+The daemon sets the pane ID, workspace ID, role and authentication token after applying the
+launch environment. Service and runner panes start without a Daedalus authentication token.
+Restart existing terminals to apply these rules.
 
 `next` polls an empty inbox for the given number of seconds and returns a task with its ID,
 goal, completion condition and artifact references. A pending task stays queued while its

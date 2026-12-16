@@ -1222,6 +1222,57 @@ async fn worktree_records_reappear_when_the_folder_is_opened_again() {
 }
 
 #[tokio::test]
+async fn close_linked_group_reviews_the_running_team_and_keeps_its_worktree() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![
+            lead(),
+            agent("builder", AgentClient::Claude, Place::Worktree),
+        ],
+    )
+    .await;
+    let linked = worktree_of(&fixture, "builder");
+    let registry = &fixture.registry;
+    registry
+        .create_workspace("builder".into(), linked.clone(), HashMap::new())
+        .await
+        .unwrap();
+    let before = fixture.board().await.team.unwrap();
+    let (result, committed) = registry
+        .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, true)
+        .await;
+    assert!(result.is_err());
+    assert!(!committed);
+    assert_eq!(fixture.board().await.team.as_ref(), Some(&before));
+    assert_eq!(fixture.agent_panes().await.len(), 2);
+
+    let review = registry
+        .preview_close_group(fixture.workspace)
+        .await
+        .unwrap()
+        .unwrap();
+    let primary = review
+        .members
+        .iter()
+        .find(|member| member.id == fixture.workspace)
+        .unwrap();
+    assert_eq!(primary.team.as_ref(), Some(&before));
+    assert_eq!(primary.panes.len(), 2);
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        registry.close_workspace_group(&review),
+    )
+    .await
+    .expect("group close must not re-enter lifecycle locks")
+    .unwrap();
+    assert!(registry.panes.read().await.is_empty());
+    assert!(linked.is_dir());
+    assert_eq!(worktree_of(&fixture, "builder"), linked);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn closing_a_workspace_stops_its_team_and_removes_clean_worktrees_when_asked() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     crew(

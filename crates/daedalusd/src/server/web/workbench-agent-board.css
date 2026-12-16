@@ -173,6 +173,7 @@
 :is(#board-status, #board-operation-status)[data-error]:not(:empty) {
   color: var(--danger); border-inline-start-color: var(--danger);
 }
+:is(#board-drawer, #board-attention-list) button[data-agent-action][aria-disabled="true"],
 #board-operation-submit[aria-disabled="true"] { opacity: .7; cursor: default; }
 :is(#board-conversation-status, #board-compose-error, #board-team-status)[data-error] { color: var(--danger); }
 /* Mission control: Needs you, Team, Work and Conversation on one screen. The breakpoints and

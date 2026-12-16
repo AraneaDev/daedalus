@@ -12,7 +12,9 @@ use daedalus_proto::{
 use daedalus_proto::{GridSnapshot, PaneId, ServerEvent};
 #[cfg(unix)]
 use daedalus_ui::bridge::PaneSelection;
-use daedalus_ui::bridge::{BridgeConfig, DaemonBridge, UiCommand, UiEvent, UiEventSink};
+use daedalus_ui::bridge::{
+    BridgeConfig, DaemonBridge, UiCommand, UiEvent, UiEventSink, WorktreeReview,
+};
 use daedalus_ui::state::AgentPreset;
 use daedalusd::server::DaemonServer;
 use daedalusd::supervisor::{IsolationMode, Supervisor};
@@ -1006,13 +1008,14 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
             repo_dir: repo_dir.clone(),
             branch: "feat/bridge-cleanup".into(),
             parent: Some(parent.clone()),
+            target: None,
         });
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if let UiEvent::WorktreePreview { ticket: 19, result } =
                     evt_rx.recv().await.unwrap()
                 {
-                    assert_eq!(result.unwrap(), expected);
+                    assert!(matches!(result.unwrap(),WorktreeReview::Destination(destination) if destination.expected == expected));
                     assert!(!expected.exists());
                     break;
                 }
@@ -1048,9 +1051,11 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
 
     bridge.send(UiCommand::CreateWorktreeWorkspace {
         session: 12,
-        preview: cfg!(unix).then(|| daedalus_proto::WorktreeDestination {
-            parent: Some(parent),
-            expected: expected.clone(),
+        preview: cfg!(unix).then(|| {
+            WorktreeReview::Destination(daedalus_proto::WorktreeDestination {
+                parent: Some(parent),
+                expected: expected.clone(),
+            })
         }),
         repo_dir,
         branch: "feat/bridge-cleanup".to_string(),
@@ -1141,6 +1146,124 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
         .await
         .expect("timed out waiting for DaemonServer shutdown")
         .expect("DaemonServer task panicked");
+}
+
+#[tokio::test]
+async fn worktree_exact_target_uses_authenticated_host_for_preview_and_creation() {
+    let dir = TempDir::new().unwrap();
+    let repo_dir = dir.path().join("repo");
+    std::fs::create_dir(&repo_dir).unwrap();
+    init_git_repo(&repo_dir);
+    let mut server = DaemonServer::bind_with_auth(
+        "tcp://127.0.0.1:0".into(),
+        dir.path().join("runtime"),
+        None,
+        None,
+        test_supervisor(),
+        Some("bridge-test".into()),
+    )
+    .await
+    .unwrap();
+    server
+        .configure_action_credentials(Some("bridge-owner".into()), None)
+        .unwrap();
+    let socket_path = server.socket_path();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let daemon = tokio::spawn(server.serve(async {
+        let _ = stopped.await;
+    }));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let bridge = DaemonBridge::start(
+        BridgeConfig {
+            bootstrap_explicit_dir: true,
+            socket_path,
+            initial_dir: repo_dir.clone(),
+            default_agent: AgentPreset::Shell,
+            auto_spawn_daemon: false,
+            auth_token: Some("bridge-owner".into()),
+        },
+        Arc::new(ChannelSink { tx }),
+    );
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut supported = false;
+        loop {
+            match rx.recv().await.unwrap() {
+                UiEvent::WorktreeTargetCapability(enabled) => supported = enabled,
+                UiEvent::WorktreePreviewCapability(local_parent) => assert!(!local_parent),
+                UiEvent::Connected => break,
+                _ => {}
+            }
+        }
+        assert!(supported);
+        let exact = dir.path().join("exact target");
+        let target = daedalus_proto::WorktreeTarget {
+            parent: None,
+            base: Some("HEAD".to_owned()),
+            path: Some(exact.clone()),
+            intent: daedalus_proto::actions_v2::BranchIntent::Create,
+        };
+        assert!(bridge.send(UiCommand::PreviewWorktree {
+            ticket: 20,
+            repo_dir: repo_dir.clone(),
+            branch: "new-topic".into(),
+            parent: None,
+            target: Some(target.clone()),
+        }));
+        let review = loop {
+            if let UiEvent::WorktreePreview { ticket: 20, result } = rx.recv().await.unwrap() {
+                break result.unwrap();
+            }
+        };
+        let WorktreeReview::Target {
+            target: sent,
+            preview,
+        } = &review
+        else {
+            panic!("missing commit review")
+        };
+        assert_eq!(sent, &target);
+        assert_eq!(preview.path.file_name(), exact.file_name());
+        assert!(!exact.exists());
+        assert!(bridge.send(UiCommand::CreateWorktreeWorkspace {
+            session: 21,
+            preview: Some(review.clone()),
+            repo_dir,
+            branch: "new-topic".into(),
+            intent: None,
+            default_agent: AgentPreset::Shell,
+        }));
+        loop {
+            if let UiEvent::WorktreeSubmission {
+                session: 21,
+                result,
+            } = rx.recv().await.unwrap()
+            {
+                let workspace = result.unwrap();
+                assert_eq!(
+                    workspace.root_dir.canonicalize().unwrap(),
+                    exact.canonicalize().unwrap()
+                );
+                let head = std::process::Command::new("git")
+                    .current_dir(&exact)
+                    .args(["rev-parse", "HEAD"])
+                    .output()
+                    .unwrap();
+                assert!(head.status.success());
+                assert_eq!(
+                    String::from_utf8(head.stdout).unwrap().trim(),
+                    preview.commit
+                );
+                break;
+            }
+        }
+    })
+    .await
+    .expect("authenticated worktree request timed out");
+    tokio::task::spawn_blocking(move || bridge.shutdown())
+        .await
+        .unwrap();
+    stop.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -1302,10 +1425,8 @@ async fn queued_terminal_input_stays_with_its_connection() {
         let mut reported = false;
         loop {
             match events.recv().await.unwrap() {
-                UiEvent::Toast {
-                    is_error: true,
-                    message,
-                } if message.contains("Pending commands") => {
+                UiEvent::UnsentCommands => {
+                    assert!(!reported, "report dropped commands once per disconnect");
                     reported = true;
                 }
                 UiEvent::Disconnected => break,

@@ -1379,3 +1379,103 @@ async fn automation_bridge_requires_negotiated_actions_and_the_original_connecti
     );
     conn.close().await;
 }
+
+#[tokio::test]
+async fn close_linked_group_refreshes_before_reporting_unverified_stops() {
+    let (client, mut server) = ipc_pair().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+    let conn = RpcConnection::new(client, sink.clone());
+    let preview = daedalus_proto::CloseGroupPreview {
+        epoch: uuid::Uuid::new_v4(),
+        primary: WorkspaceId::new(),
+        members: vec![],
+    };
+    let command = UiCommand::CloseWorkspaceGroup {
+        preview: preview.clone(),
+    };
+    let warning = "Workspace group closed. A terminal stop could not be verified.";
+    tokio::time::timeout(WAIT, async {
+        let (result, ()) = tokio::join!(handle_command(&conn, &sink, command), async {
+            for (expected, response) in [
+                (ClientMessage::CloseWorkspaceGroup {preview}, ResponsePayload::CloseGroupWarning(warning.into())),
+                (ClientMessage::ListWorkspaces, ResponsePayload::Workspaces(vec![])),
+            ] {
+                let request: Request = read_frame(&mut server).await.unwrap().unwrap();
+                assert_eq!(request.payload, expected);
+                write_frame(&mut server, &ServerMessage::Response { id: request.id, result: Ok(response) }).await.unwrap();
+            }
+        });
+        result.unwrap();
+        assert!(matches!(events.recv().await, Some(UiEvent::WorkspaceMembershipLoaded(rows)) if rows.is_empty()));
+        assert!(matches!(events.recv().await, Some(UiEvent::Toast {message, is_error:true}) if message == warning));
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn close_linked_group_preserves_committed_warning_on_refresh_disconnect() {
+    let (client, mut server) = ipc_pair().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+    let mut conn = RpcConnection::new(client, sink.clone());
+    let primary = WorkspaceId::new();
+    let (commands, mut incoming) = mpsc::unbounded_channel();
+    commands
+        .send(UiCommand::CloseWorkspaceGroup {
+            preview: daedalus_proto::CloseGroupPreview {
+                epoch: uuid::Uuid::new_v4(),
+                primary,
+                members: vec![],
+            },
+        })
+        .unwrap();
+    let warning = "Workspace group closed. A terminal stop could not be verified.";
+    let daemon = async move {
+        let request: Request = read_frame(&mut server).await.unwrap().unwrap();
+        assert!(matches!(
+            request.payload,
+            ClientMessage::CloseWorkspaceGroup { .. }
+        ));
+        write_frame(
+            &mut server,
+            &ServerMessage::Response {
+                id: request.id,
+                result: Ok(ResponsePayload::CloseGroupWarning(warning.into())),
+            },
+        )
+        .await
+        .unwrap();
+        let refresh: Request = read_frame(&mut server).await.unwrap().unwrap();
+        assert_eq!(refresh.payload, ClientMessage::ListWorkspaces);
+        drop(server);
+    };
+    let endpoint = config().socket_path;
+    tokio::time::timeout(WAIT, async {
+        tokio::join!(
+            session_loop(&mut conn, &sink, &mut incoming, &endpoint, None, Vec::new()),
+            daemon,
+        );
+    })
+    .await
+    .unwrap();
+    let mut messages = Vec::new();
+    let mut finished = false;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            UiEvent::Toast {
+                message,
+                is_error: true,
+            } => messages.push(message),
+            UiEvent::WorkspaceCloseFinished(id) => finished = id == primary,
+            _ => {}
+        }
+    }
+    assert!(finished);
+    assert_eq!(
+        messages,
+        [format!(
+            "{warning} The workspace list could not be refreshed."
+        )]
+    );
+    conn.close().await;
+}

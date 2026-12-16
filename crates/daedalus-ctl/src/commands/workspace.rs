@@ -88,10 +88,15 @@ pub(crate) async fn execute(
         }
         WorkspaceAction::Close {
             id,
+            group,
+            preview,
             compose_down,
             remove_worktree,
             force,
         } => {
+            if group {
+                return close_group(client, WorkspaceId(id), preview).await;
+            }
             let warning = persistence_warning(client).await?;
             expect_ok(
                 client
@@ -107,6 +112,80 @@ pub(crate) async fn execute(
             println!("closed {id}");
             print_persistence_warning(warning);
         }
+    }
+    Ok(())
+}
+
+async fn close_group(
+    client: &mut DaemonClient,
+    id: WorkspaceId,
+    preview_only: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    let warning =
+        match client.request(ClientMessage::Ping).await? {
+            ResponsePayload::Pong(info) if info.close_group_supported => info
+                .persistence_health
+                .and_then(daedalus_proto::PersistenceHealth::warning),
+            ResponsePayload::Pong(_) => return Err(
+                "Group close requires an updated daemon and a local connection or a human token."
+                    .into(),
+            ),
+            other => return Err(unexpected_response(other)),
+        };
+    let preview = match client
+        .request(ClientMessage::PreviewCloseGroup { id })
+        .await?
+    {
+        ResponsePayload::CloseGroupPreview(Some(review)) if review.primary == id => review,
+        ResponsePayload::CloseGroupPreview(None) => {
+            return Err("Select a primary workspace with linked workspaces.".into());
+        }
+        other => return Err(unexpected_response(other)),
+    };
+    for member in &preview.members {
+        println!(
+            "{} {:?} {:?}{}",
+            member.id,
+            member.name,
+            member.root,
+            if member.deferred { " (deferred)" } else { "" }
+        );
+        if let Some(team) = &member.team {
+            println!("  Team {:?} {:?}", team.name, team.members);
+        }
+        for pane in &member.panes {
+            let pid = pane
+                .root_pid
+                .map(|pid| format!(" (PID {pid})"))
+                .unwrap_or_default();
+            println!("  {} {:?} {:?}{pid}", pane.id, pane.role, pane.status);
+        }
+    }
+    println!(
+        "Closing stops these terminals and teams. Checkouts, branches and Compose services are kept."
+    );
+    if preview_only {
+        return Ok(());
+    }
+    print_persistence_warning(warning);
+    eprint!(
+        "Close {} workspaces? Type close to confirm: ",
+        preview.members.len()
+    );
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if answer.trim() != "close" {
+        return Err("Group close cancelled.".into());
+    }
+    match client
+        .request(ClientMessage::CloseWorkspaceGroup { preview })
+        .await?
+    {
+        ResponsePayload::Ok => println!("Closed workspace group {id}"),
+        ResponsePayload::CloseGroupWarning(message) => eprintln!("Warning: {message}"),
+        other => return Err(unexpected_response(other)),
     }
     Ok(())
 }

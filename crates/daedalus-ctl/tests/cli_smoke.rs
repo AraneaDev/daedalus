@@ -529,6 +529,108 @@ async fn run_git(repo: &std::path::Path, args: &[&str]) {
 }
 
 #[tokio::test]
+async fn close_linked_group_cli_preview_cancellation_and_confirmation() {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    let linked = dir.path().join("linked");
+    std::fs::create_dir(&repo).unwrap();
+    run_git(&repo, &["init", "-b", "main"]).await;
+    run_git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    )
+    .await;
+    run_git(
+        &repo,
+        &["worktree", "add", "-b", "topic", linked.to_str().unwrap()],
+    )
+    .await;
+    let socket = dir.path().join("test.sock");
+    let server = DaemonServer::bind_with_supervisor(
+        socket.clone(),
+        dir.path().join("runtime"),
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel::<()>();
+    let task = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+    let workspace = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"));
+        command
+            .arg("--socket")
+            .arg(&socket)
+            .arg("workspace")
+            .kill_on_drop(true);
+        command
+    };
+    let mut ids = Vec::new();
+    for (name, root) in [("primary", &repo), ("topic", &linked)] {
+        let out = workspace()
+            .args(["create", name, "--dir"])
+            .arg(root)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        ids.push(String::from_utf8(out.stdout).unwrap().trim().to_owned());
+    }
+    let close = ["close", ids[0].as_str(), "--group"];
+    let preview = workspace()
+        .args(close)
+        .arg("--preview")
+        .output()
+        .await
+        .unwrap();
+    assert!(preview.status.success(), "{preview:?}");
+    let review = String::from_utf8(preview.stdout).unwrap();
+    assert!(ids.iter().all(|id| review.contains(id)));
+    let cancel = workspace()
+        .args(close)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(!cancel.status.success());
+    assert!(String::from_utf8_lossy(&cancel.stderr).contains("cancelled"));
+    let mut confirm = workspace()
+        .args(close)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    confirm
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"close\n")
+        .await
+        .unwrap();
+    let result = confirm.wait_with_output().await.unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let list = workspace().args(["list", "--json"]).output().await.unwrap();
+    assert_eq!(String::from_utf8(list.stdout).unwrap().trim(), "[]");
+    assert!(linked.is_dir());
+    shutdown.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn cli_smoke_worktree_create_list_and_compose_down() {
     let dir = TempDir::new().unwrap();
     let sock = dir.path().join("daedalusd.sock");
@@ -538,6 +640,8 @@ async fn cli_smoke_worktree_create_list_and_compose_down() {
     tokio::fs::create_dir_all(&repo).await.unwrap();
 
     run_git(&repo, &["init"]).await;
+    // Keep the byte-exact checkout assertion independent of the host's Git defaults.
+    run_git(&repo, &["config", "core.autocrlf", "false"]).await;
     run_git(&repo, &["config", "user.name", "Smoke Test"]).await;
     run_git(&repo, &["config", "user.email", "smoke@example.com"]).await;
     tokio::fs::write(repo.join("README.md"), b"smoke\n")
@@ -577,6 +681,34 @@ async fn cli_smoke_worktree_create_list_and_compose_down() {
     assert!(wt_list_initial.status.success());
     let initial_out = String::from_utf8_lossy(&wt_list_initial.stdout);
     assert!(initial_out.contains("[primary]"));
+
+    let exact = dir.path().join("chosen checkout");
+    let reviewed = Command::new(bin)
+        .args([
+            "--socket",
+            sock.to_str().unwrap(),
+            "worktree",
+            "create",
+            "feat/selected",
+            "--dir",
+            repo.to_str().unwrap(),
+            "--base",
+            "HEAD",
+            "--path",
+            exact.to_str().unwrap(),
+            "--env",
+            "CUSTOM_VAR=test",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        reviewed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reviewed.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&reviewed.stdout).trim().is_empty());
+    assert_eq!(std::fs::read(exact.join("README.md")).unwrap(), b"smoke\n");
 
     let wt_create = Command::new(bin)
         .args([

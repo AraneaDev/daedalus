@@ -82,6 +82,15 @@ function frontDrawer(view) {
   return view.planOverview ? "goal" : "";
 }
 
+// Direct writes share writeBoard's lock. Keep focus on the decision until the drawer closes.
+function syncTaskWriteControls(view) {
+  for (const control of document.querySelectorAll(":is(#board-drawer, #board-attention-list) button[data-agent-action]")) {
+    if (!["agent.approve", "agent.reject", "agent.claim"].includes(control.dataset.agentAction)) continue;
+    if (view?.writing) control.setAttribute("aria-disabled", "true");
+    else control.removeAttribute("aria-disabled");
+  }
+}
+
 // Shows the drawer while one is open, names what it shows and fills its frame.
 function updateBoardPanel() {
   const boardView = currentBoardView();
@@ -110,6 +119,7 @@ function updateBoardPanel() {
   const overview = Boolean(boardView?.planOverview) && !boardView.operation;
   byId("agent-board").toggleAttribute("data-plan-overview", overview);
   paintDrawer(boardView, drawer);
+  syncTaskWriteControls(boardView);
   if (boardView) syncSetupStep(boardView);
 }
 
@@ -251,5 +261,5 @@ function renderTaskDetails() {
 
 export {
   boardBrief, closeTaskDetails, frontDrawer, renderTaskDetails, setBoardDraftControls, showTaskDetails,
-  startAgentTasks, updateBoardPanel,
+  startAgentTasks, syncTaskWriteControls, updateBoardPanel,
 };

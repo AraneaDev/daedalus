@@ -35,8 +35,9 @@ pub use paste::{single_line_paste, wrap_bracketed_paste};
 pub use project::{Assignment, ProjectSetupBaseline, RecentProject, validate_assignments};
 pub use rpc::{
     ClientMessage, PersistenceHealth, PongInfo, ProtoError, Request, ResponsePayload, ServerEvent,
-    ServerMessage, SetupInspection, WorktreeDestination,
+    ServerMessage, SetupInspection, WorktreeDestination, WorktreeTarget, WorktreeTargetPreview,
 };
+pub use rpc::{CloseGroupMember, CloseGroupPane, CloseGroupPreview};
 pub use runtime_paths::{
     NamedServer, default_config_file_path, default_events_socket_path, default_runtime_dir,
     default_socket_path, default_state_file_path, strip_windows_verbatim_prefix,

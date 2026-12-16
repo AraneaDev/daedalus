@@ -37,6 +37,10 @@ async fn dispatch(
     origin: ActionOrigin,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
+        ClientMessage::PreviewWorktreeV2 { .. }
+        | ClientMessage::CreatePreviewedWorktreeV2 { .. } => Err(ProtoError::Unauthorized(
+            "Worktree destinations require a trusted local connection or a human token.".into(),
+        )),
         ClientMessage::PreviewWorktree { .. } | ClientMessage::CreatePreviewedWorktree { .. } => {
             Err(ProtoError::Unauthorized(
                 "Worktree destinations require a local desktop connection.".into(),
@@ -115,7 +119,9 @@ async fn dispatch(
                 bounded_scrollback_offsets_supported: true,
                 daemon_epoch: Some(registry.action_cursor().await.epoch),
                 agent_board_supported: standard,
+                close_group_supported: false,
                 worktree_preview_supported: false,
+                worktree_target_supported: false,
                 action_api_version: standard.then_some(daedalus_proto::actions::VERSION),
                 action_v2_ids: daedalus_proto::actions_v2::action_ids()
                     .iter()
@@ -182,6 +188,9 @@ async fn dispatch(
         ClientMessage::ListWorkspaces => Ok(ResponsePayload::Workspaces(
             registry.list_workspaces().await,
         )),
+        ClientMessage::PreviewCloseGroup { .. } | ClientMessage::CloseWorkspaceGroup { .. } => Err(
+            ProtoError::Unauthorized("Group close requires a local owner or human token.".into()),
+        ),
         ClientMessage::CloseWorkspace {
             id,
             compose_down,
