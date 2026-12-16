@@ -58,6 +58,11 @@ impl AppState {
     }
 
     pub fn pane_id_at(&self, position: PaneRole) -> Option<PaneId> {
+        self.saved_pane_id_at(position)
+            .map(|id| self.project_terminal(id))
+    }
+
+    fn saved_pane_id_at(&self, position: PaneRole) -> Option<PaneId> {
         let ws = self.active_workspace()?;
         if self.task().is_some() {
             return self.task_position_id(position);
@@ -116,6 +121,14 @@ impl AppState {
         if self.parked(pane) {
             return;
         }
+        if self.return_target().is_some()
+            && let Some(position) = self.position_of(pane)
+        {
+            self.focused_role = position;
+            return;
+        }
+        self.clear_substitution();
+        self.reveal_local(pane);
         if self.task_of(pane) != self.task().map(|task| task.id) {
             self.remember_task_focus();
         }

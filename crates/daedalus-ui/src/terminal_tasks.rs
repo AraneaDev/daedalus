@@ -176,6 +176,25 @@ impl DaedalusApp {
         if self.state.active_workspace_id == Some(workspace) {
             self.cancel_divider_drag();
         }
+        // Retire automatic choices only after a rename or removal is confirmed.
+        let current_name = |id: &Uuid, name: &String| {
+            tasks
+                .tabs
+                .iter()
+                .any(|tab| tab.id == *id && tab.name == *name)
+        };
+        if self.state.titles.get(&workspace).is_some_and(|titles| {
+            titles
+                .automatic_tasks
+                .iter()
+                .any(|(id, name)| !current_name(id, name))
+        }) {
+            self.save_titles(workspace, |titles| {
+                titles
+                    .automatic_tasks
+                    .retain(|id, name| current_name(id, name));
+            });
+        }
         self.state.task_views.trees.insert(workspace, trees);
         self.state.update_tasks(workspace, tasks);
         match select.filter(|_| current) {
@@ -291,6 +310,13 @@ impl DaedalusApp {
     }
 
     pub(super) fn swap_direction(&mut self, dir: daedalus_proto::task_tree::Direction) {
+        if self.state.return_target().is_some() {
+            self.show_toast(
+                "Return to the original terminal before swapping panes.",
+                true,
+            );
+            return;
+        }
         let (Some(a), Some(b)) = (self.state.focused_pane_id(), self.state.task_neighbor(dir))
         else {
             return;
@@ -383,6 +409,21 @@ impl DaedalusApp {
         self.state.action_palette.task_picker = Some(picker);
     }
 
+    fn save_titles(
+        &mut self,
+        workspace: WorkspaceId,
+        edit: impl FnOnce(&mut daedalus_ui::view_preferences::DisplayTitles),
+    ) {
+        let mut view = self.preferences.workspace(workspace);
+        edit(&mut view.titles);
+        if let Err(error) = self.preferences.save_workspace(workspace, &view) {
+            self.show_toast(format!("Could not save title: {error}"), true);
+            return;
+        }
+        self.state.titles.insert(workspace, view.titles);
+        self.request_redraw();
+    }
+
     pub(super) fn open_tasks(&mut self) {
         use TaskChoice::*;
         use TaskPrompt::*;
@@ -395,12 +436,24 @@ impl DaedalusApp {
         };
         let mut rows = vec![
             (Prompt(Create), "New task".into()),
+            (Prompt(WorkspaceTitle), "Set workspace title".into()),
             (Shell, "New shell · inherit directory".into()),
             (Prompt(Directory), "New shell in directory…".into()),
             (Show(None), "Workspace · unassigned terminals".into()),
         ];
+        if self.state.task_views.records_supported {
+            rows.push((Records, "Labels and finished terminals".into()));
+        }
         for tab in &tasks.tabs {
-            rows.push((Show(Some(tab.id)), format!("Task · {}", tab.name)));
+            let label = if self.state.hidden_task(tab.id) {
+                "Show hidden task"
+            } else {
+                "Task"
+            };
+            rows.push((
+                Show(Some(tab.id)),
+                format!("{label} · {}", self.state.task_title(tab)),
+            ));
         }
         if self.state.task().is_some() {
             if self.state.task_tree().is_some() {
@@ -417,18 +470,40 @@ impl DaedalusApp {
             let name = self.state.terminal_label(id).unwrap_or_default();
             rows.push((Prompt(Name(id)), format!("Rename terminal · {name}")));
             rows.push((Park(id), format!("Park · {name}")));
+            let pane = &self.state.panes[&id].summary;
+            if self.state.task_views.move_supported
+                && pane.role == daedalus_proto::PaneRole::Agent
+                && pane.assignment_id.is_none()
+                && !matches!(pane.status, PaneStatus::Exited { .. })
+            {
+                for destination in &self.state.workspaces {
+                    if destination.id != ws.id
+                        && !destination.stopped
+                        && let Some(target) = self.state.searchable_tasks(destination.id)
+                    {
+                        rows.push((
+                            Transfer(id, destination.id, target.revision),
+                            format!(
+                                "Move shell to workspace · {} ({})",
+                                destination.name,
+                                destination.id.short()
+                            ),
+                        ));
+                    }
+                }
+            }
             for tab in &tasks.tabs {
                 if !tab.panes.contains(&id) {
                     rows.push((
                         Move(id, Some(tab.id)),
-                        format!("Move {name} to {}", tab.name),
+                        format!("Move {name} to {}", self.state.task_title(tab)),
                     ));
                 }
             }
             if self.state.task().is_some() {
                 rows.push((Move(id, None), format!("Move {name} to Workspace")));
                 for (other, title) in self.state.visible_terminal_tabs(ws) {
-                    if other != id {
+                    if other != id && self.state.return_target().is_none() {
                         if self.state.task_views.trees_supported {
                             rows.push((
                                 Nest(id, other, Axis::Horizontal),
@@ -447,12 +522,38 @@ impl DaedalusApp {
                 }
             }
         }
+        if let Some(id) = self.state.return_target() {
+            rows.insert(
+                0,
+                (
+                    Return,
+                    format!("Return to original terminal · {}", id.short()),
+                ),
+            );
+        } else if self.state.can_hide_tab() {
+            rows.push((
+                HideTab,
+                "Hide current tab until agent attention · this viewer".into(),
+            ));
+        }
         for (id, title) in self.state.terminal_tabs(ws) {
+            if self.state.can_substitute(id) {
+                rows.push((
+                    Substitute(id),
+                    format!(
+                        "Show temporarily in focused pane · {title} · {}",
+                        id.short()
+                    ),
+                ));
+            }
+            if self.state.hidden_terminal(id) {
+                rows.push((Keep(id), format!("Show hidden terminal · {title}")));
+            }
             let group = tasks
                 .tabs
                 .iter()
                 .find(|t| t.panes.contains(&id))
-                .map_or("Workspace", |tab| tab.name.as_str());
+                .map_or_else(|| "Workspace".into(), |tab| self.state.task_title(tab));
             let status = if self.state.parked(id) {
                 "Parked · "
             } else {
@@ -461,6 +562,61 @@ impl DaedalusApp {
             rows.push((Peek(id), format!("Peek · {status}{title} · {group} · {id}")));
         }
         self.task_picker(rows, None, false);
+    }
+
+    pub(super) fn open_records(&mut self, records: daedalus_proto::actions_v2::TerminalRecords) {
+        use TaskChoice::*;
+        let Some(ws) = self.state.active_workspace() else {
+            return;
+        };
+        let mut rows = vec![];
+        let revision = records.revision;
+        for (id, title) in self.state.terminal_tabs(ws) {
+            let labels = records
+                .labels
+                .get(&id.to_string())
+                .map(|v| v.join(", "))
+                .unwrap_or_default();
+            let text = format!("{title} · {labels} · {}", id.short());
+            rows.push((Peek(id), format!("Peek · {text}")));
+            rows.push((
+                Prompt(TaskPrompt::Labels(id, revision)),
+                format!("Replace labels · {text}"),
+            ));
+        }
+        for row in records.finished.iter().rev() {
+            let id = row.pane_id;
+            let name = row.alias.as_deref().unwrap_or(row.role.label());
+            let code = row
+                .code
+                .map_or_else(|| "unknown".into(), |code| code.to_string());
+            let text = format!(
+                "Finished · {name} · exit {code} · {} · {}",
+                row.labels.join(", "),
+                id.short()
+            );
+            let action = if row.kept { "Release" } else { "Keep" };
+            rows.push((
+                Retention(id, Some(!row.kept), revision),
+                format!("{action} · {text}"),
+            ));
+            rows.push((
+                Retention(id, None, revision),
+                format!("Remove record · {text}"),
+            ));
+            if !self.state.panes.contains_key(&id) {
+                rows.push((
+                    Prompt(TaskPrompt::Labels(id, revision)),
+                    format!("Replace labels · {text}"),
+                ));
+            }
+        }
+        if rows.is_empty() {
+            self.show_toast("No terminals or finished records.", false);
+            return;
+        }
+        self.task_picker(rows, None, false);
+        self.request_redraw();
     }
 
     fn peek_task(&mut self, id: PaneId) {
@@ -542,14 +698,21 @@ impl DaedalusApp {
             && current
         {
             let valid = match prompt {
+                Labels(..) => {
+                    palette.query.chars().count() <= daedalus_ui::state::tasks::LABEL_INPUT_LIMIT
+                }
                 Ratio => query.parse::<u16>().is_ok_and(|v| (15..=85).contains(&v)),
                 Directory => !query.is_empty() && query.chars().count() < 240,
-                _ => !query.is_empty() && query.chars().count() <= 120,
+                WorkspaceTitle | Rename | Name(_) => {
+                    query.chars().count() <= 120 && !query.chars().any(char::is_control)
+                }
+                Create => !query.is_empty() && query.chars().count() <= 120,
             };
             if !valid {
                 self.state.action_palette.session_actions = Some(vec![SessionAction::Task {
                     choice,
                     label: match prompt {
+                        Labels(..) => "Enter up to eight labels in 334 characters",
                         Ratio => "Enter a number between 15 and 85",
                         Directory => "Enter a directory shorter than 240 characters",
                         _ => "Enter a name of 1–120 characters",
@@ -575,9 +738,89 @@ impl DaedalusApp {
         let active = self.state.task().map(|tab| tab.id);
         let mut trees = self.state.task_views.trees.get(&workspace_id).cloned();
         let mut select = None;
+        if self.state.return_target().is_some() && matches!(choice, Swap(..) | Nest(..)) {
+            return;
+        }
         match choice {
+            Transfer(pane_id, destination, destination_revision) => {
+                if !self.state.task_membership_verified(workspace_id)
+                    || self.state.focused_pane_id() != Some(pane_id)
+                    || !self
+                        .state
+                        .workspaces
+                        .iter()
+                        .any(|ws| ws.id == destination && !ws.stopped)
+                    || !self.task_request(
+                        ActionRequest::TerminalMovePane {
+                            workspace_id,
+                            pane_id,
+                            revision: tasks.revision,
+                            destination,
+                            destination_revision,
+                        },
+                        None,
+                    )
+                {
+                    self.show_toast("Refresh workspaces before moving a shell.", true);
+                }
+                return;
+            }
+            Records | Apply(Labels(..)) | Retention(..) => {
+                let request = match choice {
+                    Apply(Labels(pane_id, revision)) => ActionRequest::TerminalSaveRecords {
+                        workspace_id,
+                        revision,
+                        pane_id,
+                        labels: Some(
+                            query
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .collect(),
+                        ),
+                        kept: None,
+                        remove: false,
+                    },
+                    Retention(pane_id, kept, revision) => ActionRequest::TerminalSaveRecords {
+                        workspace_id,
+                        revision,
+                        pane_id,
+                        labels: None,
+                        kept,
+                        remove: kept.is_none(),
+                    },
+                    _ => ActionRequest::TerminalRecords { workspace_id },
+                };
+                if !self.task_request(request, None) {
+                    self.show_toast("Reconnect to access terminal records.", true);
+                }
+                return;
+            }
             Show(id) => return self.choose_task(id),
             Peek(id) => return self.peek_task(id),
+            Substitute(id) => {
+                self.state.substitute_terminal(id);
+                self.pointer.retire_selection_gestures(&self.state);
+                self.claim_focused_terminal_size();
+                self.schedule_resize_flush();
+                return;
+            }
+            Return => {
+                if let Some(id) = self.state.return_terminal() {
+                    self.activate_session(HitTarget::SelectSession(id));
+                } else {
+                    self.show_toast("The original terminal is no longer available.", true);
+                }
+                return;
+            }
+            HideTab => {
+                self.state.hide_tab();
+                self.pointer.retire_selection_gestures(&self.state);
+                self.claim_focused_terminal_size();
+                self.schedule_resize_flush();
+                return;
+            }
             Prompt(prompt) => {
                 return self.task_picker(
                     vec![(
@@ -631,8 +874,24 @@ impl DaedalusApp {
                 });
                 select = Some(TaskSelection::Focus(Some(id), None));
             }
+            Apply(WorkspaceTitle) => {
+                self.save_titles(workspace_id, |titles| titles.workspace = Some(query));
+                return;
+            }
+            Apply(Rename) if query.is_empty() => {
+                if let Some(tab) = self.state.task().cloned() {
+                    self.save_titles(workspace_id, |titles| {
+                        titles.automatic_tasks.insert(tab.id, tab.name);
+                    });
+                }
+                return;
+            }
             Apply(Name(id)) => {
-                tasks.names.insert(id.to_string(), query);
+                if query.is_empty() {
+                    tasks.names.remove(&id.to_string());
+                } else {
+                    tasks.names.insert(id.to_string(), query);
+                }
             }
             Nest(focus, other, axis) => {
                 let Some(tab) = tasks.tabs.iter_mut().find(|t| Some(t.id) == active) else {
@@ -676,7 +935,15 @@ impl DaedalusApp {
                     .as_mut()
                     .and_then(|map| map.get_mut(&tab.id.to_string()));
                 match choice {
-                    Apply(Rename) => tab.name = query,
+                    Apply(Rename) => {
+                        if tab.name == query {
+                            self.save_titles(workspace_id, |titles| {
+                                titles.automatic_tasks.remove(&tab.id);
+                            });
+                            return;
+                        }
+                        tab.name = query;
+                    }
                     Apply(Ratio) => tab.ratio = query.parse().expect("validated split"),
                     Split(vertical) => {
                         tab.vertical = vertical;

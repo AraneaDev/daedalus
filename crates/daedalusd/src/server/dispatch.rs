@@ -37,6 +37,11 @@ async fn dispatch(
     origin: ActionOrigin,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
+        ClientMessage::PreviewWorktree { .. } | ClientMessage::CreatePreviewedWorktree { .. } => {
+            Err(ProtoError::Unauthorized(
+                "Worktree destinations require a local desktop connection.".into(),
+            ))
+        }
         ClientMessage::RegisterDesktopClient { .. } | ClientMessage::LocalClient(_) => Err(
             ProtoError::Unauthorized("A live registered desktop connection is required.".into()),
         ),
@@ -106,6 +111,7 @@ async fn dispatch(
                 default_pane_fallback_supported: standard,
                 bounded_scrollback_offsets_supported: true,
                 agent_board_supported: standard,
+                worktree_preview_supported: false,
                 action_api_version: standard.then_some(daedalus_proto::actions::VERSION),
                 action_v2_ids: daedalus_proto::actions_v2::action_ids()
                     .iter()

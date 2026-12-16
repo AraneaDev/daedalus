@@ -198,6 +198,7 @@ impl PaneCommands {
                     });
                 let _ = reply.send(super::RecoveryUpdate {
                     cwd: output.tracker.cwd().filter(|_|local_authority(output.tracker.cwd_host())).cloned(),
+                    status: Some(output.tracker.status()),
                     failed: matches!(output.tracker.status(), daedalus_proto::PaneStatus::Exited {code} if code != Some(0)),
                     history,
                 });
@@ -267,7 +268,7 @@ impl PaneCommands {
                 });
                 let summary = PaneSummary {
                     id: output.pane_id,
-                    workspace_id: output.workspace_id,
+                    workspace_id: output.owner.get().0,
                     role: output.role,
                     status,
                     cols: self.size.cols,

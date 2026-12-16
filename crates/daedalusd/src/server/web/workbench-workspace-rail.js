@@ -1,3 +1,4 @@
+import { workspaceTitle } from "./workbench-terminal-tasks.js";
 import { button, byId, element, on, reorderControls, storageGet, storageSet } from "./workbench-ui.js";
 import {
   workspaceCheckLabel, workspaceChecks, workspaceGroups, workspacePublisherTag, workspaceRowModel, workspaceStatusLevels,
@@ -223,7 +224,15 @@ export function createWorkspaceRail({
     sidebarWorkspaces = new Map(entries.map((workspace) => [workspace.id, workspace]));
     const parent = byId("workspaces");
     const groups = workspaceGroups(entries).map(([label, group]) =>
-      [label, ordered(group).map((workspace) => workspaceRowModel(workspace, entries))]);
+      [label, ordered(group).map((workspace) => {
+        const model = workspaceRowModel(workspace, entries);
+        const title = workspaceTitle(workspace);
+        if (title !== workspace.name) {
+          model.name = title + " · " + model.name;
+          model.label = title + " · " + model.label;
+        }
+        return model;
+      })]);
     const signature = JSON.stringify(groups);
     if (parent.dataset.signature !== signature) {
       const focused = document.activeElement;

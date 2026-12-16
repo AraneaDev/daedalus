@@ -252,3 +252,267 @@ async fn foreign_osc7_is_not_a_local_shell_or_recovery_directory() {
     open(Some(nested.display().to_string())).await.unwrap();
     reg.close_all().await;
 }
+
+#[tokio::test]
+async fn move_commits_only_after_persistence_and_preserves_running_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, source, destination) = fixture(dir.path()).await;
+    let nested = dir.path().join("child");
+    fs::create_dir(&nested).unwrap();
+    let pane = registry
+        .new_shell(source, None, Some(nested.display().to_string()), 80, 24)
+        .await
+        .unwrap()
+        .id;
+    let handle = registry.get_pane(pane).await.unwrap();
+    let labels = vec!["local-build".to_owned()];
+    registry
+        .save_terminal_records(source, 0, pane, Some(labels.clone()), None, false)
+        .await
+        .unwrap();
+    let pid = handle.monitor_root().unwrap().live_pid().unwrap();
+    let path = dir.path().join("private/state.json");
+    let backup = dir.path().join("backup");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    let transfer = || registry.move_pane(source, pane, 0, destination, 0);
+    assert!(matches!(transfer().await, Err(ProtoError::IoError(_))));
+    assert_eq!(handle.workspace_id(), source);
+    assert_eq!(
+        registry.terminal_records(source).await.unwrap().labels[&pane.to_string()],
+        labels
+    );
+    assert_eq!(registry.terminal_tasks(source).await.unwrap().revision, 0);
+    assert_eq!(
+        registry.terminal_tasks(destination).await.unwrap().revision,
+        0
+    );
+    fs::remove_dir(&path).unwrap();
+    fs::rename(backup, &path).unwrap();
+    transfer().await.unwrap();
+    assert_eq!(handle.workspace_id(), destination);
+    assert!(
+        registry
+            .terminal_records(source)
+            .await
+            .unwrap()
+            .labels
+            .is_empty()
+    );
+    let records = registry.terminal_records(destination).await.unwrap();
+    assert_eq!(records.labels[&pane.to_string()], labels);
+    assert_eq!(records.revision, 1);
+    assert_eq!(handle.summary().await.unwrap().workspace_id, destination);
+    registry.stop_workspace(source).await.unwrap();
+    assert_eq!(
+        registry
+            .get_pane(pane)
+            .await
+            .unwrap()
+            .monitor_root()
+            .unwrap()
+            .live_pid(),
+        Some(pid)
+    );
+    {
+        let map = registry.workspaces.read().await;
+        assert!(map[&source].recovery.panes.is_empty());
+        assert_eq!(map[&destination].recovery.panes[0].cwd, nested);
+    }
+    registry.close_pane(pane).await.unwrap();
+}
+
+#[tokio::test]
+async fn records_keep_metadata_only_across_close_and_never_resurrect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, id, other) = fixture(dir.path()).await;
+    let pane = process(&reg, id, "printf secret-output; exit 7").await;
+    let initial = reg.terminal_records(id).await.unwrap();
+    let labels = Some(vec!["QA".into(), "Night build".into()]);
+    assert!(
+        reg.save_terminal_records(other, 0, pane, labels.clone(), None, false)
+            .await
+            .is_err()
+    );
+    for bad in [
+        vec!["a".into(), "A".into()],
+        vec!["x\ny".into()],
+        vec!["x".repeat(41)],
+        vec!["x".into(); 9],
+    ] {
+        assert!(
+            reg.save_terminal_records(id, initial.revision, pane, Some(bad), None, false)
+                .await
+                .is_err()
+        );
+    }
+    reg.save_terminal_records(id, initial.revision, pane, labels.clone(), None, false)
+        .await
+        .unwrap();
+    assert!(
+        reg.save_terminal_records(id, initial.revision, pane, labels, None, false)
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while reg.terminal_records(id).await.unwrap().finished.is_empty() {
+            reg.refresh_recovery().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let rows = reg.terminal_records(id).await.unwrap();
+    assert_eq!(rows.finished[0].code, Some(7));
+    assert_eq!(rows.finished[0].labels, ["QA", "Night build"]);
+    assert!(
+        !serde_json::to_string(&rows)
+            .unwrap()
+            .contains("secret-output")
+    );
+    reg.save_terminal_records(id, rows.revision, pane, None, Some(true), false)
+        .await
+        .unwrap();
+    reg.close_pane(pane).await.unwrap();
+    let rows = reg.terminal_records(id).await.unwrap();
+    assert!(rows.labels.is_empty() && rows.finished[0].kept);
+    let rows = reg
+        .save_terminal_records(id, rows.revision, pane, None, Some(false), false)
+        .await
+        .unwrap();
+    assert!(!rows.finished[0].kept);
+    let rows = reg
+        .save_terminal_records(id, rows.revision, pane, None, None, true)
+        .await
+        .unwrap();
+    assert!(rows.finished.is_empty());
+    assert!(reg.get_pane(pane).await.is_err());
+}
+
+#[test]
+fn oldest_unkept_record_expires_first() {
+    let mut recovery = Recovery::default();
+    let first = PaneId::new();
+    for index in 0..65 {
+        recovery
+            .records
+            .finished
+            .push(daedalus_proto::actions_v2::FinishedTerminal {
+                pane_id: if index == 0 { first } else { PaneId::new() },
+                role: PaneRole::Agent,
+                code: Some(index),
+                alias: None,
+                labels: vec![],
+                kept: index == 0,
+            });
+    }
+    recovery.normalize_tasks();
+    assert_eq!(recovery.records.finished.len(), 64);
+    assert_eq!(recovery.records.finished[0].pane_id, first);
+    assert_eq!(recovery.records.finished[1].code, Some(2));
+}
+
+#[tokio::test]
+async fn detach_captures_exit_before_replacement_or_workspace_stop_without_event_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, id, _) = fixture(dir.path()).await;
+    for replace in [true, false] {
+        let pane = process(&reg, id, "read go; exit 9").await;
+        let revision = reg.terminal_records(id).await.unwrap().revision;
+        reg.save_terminal_records(id, revision, pane, Some(vec!["QA".into()]), None, false)
+            .await
+            .unwrap();
+        let handle = reg.get_pane(pane).await.unwrap();
+        handle.send_input(b"go\r".to_vec()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !matches!(
+                handle.summary().await.unwrap().status,
+                PaneStatus::Exited { .. }
+            ) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            !reg.terminal_records(id)
+                .await
+                .unwrap()
+                .finished
+                .iter()
+                .any(|row| row.pane_id == pane)
+        );
+        if replace {
+            let new = reg
+                .replace_agent_pane(id, Some(pane), Some(vec!["/bin/cat".into()]), 80, 24)
+                .await
+                .unwrap();
+            assert_eq!(
+                reg.terminal_records(id).await.unwrap().labels[&new.id.to_string()],
+                ["QA"]
+            );
+        } else {
+            reg.stop_workspace(id).await.unwrap();
+        }
+        let rows = reg.terminal_records(id).await.unwrap();
+        let row = rows
+            .finished
+            .iter()
+            .find(|row| row.pane_id == pane)
+            .unwrap();
+        assert_eq!(row.code, Some(9));
+        assert_eq!(row.labels, ["QA"]);
+        assert!(!rows.labels.contains_key(&pane.to_string()));
+    }
+    reg.close_all().await;
+}
+
+#[tokio::test]
+async fn moving_across_recording_preferences_never_recaptures_private_output() {
+    for record_source in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, source, destination) = fixture(dir.path()).await;
+        let recording = if record_source { source } else { destination };
+        reg.recovery_history(recording, Some(true)).await.unwrap();
+        let pane = reg.new_shell(source, None, None, 80, 24).await.unwrap().id;
+        let handle = reg.get_pane(pane).await.unwrap();
+        handle
+            .send_input(b"echo PRIVATE_MARKER\r".to_vec())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !handle
+                .recovery(true, None)
+                .await
+                .unwrap()
+                .history
+                .is_some_and(|(_, text)| text.contains("PRIVATE_MARKER"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let state = dir.path().join("private/state.json");
+        reg.refresh_recovery().await;
+        assert_eq!(
+            fs::read_to_string(&state)
+                .unwrap()
+                .contains("PRIVATE_MARKER"),
+            record_source
+        );
+        reg.move_pane(source, pane, 0, destination, 0)
+            .await
+            .unwrap();
+        if record_source {
+            reg.recovery_history(destination, Some(true)).await.unwrap();
+        }
+        reg.refresh_recovery().await;
+        assert!(
+            !fs::read_to_string(&state)
+                .unwrap()
+                .contains("PRIVATE_MARKER")
+        );
+        reg.close_all().await;
+    }
+}

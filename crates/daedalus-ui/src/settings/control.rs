@@ -34,6 +34,8 @@ pub enum Control {
     ChoosePreferenceAgent(AgentPreset),
     PreferenceFont,
     ApplyPreferenceFont,
+    ChooseWorktreeParent,
+    ResetWorktreeParent,
     PreferenceSidebarPanel(crate::sidebar_panel::SidebarPanel),
     AssignmentsPage,
     WidgetsPage,

@@ -34,8 +34,11 @@ const POSITIONS: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::
 
 #[derive(Default, Debug)]
 pub struct TaskViews {
+    pub(super) local: super::temporary::TemporaryViews,
     pub supported: bool,
+    pub records_supported: bool,
     pub trees_supported: bool,
+    pub move_supported: bool,
     pub trees: HashMap<WorkspaceId, daedalus_proto::task_tree::Trees>,
     pub refresh_at: Option<Instant>,
     pub pending: Option<WorkspaceId>,
@@ -111,7 +114,8 @@ impl AppState {
                 from_flat(self.task()?)?.map_leaves(&|id| visible.contains(&id).then_some(id))?
             }
         };
-        neighbor(&tree, self.focused_pane_id()?, dir)
+        neighbor(&tree, self.project_terminal(self.focused_pane_id()?), dir)
+            .map(|id| self.project_terminal(id))
     }
 
     pub fn task_zoomed(&self) -> Option<bool> {
@@ -148,7 +152,9 @@ impl AppState {
             .shared
             .get(&ws.id)
             .map_or(!self.task_views.supported, |tasks| {
-                !tasks.parked.contains(&id) && !tasks.tabs.iter().any(|tab| tab.panes.contains(&id))
+                !self.hidden_terminal(id)
+                    && !tasks.parked.contains(&id)
+                    && !tasks.tabs.iter().any(|tab| tab.panes.contains(&id))
             })
     }
 
@@ -185,6 +191,22 @@ impl AppState {
 
     pub fn visible_terminal_tabs(&self, ws: &WorkspaceView) -> Vec<(PaneId, String)> {
         let mut tabs = self.terminal_tabs(ws);
+        if self.return_target().is_some() {
+            let labels: HashMap<_, _> = tabs.iter().cloned().collect();
+            let ids: Vec<_> = if self.task().is_some() {
+                self.task_members().collect()
+            } else {
+                tabs.iter()
+                    .map(|(id, _)| *id)
+                    .filter(|id| self.available_in_default(ws, *id))
+                    .collect()
+            };
+            return ids
+                .into_iter()
+                .map(|id| self.project_terminal(id))
+                .filter_map(|id| Some((id, labels.get(&id)?.clone())))
+                .collect();
+        }
         if self.task().is_some() {
             let mut labels: HashMap<_, _> = tabs.into_iter().collect();
             self.task_members()
@@ -264,6 +286,7 @@ impl AppState {
         let Some(ws) = self.active_workspace_id else {
             return;
         };
+        self.clear_substitution();
         self.remember_task_focus();
         self.advance_terminal_navigation();
         self.close_search();
@@ -274,6 +297,7 @@ impl AppState {
             self.tasks()
                 .is_some_and(|tasks| tasks.tabs.iter().any(|tab| tab.id == *id))
         }) {
+            self.reveal_tab(ws, id);
             self.task_views.selected.insert(ws, id);
         }
         self.restore_task_focus();
@@ -310,6 +334,7 @@ impl AppState {
             .views
             .retain(|(ws, id), _| *ws != workspace || tasks.tabs.iter().any(|tab| tab.id == *id));
         self.task_views.shared.insert(workspace, tasks);
+        self.wake_tabs();
         self.task_views.verified.insert(workspace);
         if Some(workspace) != self.active_workspace_id {
             return;
@@ -342,6 +367,8 @@ impl AppState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskChoice {
+    Records,
+    Retention(PaneId, Option<bool>, u64),
     Show(Option<Uuid>),
     Prompt(TaskPrompt),
     Apply(TaskPrompt),
@@ -350,7 +377,11 @@ pub enum TaskChoice {
     Flatten,
     Swap(PaneId, PaneId),
     Move(PaneId, Option<Uuid>),
+    Transfer(PaneId, WorkspaceId, u64),
     Park(PaneId),
+    Substitute(PaneId),
+    Return,
+    HideTab,
     Peek(PaneId),
     Keep(PaneId),
     Shell,
@@ -360,7 +391,9 @@ pub enum TaskChoice {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskPrompt {
     Create,
+    WorkspaceTitle,
     Rename,
+    Labels(PaneId, u64),
     Name(PaneId),
     Directory,
     Ratio,
@@ -375,13 +408,21 @@ pub struct TaskPicker {
     pub preview: bool,
 }
 
+// Eight full labels with a comma and space between each pair.
+pub const LABEL_INPUT_LIMIT: usize = 8 * 40 + 7 * 2;
+
 impl TaskPicker {
     pub fn labels(&self) -> (&'static str, &'static str) {
         use TaskPrompt::*;
         match self.prompt {
             Some(Create) => ("New task", "Task name"),
-            Some(Rename) => ("Rename task", "Task name"),
-            Some(Name(_)) => ("Rename terminal", "Terminal name"),
+            Some(WorkspaceTitle) => ("Set workspace title", "Leave blank for automatic title"),
+            Some(Rename) => ("Rename task", "Leave blank for automatic title"),
+            Some(Name(_)) => ("Rename terminal", "Leave blank to clear name"),
+            Some(Labels(..)) => (
+                "Replace labels",
+                "Comma-separated labels · leave blank to clear",
+            ),
             Some(Directory) => ("New shell", "Absolute directory on daemon host"),
             Some(Ratio) => ("Resize split", "First pane’s share (15–85%)"),
             None if self.preview => ("Read-only preview", "Filter output or actions"),

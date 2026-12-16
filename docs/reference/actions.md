@@ -85,12 +85,15 @@ All successful replies include an event cursor.
 | `terminal.failure_trace` | Read | `pane_id` | `FailureTrace` |
 | `terminal.forward_failure` | Write | `agent_pane_id`, `runner_pane_id` | `forwarded` |
 | `terminal.input` | Write | `pane_id`, `submit`, `text` | `Ok` |
+| `terminal.move_pane` | Write | `destination`, `destination_revision`, `pane_id`, `revision`, `workspace_id` | `task_trees` |
 | `terminal.new_shell` | Write | `cols`, `cwd` (optional), `rows`, `sibling` (optional), `workspace_id` | `PaneSpawned` |
 | `terminal.paste` | Write | `pane_id`, `text` | `Ok` |
 | `terminal.paste_image` | Write | `pane_id`, `png`, `workspace_id` | `Ok` |
 | `terminal.preview_image` | Read | `path`, `workspace_id` | `ImagePreview` |
+| `terminal.records` | Read | `workspace_id` | `records` |
 | `terminal.replace_agent` | Write | `cols`, `command` (optional), `old_pane_id` (optional), `rows`, `workspace_id` | `PaneSpawned` |
 | `terminal.resize` | Write | `cols`, `pane_id`, `rows` | `Ok` |
+| `terminal.save_records` | Write | `kept` (optional), `labels` (optional), `pane_id`, `remove`, `revision`, `workspace_id` | `records` |
 | `terminal.save_task_trees` | Write | `layout`, `workspace_id` | `task_trees` |
 | `terminal.save_tasks` | Write | `tasks`, `workspace_id` | `tasks` |
 | `terminal.scrollback` | Read | `count`, `offset_from_bottom`, `pane_id` | `ScrollbackRows` |

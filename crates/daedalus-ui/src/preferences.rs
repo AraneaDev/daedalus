@@ -48,10 +48,25 @@ impl DaedalusApp {
             agent: self.ui_config.default_agent,
             agent_override: self.default_agent_override,
             font_size: self.ui_config.font_size.to_string(),
+            worktree_parent: self.preferences.worktree_parent(),
+            worktree_preview: self.state.daemon_features.worktree_preview,
             sidebar_panels: daedalus_ui::sidebar_content::SidebarPanel::ALL
                 .map(|panel| self.preferences.sidebar_panel_default(panel)),
         };
         self.state.settings.set_profile_preferences(preferences);
+    }
+
+    pub(super) fn set_worktree_parent(&mut self, parent: Option<&std::path::Path>) {
+        if let Err(error) = self.preferences.save_worktree_parent(parent) {
+            self.state
+                .settings
+                .show_error(format!("Could not save worktree folder · {error}"));
+        } else {
+            self.state
+                .settings
+                .sync_worktree_parent(parent.map(std::path::Path::to_path_buf));
+        }
+        self.request_redraw();
     }
 
     pub(super) fn set_default_agent_preference(&mut self, preset: AgentPreset) {

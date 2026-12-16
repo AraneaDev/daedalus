@@ -30,6 +30,7 @@ pub(super) struct Lanes<'a> {
     next_image: Option<image_requests::ImageRequest>,
     images: JoinSet<UiEvent>,
     worktrees: JoinSet<UiEvent>,
+    destinations: JoinSet<UiEvent>,
     recents: JoinSet<Result<Vec<RecentProject>, String>>,
     action_feed: JoinSet<UiEvent>,
     agent_board: JoinSet<Option<UiEvent>>,
@@ -79,6 +80,7 @@ impl<'a> Lanes<'a> {
             next_image: None,
             images: JoinSet::new(),
             worktrees: JoinSet::new(),
+            destinations: JoinSet::new(),
             recents: JoinSet::new(),
             action_feed: JoinSet::new(),
             agent_board: JoinSet::new(),
@@ -135,6 +137,7 @@ impl<'a> Lanes<'a> {
             || !self.agent_board.is_empty()
             || !self.action_feed.is_empty()
             || !self.worktrees.is_empty()
+            || !self.destinations.is_empty()
             || !self.images.is_empty()
             || !self.recents.is_empty()
     }
@@ -171,6 +174,11 @@ impl<'a> Lanes<'a> {
                     sink.emit(event);
                 }
             }
+            Some(result) = self.destinations.join_next_with_id(), if !self.destinations.is_empty() => {
+                if let Some(event) = reply(settle("worktree preview", result, &mut self.pending_failures)) {
+                    sink.emit(event);
+                }
+            }
             Some(result) = self.worktrees.join_next_with_id(), if !self.worktrees.is_empty() => {
                 if let Some(event) = reply(settle("worktree discovery", result, &mut self.pending_failures)) {
                     sink.emit(event);
@@ -204,6 +212,7 @@ impl<'a> Lanes<'a> {
         let cmd = self.route_local_action(cmd)?;
         let cmd = self.route_recent_projects(conn, cmd)?;
         let cmd = self.route_worktree_discovery(conn, cmd)?;
+        let cmd = self.route_worktree_preview(cmd)?;
         let cmd = self.route_image_preview(conn, cmd)?;
         let cmd = self.route_action_feed(cmd)?;
         let cmd = self.route_agent_tail(conn, cmd)?;
@@ -260,6 +269,44 @@ impl<'a> Lanes<'a> {
                 result: Ok(Vec::new()),
             });
         }
+        None
+    }
+
+    fn route_worktree_preview(&mut self, cmd: UiCommand) -> Option<UiCommand> {
+        let UiCommand::PreviewWorktree {
+            ticket,
+            repo_dir,
+            branch,
+            parent,
+        } = cmd
+        else {
+            return Some(cmd);
+        };
+        self.destinations.abort_all();
+        let rpc = BackgroundRpc::new(self.endpoint, self.auth_token);
+        let task = self.destinations.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let result = rpc
+                .read(
+                    "worktree preview",
+                    ClientMessage::PreviewWorktree {
+                        repo_dir,
+                        branch,
+                        parent,
+                    },
+                    Duration::from_secs(10),
+                    |reply| match reply {
+                        ResponsePayload::WorktreePreview(path) => Some(path),
+                        _ => None,
+                    },
+                    "Unexpected worktree location reply.",
+                    "Worktree preview timed out. Edit the branch to retry.",
+                )
+                .await;
+            UiEvent::WorktreePreview { ticket, result }
+        });
+        self.pending_failures
+            .insert(task.id(), LaneFailure::WorktreePreview { ticket });
         None
     }
 

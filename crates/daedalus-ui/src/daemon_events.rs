@@ -35,6 +35,7 @@ impl DaedalusApp {
             self.state.restore_panel_focus(focused);
         }
         self.state.connection = ConnectionState::Connected;
+        self.refresh_worktree_preview();
         if self.state.workspace_list_loaded {
             self.observe_inbox_alerts();
         }
@@ -198,6 +199,31 @@ impl DaedalusApp {
                     }
                 }
             }
+            UiEvent::MovePaneCapability(supported) => {
+                self.state.task_views.move_supported = supported
+            }
+            UiEvent::RecordsCapability(supported) => {
+                self.state.task_views.records_supported = supported
+            }
+            UiEvent::TerminalRecords {
+                workspace_id,
+                navigation,
+                saved,
+                result,
+            } => {
+                if self.state.active_workspace_id == Some(workspace_id)
+                    && self.state.terminal_navigation() == navigation
+                {
+                    match result {
+                        Err(error) => self.show_toast(error, true),
+                        Ok(_) if saved => self.show_toast("Terminal records saved.", false),
+                        Ok(records) if self.state.active_overlay().is_none() => {
+                            self.open_records(records)
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
             UiEvent::TaskTreesCapability(supported) => {
                 self.state.task_views.trees_supported = supported;
                 if !supported {
@@ -288,6 +314,12 @@ impl DaedalusApp {
                 outcome,
             } => {
                 self.terminal_resize_finished(pane_id, ticket, outcome);
+            }
+            UiEvent::WorktreePreviewCapability(supported) => {
+                self.state.daemon_features.worktree_preview = supported;
+            }
+            UiEvent::WorktreePreview { ticket, result } => {
+                self.state.worktree_modal.finish_preview(ticket, result);
             }
             UiEvent::WorktreeDiscoveryCapability(supported) => {
                 self.state.daemon_features.worktree_discovery = supported;
@@ -751,6 +783,14 @@ impl DaedalusApp {
     fn on_worktree_submission(&mut self, session: u64, result: Result<WorkspaceInfo, String>) {
         let error = result.as_ref().err().cloned();
         let current = self.state.worktree_modal.finish_submission(session, error);
+        if current
+            && self.state.daemon_features.worktree_preview
+            && let Err(message) = &result
+        {
+            self.show_toast(message.clone(), true);
+            self.state.worktree_modal.invalidate_preview();
+            self.refresh_worktree_preview();
+        }
         if let Ok(workspace) = result {
             let message = current.then(|| {
                 if workspace.root_dir.as_os_str().is_empty() {
@@ -839,6 +879,12 @@ impl DaedalusApp {
         self.restore_session_names(&workspaces);
         let previous_navigation = self.state.terminal_navigation();
         self.state.set_workspaces(workspaces);
+        for ws in &self.state.workspaces {
+            self.state
+                .titles
+                .entry(ws.id)
+                .or_insert_with(|| self.preferences.workspace(ws.id).titles);
+        }
         self.observe_inbox_alerts();
         self.resize_requests
             .retain(|pane_id, _| self.state.panes.contains_key(pane_id));

@@ -287,6 +287,47 @@ async fn execute_domain(
                 true,
             ))
         }
+        ActionRequest::TerminalMovePane {
+            workspace_id,
+            pane_id,
+            revision,
+            destination,
+            destination_revision,
+        } => {
+            require_terminal_person(origin)?;
+            let layout = registry
+                .move_pane(
+                    workspace_id,
+                    pane_id,
+                    revision,
+                    destination,
+                    destination_revision,
+                )
+                .await?;
+            Ok((ActionValue::TaskTrees(layout), Some(workspace_id), true))
+        }
+        ActionRequest::TerminalRecords { workspace_id } => {
+            require_terminal_person(origin)?;
+            Ok((
+                ActionValue::Records(registry.terminal_records(workspace_id).await?),
+                Some(workspace_id),
+                false,
+            ))
+        }
+        ActionRequest::TerminalSaveRecords {
+            workspace_id,
+            revision,
+            pane_id,
+            labels,
+            kept,
+            remove,
+        } => {
+            require_terminal_person(origin)?;
+            let records = registry
+                .save_terminal_records(workspace_id, revision, pane_id, labels, kept, remove)
+                .await?;
+            Ok((ActionValue::Records(records), Some(workspace_id), true))
+        }
         ActionRequest::TerminalTaskTrees { workspace_id } => {
             require_terminal_person(origin)?;
             Ok((

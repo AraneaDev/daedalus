@@ -1589,3 +1589,34 @@ fn keyboard_navigation_replaces_selection_and_saves_a_changed_assignment_role() 
         SettingsAction::Cancel
     ));
 }
+
+#[test]
+fn worktree_folder_controls_require_preview_capability_and_reset_a_saved_choice() {
+    let mut dialog = SettingsDialog::default();
+    dialog.begin_local_preferences();
+    assert!(matches!(
+        dialog.activate(ChooseWorktreeParent),
+        SettingsAction::None
+    ));
+    dialog.set_profile_preferences(ProfilePreferences {
+        worktree_preview: true,
+        ..Default::default()
+    });
+    assert!(matches!(
+        dialog.activate(ChooseWorktreeParent),
+        SettingsAction::ChooseWorktreeParent
+    ));
+    assert!(matches!(
+        dialog.activate(ResetWorktreeParent),
+        SettingsAction::None
+    ));
+    dialog.set_profile_preferences(ProfilePreferences {
+        worktree_preview: true,
+        worktree_parent: Some("/my trees".into()),
+        ..Default::default()
+    });
+    assert!(matches!(
+        dialog.activate(ResetWorktreeParent),
+        SettingsAction::ResetWorktreeParent
+    ));
+}

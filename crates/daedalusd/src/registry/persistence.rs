@@ -1,3 +1,4 @@
+mod move_pane;
 mod restore;
 
 use super::projects::ProjectSetupState;

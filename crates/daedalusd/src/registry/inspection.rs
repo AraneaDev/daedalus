@@ -58,7 +58,10 @@ impl Registry {
         handles: Vec<PaneHandle>,
     ) -> WorkspaceInfo {
         for handle in handles {
-            if let Ok(summary) = handle.summary().await {
+            if let Ok(mut summary) = handle.summary().await {
+                // Membership was captured under the registry read lock. A move can
+                // commit while the actor is answering this older snapshot.
+                summary.workspace_id = info.id;
                 info.panes.push(summary);
             }
         }

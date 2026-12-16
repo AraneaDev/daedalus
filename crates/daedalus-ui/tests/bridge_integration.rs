@@ -993,8 +993,37 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
             .unwrap()
             .success()
     );
+    let parent = dir.path().join("my trees");
+    std::fs::create_dir(&parent).unwrap();
+    let expected = parent
+        .canonicalize()
+        .unwrap()
+        .join("repo/feat-bridge-cleanup");
+    #[cfg(unix)]
+    {
+        bridge.send(UiCommand::PreviewWorktree {
+            ticket: 19,
+            repo_dir: repo_dir.clone(),
+            branch: "feat/bridge-cleanup".into(),
+            parent: Some(parent.clone()),
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let UiEvent::WorktreePreview { ticket: 19, result } =
+                    evt_rx.recv().await.unwrap()
+                {
+                    assert_eq!(result.unwrap(), expected);
+                    assert!(!expected.exists());
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
     bridge.send(UiCommand::CreateWorktreeWorkspace {
         session: 11,
+        preview: None,
         repo_dir: repo_dir.clone(),
         branch: "feat/bridge-cleanup".to_string(),
         intent: Some(daedalus_proto::actions_v2::BranchIntent::Create),
@@ -1019,6 +1048,10 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
 
     bridge.send(UiCommand::CreateWorktreeWorkspace {
         session: 12,
+        preview: cfg!(unix).then(|| daedalus_proto::WorktreeDestination {
+            parent: Some(parent),
+            expected: expected.clone(),
+        }),
         repo_dir,
         branch: "feat/bridge-cleanup".to_string(),
         intent: Some(daedalus_proto::actions_v2::BranchIntent::Existing),
@@ -1039,6 +1072,8 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
     })
     .await
     .expect("timed out waiting for successful worktree submission");
+    #[cfg(unix)]
+    assert_eq!(wt_ws.root_dir, expected);
 
     assert!(
         wt_ws.git_status.is_some_and(|gs| gs.is_worktree),

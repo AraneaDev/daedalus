@@ -264,7 +264,9 @@ test("Agent Board background refreshes leave the conversation's status text alon
   const reads = () => calls.filter(({ request }) => request.action === "agent.timeline").length;
   const timelineReads = reads();
   for (let round = 0; round < 2; round++) {
+    const before = reads();
     await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+    await poll(() => reads() > before);
     await page.waitForFunction(() => !boardView.timelineRead);
   }
   assert(reads() > timelineReads, "the refreshes read the timeline");

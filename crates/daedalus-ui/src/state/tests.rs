@@ -1575,3 +1575,87 @@ fn new_state_keeps_initial_feedback_values() {
     assert!(!state.daemon_features.workbench);
     assert!(!state.daemon_features.workspace_activity);
 }
+
+#[test]
+fn automatic_terminal_title_follows_activity_without_replacing_saved_names() {
+    let (mut ws, agent, _, _) = make_workspace_with_three_panes();
+    let mut state = AppState::new();
+    ws.panes[0].status = PaneStatus::Busy;
+    ws.panes[0].cwd = Some("/tmp/repo/frontend".into());
+    state.set_workspaces(vec![ws.clone()]);
+    assert_eq!(state.terminal_label(agent).unwrap(), "Agent · frontend");
+    ws.panes[0].session_name = Some("Reviewer".into());
+    state.set_workspaces(vec![ws]);
+    assert_eq!(state.terminal_label(agent).unwrap(), "Reviewer");
+}
+
+#[test]
+fn automatic_titles_follow_live_agent_activity_between_membership_updates() {
+    use daedalus_proto::types::{PaneTabActivity, TerminalActivity};
+    let (mut ws, pane_id, _, _) = make_workspace_with_three_panes();
+    let workspace_id = ws.id;
+    ws.panes[0].cwd = Some("/tmp/repo/frontend".into());
+    ws.panes[0].tab_activity = Some(PaneTabActivity {
+        attention_seq: 0,
+        working_frame: Some('⠋'),
+    });
+    let mut state = AppState::new();
+    state.set_workspaces(vec![ws]);
+    state.titles.entry(workspace_id).or_default().workspace = Some(String::new());
+    let title = |state: &AppState| state.workspace_title(state.active_workspace().unwrap());
+    assert_eq!(title(&state), "Agent · frontend · Running");
+
+    state.apply_grid_snapshot(GridSnapshot {
+        pane_id,
+        seq: 1,
+        cols: 80,
+        rows: 24,
+        activity: Some(TerminalActivity {
+            title: "codex".into(),
+            attention_seq: 1,
+        }),
+        insight: None,
+        terminal_modes: Default::default(),
+        cursor: CursorState::default(),
+        rows_data: vec![],
+        history_generation: 0,
+        scrollback_len: 0,
+    });
+    assert_eq!(title(&state), "demo");
+    assert_eq!(state.terminal_label(pane_id).unwrap(), "Agent");
+    let delta = |seq, activity| {
+        ServerEvent::GridDelta(GridDelta {
+            pane_id,
+            seq,
+            cols: 80,
+            rows: 24,
+            activity,
+            insight: None,
+            terminal_modes: Default::default(),
+            cursor: CursorState::default(),
+            dirty_rows: vec![],
+            history_generation: 0,
+            scrollback_len: None,
+        })
+    };
+    state.apply_server_event(delta(
+        2,
+        Some(TerminalActivity {
+            title: "⠋ processing".into(),
+            attention_seq: 1,
+        }),
+    ));
+    assert_eq!(title(&state), "Agent · frontend · Running");
+    state.apply_server_event(delta(3, None));
+    assert_eq!(title(&state), "demo");
+
+    let agent = |state| ServerEvent::AgentStateChanged {
+        workspace_id,
+        pane_id,
+        state,
+    };
+    state.apply_server_event(agent(AgentState::Thinking));
+    assert_eq!(state.terminal_label(pane_id).unwrap(), "Agent · frontend");
+    state.apply_server_event(agent(AgentState::Idle));
+    assert_eq!(title(&state), "demo");
+}

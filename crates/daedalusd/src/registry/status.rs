@@ -31,11 +31,13 @@ impl Registry {
         if let Some(pid) = pane_id {
             let workspace_id = self.get_pane(pid).await?.workspace_id();
             let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
-            let changed = self
-                .get_pane(pid)
-                .await?
-                .set_agent_state_tracked(state)
-                .await?;
+            let pane = self.get_pane(pid).await?;
+            if pane.workspace_id() != workspace_id {
+                return Err(ProtoError::InvalidRequest(
+                    "Terminal moved to another workspace.".into(),
+                ));
+            }
+            let changed = pane.set_agent_state_tracked(state).await?;
             return Ok((workspace_id, changed));
         }
         if workspace_id.is_none() && root_dir.is_none() {

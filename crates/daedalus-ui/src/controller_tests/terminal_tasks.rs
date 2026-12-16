@@ -955,3 +955,252 @@ fn phase_11_order_workspace_is_local_and_grouped() {
     assert_eq!(focus, w.app.state.focused_pane_id());
     assert!(w.idle());
 }
+
+#[test]
+fn automatic_titles_survive_reload_and_follow_only_member_activity() {
+    let (mut w, mut ws, tasks) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    w.app.preferences = daedalus_ui::view_preferences::ViewPreferences::new(
+        &dir.path().join("profile"),
+        std::path::Path::new("local"),
+    );
+    let tab = &tasks.tabs[0];
+    w.app.choose_task(Some(tab.id));
+    submit(&mut w, TaskPrompt::WorkspaceTitle, "Review");
+    let title = |w: &Workbench| {
+        w.app
+            .state
+            .workspace_title(w.app.state.active_workspace().unwrap())
+    };
+    assert_eq!(title(&w), "Review");
+    assert_eq!(w.app.state.active_workspace().unwrap().name, "Shells");
+    submit(&mut w, TaskPrompt::WorkspaceTitle, "");
+    submit(&mut w, TaskPrompt::Rename, "");
+    ws.panes[0].cwd = Some("/tmp/frontend".into());
+    w.app.state.titles.clear();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![ws.clone()]));
+    assert_eq!(title(&w), "Agent · frontend · Running");
+    assert_eq!(w.app.state.task_title(tab), "Agent · frontend · Running");
+    assert_eq!(w.app.state.task_title(&tasks.tabs[1]), "Check");
+    ws.panes[0].status = PaneStatus::Idle;
+    ws.panes[1].session_name = Some("Build".into());
+    w.app
+        .handle_daemon_event(UiEvent::WorkspaceMembershipLoaded(vec![ws]));
+    assert_eq!(title(&w), "Build · Running");
+    assert_eq!(w.app.state.task_title(tab), "Build · Running");
+    submit(&mut w, TaskPrompt::Rename, "Deploy");
+    assert_eq!(w.app.state.task_title(tab), "Deploy");
+}
+
+#[test]
+fn temporary_view_replaces_exact_slot_and_returns_without_editing_membership() {
+    use TaskChoice::*;
+    let (mut w, ws, tasks) = fixture();
+    let task = tasks.tabs[0].id;
+    let original = ws.panes[0].id;
+    let other = ws.panes[4].id;
+    choose(&mut w, Show(Some(task)));
+    choose(&mut w, Substitute(other));
+    assert_eq!(w.app.state.pane_id_at(PaneRole::Agent), Some(other));
+    assert_eq!(
+        w.app.state.pane_id_at(PaneRole::Service),
+        Some(ws.panes[1].id)
+    );
+    assert_eq!(w.app.state.task().unwrap().id, task);
+    choose(&mut w, Return);
+    assert_eq!(w.app.state.focused_pane_id(), Some(original));
+    assert_eq!(w.app.state.tasks(), Some(&tasks));
+    choose(&mut w, Substitute(other));
+    let mut changed = ws;
+    changed.panes.remove(0);
+    w.app.state.set_workspaces(vec![changed]);
+    assert!(w.app.state.return_terminal().is_none());
+    assert_ne!(w.app.state.focused_pane_id(), Some(original));
+}
+
+#[test]
+fn temporary_views_wake_on_new_attention_only_and_leave_other_viewer_unchanged() {
+    use TaskChoice::*;
+    let (mut w, mut ws, tasks) = fixture();
+    let task = tasks.tabs[0].id;
+    let (mut other, _, _) = fixture();
+    other.app.state.set_workspaces(vec![ws.clone()]);
+    other.app.state.update_tasks(ws.id, tasks.clone());
+    choose(&mut w, Show(Some(task)));
+    choose(&mut w, HideTab);
+    assert!(w.app.state.hidden_task(task));
+    assert!(!other.app.state.hidden_task(task));
+    let focus = w.app.state.focused_pane_id();
+    ws.panes[0].tab_activity = Some(daedalus_proto::types::PaneTabActivity {
+        attention_seq: 1,
+        working_frame: None,
+    });
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    assert!(!w.app.state.hidden_task(task));
+    assert_eq!(w.app.state.focused_pane_id(), focus);
+    choose(&mut w, Show(Some(task)));
+    choose(&mut w, HideTab);
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    assert!(w.app.state.hidden_task(task));
+    choose(&mut w, HideTab);
+    assert!(w.app.state.hidden_terminal(ws.panes[4].id));
+    ws.panes[4].tab_activity = ws.panes[0].tab_activity;
+    w.app.state.set_workspaces(vec![ws]);
+    assert_eq!(w.app.state.focused_pane_id(), focus);
+    assert_eq!(w.app.state.tasks(), Some(&tasks));
+}
+
+#[test]
+fn temporary_view_blocks_slot_edits_and_retires_when_parked() {
+    use TaskChoice::*;
+    let (mut w, ws, tasks) = fixture();
+    let borrowed = ws.panes[4].id;
+    choose(&mut w, Show(Some(tasks.tabs[0].id)));
+    choose(&mut w, Substitute(borrowed));
+    w.app.open_tasks();
+    let palette = &mut w.app.state.action_palette;
+    assert!(
+        !palette
+            .session_actions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|row| matches!(
+                row,
+                SessionAction::Task {
+                    choice: Swap(..) | Nest(..),
+                    ..
+                }
+            ))
+    );
+    palette.close();
+    let mut parked = tasks.clone();
+    parked.parked.push(borrowed);
+    w.app.state.update_tasks(ws.id, parked);
+    assert_eq!(w.app.state.return_target(), None);
+    w.app.state.update_tasks(ws.id, tasks);
+    assert_eq!(
+        w.app.state.pane_id_at(PaneRole::Agent),
+        Some(ws.panes[0].id)
+    );
+}
+
+#[test]
+fn native_move_shell_updates_focus() {
+    let (mut w, mut source, tasks) = fixture();
+    let mut target = workspace("Other");
+    let pane_id = w.app.state.focused_pane_id().unwrap();
+    let workspace_id = source.id;
+    let destination = target.id;
+    w.app
+        .state
+        .set_workspaces(vec![source.clone(), target.clone()]);
+    w.app.handle_daemon_event(UiEvent::MovePaneCapability(true));
+    w.app.state.inbox.task_index.insert(
+        destination,
+        TerminalTasks {
+            revision: 7,
+            ..Default::default()
+        },
+    );
+    choose(&mut w, TaskChoice::Transfer(pane_id, destination, 7));
+    loop {
+        let UiCommand::TerminalTasks { request, .. } = w.command() else {
+            panic!()
+        };
+        if matches!(*request, ActionRequest::TerminalTasks { .. }) {
+            continue;
+        }
+        assert_eq!(
+            *request,
+            ActionRequest::TerminalMovePane {
+                workspace_id,
+                pane_id,
+                revision: tasks.revision,
+                destination,
+                destination_revision: 7
+            }
+        );
+        break;
+    }
+    let mut pane = source
+        .panes
+        .remove(source.panes.iter().position(|p| p.id == pane_id).unwrap());
+    pane.workspace_id = destination;
+    target.panes.push(pane);
+    w.app.state.set_workspaces(vec![source, target]);
+    assert_ne!(w.app.state.focused_pane_id(), Some(pane_id));
+    assert_eq!(
+        w.app.state.panes[&pane_id].summary.workspace_id,
+        destination
+    );
+    assert!(w.app.state.terminal_input_notice().is_some());
+}
+
+#[test]
+fn native_terminal_records_filter_and_keep() {
+    let (mut w, ws, _) = fixture();
+    w.app.handle_daemon_event(UiEvent::RecordsCapability(true));
+    choose(&mut w, TaskChoice::Records);
+    let id = PaneId::new();
+    loop {
+        let UiCommand::TerminalTasks {
+            request,
+            navigation,
+            ..
+        } = w.command()
+        else {
+            panic!()
+        };
+        if matches!(*request, ActionRequest::TerminalRecords { .. }) {
+            w.app.handle_daemon_event(UiEvent::TerminalRecords {
+                workspace_id: ws.id,
+                navigation,
+                saved: false,
+                result: Ok(daedalus_proto::actions_v2::TerminalRecords {
+                    revision: 3,
+                    finished: vec![daedalus_proto::actions_v2::FinishedTerminal {
+                        pane_id: id,
+                        role: PaneRole::Runner,
+                        code: Some(4),
+                        kept: false,
+                        alias: None,
+                        labels: vec!["Regression".into()],
+                    }],
+                    ..Default::default()
+                }),
+            });
+            break;
+        }
+    }
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText("regression".into()));
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    let UiCommand::TerminalTasks { request, .. } = w.command() else {
+        panic!()
+    };
+    assert!(matches!(*request, ActionRequest::TerminalSaveRecords {
+        pane_id, revision: 3, kept: Some(true), remove: false, ..
+    } if pane_id == id));
+}
+
+#[test]
+fn native_labels_preserve_eight_full_names_and_reject_truncated_pastes() {
+    let (mut w, ws, _) = fixture();
+    let id = ws.panes[0].id;
+    let labels: Vec<_> = (0..8).map(|i| format!("{i}{}", "x".repeat(39))).collect();
+    let input = labels.join(", ");
+    w.app.open_records(Default::default());
+    submit(&mut w, TaskPrompt::Labels(id, 0), &format!("{input},extra"));
+    assert!(w.app.state.action_palette.open);
+    assert!(w.idle());
+    w.app.state.action_palette.set_query(input);
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    let UiCommand::TerminalTasks { request, .. } = w.command() else {
+        panic!()
+    };
+    assert!(matches!(*request, ActionRequest::TerminalSaveRecords {
+        pane_id, labels: Some(sent), ..
+    } if pane_id == id && sent == labels));
+}

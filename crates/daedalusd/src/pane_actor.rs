@@ -222,15 +222,38 @@ pub struct PaneActivity {
 
 #[derive(Debug)]
 pub(crate) struct RecoveryUpdate {
+    pub status: Option<daedalus_proto::PaneStatus>,
     pub failed: bool,
     pub cwd: Option<PathBuf>,
     pub history: Option<(Instant, String)>,
 }
 
+/// Shared by the actor and every handle, including subscriptions held across a move.
+#[derive(Clone)]
+struct PaneOwner(std::sync::Arc<std::sync::Mutex<(WorkspaceId, crate::journal::Journal)>>);
+
+impl std::fmt::Debug for PaneOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.get().0.fmt(f)
+    }
+}
+impl PaneOwner {
+    fn new(id: WorkspaceId, journal: crate::journal::Journal) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new((id, journal))))
+    }
+    fn get(&self) -> std::sync::MutexGuard<'_, (WorkspaceId, crate::journal::Journal)> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PaneHandle {
+    exit: Arc<std::sync::OnceLock<Option<i32>>>,
     id: PaneId,
-    workspace_id: WorkspaceId,
+    owner: PaneOwner,
+    pub(crate) movable_shell: bool,
     role: PaneRole,
     monitor_root: Option<MonitorRoot>,
     assignment: Option<std::sync::Arc<Assignment>>,
@@ -249,8 +272,10 @@ impl PaneHandle {
     ) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
         let handle = Self {
+            exit: Default::default(),
             id: summary.id,
-            workspace_id: summary.workspace_id,
+            owner: PaneOwner::new(summary.workspace_id, Default::default()),
+            movable_shell: false,
             role: summary.role,
             monitor_root: None,
             assignment: None,
@@ -361,6 +386,7 @@ impl PaneHandle {
             event_tx,
             journal,
         );
+        let exit = output.exit.clone();
         output.runner_completions = runner_completions;
         if let (Some(detector), Some((argv, _))) = (&mut output.detector, &command_launch) {
             detector.configure(argv);
@@ -371,6 +397,7 @@ impl PaneHandle {
                 .unwrap_or_default();
             output.direct_runner = Some(DirectRunner { command, cwd });
         }
+        let owner = output.owner.clone();
         tokio::spawn(run_pane_actor(
             direct,
             output,
@@ -382,8 +409,10 @@ impl PaneHandle {
         ));
 
         Self {
+            exit,
             id: pane_id,
-            workspace_id,
+            owner,
+            movable_shell: false,
             role,
             monitor_root,
             assignment: None,
@@ -392,12 +421,20 @@ impl PaneHandle {
         }
     }
 
+    pub(crate) fn exit_status(&self) -> Option<PaneStatus> {
+        self.exit.get().map(|&code| PaneStatus::Exited { code })
+    }
+
     pub fn id(&self) -> PaneId {
         self.id
     }
 
     pub fn workspace_id(&self) -> WorkspaceId {
-        self.workspace_id
+        self.owner.get().0
+    }
+
+    pub(crate) fn transfer(&self, id: WorkspaceId, journal: crate::journal::Journal) {
+        *self.owner.get() = (id, journal);
     }
 
     pub fn role(&self) -> PaneRole {

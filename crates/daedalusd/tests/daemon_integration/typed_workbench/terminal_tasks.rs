@@ -290,3 +290,212 @@ async fn phase_09_typed_task_trees_recover() {
     assert_eq!(after.trees[&key], mapped);
     assert!(mapped.matches(&after.tasks.tabs[0]));
 }
+
+#[tokio::test]
+async fn typed_move_shell_updates_both_workspaces() {
+    let mut daemon = TypedFixture::start().await;
+    daemon.evidence_scenario = Some("typed_move_shell_updates_both_workspaces");
+    let workspace_id = daemon.workspace().await;
+    let root_dir = daemon.project.join("other");
+    std::fs::create_dir(&root_dir).unwrap();
+    let Reply::WorkspaceCreated(other) = daemon
+        .rpc(Action::CreateManualWorkspace {
+            root_dir,
+            name: "Other".into(),
+        })
+        .await
+    else {
+        panic!()
+    };
+    let destination = other.id;
+    let pane_id = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
+    let service = daemon.spawn(workspace_id, PaneRole::Service).await.id;
+    let mut layout = tasks(&mut daemon, workspace_id).await;
+    layout.names.insert(pane_id.to_string(), "Viewer".into());
+    let tab = TerminalTask {
+        id: Uuid::new_v4(),
+        name: "Deploy".into(),
+        panes: vec![pane_id, service],
+        vertical: false,
+        ratio: 40,
+    };
+    let tree = daedalus_proto::task_tree::from_flat(&tab).unwrap();
+    let trees = [(tab.id.to_string(), tree)].into_iter().collect();
+    layout.tabs.push(tab);
+    daemon
+        .action(Action::TerminalSaveTaskTrees {
+            workspace_id,
+            layout: daedalus_proto::task_tree::TaskLayout {
+                tasks: layout,
+                trees,
+            },
+        })
+        .await
+        .unwrap();
+    let original = tasks(&mut daemon, workspace_id).await;
+    let target = tasks(&mut daemon, destination).await;
+    let transfer = |pane_id, destination, destination_revision| Action::TerminalMovePane {
+        workspace_id,
+        pane_id,
+        destination,
+        revision: original.revision,
+        destination_revision,
+    };
+    for request in [
+        transfer(service, destination, target.revision),
+        transfer(pane_id, workspace_id, original.revision),
+        transfer(pane_id, WorkspaceId::new(), 0),
+        transfer(pane_id, destination, target.revision + 1),
+    ] {
+        assert!(daemon.action(request).await.is_err());
+    }
+    assert_eq!(tasks(&mut daemon, workspace_id).await, original);
+    assert_eq!(tasks(&mut daemon, destination).await, target);
+    let request = transfer(pane_id, destination, target.revision);
+    let ActionValue::TaskTrees(source) = daemon.action(request.clone()).await.unwrap() else {
+        panic!()
+    };
+    assert!(source.trees.is_empty());
+    assert_eq!(source.tasks.tabs[0].panes, [service]);
+    assert_eq!(source.tasks.revision, original.revision + 1);
+    assert!(daemon.action(request).await.is_err());
+    let moved = daemon.state(destination).await;
+    assert_eq!(moved.panes.len(), 1);
+    assert_eq!(moved.panes[0].workspace_id, destination);
+    assert_eq!(moved.panes[0].id, pane_id);
+    let updated = tasks(&mut daemon, destination).await;
+    assert_eq!(updated.revision, target.revision + 1);
+    assert_eq!(updated.names[&pane_id.to_string()], "Viewer");
+    daemon
+        .action(Action::TerminalMovePane {
+            workspace_id: destination,
+            pane_id,
+            destination: workspace_id,
+            revision: updated.revision,
+            destination_revision: source.tasks.revision,
+        })
+        .await
+        .unwrap();
+    assert!(daemon.state(destination).await.panes.is_empty());
+    let mut daemon = recovery::restart(daemon).await;
+    assert!(tasks(&mut daemon, destination).await.names.is_empty());
+    let shell = spawned(
+        daemon
+            .rpc(Action::RecoveryOpen {
+                workspace_id,
+                pane_id,
+                resume: false,
+                cols: 80,
+                rows: 24,
+            })
+            .await,
+    );
+    assert_eq!(
+        tasks(&mut daemon, workspace_id).await.names[&shell.id.to_string()],
+        "Viewer"
+    );
+    daemon.finish().await;
+}
+
+#[tokio::test]
+async fn typed_terminal_records_persist() {
+    let mut daemon = TypedFixture::start().await;
+    daemon.evidence_scenario = Some("typed_terminal_records_persist");
+    let workspace_id = daemon.workspace().await;
+    let pane_id = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
+    let read = Action::TerminalRecords { workspace_id };
+    let ActionValue::Records(records) = daemon.action(read.clone()).await.unwrap() else {
+        panic!()
+    };
+    let save = Action::TerminalSaveRecords {
+        workspace_id,
+        pane_id,
+        revision: records.revision,
+        labels: Some(vec!["Regression".into()]),
+        kept: None,
+        remove: false,
+    };
+    let ActionValue::Records(saved) = daemon.action(save.clone()).await.unwrap() else {
+        panic!()
+    };
+    assert!(daemon.action(save).await.is_err());
+    let mut daemon = recovery::restart(daemon).await;
+    let ActionValue::Records(restored) = daemon.action(read).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(restored.labels, saved.labels);
+    assert!(daemon.state(workspace_id).await.panes.is_empty());
+    daemon.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn finished_records_survive_restart_independently_of_recovery() {
+    let mut daemon = TypedFixture::start().await;
+    let workspace_id = daemon.workspace().await;
+    let pane_id = spawned(
+        daemon
+            .rpc(Action::SpawnPane {
+                workspace_id,
+                role: PaneRole::Runner,
+                shell: None,
+                command: Some(shell("read go; echo private-text; exit 7")),
+                cols: 80,
+                rows: 24,
+                env: Default::default(),
+            })
+            .await,
+    )
+    .id;
+    daemon
+        .rpc(Action::TerminalBytes {
+            pane_id,
+            data: b"go\r".to_vec(),
+        })
+        .await;
+    let read = Action::TerminalRecords { workspace_id };
+    let revision = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let ActionValue::Records(records) = daemon.action(read.clone()).await.unwrap() else {
+                panic!()
+            };
+            if let Some(record) = records.finished.first() {
+                assert_eq!(record.code, Some(7));
+                assert_eq!(record.pane_id, pane_id);
+                assert!(
+                    !serde_json::to_string(record)
+                        .unwrap()
+                        .contains("private-text")
+                );
+                break records.revision;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let kept = daemon
+        .action(Action::TerminalSaveRecords {
+            workspace_id,
+            pane_id,
+            revision,
+            labels: None,
+            kept: Some(true),
+            remove: false,
+        })
+        .await
+        .unwrap();
+    daemon.rpc(Action::ClosePane { pane_id }).await;
+    let mut daemon = recovery::restart(daemon).await;
+    assert_eq!(daemon.action(read).await.unwrap(), kept);
+    assert!(daemon.state(workspace_id).await.panes.is_empty());
+    let ActionValue::Recovery(recovery) = daemon
+        .action(Action::RecoveryList { workspace_id })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(recovery.entries.is_empty());
+    daemon.finish().await;
+}
