@@ -158,3 +158,23 @@ fn graphics_cancel_partial_transfer_and_recover_after_oversized_input() {
         assert_eq!(row.cells[0].text, "Z");
     });
 }
+
+#[test]
+fn graphics_reset_preserves_one_pending_redraw() {
+    // A backend may repaint the text grid on reset, masking a lost image update.
+    let mut vt = BuiltinVt::new(VtConfig::default());
+    let mut graphics = graphics::Graphics::default();
+    let plain = |_: &mut BuiltinVt, _: &[u8]| Vec::new();
+    graphics.feed(&mut vt, b"\x1bc", plain);
+    assert!(!graphics.changed());
+    graphics.feed(&mut vt, b"\x1b_Ga=T,f=24,s=1,v=1,i=1,C=1;/wAA\x1b\\", plain);
+    assert!(graphics.placed());
+    assert!(graphics.changed());
+
+    graphics.feed(&mut vt, b"\x1bc", plain);
+    assert!(!graphics.placed());
+    // Another reset before the next frame must not discard the invalidation.
+    graphics.feed(&mut vt, b"\x1bc", plain);
+    assert!(graphics.changed());
+    assert!(!graphics.changed());
+}
