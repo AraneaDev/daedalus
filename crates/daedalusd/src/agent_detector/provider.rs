@@ -93,15 +93,17 @@ impl Provider {
     }
 
     pub(super) fn bundled(argv: &[String]) -> Option<Self> {
-        let name = daedalus_proto::agent_launch_preset(argv.first()?)?;
-        let specific = match name {
+        let name = daedalus_proto::diagnostic_provider(argv.first()?)?;
+        let specific: &[&str] = match name {
             "claude" => &["do you want to make this edit", "yes, allow all edits"],
             "codex" => &[
                 "would you like to run the following command",
                 "yes, proceed (y)",
             ],
             "agy" => &["allow this action?", "accept these changes?"],
-            _ => return None,
+            // Additional CLIs use the shared prompt patterns unless the owner
+            // supplies matching rules. Recognition alone never grants a hook.
+            _ => &[],
         };
         Some(Self {
             command: vec![name.into()],
@@ -125,6 +127,12 @@ impl Provider {
             Source::Signed(version, index) => {
                 format!("Signed rule {index} (version {version}) matched the command")
             }
+            Source::Bundled if daedalus_proto::agent_launch_preset(&self.command[0]).is_none() => {
+                format!(
+                    "{} uses shared prompt patterns. Configure providers.toml for specific prompts",
+                    self.command[0]
+                )
+            }
             Source::Bundled => format!(
                 "Built-in {} prompts matched the executable",
                 self.command[0]
@@ -133,7 +141,7 @@ impl Provider {
     }
 
     pub(super) fn evidence(&self) -> String {
-        let name = daedalus_proto::agent_launch_preset(&self.command[0]).unwrap_or("custom");
+        let name = daedalus_proto::diagnostic_provider(&self.command[0]).unwrap_or("custom");
         match self.source {
             Source::Local(version, index) => {
                 format!("provider={name} source=providers.toml version={version:016x} rule={index}")
@@ -152,6 +160,9 @@ impl Provider {
         match self.source {
             Source::Local(..) => "none",
             Source::Signed(..) => "no matching local rule",
+            Source::Bundled if daedalus_proto::agent_launch_preset(&self.command[0]).is_none() => {
+                "shared prompts, no matching local or signed rule"
+            }
             Source::Bundled => "no matching local or signed rule",
         }
     }

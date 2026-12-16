@@ -567,6 +567,20 @@ async fn recovery_reserves_before_spawn_and_rolls_back_a_failed_launch() {
     let committed = fs::read_to_string(&state).unwrap();
     assert!(committed.contains(&fresh.id.to_string()));
     assert!(!committed.contains(&original.id.to_string()) && !committed.contains("prior output"));
+    // Read before shutdown or any later save can supply a missing binding.
+    let snapshot = StateStore::new(state).load_snapshot().unwrap().unwrap();
+    let workspace = snapshot.workspaces.iter().find(|ws| ws.id == id).unwrap();
+    let replacement = workspace
+        .recovery
+        .panes
+        .iter()
+        .find(|p| p.id == fresh.id)
+        .unwrap();
+    let session = replacement
+        .verified_session(id, &workspace.root_dir, &Default::default())
+        .unwrap();
+    assert_eq!(Some(session.label()), before.entries[0].resume);
+    assert!(open().await.is_err());
     second.close_all().await;
 }
 
@@ -667,4 +681,61 @@ async fn phase_07_group_concurrent_viewers() {
     }
     assert_eq!(registry.list_workspaces().await[0].panes.len(), 2);
     registry.close_all().await;
+}
+
+#[tokio::test]
+async fn resume_provider_identity_failed_direct_resume_only_offers_a_shell_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let executable = root.join("codex");
+    fs::write(&executable, "#!/bin/sh\nexit 42\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let first = registry(root);
+    let id = first
+        .create_workspace("fixture".into(), root.into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    let original = first
+        .spawn_pane(
+            id,
+            PaneRole::Agent,
+            Some(vec![
+                executable.to_str().unwrap().into(),
+                "resume".into(),
+                Uuid::new_v4().to_string(),
+            ]),
+            None,
+            80,
+            24,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    let handle = first.get_pane(original.id).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            handle.summary().await.unwrap().status,
+            daedalus_proto::PaneStatus::Exited { code: Some(42) }
+        ) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    first.close_all().await;
+    let second = registry(root);
+    second.restore_persisted_workspaces().await.unwrap();
+    let saved = list(&second, id).await;
+    assert_eq!(saved.entries.len(), 1);
+    let entry = &saved.entries[0];
+    assert_eq!(entry.pane_id, original.id);
+    assert!(entry.available && entry.resume.is_none());
+    assert!(
+        second
+            .recovery_open(id, original.id, true, 80, 24)
+            .await
+            .is_err()
+    );
+    second.close_all().await;
 }

@@ -163,10 +163,36 @@ under **Previous output**, above the **Terminal restarted** divider.
   and confirm that conversation, even with recording off. Daedalus recognizes
   direct launches with a specific UUID, such as `codex resume <uuid>`,
   `claude --session-id <uuid>`, `claude --resume <uuid>` or `agy --conversation <uuid>`.
-  The provider must still have
-  that conversation. A fresh shell is available without resuming an agent.
+  On Linux, an explicit `opencode --pure --session <id>` can reopen a session
+  with the full supported `ses_` identifier. This preserves pure mode.
+  The provider must still have that conversation. A fresh shell is available
+  without resuming an agent.
 - **Discard** removes that saved entry and its history. Closing a live terminal or
   deliberately stopping the workspace also removes the corresponding recovery entries.
+
+Session offers expire after 30 days. Daedalus checks the saved session, workspace,
+pane, directory, local account, host and provider profile location again before
+launch. For Codex and Claude Code, recognized command-line overrides for the
+profile, account, directory or remote session leave only a fresh shell available.
+Older entries without this binding still offer a fresh shell. Check the
+signed-in provider account yourself if you changed accounts within the same
+profile. Daedalus does not read provider credentials.
+
+### Agent support
+
+| Direct command | Prompt detection | Managed session hook | Confirmed resume |
+| --- | --- | --- | --- |
+| `codex`, `claude` | Provider rules | SessionStart | Explicit or reported UUID |
+| `agy` | Provider rules | None | Explicit conversation UUID |
+| `opencode` | Shared patterns | None | Explicit pure-mode session on Linux |
+| `pi`, `omp`, `cursor-agent`, `grok`, `copilot`, `devin`, `droid`, `kimi` | Shared patterns | None | Fresh shell only |
+| `qoder`, `qwen`, `letta`, `kilo`, `hermes`, `mastracode` | Shared patterns | None | Fresh shell only |
+
+For a command with shared patterns, use `daedalusd --explain-provider` with
+the executable and arguments, then add specific prompts in `providers.toml`.
+For a provider without a managed session hook, start it yourself in an Agent
+pane. Use its own history picker after a fresh start and check the folder and
+account before continuing. A recognized executable never grants access to a session.
 
 ### Connect ordinary agent launches
 
@@ -182,11 +208,22 @@ python3 -I provider_hooks.py install codex --settings "$settings" --socket "$soc
 python3 -I provider_hooks.py status codex --settings "$settings" --socket "$socket"
 ```
 
+On Windows, run the manager from the same directory in PowerShell. Substitute
+your daemon’s events pipe for the example and use a stable Python installation.
+
+```powershell
+$settings = Join-Path $HOME '.codex/hooks.json'
+$pipe = '\\.\pipe\daedalus-Alice-events'
+python -I provider_hooks.py install codex --settings $settings --socket $pipe
+python -I provider_hooks.py status codex --settings $settings --socket $pipe
+```
+
 Replace `status` with `remove` to uninstall. Use the same interpreter, script
 location and socket. The manager checks for its exact SessionStart entry, keeps
 other hooks and refuses ambiguous JSON or symlinks. Status checks configuration
 only. Complete any hook approval in the provider and start a new Agent pane.
-Remove the old entry before moving the scripts or changing sockets.
+To switch endpoints, run `update` with the new `--socket` and the same settings
+file. Remove the old entry before moving the scripts or interpreter.
 
 Agy supports a direct local launch with a UUID and a single conversation selector
 (`--conversation`, `--resume` or `-r`). Plain Agy, latest-session shortcuts,
@@ -224,9 +261,10 @@ it. Daedalus accepts the first matching report while the pane is live.
 Wrappers, missing reports and non-UUID identifiers leave only a fresh shell
 available. Session references work independently of output recording.
 
-After restarting the daemon, open **Recovery**, inspect the provider, UUID and folder, then select
-**Resume** and confirm. Daedalus runs only `codex resume <uuid>`, `claude --resume <uuid>` or
-`agy --conversation <uuid>`. If the provider no longer has the conversation and exits with an error,
+After restarting the daemon, open **Recovery**, check the provider, session ID and
+folder, then select **Resume** and confirm. The supported commands are
+`codex resume <uuid>`, `claude --resume <uuid>`, `agy --conversation <uuid>` and
+the Linux OpenCode form above. If the provider exits with an error,
 refresh to open a fresh shell.
 
 ### Restore an earlier layout
