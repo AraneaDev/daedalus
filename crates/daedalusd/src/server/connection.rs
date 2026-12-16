@@ -280,7 +280,12 @@ async fn reader_task(
             Ok(Some(req)) => {
                 let finish_during_shutdown = must_finish_during_shutdown(&req.payload);
                 let reauthenticating = matches!(req.payload, ClientMessage::Authenticate { .. });
-                let confirming = matches!(req.payload, ClientMessage::ConfirmMachineCommand { .. });
+                let exclusive = matches!(
+                    req.payload,
+                    ClientMessage::ConfirmMachineCommand { .. }
+                        | ClientMessage::StartShellAgent { .. }
+                        | ClientMessage::SendObserved { .. }
+                );
                 let dispatch = dispatch_connection_message(&mut state, req.payload);
                 let result = if finish_during_shutdown {
                     // Blocking Git and Compose commands can outlive their await.
@@ -290,10 +295,10 @@ async fn reader_task(
                     tokio::select! {
                         biased;
                         _ = wait_until_set(&mut reader_shutdown) => break,
-                        // Confirmation occupies this connection exclusively. EOF or
+                        // Guarded launches and confirmations use one request at a time. EOF or
                         // further input cancels execution and closes the connection.
-                        _ = tokio::io::AsyncReadExt::read_u8(&mut reader), if confirming => break,
-                        _ = wait_until_set(&mut reader_lag), if confirming => break,
+                        _ = tokio::io::AsyncReadExt::read_u8(&mut reader), if exclusive => break,
+                        _ = wait_until_set(&mut reader_lag), if exclusive => break,
                         result = dispatch => result,
                     }
                 };
@@ -338,6 +343,16 @@ async fn dispatch_connection_message(
         } else {
             "This agent token only reaches agent and plan actions in its own workspace.".into()
         }));
+    }
+    if matches!(
+        payload,
+        ClientMessage::StartShellAgent { .. } | ClientMessage::ResolveShellAgent { .. }
+    ) && (!state.local_socket
+        || state.grant.origin == daedalus_proto::actions::ActionOrigin::AutomationAuthenticated)
+    {
+        return Err(ProtoError::Unauthorized(
+            "Named shell launches require a local owner connection.".into(),
+        ));
     }
     let worktrees = state.grant.origin
         != daedalus_proto::actions::ActionOrigin::AutomationAuthenticated
@@ -904,8 +919,17 @@ mod tests {
             )
             .await
         ));
-        let detector_requests = || {
+        let owner_requests = || {
             [
+                ClientMessage::ResolveShellAgent {
+                    alias: "test".into(),
+                },
+                ClientMessage::StartShellAgent {
+                    pane_id: daedalus_proto::PaneId::new(),
+                    alias: "test".into(),
+                    argv: vec!["codex".into()],
+                    timeout_ms: 1000,
+                },
                 ClientMessage::ExplainDetection {
                     pane_id: daedalus_proto::PaneId::new(),
                 },
@@ -913,7 +937,7 @@ mod tests {
                 ClientMessage::FetchDetectionRules,
             ]
         };
-        for request in detector_requests() {
+        for request in owner_requests() {
             assert!(refused(
                 dispatch_connection_message(&mut state, request).await
             ));
@@ -955,7 +979,7 @@ mod tests {
         ] {
             state.local_socket = local;
             state.grant = Grant::full(origin);
-            for request in detector_requests() {
+            for request in owner_requests() {
                 assert!(matches!(
                     dispatch_connection_message(&mut state, request).await,
                     Err(ProtoError::Unauthorized(_))

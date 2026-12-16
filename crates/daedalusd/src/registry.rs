@@ -14,6 +14,7 @@ mod projects;
 mod recovery;
 mod runtime_observation;
 mod settings_actions;
+mod shell_alias;
 mod status;
 mod terminal;
 mod widget_actions;
@@ -258,6 +259,7 @@ pub struct Registry {
     worktrees_dir: std::sync::RwLock<Option<PathBuf>>,
     workspaces: Arc<RwLock<HashMap<WorkspaceId, WorkspaceRecord>>>,
     panes: Arc<RwLock<HashMap<PaneId, PaneHandle>>>,
+    shell_aliases: Mutex<HashMap<String, shell_alias::Entry>>,
 }
 
 impl Registry {
@@ -321,6 +323,7 @@ impl Registry {
             worktrees_dir: std::sync::RwLock::new(None),
             workspaces: Default::default(),
             panes: Arc::default(),
+            shell_aliases: Mutex::default(),
         }
     }
 

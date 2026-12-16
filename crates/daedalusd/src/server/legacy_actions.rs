@@ -31,12 +31,17 @@ impl LegacyMutation {
             SendInput { data, .. } | Paste { data, .. } if data.is_empty() => return None,
             ClosePane { pane_id }
             | GuardedInput { pane_id, .. }
+            | StartShellAgent { pane_id, .. }
+            | SendObserved { pane_id, .. }
             | SendInput { pane_id, .. }
             | Paste { pane_id, .. } => {
                 let action = match msg {
                     ClosePane { .. } => ActionKind::ClosePane,
                     SendInput { .. } => ActionKind::TerminalBytes,
-                    GuardedInput { .. } | Paste { .. } => ActionKind::TerminalPaste,
+                    StartShellAgent { .. } => ActionKind::TerminalBytes,
+                    SendObserved { .. } | GuardedInput { .. } | Paste { .. } => {
+                        ActionKind::TerminalPaste
+                    }
                     _ => unreachable!("matched terminal mutations"),
                 };
                 (

@@ -35,8 +35,9 @@ pub use launch_presets::{
 pub use paste::{single_line_paste, wrap_bracketed_paste};
 pub use project::{Assignment, ProjectSetupBaseline, RecentProject, validate_assignments};
 pub use rpc::{
-    ClientMessage, PersistenceHealth, PongInfo, ProtoError, Request, ResponsePayload, ServerEvent,
-    ServerMessage, SetupInspection, WorktreeDestination, WorktreeTarget, WorktreeTargetPreview,
+    ClientMessage, ObservedTurn, PersistenceHealth, PongInfo, ProtoError, Request, ResponsePayload,
+    ServerEvent, ServerMessage, SetupInspection, WorktreeDestination, WorktreeTarget,
+    WorktreeTargetPreview,
 };
 pub use rpc::{CloseGroupMember, CloseGroupPane, CloseGroupPreview};
 pub use runtime_paths::{

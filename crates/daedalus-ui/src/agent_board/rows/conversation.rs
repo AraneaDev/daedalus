@@ -6,7 +6,8 @@ use crate::agent_board::label_layout::{
     BoardLabelLayout, board_label_width, with_board_label_layout,
 };
 use crate::agent_board::{
-    Action, ActivityType, AgentBoard, Appearance, ConversationFilter, Rows, button, control, label,
+    Action, ActivityType, AgentBoard, Appearance, ConversationFilter, EditorKind, Rows, button,
+    control, label,
 };
 use daedalus_proto::agent_bus::{Board, Event, EventKind, PERSON, Request, TEAM, Task};
 use daedalus_proto::board_copy;
@@ -267,10 +268,10 @@ fn append_entry(
             EventKind::TaskFinished { .. } => rows.push(result_card(panel, event, briefs)),
             EventKind::BriefUndelivered { brief, .. } => {
                 layout.append(rows, &line(event), width, scale, Appearance::BoardMeta);
-                rows.push(vec![button(
-                    board_copy::COPY_BRIEF,
-                    Action::CopyBrief(brief.clone()),
-                )]);
+                rows.push(vec![
+                    button(board_copy::COPY_BRIEF, Action::CopyBrief(brief.clone())),
+                    button("Edit brief", Action::Edit(EditorKind::Brief(brief.clone()))),
+                ]);
             }
             _ => layout.append(rows, &line(event), width, scale, Appearance::BoardMeta),
         },

@@ -454,21 +454,29 @@ impl Registry {
         cwd: PathBuf,
         cols: u16,
         rows: u16,
-    ) -> Result<PaneSummary, ProtoError> {
+    ) -> Result<(PaneSummary, Option<uuid::Uuid>), ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
-        self.install_pane(PaneLaunch {
-            cwd: Some(cwd),
-            preset: Some(launch.preset),
-            ..PaneLaunch::new(
-                workspace_id,
-                PaneRole::Agent,
-                Some(launch.argv.clone()),
-                cols,
-                rows,
-                PaneInstallKind::Extra,
-            )
-        })
-        .await
+        let pane = self
+            .install_pane(PaneLaunch {
+                cwd: Some(cwd),
+                preset: Some(launch.preset),
+                ..PaneLaunch::new(
+                    workspace_id,
+                    PaneRole::Agent,
+                    Some(launch.argv.clone()),
+                    cols,
+                    rows,
+                    PaneInstallKind::Extra,
+                )
+            })
+            .await?;
+        // Capture the launch before releasing the workspace lifecycle lock.
+        let generation = if launch.typed_brief.is_some() {
+            self.get_pane(pane.id).await?.launch_generation().await.ok()
+        } else {
+            None
+        };
+        Ok((pane, generation))
     }
 
     /// The caller holds the workspace lifecycle lock until installation completes.
@@ -898,8 +906,9 @@ mod saved_default_assignment_tests {
             ],
             preset: "claude",
             typed_brief: None,
+            input: Default::default(),
         };
-        let summary = reg
+        let (summary, _) = reg
             .spawn_agent_pane(ws.id, &launch, folder.path().to_path_buf(), 80, 24)
             .await
             .unwrap();

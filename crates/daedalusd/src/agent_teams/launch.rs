@@ -1,6 +1,7 @@
 //! The command line one team agent starts with: its client, model, permissions and brief.
 
 use daedalus_proto::agent_team::{AgentClient, AgentSpec, Permissions};
+use daedalus_proto::programs::{ProgramPreset, ProgramReadiness, StopKey, SubmitKey};
 use daedalus_proto::{WorkspaceManifest, canonical_agent_preset};
 use std::ffi::OsStr;
 
@@ -49,6 +50,25 @@ pub(crate) fn client_flags(client: AgentClient) -> ClientFlags {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LaunchInput {
+    pub readiness: Option<ProgramReadiness>,
+    pub submit_key: SubmitKey,
+    pub stop_key: Option<StopKey>,
+    pub paste_delay_ms: u16,
+}
+
+impl From<&ProgramPreset> for LaunchInput {
+    fn from(program: &ProgramPreset) -> Self {
+        Self {
+            readiness: program.readiness,
+            submit_key: program.submit_key.unwrap_or_default(),
+            stop_key: program.stop_key,
+            paste_delay_ms: program.paste_delay_ms.unwrap_or_default(),
+        }
+    }
+}
+
 /// What to run for one agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Launch {
@@ -57,6 +77,20 @@ pub(crate) struct Launch {
     pub preset: &'static str,
     /// The brief to type into the pane once the client is up, when it is not on the command line.
     pub typed_brief: Option<String>,
+    pub input: LaunchInput,
+}
+
+pub(crate) fn role_program<'a>(
+    spec: &AgentSpec,
+    manifest: Option<&'a WorkspaceManifest>,
+) -> Option<&'a ProgramPreset> {
+    let key = spec.role.strip_prefix("template-")?;
+    let manifest = manifest?;
+    let role = manifest
+        .role_templates
+        .iter()
+        .find(|r| r.role.eq_ignore_ascii_case(key))?;
+    manifest.programs.iter().find(|p| p.matches(&role.program))
 }
 
 /// Only an explicit template role selects project instructions. Resolve before creating a worktree.
@@ -81,6 +115,20 @@ pub(crate) fn role_launch(
     let programs = manifest.map_or(&[][..], |m| m.programs.as_slice());
     let argv = daedalus_proto::programs::program_argv(programs, &template.program)
         .ok_or_else(|| format!("Unknown program {}", template.program))?;
+    let brief = format!(
+        "{brief}\n{}\nFirst task: {}",
+        template.instructions, template.task
+    );
+    let program = role_program(spec, manifest);
+    let input = program.map(LaunchInput::from).unwrap_or_default();
+    if program.is_some_and(ProgramPreset::generic_agent) {
+        return Ok(Some(Launch {
+            argv,
+            preset: "generic",
+            typed_brief: Some(brief),
+            input,
+        }));
+    }
     if argv
         .first()
         .and_then(|p| daedalus_proto::agent_launch_preset(p))
@@ -96,12 +144,11 @@ pub(crate) fn role_launch(
         agent_command: Some(argv),
         ..Default::default()
     };
-    let brief = format!(
-        "{brief}\n{}\nFirst task: {}",
-        template.instructions, template.task
-    );
     // Keep instructions and the first task in a single paste after this launch becomes idle.
-    Ok(Some(launch(spec, Some(&settings), brief, false)))
+    Ok(Some(Launch {
+        input,
+        ..launch(spec, Some(&settings), brief, false)
+    }))
 }
 
 /// The command for `spec`. The workspace's own agent command is the base only for the client it
@@ -157,6 +204,7 @@ pub(crate) fn launch(
         argv,
         preset: spec.client.id(),
         typed_brief,
+        input: LaunchInput::default(),
     }
 }
 
@@ -301,6 +349,52 @@ task = "Report gaps."
         agent.client = AgentClient::Claude;
         assert!(role_launch(&agent, Some(&manifest), BRIEF.into()).is_err());
         assert!(role_launch(&agent, None, BRIEF.into()).is_err());
+    }
+
+    #[test]
+    fn template_ready_once_generic_program_uses_only_saved_arguments() {
+        let source = r#"
+[[programs]]
+id = "review"
+icon = "R"
+argv = ["local-agent", "--profile", "two words"]
+readiness = "status"
+submit_key = "ctrl-j"
+stop_key = "ctrl-c"
+paste_delay_ms = 5000
+[[role_templates]]
+role = "inspect"
+program = "review"
+instructions = "Read the tests."
+task = "Report gaps."
+"#;
+        let parse = crate::manifest::parse_project_manifest;
+        let manifest = parse(source).unwrap().workspace_manifest;
+        let mut agent = spec(AgentClient::Claude, Some("opus"), Permissions::AutoApprove);
+        agent.role = "template-inspect".into();
+        let plan = role_launch(&agent, Some(&manifest), BRIEF.into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.argv, ["local-agent", "--profile", "two words"]);
+        assert_eq!(plan.preset, "generic");
+        assert_eq!(plan.input.readiness, Some(ProgramReadiness::Status));
+        assert_eq!(plan.input.submit_key, SubmitKey::CtrlJ);
+        assert_eq!(plan.input.stop_key, Some(StopKey::CtrlC));
+        assert_eq!(plan.input.paste_delay_ms, 5000);
+        assert_eq!(
+            plan.typed_brief.unwrap(),
+            format!("{BRIEF}\nRead the tests.\nFirst task: Report gaps.")
+        );
+        for (old, new) in [
+            ("local-agent", "bash"),
+            ("5000", "5001"),
+            ("ctrl-c", "enter"),
+            ("ctrl-j", "escape"),
+            ("status", "instant"),
+            ("readiness = \"status\"", ""),
+        ] {
+            assert!(parse(&source.replace(old, new)).is_err(), "{old}");
+        }
     }
 
     #[test]

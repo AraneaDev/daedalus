@@ -163,8 +163,30 @@ record!(WidgetConfig {} defaulted {
     show_warnings: Option<bool>,
 });
 
+shape!(
+    crate::programs::ProgramReadiness,
+    json!({"enum": ["status", "quiet"]})
+);
+shape!(
+    crate::programs::SubmitKey,
+    json!({"enum": ["enter", "ctrl-j"]})
+);
+shape!(
+    crate::programs::StopKey,
+    json!({"enum": ["escape", "ctrl-c"]})
+);
+struct PasteDelay;
+shape!(
+    PasteDelay,
+    json!({"type": "integer", "minimum": 0, "maximum": 5000})
+);
 record!(crate::programs::ProgramPreset {
     id: String, aliases: Vec<String>, icon: String, argv: Vec<String>,
+} optional {
+    readiness: Option<crate::programs::ProgramReadiness>,
+    submit_key: Option<crate::programs::SubmitKey>,
+    stop_key: Option<crate::programs::StopKey>,
+    paste_delay_ms: Option<PasteDelay>,
 });
 record!(crate::programs::RoleTemplate {
     role: String,

@@ -48,7 +48,7 @@ fn closed_receiver_keeps_reader_draining_through_eof() {
     let (tx, rx) = mpsc::channel(1);
     drop(rx);
     let mut pipe = std::io::Cursor::new(vec![0; 16_384]);
-    read_pty_output(&mut pipe, tx);
+    read_pty_output(&mut pipe, tx, Default::default());
     assert_eq!(pipe.position(), 16_384);
 }
 
@@ -268,6 +268,7 @@ fn immediate_close_finishes_only_the_initial_conpty_cursor_query() {
         let (reply, _) = oneshot::channel();
         assert!(
             tx.try_send(WriteRequest {
+                proof: None,
                 written: None,
                 data: b"queued".to_vec(),
                 reply,

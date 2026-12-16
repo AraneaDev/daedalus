@@ -66,6 +66,11 @@ async fn client_input_moves_last_input_but_an_unattended_paste_does_not() {
 async fn an_unattended_paste_still_reaches_the_pane_as_output() {
     let (pane, _dir) = cat_pane();
     assert_eq!(pane.activity().await.unwrap().last_output, None);
+    assert!(
+        pane.guarded_input(AgentState::Idle, "task".into(), vec![], true)
+            .await
+            .is_err()
+    );
     let turn = pane.guarded_prompt("nudge".into()).await.unwrap();
     assert!(!pane.agent_turn(turn, false).await.unwrap());
     assert!(pane.agent_turn(Uuid::new_v4(), true).await.is_err());
@@ -169,4 +174,31 @@ async fn a_wall_clock_step_back_does_not_hold_the_last_line() {
     let later = start + Duration::from_secs(6);
     output.feed_at(b"b\r\n", &writer, later, wall - 3_600_000);
     assert_eq!(output.last_line(later).as_deref(), Some("b"));
+}
+
+#[test]
+fn shell_agent_alias_expired_thinking_cannot_make_a_silent_provider_ready() {
+    let mut output = PaneOutput::new(
+        WorkspaceId::new(),
+        PaneId::new(),
+        PaneRole::Agent,
+        80,
+        6,
+        EventPublisher::new(broadcast::channel(1).0),
+        Default::default(),
+    );
+    let now = Instant::now();
+    let detector = output.detector.as_mut().unwrap();
+    detector.configure(&["codex".into()]);
+    detector.set_override(AgentState::Thinking, now, Duration::from_secs(30));
+    output.tick_agent(now + Duration::from_secs(31));
+    assert_eq!(output.detector.as_ref().unwrap().state(), AgentState::Idle);
+    assert!(!output.observations.detector_seen);
+    output.tick_agent(now + Duration::from_secs(32));
+    assert!(!output.observations.detector_seen);
+    let (writer, _) = mpsc::channel(1);
+    output.feed_at(b"working", &writer, now + Duration::from_secs(33), 1);
+    assert!(output.observations.detector_seen);
+    output.tick_agent(now + Duration::from_secs(60));
+    assert_eq!(output.detector.as_ref().unwrap().state(), AgentState::Idle);
 }

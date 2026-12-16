@@ -37,7 +37,81 @@ pub(super) struct DirectRunner {
     pub(super) cwd: Option<PathBuf>,
 }
 
+/// Only a complete, exact copy of the pending paste is terminal echo.
+/// A mismatch restores the entire prefix for ordinary prompt detection.
+pub(super) struct PasteEcho {
+    bytes: Vec<u8>,
+    matched: usize,
+}
+
+impl PasteEcho {
+    pub(super) fn expected(master: &dyn portable_pty::MasterPty, data: &[u8]) -> Option<Self> {
+        #[cfg(unix)]
+        if master
+            .get_termios()
+            .is_some_and(|t| t.local_flags.bits() & nix::libc::ECHO != 0)
+            && !data.iter().any(u8::is_ascii_control)
+        {
+            return Some(Self {
+                bytes: data.to_vec(),
+                matched: 0,
+            });
+        }
+        #[cfg(not(unix))]
+        let _ = (master, data);
+        None
+    }
+
+    fn filter<'a>(pending: &mut Option<Self>, input: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        use std::borrow::Cow;
+        let Some(mut echo) = pending.take() else {
+            return Cow::Borrowed(input);
+        };
+        let remaining = &echo.bytes[echo.matched..];
+        if let Some(after) = input.strip_prefix(remaining) {
+            return Cow::Borrowed(after);
+        }
+        if remaining.starts_with(input) {
+            echo.matched += input.len();
+            *pending = Some(echo);
+            return Cow::Borrowed(&[]);
+        }
+        echo.bytes.truncate(echo.matched);
+        echo.bytes.extend_from_slice(input);
+        Cow::Owned(echo.bytes)
+    }
+}
+
+#[test]
+fn template_ready_once_replays_mismatches_and_keeps_real_prompts_after_echo() {
+    let paste = || {
+        Some(PasteEcho {
+            bytes: b"Do not approve.".to_vec(),
+            matched: 0,
+        })
+    };
+    let mut pending = paste();
+    assert!(PasteEcho::filter(&mut pending, b"Do not ").is_empty());
+    assert!(pending.is_some());
+    assert_eq!(
+        PasteEcho::filter(&mut pending, b"approve.Continue (y/n)").as_ref(),
+        b"Continue (y/n)"
+    );
+    assert!(pending.is_none());
+
+    let mut pending = paste();
+    assert!(PasteEcho::filter(&mut pending, b"Do ").is_empty());
+    assert_eq!(
+        PasteEcho::filter(&mut pending, b"you want to proceed?").as_ref(),
+        b"Do you want to proceed?"
+    );
+    assert!(pending.is_none());
+}
+
 pub(super) struct PaneOutput {
+    pub(super) paste_echo: Option<PasteEcho>,
+    pub(super) starting_alias: bool,
+    pub(super) observations: super::dispatch::Observations,
     pub(super) exit: Arc<std::sync::OnceLock<Option<i32>>>,
     last_frame: Option<GridDelta>,
     frames: VecDeque<(GridDelta, usize, usize)>,
@@ -105,6 +179,9 @@ impl PaneOutput {
             scrollback_limit: 10_000,
         });
         Self {
+            starting_alias: false,
+            paste_echo: None,
+            observations: Default::default(),
             owner: super::PaneOwner::new(workspace_id, journal),
             pane_id,
             role,
@@ -250,7 +327,15 @@ impl PaneOutput {
         if !bytes.is_empty() {
             self.note_output(now, wall_ms);
         }
+        self.observations.advance();
         let outcome = self.tracker.feed(bytes);
+        let overridden = self
+            .detector
+            .as_ref()
+            .is_some_and(AgentStateDetector::overridden);
+        for status in outcome.program_changes {
+            self.observations.program(status, overridden);
+        }
         if !bytes.is_empty() {
             self.last_line_stale = true;
             self.capture_last_line(now);
@@ -258,6 +343,7 @@ impl PaneOutput {
         if !outcome.terminal_replies.is_empty() {
             let (reply, _) = oneshot::channel();
             if let Err(error) = writer.try_send(WriteRequest {
+                proof: None,
                 data: outcome.terminal_replies,
                 written: None,
                 reply,
@@ -303,10 +389,44 @@ impl PaneOutput {
                 has_failure_trace,
             });
         }
+        // An echoed shell command is never evidence that its child is ready.
+        let bytes = if self.starting_alias {
+            if let Some(offset) = outcome.command_output_start {
+                self.starting_alias = false;
+                &bytes[offset..]
+            } else {
+                &[][..]
+            }
+        } else {
+            bytes
+        };
+        let bytes = PasteEcho::filter(&mut self.paste_echo, bytes);
         let state = self
             .detector
             .as_mut()
-            .and_then(|detector| detector.observe_output(bytes, now));
+            .and_then(|detector| detector.observe_output(&bytes, now));
+        if let Some(state) = state
+            && !overridden
+        {
+            self.observations.agent(state);
+        }
+        self.publish_status(state);
+    }
+
+    pub(super) fn tick_agent(&mut self, now: Instant) {
+        let Some(detector) = self.detector.as_mut() else {
+            return;
+        };
+        // A tick can clear a forced Thinking and surface Idle in one step.
+        // Only a transition following observed output can prove readiness.
+        let overridden = detector.overridden();
+        let state = detector.observe_tick(now);
+        if let Some(state) = state
+            && !overridden
+            && self.observations.detector_seen
+        {
+            self.observations.agent(state);
+        }
         self.publish_status(state);
     }
 

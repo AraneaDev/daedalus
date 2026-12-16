@@ -388,14 +388,18 @@ enum PaneAction {
         pane_id: Uuid,
     },
     Send {
-        pane_id: Uuid,
+        /// Pane UUID or @alias of a running named agent.
+        pane_id: commands::pane::Address,
         text: String,
         #[arg(long)]
         newline: bool,
         #[arg(long)]
         bracketed_paste: bool,
-        /// Submit only to an idle agent without a draft. Print the turn UUID.
-        #[arg(long, value_parser = parse_agent_state, conflicts_with_all = ["newline","bracketed_paste"])]
+        /// Wait up to this many seconds for fresh activity followed by idle.
+        #[arg(long, requires = "expect", value_parser = clap::value_parser!(u64).range(1..=86400))]
+        wait_observed: Option<u64>,
+        /// Submit only when idle or working and without a draft. Print the turn UUID.
+        #[arg(long, value_parser = commands::pane::condition, conflicts_with_all = ["newline","bracketed_paste"])]
         expect: Option<AgentState>,
         /// Ordered cursor keys before submission. Enter is implicit.
         #[arg(long = "key", requires = "expect", value_parser = ["left","right","home","end","enter"])]
@@ -426,7 +430,8 @@ enum PaneAction {
     },
     /// Print terminal text without resizing the pane.
     Read {
-        pane_id: Uuid,
+        /// Pane UUID or @alias of a running named agent.
+        pane_id: commands::pane::Address,
         /// Recent includes up to 256 history rows. Detection reads the agent's plain prompt window.
         #[arg(long, value_enum, default_value_t = commands::pane::ReadSource::Visible, conflicts_with_all = ["visible", "scrollback"])]
         source: commands::pane::ReadSource,

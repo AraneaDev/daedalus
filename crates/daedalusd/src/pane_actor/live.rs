@@ -169,6 +169,11 @@ type SearchResults = (usize, Vec<SearchMatch>);
 type Summary = (PaneSummary, bool);
 
 bridge! {
+    Dispatch { generation:Option<Uuid>, request:Dispatch } => InputResult, InputResult;
+    Generation {} => Result<Uuid,ProtoError>, Result<Uuid,ProtoError>;
+    WaitingForPasteEcho {} => Change, Change;
+    ShellGeneration {generation:Uuid} => Change, Change;
+    ObservedTurn {turn:Uuid} => Result<ObservedTurn,ProtoError>, Result<ObservedTurn,ProtoError>;
     SendInput { data: Vec<u8> } => InputResult, InputResult;
     Paste { data: Vec<u8>, submit: bool, attended: bool } => InputResult, InputResult;
     Resize { session: Option<Uuid>, cols: u16, rows: u16 } => Change, Change;
@@ -185,7 +190,7 @@ bridge! {
     GetActivity {} => PaneActivity, Activity;
     SetAgentState { state: AgentState, require_live: bool } => StateChange, StateChange;
     VerifyStopped {} => bool, bool;
-    GuardedInput { turn: Uuid, expected: AgentState, text: String, keys: Vec<String> } => InputResult, InputResult;
+    GuardedInput { require_observed: bool, turn: Uuid, expected: AgentState, text: String, keys: Vec<String> } => InputResult, InputResult;
     AgentTurn { turn: Uuid, acknowledge: bool } => Change, Change;
     GetDetectionWindow {} => Option<String>, Option<String>;
     ExplainDetection {} => Option<String>, Option<String>;

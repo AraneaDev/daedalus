@@ -304,7 +304,9 @@ Treat completion as a signal to review the result, never as proof of who sent it
 Typing or a new prompt interrupts a pending turn. The pane retains its last 64
 acknowledged IDs until the actor closes. A timeout ends only the wait.
 
-Only `idle` is eligible. The daemon checks the agent launch, current state and
+Use `--expect idle` to target an available agent or `--expect working`
+to target an agent that is currently working. A state mismatch rejects the
+send immediately. The daemon checks the agent launch, current state and
 draft immediately before queuing the write. It waits for ten seconds of quiet
 between sends by rejecting earlier attempts. An unfinished draft blocks
 delivery even after that interval. A standalone Enter or Ctrl+C clears the
@@ -315,6 +317,31 @@ Use up to 32 ordered `--key` flags with `home`, `end`, `left`, `right` or a fina
 `enter`. The daemon submits once, adding Enter if omitted, and selects paste
 mode from the terminal. Plain `pane send` without `--expect` sends raw input
 and bypasses these checks.
+
+### Start an agent in a shell
+
+Select a local interactive shell with a verified empty prompt. To start a program
+there and give it a temporary name, supply the pane UUID, the name and a literal
+argument list after `--`.
+
+```sh
+daedalus-ctl agent start reviewer --pane "$PANE_ID" --timeout-ms 30000 -- codex
+daedalus-ctl pane read @reviewer
+daedalus-ctl pane send @reviewer "Review the patch" --expect idle --wait-observed 120
+```
+
+This keeps the existing shell and layout. The command refuses busy editors,
+unfinished input, unrecognized prompts and unavailable foreground process checks.
+A name becomes usable after readiness and follows the pane across moves on the
+same daemon. It expires on exit or replacement. Use `--expect` when sending to
+a name. Check the original pane after a startup timeout because the program may
+still be running.
+
+`--wait-observed` bounds the send and wait in seconds. It reports whether the
+agent returned to idle after activity, became blocked, was replaced or timed
+out. A status change can reflect other work. Use `wait-turn` when you need an
+explicit acknowledgement. The client never resends input after a timeout or
+disconnect. Inspect the pane before trying again.
 
 ## Read and arrange terminal panes
 

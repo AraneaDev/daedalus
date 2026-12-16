@@ -1,3 +1,5 @@
+mod observed;
+pub(crate) use observed::{Address, condition};
 mod read;
 pub(crate) use read::{ReadFormat, ReadSource};
 
@@ -87,7 +89,18 @@ pub(crate) async fn execute(
             bracketed_paste,
             expect,
             keys,
+            wait_observed,
         } => {
+            if let Some(expected) = expect
+                && (matches!(pane_id, Address::Alias(_))
+                    || wait_observed.is_some()
+                    || expected == daedalus_proto::AgentState::Thinking)
+            {
+                return observed::send(client, pane_id, expected, text, keys, wait_observed).await;
+            }
+            let Address::Pane(PaneId(pane_id)) = pane_id else {
+                return Err("Sending by alias requires --expect idle or --expect working.".into());
+            };
             if let Some(expected) = expect {
                 let request = ClientMessage::GuardedInput {
                     pane_id: PaneId(pane_id),
@@ -176,15 +189,20 @@ pub(crate) async fn execute(
             offset,
             ..
         } => {
-            read::execute(
+            let target = pane_id.resolve(client).await?;
+            let text = read::execute(
                 client,
-                PaneId(pane_id),
+                target.0,
                 source,
                 format,
                 scrollback,
                 offset.unwrap_or_default(),
             )
-            .await?
+            .await?;
+            if target.1.is_some() && target != pane_id.resolve(client).await? {
+                return Err("Agent changed during read. Output discarded.".into());
+            }
+            print!("{text}");
         }
         PaneAction::Focus { target, viewer } => {
             navigate(client, target, Edit::Focus(viewer)).await?

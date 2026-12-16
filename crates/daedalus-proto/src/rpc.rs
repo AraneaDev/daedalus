@@ -108,6 +108,26 @@ pub struct SetupInspection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
+    StartShellAgent {
+        pane_id: PaneId,
+        alias: String,
+        argv: Vec<String>,
+        timeout_ms: u64,
+    },
+    ResolveShellAgent {
+        alias: String,
+    },
+    SendObserved {
+        pane_id: PaneId,
+        expected: AgentState,
+        text: String,
+        keys: Vec<String>,
+        generation: Option<uuid::Uuid>,
+    },
+    ObserveTurn {
+        pane_id: PaneId,
+        turn: uuid::Uuid,
+    },
     MachineFile(crate::machine_file::Request),
     ExecuteActionV2(Box<crate::actions_v2::ActionCall>),
     RegisterDesktopClient {
@@ -550,6 +570,14 @@ pub struct PongInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum ResponsePayload {
+    ShellAgent {
+        pane_id: PaneId,
+        generation: uuid::Uuid,
+    },
+    ObservedTurn {
+        turn: uuid::Uuid,
+        state: ObservedTurn,
+    },
     MachineFile(crate::machine_file::Reply),
     ActionV2(Box<crate::actions_v2::ActionReply>),
     LocalClient(crate::actions_v2::client_local::ClientReply),
@@ -943,4 +971,13 @@ mod tests {
         let decoded: Assignment = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!(decoded, assignment);
     }
+}
+
+/// Output observed after a guarded write. Independent of explicit acknowledgement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObservedTurn {
+    Pending,
+    Complete,
+    Blocked,
+    Replaced,
 }
