@@ -42,6 +42,17 @@ impl Registry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    pub(super) fn helper_linked(&self, workspace: WorkspaceId, pane: PaneId) -> bool {
+        self.helper_state()
+            .groups
+            .get(&workspace)
+            .is_some_and(|group| {
+                group
+                    .iter()
+                    .any(|entry| entry.link.parent == pane || entry.link.helper == pane)
+            })
+    }
+
     pub(super) fn record_helper(
         &self,
         id: WorkspaceId,
@@ -93,6 +104,14 @@ impl Registry {
         id: WorkspaceId,
     ) -> Result<(Board, OwnedMutexGuard<()>), ProtoError> {
         let guard = self.lock_workspace_lifecycle(id).await?;
+        self.board_under_lock(id, guard).await
+    }
+
+    pub(super) async fn board_under_lock(
+        &self,
+        id: WorkspaceId,
+        guard: OwnedMutexGuard<()>,
+    ) -> Result<(Board, OwnedMutexGuard<()>), ProtoError> {
         let (panes, _) = self.agent_pane_availability(id).await?;
         let (reply, _, _, guard) = self
             .agent_bus
@@ -159,7 +178,7 @@ impl Registry {
         if writers.contains(&link.helper) {
             return Ok(());
         }
-        self.close_pane_locked(link.helper, guard).await
+        self.close_pane_locked(id, link.helper, guard).await
     }
 
     pub(super) async fn observe_helper_program(&self, pane: PaneId, state: ProgramState) {

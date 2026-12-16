@@ -520,6 +520,7 @@ fn an_old_preferences_file_with_a_board_tab_still_loads() {
             board: Some(true),
             search_case: false,
             dismissed_asks: Vec::new(),
+            ..Default::default()
         }
     );
 }

@@ -38,6 +38,7 @@ pub(super) struct DirectRunner {
 }
 
 pub(super) struct PaneOutput {
+    pub(super) exit: Arc<std::sync::OnceLock<Option<i32>>>,
     last_frame: Option<GridDelta>,
     frames: VecDeque<(GridDelta, usize, usize)>,
     retained_cells: usize,
@@ -46,9 +47,9 @@ pub(super) struct PaneOutput {
     pub(super) direct_failure: Option<FailureTrace>,
     pub(super) pinned: bool,
     received_output: bool,
-    journal: crate::journal::Journal,
+    pub(super) owner: super::PaneOwner,
     pub(super) role: PaneRole,
-    pub(super) workspace_id: WorkspaceId,
+
     pub(super) pane_id: PaneId,
     pub(super) tracker: CommandTracker,
     pub(super) detector: Option<AgentStateDetector>,
@@ -104,10 +105,10 @@ impl PaneOutput {
             scrollback_limit: 10_000,
         });
         Self {
-            workspace_id,
+            owner: super::PaneOwner::new(workspace_id, journal),
             pane_id,
-            journal,
             role,
+            exit: Default::default(),
             last_frame: None,
             frames: VecDeque::new(),
             retained_cells: 0,
@@ -169,12 +170,13 @@ impl PaneOutput {
         }
 
         if let Some(state) = state {
-            self.journal.record(daedalus_proto::ActivityKind::Agent {
+            let owner = self.owner.get();
+            owner.1.record(daedalus_proto::ActivityKind::Agent {
                 pane_id: self.pane_id,
                 state,
             });
             let _ = self.events.send(ServerEvent::AgentStateChanged {
-                workspace_id: self.workspace_id,
+                workspace_id: owner.0,
                 pane_id: self.pane_id,
                 state,
             });
@@ -195,7 +197,7 @@ impl PaneOutput {
         } else {
             self.last_runner_command = Some(Instant::now());
         }
-        completions.record(self.workspace_id);
+        completions.record(self.owner.get().0);
     }
 
     /// Records an output chunk. The wall-clock time only moves when the previous value is old enough.
@@ -284,11 +286,14 @@ impl PaneOutput {
                 self.events
                     .observe(Observation::Failure(self.pane_id, trace));
             }
-            self.journal.record(daedalus_proto::ActivityKind::Command {
-                pane_id: self.pane_id,
-                role: self.role,
-                exit_code,
-            });
+            self.owner
+                .get()
+                .1
+                .record(daedalus_proto::ActivityKind::Command {
+                    pane_id: self.pane_id,
+                    role: self.role,
+                    exit_code,
+                });
             self.report_runner_completion(false);
             let _ = self.events.send(ServerEvent::CommandFinished {
                 pane_id: self.pane_id,
@@ -374,7 +379,9 @@ impl PaneOutput {
                 })
                 .or_else(|| delta.dirty_rows.last())
         {
-            self.journal
+            self.owner
+                .get()
+                .1
                 .record(daedalus_proto::ActivityKind::AgentOutput {
                     pane_id: self.pane_id,
                     abs_row: row.abs_row,
@@ -457,6 +464,8 @@ impl PaneOutput {
     }
 
     pub(super) fn finish(&mut self, exit_code: Option<i32>) {
+        // Publish before any exit events. Detach can beat the event receiver.
+        let _ = self.exit.set(exit_code);
         self.tracker.mark_exited(exit_code);
         self.set_pinned(false);
         if let (Some(runner), Some(code)) = (self.direct_runner.take(), exit_code)
@@ -497,11 +506,14 @@ impl PaneOutput {
             .as_mut()
             .and_then(|detector| detector.observe_exit(exit_code));
         self.publish_status(state);
-        self.journal.record(daedalus_proto::ActivityKind::Exit {
-            pane_id: self.pane_id,
-            role: self.role,
-            exit_code,
-        });
+        self.owner
+            .get()
+            .1
+            .record(daedalus_proto::ActivityKind::Exit {
+                pane_id: self.pane_id,
+                role: self.role,
+                exit_code,
+            });
         self.report_runner_completion(true);
         let _ = self.events.send(ServerEvent::PaneExited {
             pane_id: self.pane_id,

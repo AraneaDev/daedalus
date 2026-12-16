@@ -535,7 +535,10 @@ impl TextRenderer {
         self.sidebar_glyph(WorkbenchIcon::Folder, title, title.x, theme.text_muted);
         let left = row_rect.x + 29. * s;
         self.push_chrome_line(ChromeLineSpec {
-            text: card.condensed_title.as_deref().unwrap_or(&ws.name),
+            text: &card
+                .condensed_title
+                .clone()
+                .unwrap_or_else(|| state.rail_title(ws)),
             left,
             top: title.y,
             max_w: card.title_width,

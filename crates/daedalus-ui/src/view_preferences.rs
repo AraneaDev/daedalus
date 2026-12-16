@@ -25,11 +25,21 @@ pub struct ViewPreferences {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceViewPreferences {
+    pub titles: DisplayTitles,
     pub sidebar: Option<bool>,
     pub board: Option<bool>,
     pub search_case: bool,
     /// Questions to the person dismissed on this device, by event sequence, newest last.
     pub dismissed_asks: Vec<u64>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayTitles {
+    /// None keeps the original name. Saving an empty title follows live activity.
+    pub workspace: Option<String>,
+    /// Remember the shared name at opt-in so a later rename takes precedence.
+    pub automatic_tasks: std::collections::HashMap<uuid::Uuid, String>,
 }
 
 /// How many dismissed questions a workspace remembers.
@@ -62,6 +72,14 @@ impl ViewPreferences {
 
     pub fn save_theme(&self, theme: ThemePreference) -> Result<(), String> {
         write(&self.profile.join("theme.json"), &theme.as_str())
+    }
+
+    pub fn worktree_parent(&self) -> Option<PathBuf> {
+        read::<Option<PathBuf>>(&self.workspaces.join("worktree-parent.json")).flatten()
+    }
+
+    pub fn save_worktree_parent(&self, parent: Option<&Path>) -> Result<(), String> {
+        write(&self.workspaces.join("worktree-parent.json"), &parent)
     }
 
     pub fn default_agent(&self) -> Option<AgentPreset> {
@@ -153,6 +171,7 @@ mod tests {
             board: Some(true),
             search_case: true,
             dismissed_asks: vec![7],
+            ..Default::default()
         };
         a.save_workspace(id, &view).unwrap();
         assert_eq!(
@@ -180,4 +199,22 @@ mod tests {
         assert_eq!(other_profile.terminal_font_size(), None);
         assert_eq!(other_profile.last_team_shape(), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn worktree_parent_is_scoped_to_endpoint_and_can_be_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile.toml");
+    let prefs = || ViewPreferences::new(&profile, Path::new("local"));
+    let parent = dir.path().join("Work trees");
+    assert_eq!(prefs().worktree_parent(), None);
+    prefs().save_worktree_parent(Some(&parent)).unwrap();
+    assert_eq!(prefs().worktree_parent(), Some(parent));
+    assert_eq!(
+        ViewPreferences::new(&profile, Path::new("other")).worktree_parent(),
+        None
+    );
+    prefs().save_worktree_parent(None).unwrap();
+    assert_eq!(prefs().worktree_parent(), None);
 }

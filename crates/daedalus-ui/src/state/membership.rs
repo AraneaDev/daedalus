@@ -21,10 +21,19 @@ impl AppState {
             .flat_map(|ws| ws.panes.iter().copied())
             .collect();
         self.panes.retain(|id, _| live_panes.contains(id));
+        let in_workspace = |workspace, pane| {
+            self.panes
+                .get(&pane)
+                .is_some_and(|view| view.summary.workspace_id == workspace)
+        };
+        let still_here = |pane| {
+            self.active_workspace_id
+                .is_some_and(|workspace| in_workspace(workspace, pane))
+        };
         if self
             .terminal_close_modal
             .target
-            .is_some_and(|id| !live_panes.contains(&id))
+            .is_some_and(|id| !still_here(id))
         {
             self.terminal_close_modal.close();
         }
@@ -32,20 +41,23 @@ impl AppState {
         if self
             .search
             .as_ref()
-            .is_some_and(|search| !live_panes.contains(&search.pane_id))
+            .is_some_and(|search| !still_here(search.pane_id))
         {
             self.search = None;
         }
 
         self.workspace_focus
             .retain(|id, _| workspaces.iter().any(|ws| ws.id == *id));
-        self.selected_panes.retain(|_, id| live_panes.contains(id));
+        self.selected_panes
+            .retain(|(ws, _), id| in_workspace(*ws, *id));
         self.test_workspaces
             .retain(|id| workspaces.iter().any(|ws| ws.id == *id));
         self.workspaces = workspaces;
+        self.wake_tabs();
         let present =
             |id: &daedalus_proto::WorkspaceId| self.workspaces.iter().any(|ws| ws.id == *id);
         self.sidebar.workspace_ranks.retain(|ws, _| present(ws));
+        self.titles.retain(|ws, _| present(ws));
         self.task_views.trees.retain(|ws, _| present(ws));
         self.task_views.verified.retain(present);
         self.task_views.paused.retain(present);
@@ -60,10 +72,14 @@ impl AppState {
             .active_workspace_id
             .filter(|id| self.workspaces.iter().any(|workspace| workspace.id == *id));
         if let Some(workspace_id) = active {
-            if let Some(pane_id) = previous_focus.filter(|id| live_panes.contains(id)) {
+            if let Some(pane_id) = previous_focus.filter(|id| {
+                self.active_workspace()
+                    .is_some_and(|ws| ws.panes.contains(id))
+            }) {
                 // Keep the existing focus even if the user never explicitly selected
                 // this role's tab and the daemon appended a sibling.
-                if self.panel_preset(self.focused_role).is_none() {
+                if self.return_target().is_none() && self.panel_preset(self.focused_role).is_none()
+                {
                     self.select_role_pane(workspace_id, self.panes[&pane_id].summary.role, pane_id);
                 }
                 self.restore_panel_focus(Some(pane_id));
@@ -94,6 +110,7 @@ impl AppState {
     pub fn upsert_workspace(&mut self, ws: WorkspaceInfo) {
         let focused = self.panel_focus();
         let ws = self.cache_workspace(ws);
+        self.wake_tabs();
         self.panes
             .retain(|id, pane| pane.summary.workspace_id != ws.id || ws.panes.contains(id));
         if self

@@ -238,6 +238,7 @@ impl Registry {
                 // Cleanup can still fail. Keep dormant entries until the
                 // workspace itself has been successfully removed.
                 for handle in &handles {
+                    ws.recovery.capture_exit(handle);
                     ws.recovery.remove(handle.id());
                 }
                 ws.default_panes.record_drained(&handles);

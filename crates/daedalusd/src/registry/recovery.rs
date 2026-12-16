@@ -270,6 +270,9 @@ impl Registry {
             let Some(ws) = map.get_mut(&pane.workspace_id()) else {
                 continue;
             };
+            if let Some(PaneStatus::Exited { code }) = update.status {
+                changed |= ws.recovery.finish_terminal(pane.id(), code);
+            }
             let Some(saved) = ws
                 .recovery
                 .panes

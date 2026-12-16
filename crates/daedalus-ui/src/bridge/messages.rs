@@ -213,11 +213,18 @@ pub enum UiCommand {
         root_dir: PathBuf,
         agent_preset: AgentPreset,
     },
+    PreviewWorktree {
+        ticket: u64,
+        repo_dir: PathBuf,
+        branch: String,
+        parent: Option<PathBuf>,
+    },
     DiscoverWorktrees {
         session: u64,
         repo_dir: PathBuf,
     },
     CreateWorktreeWorkspace {
+        preview: Option<daedalus_proto::WorktreeDestination>,
         session: u64,
         repo_dir: PathBuf,
         branch: String,
@@ -407,7 +414,15 @@ pub enum UiEvent {
         pane_id: PaneId,
         result: Result<(), String>,
     },
+    RecordsCapability(bool),
+    TerminalRecords {
+        workspace_id: WorkspaceId,
+        navigation: u64,
+        saved: bool,
+        result: Result<daedalus_proto::actions_v2::TerminalRecords, String>,
+    },
     TasksCapability(bool),
+    MovePaneCapability(bool),
     TaskTreesCapability(bool),
     TerminalTaskTrees {
         workspace_id: WorkspaceId,
@@ -509,6 +524,11 @@ pub enum UiEvent {
         pane_id: PaneId,
         ticket: u64,
         outcome: TerminalResizeOutcome,
+    },
+    WorktreePreviewCapability(bool),
+    WorktreePreview {
+        ticket: u64,
+        result: Result<PathBuf, String>,
     },
     WorktreeDiscoveryCapability(bool),
     WorktreesDiscovered {

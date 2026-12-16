@@ -15,6 +15,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use thiserror::Error;
 
+/// A desktop-selected parent and the daemon path the person reviewed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeDestination {
+    pub parent: Option<PathBuf>,
+    pub expected: PathBuf,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImagePreview {
     pub width: u32,
@@ -93,6 +100,18 @@ pub enum ClientMessage {
         name: String,
         root_dir: PathBuf,
         env: HashMap<String, String>,
+    },
+    PreviewWorktree {
+        repo_dir: PathBuf,
+        branch: String,
+        parent: Option<PathBuf>,
+    },
+    CreatePreviewedWorktree {
+        repo_dir: PathBuf,
+        branch: String,
+        create_branch: bool,
+        destination: WorktreeDestination,
+        options: crate::actions::PaneProvisionOptions,
     },
     DiscoverWorktrees {
         repo_dir: PathBuf,
@@ -406,6 +425,8 @@ pub struct PongInfo {
     pub persistence_health: Option<PersistenceHealth>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_board_supported: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree_preview_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_api_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -436,6 +457,8 @@ pub enum ResponsePayload {
     WorkspaceResolved(WorkspaceInfo),
     Workspaces(Vec<WorkspaceInfo>),
     Worktrees(Vec<GitWorktreeInfo>),
+    WorktreePreview(PathBuf),
+    WorktreeProvisioned(crate::actions_v2::ProvisionedWorkspace),
     PaneSpawned(PaneSummary),
     /// An ensure request reused a pane, or found a role the user left closed.
     DefaultPaneExisting(Option<PaneSummary>),

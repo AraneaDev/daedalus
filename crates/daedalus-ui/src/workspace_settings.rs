@@ -229,6 +229,20 @@ impl DaedalusApp {
                 self.set_default_agent_preference(preset);
                 self.request_redraw();
             }
+            SettingsAction::ChooseWorktreeParent => {
+                let mut dialog =
+                    rfd::FileDialog::new().set_title("Choose a parent folder for new worktrees");
+                if let Some(window) = self.window.as_deref() {
+                    dialog = dialog.set_parent(window);
+                }
+                if let Some(path) = self.preferences.worktree_parent() {
+                    dialog = dialog.set_directory(path);
+                }
+                if let Some(path) = dialog.pick_folder() {
+                    self.set_worktree_parent(Some(&path));
+                }
+            }
+            SettingsAction::ResetWorktreeParent => self.set_worktree_parent(None),
             SettingsAction::SetPreferenceFont(size) => {
                 self.set_terminal_font_preference(size);
                 self.request_redraw();

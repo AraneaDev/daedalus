@@ -23,7 +23,7 @@ import { createTerminalFind } from "./workbench-terminal-find.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { createTransport } from "./workbench-transport.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
-import { createTerminalTasks } from "./workbench-terminal-tasks.js";
+import { activityTitle, createTerminalTasks, workspaceTitle } from "./workbench-terminal-tasks.js";
 import { createTerminalTabs } from "./workbench-terminal-tabs.js";
 import { safeTerminalLink } from "./workbench-terminal-links.js";
 import { refreshAdaptiveTerminalInk } from "./workbench-terminal-render.js";
@@ -239,7 +239,8 @@ function labeledPanes(panes) {
     const base = bases[index];
     const ordinal = (ordinals.get(base) ?? 0) + 1;
     ordinals.set(base, ordinal);
-    return [pane, terminalTasks.layout()?.names[pane.id] ?? paneSessionName(pane) ?? (totals.get(base) > 1 ? base + " " + ordinal : base)];
+    return [pane, terminalTasks.layout()?.names[pane.id] ?? paneSessionName(pane) ??
+      activityTitle(pane, session.activeWorkspace?.root_dir, totals.get(base) > 1 ? base + " " + ordinal : base)];
   });
 }
 
@@ -308,7 +309,7 @@ function renderWorkspaceDetails(workspace) {
 
 function renderWorkspace(workspace) {
   const name = byId("workspace-name");
-  name.textContent = workspace?.name ?? "Daedalus";
+  name.textContent = workspace ? workspaceTitle(workspace) : "Daedalus";
   name.title = name.textContent;
   const branch = byId("workspace-branch");
   branch.textContent = workspace?.git_branch ?? "";
@@ -366,6 +367,7 @@ async function loadWorkspace(read, { recoveryEpoch, background } = {}) {
   const snapshot = background && selected && selected.id === session.activeWorkspace?.id &&
     list.epoch && list.epoch === activeWorkspaceEpoch ? selected : null;
   workspacePublishedSequence = read.sequence;
+  session.moveDestinations = entries;
   renderWorkspaces(entries, next);
   const state = next && !snapshot ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
   const replyEpoch = state?.epoch ?? list.epoch;
@@ -618,9 +620,11 @@ const { closingWorkspace, confirmWorkspaceClose, updateWorkspaceCloseReview } = 
   workspaceLabel,
 });
 const terminalTasks = createTerminalTasks({
+  refreshWorkspace,
   captureTerminalNavigation,
   session, request, execute, actionRpc, announce, labeledPanes, setPane, showDialog, inDialog, focusTerminalCapture,
   render: () => renderWorkspace(session.activeWorkspace),
+  redrawRail: () => renderWorkspaces([...sidebarWorkspaces().values()], session.workspaceId),
 });
 const { paneRequest, openPaneForm, parseEnvironment } = createPaneForm({
   terminalTasks,

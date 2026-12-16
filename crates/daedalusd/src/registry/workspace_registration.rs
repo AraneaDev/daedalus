@@ -276,12 +276,75 @@ impl Registry {
             .map_err(ProtoError::InvalidRequest)
     }
 
+    fn worktree_parent(&self, parent: Option<PathBuf>) -> Result<PathBuf, ProtoError> {
+        match parent {
+            Some(path) if path.is_absolute() && path.is_dir() => path
+                .canonicalize()
+                .map_err(|error| ProtoError::InvalidRequest(error.to_string())),
+            Some(_) => Err(ProtoError::InvalidRequest(
+                "Choose an existing absolute worktree folder in Preferences.".into(),
+            )),
+            None => std::path::absolute(self.worktrees_base_dir())
+                .map_err(|err| ProtoError::IoError(err.to_string())),
+        }
+    }
+
+    pub(crate) async fn preview_worktree(
+        &self,
+        repo_dir: PathBuf,
+        branch: String,
+        parent: Option<PathBuf>,
+    ) -> Result<PathBuf, ProtoError> {
+        let base = self.worktree_parent(parent)?;
+        tokio::task::spawn_blocking(move || worktree::preview_worktree(&repo_dir, &branch, &base))
+            .await
+            .map_err(|e| ProtoError::Internal(format!("worktree preview task failed: {e}")))?
+            .map_err(ProtoError::InvalidRequest)
+    }
+
+    pub(crate) async fn create_previewed_worktree(
+        &self,
+        repo_dir: PathBuf,
+        branch: String,
+        create_branch: bool,
+        destination: daedalus_proto::WorktreeDestination,
+        options: daedalus_proto::actions::PaneProvisionOptions,
+    ) -> Result<daedalus_proto::actions_v2::ProvisionedWorkspace, ProtoError> {
+        super::actions::validate_dimensions(options.cols, options.rows)?;
+        let workspace = self
+            .register_worktree(
+                repo_dir,
+                branch,
+                create_branch,
+                HashMap::new(),
+                Some(destination),
+            )
+            .await?;
+        let outcomes = self.provision_panes(workspace.id, options).await?;
+        Ok(daedalus_proto::actions_v2::ProvisionedWorkspace {
+            workspace_id: workspace.id,
+            outcomes,
+        })
+    }
+
     pub async fn create_worktree_workspace(
         &self,
         repo_dir: PathBuf,
         branch: String,
         create_branch: bool,
         env: HashMap<String, String>,
+    ) -> Result<WorkspaceInfo, ProtoError> {
+        self.register_worktree(repo_dir, branch, create_branch, env, None)
+            .await
+    }
+
+    async fn register_worktree(
+        &self,
+        repo_dir: PathBuf,
+        branch: String,
+        create_branch: bool,
+        env: HashMap<String, String>,
+        destination: Option<daedalus_proto::WorktreeDestination>,
     ) -> Result<WorkspaceInfo, ProtoError> {
         if !repo_dir.is_dir() {
             return Err(ProtoError::InvalidRequest(format!(
@@ -290,14 +353,21 @@ impl Registry {
             )));
         }
 
-        let base_dir = self.worktrees_base_dir();
+        let (base_dir, expected) = match destination {
+            Some(destination) => (
+                self.worktree_parent(destination.parent)?,
+                Some(destination.expected),
+            ),
+            None => (self.worktrees_base_dir(), None),
+        };
         let branch_clone = branch.clone();
         let wt = tokio::task::spawn_blocking(move || {
-            worktree::create_worktree_for_registration(
+            worktree::create_checked_worktree(
                 &repo_dir,
                 &branch_clone,
                 create_branch,
                 &base_dir,
+                expected.as_deref(),
             )
         })
         .await

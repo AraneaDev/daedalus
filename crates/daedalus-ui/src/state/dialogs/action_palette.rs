@@ -169,9 +169,21 @@ impl ActionPaletteState {
         self.workspace_launch_origin = None;
     }
 
+    fn query_limit(&self) -> usize {
+        if matches!(
+            self.task_picker.as_ref().and_then(|picker| picker.prompt),
+            Some(crate::state::tasks::TaskPrompt::Labels(..))
+        ) {
+            // Reserve one extra character so an oversized paste cannot silently save a prefix.
+            crate::state::tasks::LABEL_INPUT_LIMIT + 1
+        } else {
+            240
+        }
+    }
+
     pub fn set_query(&mut self, query: String) {
         self.inbox_selection_removed = false;
-        self.query = query.chars().take(240).collect();
+        self.query = query.chars().take(self.query_limit()).collect();
         self.query_focused = true;
         self.selected_index = 0;
     }
@@ -180,8 +192,10 @@ impl ActionPaletteState {
         self.inbox_selection_removed = false;
         match append {
             Some(text) => self.query.extend(
-                text.chars()
-                    .take(240_usize.saturating_sub(self.query.chars().count())),
+                text.chars().take(
+                    self.query_limit()
+                        .saturating_sub(self.query.chars().count()),
+                ),
             ),
             None => {
                 remove_last_grapheme(&mut self.query);

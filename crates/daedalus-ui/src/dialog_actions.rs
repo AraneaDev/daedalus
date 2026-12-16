@@ -236,16 +236,19 @@ impl DaedalusApp {
             UiAction::WorktreeModalText(text) => {
                 if self.state.worktree_modal.focus == WorktreeControl::Branch {
                     self.state.worktree_modal.push_text(&text);
+                    self.refresh_worktree_preview();
                 }
                 self.request_redraw();
             }
             UiAction::WorktreeModalSetText(text) => {
                 self.state.worktree_modal.set_text(text);
+                self.refresh_worktree_preview();
                 self.request_redraw();
             }
             UiAction::WorktreeModalBackspace => {
                 if self.state.worktree_modal.focus == WorktreeControl::Branch {
                     self.state.worktree_modal.pop_char();
+                    self.refresh_worktree_preview();
                 }
                 self.request_redraw();
             }

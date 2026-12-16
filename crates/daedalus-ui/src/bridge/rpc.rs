@@ -85,7 +85,8 @@ impl RpcConnection {
             return super::typed_actions::rpc_value(self.action(action).await?);
         }
         let timeout = match &payload {
-            ClientMessage::CreateWorktreeWorkspace { .. }
+            ClientMessage::CreatePreviewedWorktree { .. }
+            | ClientMessage::CreateWorktreeWorkspace { .. }
             | ClientMessage::CloseWorkspace { .. }
             | ClientMessage::ExecuteActionFrom {
                 request: daedalus_proto::actions::ActionRequest::CreateWorkspace { .. },

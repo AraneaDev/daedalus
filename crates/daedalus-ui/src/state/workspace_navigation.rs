@@ -25,6 +25,7 @@ impl AppState {
     }
 
     pub(super) fn retire_workspace_navigation(&mut self) {
+        self.clear_substitution();
         self.main_override = None;
         self.terminal_tab_scroll = None;
         self.image_preview.current = None;
@@ -130,6 +131,7 @@ impl AppState {
         if self.active_workspace_id == Some(id) {
             return;
         }
+        self.clear_substitution();
         self.remember_task_focus();
         if let Some(previous) = self.active_workspace_id {
             // The next visit may render before the saved layout has arrived.

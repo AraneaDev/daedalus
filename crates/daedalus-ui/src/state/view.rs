@@ -90,6 +90,7 @@ pub struct ToastState {
 pub struct DaemonFeatures {
     pub image_session: Option<uuid::Uuid>,
     pub worktree_discovery: bool,
+    pub worktree_preview: bool,
     pub workbench: bool,
     pub automation: Option<uuid::Uuid>,
     pub recovery: bool,

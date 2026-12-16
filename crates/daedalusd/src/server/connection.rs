@@ -95,7 +95,8 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
     use daedalus_proto::actions_v2::ActionRequest;
 
     match payload {
-        ClientMessage::CreateWorktreeWorkspace { .. } => true,
+        ClientMessage::CreatePreviewedWorktree { .. }
+        | ClientMessage::CreateWorktreeWorkspace { .. } => true,
         ClientMessage::CloseWorkspace {
             compose_down,
             remove_worktree,
@@ -309,11 +310,60 @@ async fn dispatch_connection_message(
             "This agent token only reaches agent and plan actions in its own workspace.".into()
         }));
     }
+    let local_worktrees = state.local_socket
+        && state.grant.origin != daedalus_proto::actions::ActionOrigin::AutomationAuthenticated
+        && !state
+            .registry
+            .managed_runner
+            .load(std::sync::atomic::Ordering::Acquire);
     match payload {
         ClientMessage::Authenticate { token } => state.credentials.grant_ipc(&token).map(|grant| {
             state.grant = grant;
             ResponsePayload::Ok
         }),
+        ClientMessage::Ping if local_worktrees => {
+            let mut reply = dispatch_request(
+                &state.registry,
+                &state.filter,
+                ClientMessage::Ping,
+                state.grant.origin,
+            )
+            .await?;
+            if let ResponsePayload::Pong(info) = &mut reply {
+                info.worktree_preview_supported = true;
+            }
+            Ok(reply)
+        }
+        ClientMessage::PreviewWorktree {
+            repo_dir,
+            branch,
+            parent,
+        } if local_worktrees => state
+            .registry
+            .preview_worktree(repo_dir, branch, parent)
+            .await
+            .map(ResponsePayload::WorktreePreview),
+        ClientMessage::CreatePreviewedWorktree {
+            repo_dir,
+            branch,
+            create_branch,
+            destination,
+            options,
+        } if local_worktrees => {
+            let provisioned = state
+                .registry
+                .create_previewed_worktree(repo_dir, branch, create_branch, destination, options)
+                .await?;
+            state
+                .registry
+                .record_action(
+                    Some(provisioned.workspace_id),
+                    daedalus_proto::actions_v2::ActionKind::CreateWorktree,
+                    state.grant.origin,
+                )
+                .await;
+            Ok(ResponsePayload::WorktreeProvisioned(provisioned))
+        }
         ClientMessage::RegisterDesktopClient { session_id } => {
             if state.local_registration.is_some() {
                 Err(ProtoError::InvalidRequest(
@@ -556,5 +606,41 @@ mod tests {
             !refused(dispatch_connection_message(&mut state, ClientMessage::ListWorkspaces).await),
             "the daemon token lifts the scope"
         );
+        state.local_socket = false;
+        assert!(matches!(
+            dispatch_connection_message(
+                &mut state,
+                ClientMessage::CreatePreviewedWorktree {
+                    repo_dir: runtime.path().into(),
+                    branch: "topic".into(),
+                    create_branch: true,
+                    destination: daedalus_proto::WorktreeDestination {
+                        parent: None,
+                        expected: runtime.path().join("topic")
+                    },
+                    options: daedalus_proto::actions::PaneProvisionOptions {
+                        agent: daedalus_proto::actions::DefaultAgent::Shell,
+                        cols: 80,
+                        rows: 24,
+                        launch_project_commands: false
+                    },
+                }
+            )
+            .await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+
+        assert!(matches!(
+            dispatch_connection_message(
+                &mut state,
+                ClientMessage::PreviewWorktree {
+                    repo_dir: runtime.path().into(),
+                    branch: "topic".into(),
+                    parent: None
+                }
+            )
+            .await,
+            Err(ProtoError::Unauthorized(_))
+        ));
     }
 }

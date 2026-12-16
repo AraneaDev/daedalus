@@ -1,5 +1,6 @@
 //! Shared organization lives beside the recovery slots it references. No viewer state.
 mod images;
+mod records;
 
 use super::Registry;
 use super::panes::{PaneInstallKind, PaneLaunch};
@@ -48,6 +49,7 @@ impl Recovery {
     pub(crate) fn normalize_tasks(&mut self) {
         let before = self.tasks.clone();
         let owned = self.panes.iter().map(|p| p.id).collect();
+        self.normalize_records(&owned);
         retain_valid(&mut self.tasks, &owned);
         let count = self.trees.len();
         self.trees.retain(|key, tree| {
@@ -62,6 +64,7 @@ impl Recovery {
     }
 
     pub(crate) fn update_task_pane(&mut self, old: PaneId, new: Option<PaneId>) {
+        self.remap_labels(old, new);
         let tasks = &mut self.tasks;
         let mut changed = false;
         for ids in tasks

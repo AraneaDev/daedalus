@@ -229,10 +229,12 @@ impl TextRenderer {
 
         if let Some((message, error)) = worktree.submission_status() {
             let status = worktree_submission_status(modal, dpi);
-            let text = super::truncate_right_with_ellipsis(
-                message,
-                (status.width / (7. * s).max(1.)) as usize,
-            );
+            let limit = (status.width / (7. * s).max(1.)) as usize;
+            let text = if !error && worktree.destination().is_some() {
+                truncate_left_with_ellipsis(message, limit)
+            } else {
+                super::truncate_right_with_ellipsis(message, limit)
+            };
             self.push_modal_line(label_line(
                 &text,
                 status.x,

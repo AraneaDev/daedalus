@@ -19,6 +19,11 @@ pub struct TaskTab {
 impl WorkspaceLayout {
     pub fn place_task_tabs(&mut self, state: &AppState, strip: Rect, scale: f32) {
         let Some(tasks) = state.tasks() else { return };
+        let visible: Vec<_> = tasks
+            .tabs
+            .iter()
+            .filter(|tab| !state.hidden_task(tab.id))
+            .collect();
         let menu = strip.width.min(106. * scale);
         self.task_tabs.push(TaskTab {
             rect: Rect::new(strip.x, strip.y, menu, strip.height),
@@ -29,15 +34,15 @@ impl WorkspaceLayout {
         let available = strip.width - menu;
         let capacity = ((available / (105. * scale)).floor() as usize)
             .max(1)
-            .min(tasks.tabs.len() + 1);
+            .min(visible.len() + 1);
         let width = (available / capacity as f32).min(168. * scale);
         let selected = state
             .task()
-            .and_then(|task| tasks.tabs.iter().position(|tab| tab.id == task.id))
+            .and_then(|task| visible.iter().position(|tab| tab.id == task.id))
             .map_or(0, |i| i + 1);
         let start = (selected + 1).saturating_sub(capacity);
         for i in start..start + capacity {
-            let tab = i.checked_sub(1).map(|i| &tasks.tabs[i]);
+            let tab = i.checked_sub(1).map(|i| visible[i]);
             self.task_tabs.push(TaskTab {
                 rect: Rect::new(
                     strip.x + menu + (i - start) as f32 * width,
@@ -46,7 +51,7 @@ impl WorkspaceLayout {
                     strip.height,
                 ),
                 target: HitTarget::TaskTab(tab.map(|t| t.id)),
-                label: tab.map_or_else(|| "Workspace".into(), |t| t.name.clone()),
+                label: tab.map_or_else(|| "Workspace".into(), |t| state.task_title(t)),
                 selected: i == selected,
             });
         }

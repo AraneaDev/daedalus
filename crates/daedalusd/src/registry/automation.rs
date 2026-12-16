@@ -189,6 +189,9 @@ impl Registry {
                         {
                             registry.run_rules(at, *pane_id, "blocked", None).await;
                         }
+                        if let ServerEvent::PaneExited { pane_id, exit_code } = &*event {
+                            registry.observe_exit(*pane_id, *exit_code).await;
+                        }
                         registry.observe_helpers(&event).await;
                     }
                     Observation::Program(source, state) => {

@@ -12,6 +12,7 @@ impl DaedalusApp {
         self.state.open_worktree_modal();
         self.state.worktree_modal.repository = Some(repository);
         self.state.worktree_modal.source_branch = source_branch;
+        self.refresh_worktree_preview();
         self.discover_worktrees();
         self.request_redraw();
     }
@@ -29,6 +30,38 @@ impl DaedalusApp {
             worktree.checkout_scroll,
         )
         .1
+    }
+
+    pub(super) fn refresh_worktree_preview(&mut self) {
+        let modal = &mut self.state.worktree_modal;
+        if !self.state.daemon_features.worktree_preview
+            || !modal.open
+            || modal.submitting
+            || self.state.connection != ConnectionState::Connected
+        {
+            return;
+        }
+        let Some(repo_dir) = modal.repository.clone() else {
+            return;
+        };
+        let ticket = modal.begin_preview();
+        let branch = modal.branch_input.trim().to_owned();
+        if branch.is_empty() {
+            return;
+        }
+        let parent = self.preferences.worktree_parent();
+        modal.parent = parent.clone();
+        if !self.send_command(UiCommand::PreviewWorktree {
+            ticket,
+            repo_dir,
+            branch,
+            parent,
+        }) {
+            self.state.worktree_modal.finish_preview(
+                ticket,
+                Err("Could not check the destination. Edit the branch to retry.".into()),
+            );
+        }
     }
 
     pub(super) fn discover_worktrees(&mut self) {
@@ -117,7 +150,25 @@ impl DaedalusApp {
             self.request_redraw();
             return;
         };
+        let modal = &self.state.worktree_modal;
+        let preview = if self.state.daemon_features.worktree_preview {
+            if self.preferences.worktree_parent() != modal.parent {
+                self.refresh_worktree_preview();
+                self.request_redraw();
+                return;
+            }
+            let Some(expected) = modal.destination() else {
+                return;
+            };
+            Some(daedalus_proto::WorktreeDestination {
+                parent: modal.parent.clone(),
+                expected: expected.to_path_buf(),
+            })
+        } else {
+            None
+        };
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
+            preview,
             session: self.state.worktree_modal.session(),
             repo_dir,
             branch,

@@ -463,3 +463,169 @@ test("nested task edits round-trip exact u64 revisions from reads and saves", as
   assert.match(sent[1], /"revision":9007199254740995\b/);
   assert.deepEqual(errors, []);
 });
+
+test("automatic titles follow activity and keep manual names across reload", async (t) => {
+  const tab = task([fixture.pane]);
+  const { page, state } = await launch(t, { ...empty(), tabs: [tab] });
+  page.setDefaultNavigationTimeout(10000);
+  const title = page.locator("#workspace-name");
+  await page.locator("#task-tabs").getByText("Review").click();
+  await organize(page);
+  await page.fill("#task-workspace-title", "My project");
+  await page.click("#task-set-title");
+  await page.reload();
+  await page.getByText("My project", { exact: true }).first().waitFor();
+  assert.equal(await title.textContent(), "My project");
+  assert.equal(state.workspace.name, "Fixture project");
+  Object.assign(state.workspace.panes[0], { cwd: "/fixture/project/ui", status: "busy" });
+  await organize(page);
+  await page.fill("#task-workspace-title", "");
+  await page.click("#task-set-title");
+  await page.locator("#task-tabs").getByText("Review").click();
+  await organize(page);
+  await page.fill("#task-current-name", "");
+  await page.click("#task-rename");
+  await page.reload();
+  await page.locator("#task-tabs").getByText("Agent · ui · Running").waitFor();
+  assert.equal(await title.textContent(), "Agent · ui · Running");
+  assert.equal(state.tasks.tabs[0].name, "Review");
+  await page.locator("#task-tabs").getByText("Agent · ui · Running").click();
+  await organize(page);
+  await page.fill("#task-current-name", "Pinned");
+  await page.click("#task-rename");
+  await page.locator("#task-tabs").getByText("Pinned").waitFor();
+  state.workspace.panes[0].cwd = "/fixture/project/api";
+  await page.reload();
+  await page.locator("#task-tabs").getByText("Pinned").waitFor();
+  assert.equal(await title.textContent(), "Agent · api · Running");
+  state.workspace.panes[0].status = "idle";
+  state.eventGap = true;
+  await title.filter({ hasText: "Fixture project" }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator("#task-tabs").getByText("Pinned").count(), 1);
+});
+
+test("temporary views substitute in place and wake once for this viewer only", async (t) => {
+  const review = task([fixture.pane, secondPane]);
+  const tasks = { ...empty(), tabs: [review] };
+  const expected = structuredClone(tasks);
+  const { page, state, calls, errors } = await launch(t, tasks, [...review.panes, spawnedPane]);
+  const other = await page.context().browser().newPage();
+  other.setDefaultTimeout(5000);
+  await other.goto(page.url() + "#" + "b".repeat(32));
+  await active(other, fixture.pane);
+  await organize(page);
+  await select(page, spawnedPane);
+  await page.click("#task-temporary");
+  await active(page, spawnedPane);
+  await page.locator('[data-task-count="2"][data-active-slot="agent"]').waitFor();
+  await active(other, fixture.pane);
+  await organize(page);
+  await page.click("#task-return");
+  await active(page, fixture.pane);
+  const tab = '#task-tabs [data-id="' + review.id + '"]';
+  const refresh = () => page.evaluate(() => refreshWorkspace(true));
+  await organize(page);
+  await page.click("#task-hide");
+  await active(page, spawnedPane);
+  assert.equal(await page.locator(tab).count(), 0);
+  assert.equal(await other.locator(tab).count(), 1);
+  state.workspace.panes[1].tab_activity = { attention_seq: 1, working_frame: null };
+  await refresh();
+  await page.locator(tab).waitFor();
+  await active(page, spawnedPane);
+  await page.click(tab);
+  await organize(page);
+  await page.click("#task-hide");
+  await refresh();
+  assert.equal(await page.locator(tab).count(), 0);
+  assert.deepEqual(state.tasks, expected);
+  assert(!calls.some(({ request }) => request.action?.startsWith("terminal.save_")));
+  assert.deepEqual(errors, []);
+});
+
+test("temporary view handles lost return targets and agent terminal wake", async (t) => {
+  const { page, state, errors } = await launch(t, empty());
+  await organize(page);
+  await page.click("#task-hide");
+  await active(page, secondPane);
+  assert.equal(await page.getByTestId("terminal-" + fixture.pane).count(), 0);
+  state.workspace.panes[0].tab_activity = { attention_seq: 1, working_frame: null };
+  await page.evaluate(() => refreshWorkspace(true));
+  await page.getByTestId("terminal-" + fixture.pane).waitFor();
+  await active(page, secondPane);
+  await organize(page);
+  await select(page, fixture.pane);
+  await page.click("#task-temporary");
+  await active(page, fixture.pane);
+  state.workspace.panes.pop();
+  await page.evaluate(() => refreshWorkspace(true));
+  await active(page, fixture.pane);
+  await organize(page);
+  assert.equal(await page.locator("#task-return").isVisible(), false);
+  assert.deepEqual(errors, []);
+});
+
+test("move a running shell to a workspace on this machine", async (t) => {
+  const destination = crypto.randomUUID();
+  const { page, calls, errors } = await start(t, userWorkspace, async (page, state) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    state.tasks = empty();
+    const target = { ...userWorkspace, name: "Other", id: destination, panes: [] };
+    state.workspaces = [state.workspace, target];
+    state.moveShell = ({ pane_id }) => {
+      const pane = state.workspace.panes.find(({ id }) => id === pane_id);
+      state.workspace = { ...state.workspace, panes: state.workspace.panes.filter((item) => item !== pane) };
+      state.workspaces = [state.workspace, { ...target, panes: [{ ...pane, workspace_id: destination }] }];
+      state.tasks = { ...state.tasks, revision: 2 };
+      return { tasks: state.tasks, trees: {} };
+    };
+  });
+  await organize(page);
+  await select(page, secondPane);
+  assert(await page.locator("#task-transfer").isHidden());
+  await select(page, fixture.pane);
+  await page.selectOption("#task-workspace", destination);
+  await page.click("#task-transfer");
+  await active(page, secondPane);
+  const moves = calls.filter(({ request }) => request.action === "terminal.move_pane");
+  assert.equal(moves.length, 1);
+  assert.deepEqual(moves[0].request, { action: "terminal.move_pane", workspace_id: fixture.workspace,
+    pane_id: fixture.pane, revision: 1, destination, destination_revision: 1 });
+  assert.deepEqual(errors, []);
+});
+
+test("terminal labels filter live and finished records without relaunch", async (t) => {
+  const { page, state, calls, errors } = await start(t, userWorkspace, async (_page, state) => {
+    state.tasks = empty();
+    state.records = { revision: 1, labels: {}, finished: [
+      { pane_id: secondPane, role: "runner", code: 4, kept: false, labels: ["Regression"] },
+    ] };
+  });
+  await organize(page);
+  await page.fill("#task-labels", "Build, Local");
+  await page.click("#task-save-labels");
+  await poll(() => state.records.labels[fixture.pane]?.length === 2);
+  await organize(page);
+  await page.locator("#terminal-records").waitFor();
+  await page.fill("#task-search", "local");
+  assert.equal(await page.locator("#task-panes option").count(), 1);
+  await page.fill("#task-search", "regression");
+  assert.equal(await page.locator("#task-panes option").count(), 0);
+  assert.equal(await page.inputValue("#task-record-labels"), "Regression");
+  await page.fill("#task-record-labels", "Verified, Archived");
+  await page.click("#task-save-record-labels");
+  await poll(() => state.records.finished[0].labels[0] === "Verified");
+  assert.deepEqual(state.records.labels[fixture.pane], ["Build", "Local"]);
+  await organize(page);
+  await page.fill("#task-search", "archived");
+  await page.click("#task-retain");
+  await poll(() => state.records.finished[0].kept);
+  await organize(page);
+  await page.getByRole("button", { name: "Release record" }).click();
+  await poll(() => !state.records.finished[0].kept);
+  await organize(page);
+  await page.click("#task-forget");
+  await poll(() => state.records.finished.length === 0);
+  assert(!calls.some(({ request }) => ["terminal.close", "terminal.spawn", "recovery.open"].includes(request.action)));
+  assert.deepEqual(errors, []);
+});

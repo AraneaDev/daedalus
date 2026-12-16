@@ -4,6 +4,7 @@ const knownReads = new Set([
   "automation.status", "recovery.list", "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
   "client.sessions.list", "client.request.status",
   "worktree.list", "setup.inspect",
+  "terminal.records",
   "terminal.task_trees", "terminal.tasks", "terminal.snapshot", "terminal.updates", "terminal.scrollback", "terminal.scrollback_at", "terminal.search",
   "terminal.failure_trace", "terminal.preview_image", "files.list", "files.preview", "changes.list", "changes.diff",
   "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",

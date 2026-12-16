@@ -574,10 +574,19 @@ impl Registry {
             spawned.launch_preset = manifest_preset.map(str::to_owned);
         }
 
+        let movable_shell = role == PaneRole::Agent
+            && spawned.launch_preset.as_deref() == Some("shell")
+            && kind == PaneInstallKind::Extra
+            && command.is_none()
+            && assignment.is_none()
+            && preset.is_none()
+            && recovery
+                .as_ref()
+                .is_none_or(|saved| saved.assignment_id.is_none());
         let command_launch = command
             .filter(|_| matches!(role, PaneRole::Runner | PaneRole::Agent))
             .map(|argv| (argv, cwd.clone()));
-        let handle = PaneHandle::spawn_journaled(
+        let mut handle = PaneHandle::spawn_journaled(
             workspace_id,
             pane_id,
             role,
@@ -590,6 +599,7 @@ impl Registry {
             (role == PaneRole::Runner).then(|| self.runner_completions.clone()),
         )
         .with_assignment(assignment);
+        handle.movable_shell = movable_shell;
 
         let handle = if let Some(saved) = &recovery {
             handle.recovered(saved.assignment_id.clone(), saved.name.clone())
@@ -613,6 +623,9 @@ impl Registry {
             };
             let mut panes = self.panes.write().await;
             if let Some(old) = recovery.as_ref().map(|saved| saved.id).or(old_pane_id) {
+                if let Some(previous) = panes.get(&old) {
+                    ws.recovery.capture_exit(previous);
+                }
                 ws.recovery.update_task_pane(old, Some(pane_id));
             }
             let previous = old_pane_id.and_then(|old| {
@@ -656,6 +669,7 @@ impl Registry {
                 ws.recovery.panes.push(saved);
                 ws.pane_ids.push(pane_id);
             }
+            ws.recovery.capture_exit(&handle);
             ws.default_panes.record_install(role, kind);
             panes.insert(pane_id, handle);
             previous
@@ -694,14 +708,19 @@ impl Registry {
     pub async fn close_pane(&self, pane_id: PaneId) -> Result<(), ProtoError> {
         let workspace_id = self.get_pane(pane_id).await?.workspace_id();
         let lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
-        self.close_pane_locked(pane_id, lifecycle).await
+        self.close_pane_locked(workspace_id, pane_id, lifecycle)
+            .await
     }
 
     pub(super) async fn close_pane_locked(
         &self,
+        workspace_id: WorkspaceId,
         pane_id: PaneId,
         _lifecycle: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(), ProtoError> {
+        if self.get_pane(pane_id).await?.workspace_id() != workspace_id {
+            return Err(ProtoError::PaneNotFound(pane_id));
+        }
         let handle = self
             .panes
             .write()
@@ -715,6 +734,7 @@ impl Registry {
             .get_mut(&handle.workspace_id())
         {
             ws.pane_ids.retain(|id| *id != pane_id);
+            ws.recovery.capture_exit(&handle);
             ws.recovery.remove(pane_id);
         }
         self.notify_membership();

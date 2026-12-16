@@ -866,6 +866,8 @@ impl SettingsDialog {
             return match c {
                 PreferenceTheme | PreferenceAgent | PreferenceFont | ApplyPreferenceFont => true,
                 PreferenceSidebarPanel(_) => true,
+                ChooseWorktreeParent => self.profile_preferences.worktree_preview,
+                ResetWorktreeParent => self.profile_preferences.worktree_parent.is_some(),
                 ChoosePreferenceTheme(_) | ChoosePreferenceAgent(_) => {
                     self.picker_trigger() == c.picker()
                 }

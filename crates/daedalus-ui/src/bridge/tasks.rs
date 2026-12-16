@@ -23,6 +23,9 @@ pub(super) async fn execute(
     use ActionRequest::*;
     let workspace_id = match &request {
         TerminalTasks { workspace_id }
+        | TerminalMovePane { workspace_id, .. }
+        | TerminalRecords { workspace_id }
+        | TerminalSaveRecords { workspace_id, .. }
         | TerminalTaskTrees { workspace_id }
         | TerminalSaveTaskTrees { workspace_id, .. }
         | TerminalSaveTasks { workspace_id, .. }
@@ -30,7 +33,22 @@ pub(super) async fn execute(
         _ => return Err(typed_actions::unexpected(request.id())),
     };
     let shell = matches!(request, TerminalNewShell { .. });
+    let records = matches!(request, TerminalRecords { .. } | TerminalSaveRecords { .. });
+    let saved = matches!(request, TerminalSaveRecords { .. });
     let reply = split_rpc_error(conn.action(request).await)?;
+    if records {
+        let result = reply.and_then(|value| match value {
+            ActionValue::Records(records) => Ok(records),
+            _ => Err("Unexpected terminal records response.".into()),
+        });
+        sink.emit(UiEvent::TerminalRecords {
+            workspace_id,
+            navigation,
+            saved,
+            result,
+        });
+        return Ok(());
+    }
     if shell {
         let result = match reply {
             Ok(ActionValue::Rpc(payload)) => match *payload {

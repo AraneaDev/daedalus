@@ -76,7 +76,11 @@ impl WorkspaceControls {
                     .rows
                     .entry(workspace.id)
                     .or_insert_with(|| next_control_group(serial));
-                let label = workspace_display_label(workspace, &state.workspaces);
+                let mut label = workspace_display_label(workspace, &state.workspaces);
+                let title = state.workspace_title(workspace);
+                if title != workspace.name {
+                    label = format!("{title} · {label}");
+                }
                 let mut option = named(Role::ListBoxOption, &label);
                 option.set_selected(state.active_workspace_id == Some(workspace.id));
                 let mut description = workspace_branch_label(workspace)

@@ -122,6 +122,8 @@ impl SavedLayout {
                 let mut tasks = ws.tasks;
                 tasks.revision = entry.recovery.tasks.revision.saturating_add(1);
                 entry.recovery = Recovery {
+                    records: entry.recovery.records,
+                    observed_exits: Default::default(),
                     trees: ws.trees,
                     tasks,
                     history_enabled: false,

@@ -557,10 +557,11 @@ async fn handle_command(
             )
             .await?;
         }
-        UiCommand::DiscoverWorktrees { .. } => {
+        UiCommand::PreviewWorktree { .. } | UiCommand::DiscoverWorktrees { .. } => {
             unreachable!("worktree discovery uses a separate session lane")
         }
         UiCommand::CreateWorktreeWorkspace {
+            preview,
             session,
             repo_dir,
             branch,
@@ -571,6 +572,7 @@ async fn handle_command(
                 conn,
                 sink,
                 session,
+                preview,
                 repo_dir,
                 branch,
                 intent,

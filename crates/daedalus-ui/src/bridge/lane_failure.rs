@@ -34,6 +34,9 @@ pub(super) enum LaneFailure {
         workspace_id: WorkspaceId,
         ticket: Uuid,
     },
+    WorktreePreview {
+        ticket: u64,
+    },
     Worktrees {
         session: u64,
     },
@@ -127,6 +130,10 @@ impl LaneFailure {
                 workspace_id,
                 ticket,
                 result: Err(daedalus_proto::board_copy::TERMINAL_READ_FAILED.into()),
+            },
+            Self::WorktreePreview { ticket } => UiEvent::WorktreePreview {
+                ticket,
+                result: Err("Worktree preview failed. Edit the branch to retry.".into()),
             },
             Self::Worktrees { session } => UiEvent::WorktreesDiscovered {
                 session,
