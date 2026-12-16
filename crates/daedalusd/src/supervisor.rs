@@ -207,8 +207,7 @@ struct CommandIdentity<'a> {
     agent_token: Option<&'a str>,
 }
 
-/// Builds the pane command for the isolation mode, with the pane identity and caller
-/// environment layered under the launch spec's own variables. Also returns the systemd unit.
+/// Builds the pane command and optional systemd unit for the isolation mode.
 fn build_command(
     mode: IsolationMode,
     identity: CommandIdentity<'_>,
@@ -219,7 +218,6 @@ fn build_command(
     let CommandIdentity {
         workspace_id,
         pane_id,
-        role,
         ..
     } = identity;
     let (mut cmd, systemd_unit) = match mode {
@@ -261,22 +259,31 @@ fn build_command(
         }
     };
 
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("DAEDALUS_WORKSPACE_ID", workspace_id.to_string());
-    cmd.env("DAEDALUS_PANE_ID", pane_id.to_string());
-    cmd.env("DAEDALUS_PANE_ROLE", role.to_string());
-    // The daemon's own token never reaches a pane; an agent pane gets one that only reaches
-    // agent and plan actions in this workspace.
-    if let Some(token) = identity.agent_token {
-        cmd.env("DAEDALUS_AUTH_TOKEN", token);
-    }
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    for (k, v) in &launch.extra_env {
-        cmd.env(k, v);
-    }
+    configure_pane_env(&mut cmd, identity, env, &launch.extra_env);
     Ok((cmd, systemd_unit))
+}
+
+fn configure_pane_env(
+    cmd: &mut CommandBuilder,
+    identity: CommandIdentity<'_>,
+    env: &HashMap<String, String>,
+    extra_env: &HashMap<String, String>,
+) {
+    cmd.env("TERM", "xterm-256color");
+    for (k, v) in env.iter().chain(extra_env) {
+        cmd.env(k, v);
+    }
+
+    // CommandBuilder inherits the parent environment. Reserve pane identity and
+    // credentials after both overlays, including case variants on Windows.
+    cmd.env("DAEDALUS_WORKSPACE_ID", identity.workspace_id.to_string());
+    cmd.env("DAEDALUS_PANE_ID", identity.pane_id.to_string());
+    cmd.env("DAEDALUS_PANE_ROLE", identity.role.to_string());
+    if let (PaneRole::Agent, Some(token)) = (identity.role, identity.agent_token) {
+        cmd.env("DAEDALUS_AUTH_TOKEN", token);
+    } else {
+        cmd.env_remove("DAEDALUS_AUTH_TOKEN");
+    }
 }
 
 /// Names the launch preset a pane started with, for agents and direct Cargo runners.
@@ -574,7 +581,7 @@ mod tests {
         assert_eq!(key.verify(&token), Some(workspace_id));
         assert!(!token.contains("daemon secret"));
         for role in [PaneRole::Service, PaneRole::Runner] {
-            assert_eq!(env_for(role), None, "{role:?}");
+            assert!(env_for(role).is_none(), "{role:?}");
         }
         assert_eq!(
             Supervisor::with_mode(IsolationMode::PgidFallback)
@@ -582,6 +589,69 @@ mod tests {
             None,
             "a daemon without a token has nothing to scope"
         );
+    }
+
+    #[test]
+    fn pane_identity_and_token_override_inherited_and_launch_environment() {
+        use std::ffi::OsStr;
+
+        let workspace_id = WorkspaceId::new();
+        let pane_id = PaneId::new();
+        let token_key = if cfg!(windows) {
+            "Daedalus_Auth_Token"
+        } else {
+            "DAEDALUS_AUTH_TOKEN"
+        };
+        let empty = HashMap::new();
+        let caller = HashMap::from([
+            (token_key.into(), "caller".into()),
+            ("DAEDALUS_WORKSPACE_ID".into(), "other".into()),
+            ("CUSTOM_ENV".into(), "caller".into()),
+        ]);
+        let launch = HashMap::from([
+            (token_key.into(), "launch".into()),
+            ("DAEDALUS_PANE_ID".into(), "other".into()),
+            ("DAEDALUS_PANE_ROLE".into(), "other".into()),
+            ("CUSTOM_ENV".into(), "launch".into()),
+        ]);
+        for (role, token, expected) in [
+            (PaneRole::Service, None, None),
+            (PaneRole::Runner, None, None),
+            (PaneRole::Service, Some("scoped"), None),
+            (PaneRole::Runner, Some("scoped"), None),
+            (PaneRole::Agent, None, None),
+            (PaneRole::Agent, Some("scoped"), Some("scoped")),
+        ] {
+            let identity = CommandIdentity {
+                workspace_id,
+                pane_id,
+                role,
+                agent_token: token,
+            };
+            for (env, extra) in [(&empty, &empty), (&caller, &empty), (&caller, &launch)] {
+                let mut cmd = CommandBuilder::new("shell");
+                cmd.env_clear();
+                cmd.env(token_key, "parent");
+                configure_pane_env(&mut cmd, identity, env, extra);
+                assert_eq!(cmd.get_env("DAEDALUS_AUTH_TOKEN"), expected.map(OsStr::new));
+                #[cfg(windows)]
+                assert_eq!(cmd.get_env(token_key), expected.map(OsStr::new));
+                for (key, value) in [
+                    ("DAEDALUS_WORKSPACE_ID", workspace_id.to_string()),
+                    ("DAEDALUS_PANE_ID", pane_id.to_string()),
+                    ("DAEDALUS_PANE_ROLE", role.to_string()),
+                ] {
+                    assert_eq!(cmd.get_env(key), Some(OsStr::new(&value)));
+                }
+                assert_eq!(
+                    cmd.get_env("CUSTOM_ENV"),
+                    extra
+                        .get("CUSTOM_ENV")
+                        .or_else(|| env.get("CUSTOM_ENV"))
+                        .map(OsStr::new)
+                );
+            }
+        }
     }
 
     #[test]
