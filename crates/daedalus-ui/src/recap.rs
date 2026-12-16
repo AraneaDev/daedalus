@@ -218,6 +218,7 @@ mod tests {
     #[test]
     fn recognizable_prompts_and_echoed_commands_do_not_become_quotes() {
         let row = |text: &str| GridRow {
+            images: Vec::new(),
             links: Vec::new(),
             wraps: false,
             wrap_column: None,

@@ -42,7 +42,7 @@ pub use runtime_paths::{
 };
 pub use terminal_grid::{
     Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds,
-    MouseTracking, SearchMatch, SearchSpan, TerminalModes,
+    InlineImage, MouseTracking, SearchMatch, SearchSpan, TerminalModes,
 };
 pub use types::{
     AgentState, ContainerHealth, CustomAction, ExternalStatus, FailureTrace, GitWorkspaceStatus,

@@ -4,6 +4,7 @@ require("./browser/diagnostics.cjs");
 require("./browser/workspace-setup.cjs");
 require("./browser/terminal-interaction.cjs");
 require("./browser/terminal-history.cjs");
+require("./browser/terminal-images.cjs");
 require("./browser/workspace-activity.cjs");
 require("./browser/recovery.cjs");
 require("./browser/worktree-lifecycle.cjs");

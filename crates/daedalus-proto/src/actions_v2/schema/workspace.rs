@@ -267,12 +267,22 @@ record!(LinkSpan {
     url: String,
 });
 
+record!(InlineImage {
+    id: u32,
+    col: u16,
+    cols: u16,
+    rows: u16,
+    row_offset: u16,
+    png: String,
+});
+
 record!(GridRow {
     wraps: bool,
     row_index: u16,
     abs_row: u64,
     cells: Vec<Cell>,
 } optional {
+    images: Vec<InlineImage>,
     links: Vec<LinkSpan>,
     wrap_column: u16,
 });

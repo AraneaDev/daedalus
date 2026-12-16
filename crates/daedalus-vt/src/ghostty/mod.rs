@@ -22,6 +22,7 @@ const FIRST_ALTERNATE_ROW: u64 = 1 << 52;
 const MAX_EXACT_ROW: u64 = (1 << 53) - 1;
 
 pub struct GhosttyVt {
+    graphics: crate::graphics::Graphics,
     terminal: Terminal,
     modes: crate::terminal_modes::ModeObserver,
     info: Info,
@@ -44,6 +45,7 @@ impl GhosttyVt {
         let terminal = Terminal::new(config.cols, config.rows, config.scrollback_limit.max(1));
         let info = terminal.info();
         Self {
+            graphics: Default::default(),
             terminal,
             modes: crate::terminal_modes::ModeObserver::new(),
             info,
@@ -90,6 +92,7 @@ impl GhosttyVt {
     fn row(&self, y: usize, index: usize) -> GridRow {
         let (wraps, links) = self.terminal.row_links(y as u32, self.info.cols);
         GridRow {
+            images: Vec::new(),
             links,
             wraps,
             wrap_column: self.wrap_column(y as u32, wraps),
@@ -177,10 +180,8 @@ impl GhosttyVt {
         }
         debug_assert!(self.next_alternate_row <= MAX_EXACT_ROW);
     }
-}
 
-impl VtEngine for GhosttyVt {
-    fn feed(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
+    fn feed_plain(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
         for chunk in bytes.chunks(256) {
             let mut start = 0;
             for split in self.modes.feed(chunk) {
@@ -209,6 +210,15 @@ impl VtEngine for GhosttyVt {
             }
         }
         self.terminal.take_events()
+    }
+}
+
+impl VtEngine for GhosttyVt {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
+        let mut graphics = std::mem::take(&mut self.graphics);
+        let events = graphics.feed(self, bytes, Self::feed_plain);
+        self.graphics = graphics;
+        events
     }
 
     fn resize(&mut self, cols: u16, rows: u16) {
@@ -269,10 +279,11 @@ impl VtEngine for GhosttyVt {
             count,
             |_| usize::from(self.info.cols),
         );
-        let rows = range
+        let mut rows: Vec<_> = range
             .enumerate()
             .map(|(index, y)| self.row(first + y, index))
             .collect();
+        self.graphics.render(&mut rows, self.info.alternate);
         (rows, bounds)
     }
 
@@ -295,13 +306,14 @@ impl VtEngine for GhosttyVt {
     }
 
     fn take_dirty_delta(&mut self, pane_id: PaneId, seq: u64) -> Option<GridDelta> {
-        if !std::mem::take(&mut self.changed) {
+        let changed = self.graphics.changed();
+        if !std::mem::take(&mut self.changed) && !changed {
             return None;
         }
         let snapshot = self.snapshot(pane_id, seq);
         let old = self.emitted.replace(snapshot);
         let new = self.emitted.as_ref()?;
-        let dirty_rows: Vec<_> = new
+        let mut dirty_rows: Vec<_> = new
             .rows_data
             .iter()
             .filter(|row| {
@@ -311,7 +323,8 @@ impl VtEngine for GhosttyVt {
             })
             .cloned()
             .collect();
-        if dirty_rows.is_empty()
+        if !changed
+            && dirty_rows.is_empty()
             && old.as_ref().is_some_and(|old| {
                 old.terminal_modes == new.terminal_modes
                     && old.cursor == new.cursor
@@ -322,6 +335,9 @@ impl VtEngine for GhosttyVt {
             })
         {
             return None;
+        }
+        if changed || self.graphics.placed() {
+            dirty_rows.clone_from(&new.rows_data);
         }
         Some(GridDelta {
             terminal_modes: new.terminal_modes,

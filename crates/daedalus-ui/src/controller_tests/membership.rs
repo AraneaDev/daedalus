@@ -199,6 +199,7 @@ fn membership_reconciles_new_panes_without_stealing_focus_or_resetting_other_gri
         rows: 25,
         cursor: Default::default(),
         rows_data: vec![GridRow {
+            images: Vec::new(),
             row_index: 0,
             abs_row: 0,
             cells: vec![Cell {

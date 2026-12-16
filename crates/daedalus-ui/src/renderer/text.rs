@@ -1390,6 +1390,7 @@ mod tests {
     #[test]
     fn build_row_spans_coalesces_adjacent_cells_and_skips_wide_continuations() {
         let row = GridRow {
+            images: Vec::new(),
             links: Vec::new(),
             wraps: false,
             wrap_column: None,

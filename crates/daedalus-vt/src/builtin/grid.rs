@@ -726,6 +726,7 @@ impl Grid {
             .iter()
             .enumerate()
             .map(|(i, row)| GridRow {
+                images: Vec::new(),
                 wraps: row.wrap_column.is_some(),
                 wrap_column: row.wrap_column,
                 links: row.links.clone(),
@@ -794,6 +795,7 @@ impl Grid {
             .map(|(index, source)| {
                 let row = row_at(source);
                 GridRow {
+                    images: Vec::new(),
                     wraps: row.wrap_column.is_some(),
                     wrap_column: row.wrap_column,
                     links: row.links.clone(),
@@ -807,11 +809,25 @@ impl Grid {
     }
 
     pub fn take_dirty_delta(&mut self, pane_id: PaneId, seq: u64) -> Option<GridDelta> {
+        self.delta_with_graphics(pane_id, seq, false, false)
+    }
+
+    pub(super) fn delta_with_graphics(
+        &mut self,
+        pane_id: PaneId,
+        seq: u64,
+        changed: bool,
+        placed: bool,
+    ) -> Option<GridDelta> {
+        if changed || (placed && self.dirty.contains(&true)) {
+            self.dirty.fill(true);
+        }
         let mut dirty_rows = Vec::new();
         for (i, is_dirty) in self.dirty.iter_mut().enumerate() {
             if *is_dirty {
                 *is_dirty = false;
                 dirty_rows.push(GridRow {
+                    images: Vec::new(),
                     wraps: self.viewport[i].wrap_column.is_some(),
                     wrap_column: self.viewport[i].wrap_column,
                     links: self.viewport[i].links.clone(),

@@ -618,14 +618,9 @@ test("Agent Board shows a lead's agent request in Needs you and starts, changes 
   const [started] = teamCalls(calls, "agent.request.start");
   assert.deepEqual([started.request, started.agent, started.cols, started.rows], [docsRequest.id, null, 80, 24]);
   await requestRow(board, docsRequest).waitFor({ state: "detached" });
-  // The next row takes focus once the board has drawn it, which can be a frame after.
+  // The refresh can replace the row before focus settles. Resolve the current button.
   await requestRow(board, reviewRequest).getByRole("button", { name: requestLabels.change, exact: true })
-    .evaluate((node) => new Promise((ready, fail) => {
-      const started = performance.now();
-      const check = () => node === document.activeElement ? ready()
-        : performance.now() - started > 2000 ? fail(new Error("Change… never took focus")) : requestAnimationFrame(check);
-      check();
-    }));
+    .and(page.locator(":focus")).waitFor();
 
   // Decline asks for an optional reason on the row; Escape puts the row back with focus on Decline.
   const review = requestRow(board, reviewRequest);

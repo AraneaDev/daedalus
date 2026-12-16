@@ -977,6 +977,9 @@ button[data-role="runner"] { --role-color: var(--runner); }
 }
 #screen[data-mouse="true"] { cursor: default; }
 .terminal-row { display: block; height: calc(1em * var(--terminal-line, 1.35)); width: max-content; min-width: 100%; }
+.terminal-row:has(.terminal-image) { position: relative; }
+.terminal-image { position: absolute; top: 0; overflow: clip; pointer-events: none; user-select: none; }
+.terminal-image canvas { position: absolute; left: 0; }
 .terminal-cells { display: inline-block; height: 100%; vertical-align: top; white-space: pre; }
 .terminal-cells[data-adaptive-ink] { color: var(--terminal-run-ink); }
 .terminal-cells.fixed-cell { width: calc(var(--cells) * 1ch * var(--terminal-width, 1)); }

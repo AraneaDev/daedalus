@@ -37,6 +37,7 @@ pub(super) fn collect_pane_quads(
             border_w,
         };
         grid.backgrounds(quads);
+        super::inline_image::draw(quads, grid.rows, pane_rect.viewport, cell_size);
         if let Some(search) = &state.search
             && search.pane_id == pane.summary.id
             && !search.matches.is_empty()

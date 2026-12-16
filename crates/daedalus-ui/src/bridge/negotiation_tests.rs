@@ -1030,6 +1030,7 @@ async fn bounded_scrollback_reaches_the_same_oldest_rows_on_current_and_older_da
             page: expected_page,
             rows: (0..count)
                 .map(|row_index| GridRow {
+                    images: Vec::new(),
                     row_index,
                     abs_row: first + u64::from(row_index),
                     wraps: false,

@@ -10,6 +10,7 @@ ghostty-vt = ["dep:cc", "dep:pkg-config"]
 
 [dependencies]
 base64 = "0.23"
+png = "0.18"
 daedalus-proto = { path = "../daedalus-proto" }
 unicode-width = "0.2.3"
 vte.workspace = true

@@ -1236,6 +1236,7 @@ test("Agent Board Tasks refresh reports whether its goal plans were refreshed", 
   assert(await refresh.evaluate((button) => button === document.activeElement));
   state.planReadError = "";
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("workbench:events", { detail: { gap: true, events: [] } })));
+  await page.evaluate(() => window.boardView.planRead);
   await board.getByText("Could not refresh goal plans · Goal plan read failed", { exact: true })
     .waitFor({ state: "hidden" });
   assert.equal(await feedback.textContent(), "");

@@ -2141,6 +2141,7 @@ mod tests {
         let mut state = agent_workspace();
         let pane_id = state.focused_pane_id().unwrap();
         let row = |index, abs_row, text: &str, wraps| GridRow {
+            images: Vec::new(),
             row_index: index,
             abs_row,
             wraps,

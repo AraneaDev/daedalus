@@ -41,6 +41,7 @@ mod tests {
     #[test]
     fn wrapped_and_labeled_links_use_the_displayed_rows() {
         let row = |text: &str, wraps| GridRow {
+            images: Vec::new(),
             row_index: 0,
             abs_row: 0,
             wraps,
@@ -284,6 +285,7 @@ mod tests {
             },
         ];
         let row = GridRow {
+            images: Vec::new(),
             links: Vec::new(),
             wraps: false,
             wrap_column: None,

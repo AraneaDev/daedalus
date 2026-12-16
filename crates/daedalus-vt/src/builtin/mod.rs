@@ -15,6 +15,7 @@ const MAX_OSC_BYTES: usize = 16 * 1024;
 const OSC_FIELD_CAP: usize = 16;
 
 pub struct BuiltinVt {
+    graphics: crate::graphics::Graphics,
     parser: Parser<MAX_OSC_BYTES>,
     state: PerformerState,
 }
@@ -28,6 +29,7 @@ struct PerformerState {
 impl BuiltinVt {
     pub fn new(config: VtConfig) -> Self {
         Self {
+            graphics: Default::default(),
             parser: Parser::default(),
             state: PerformerState {
                 grid: Grid::new(config.cols, config.rows, config.scrollback_limit),
@@ -40,12 +42,19 @@ impl BuiltinVt {
     pub fn row_text_range(&self, abs_row: u64, start_col: u16, end_col: Option<u16>) -> String {
         self.state.grid.row_text_range(abs_row, start_col, end_col)
     }
+
+    fn feed_plain(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
+        crate::advance_parser(&mut self.parser, &mut self.state, bytes);
+        std::mem::take(&mut self.state.pending_events)
+    }
 }
 
 impl VtEngine for BuiltinVt {
     fn feed(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
-        crate::advance_parser(&mut self.parser, &mut self.state, bytes);
-        std::mem::take(&mut self.state.pending_events)
+        let mut graphics = std::mem::take(&mut self.graphics);
+        let events = graphics.feed(self, bytes, Self::feed_plain);
+        self.graphics = graphics;
+        events
     }
 
     fn resize(&mut self, cols: u16, rows: u16) {
@@ -53,7 +62,12 @@ impl VtEngine for BuiltinVt {
     }
 
     fn snapshot(&self, pane_id: PaneId, seq: u64) -> GridSnapshot {
-        self.state.grid.snapshot(pane_id, seq)
+        let mut snapshot = self.state.grid.snapshot(pane_id, seq);
+        self.graphics.render(
+            &mut snapshot.rows_data,
+            self.terminal_modes().alternate_screen,
+        );
+        snapshot
     }
 
     fn terminal_modes(&self) -> daedalus_proto::TerminalModes {
@@ -77,7 +91,10 @@ impl VtEngine for BuiltinVt {
         offset_from_bottom: usize,
         count: usize,
     ) -> (Vec<GridRow>, Option<HistoryPageBounds>) {
-        self.state.grid.scrollback_page(offset_from_bottom, count)
+        let (mut rows, bounds) = self.state.grid.scrollback_page(offset_from_bottom, count);
+        self.graphics
+            .render(&mut rows, self.terminal_modes().alternate_screen);
+        (rows, bounds)
     }
 
     fn history_offset_at(&self, abs_row: u64, count: usize) -> Option<usize> {
@@ -89,7 +106,16 @@ impl VtEngine for BuiltinVt {
     }
 
     fn take_dirty_delta(&mut self, pane_id: PaneId, seq: u64) -> Option<GridDelta> {
-        self.state.grid.take_dirty_delta(pane_id, seq)
+        let changed = self.graphics.changed();
+        let mut delta =
+            self.state
+                .grid
+                .delta_with_graphics(pane_id, seq, changed, self.graphics.placed())?;
+        self.graphics.render(
+            &mut delta.dirty_rows,
+            self.terminal_modes().alternate_screen,
+        );
+        Some(delta)
     }
 
     fn slice_plain_text(&self, start_abs_row: u64, end_abs_row: u64) -> String {

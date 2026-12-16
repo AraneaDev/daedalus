@@ -12,6 +12,7 @@ fn clicked_links_follow_the_scrollback_view_and_remote_host_boundary() {
     w.app
         .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
     let row = |text: &str| GridRow {
+        images: Vec::new(),
         row_index: 0,
         abs_row: 0,
         wraps: false,
@@ -57,6 +58,7 @@ fn clicked_workspace_png_requests_preview_from_the_daemon() {
     w.app.state.set_workspaces(vec![ws]);
     w.app.state.remote_host = Some("build-host".into());
     let row = |index, text: &str| GridRow {
+        images: Vec::new(),
         row_index: index,
         abs_row: u64::from(index),
         wraps: index == 0,
@@ -510,6 +512,7 @@ fn terminal_dimensions_retry_rejected_commands_and_drag_selection_uses_absolute_
         scrollback_len: 50,
         rows_data: (0..agent.rows)
             .map(|row| GridRow {
+                images: Vec::new(),
                 links: Vec::new(),
                 wraps: false,
                 wrap_column: None,
@@ -572,6 +575,7 @@ fn terminal_mouse_reports_live_clicks_and_shift_preserves_selection() {
         history_generation: 0,
         scrollback_len: 0,
         rows_data: vec![GridRow {
+            images: Vec::new(),
             links: Vec::new(),
             wraps: false,
             wrap_column: None,
@@ -767,6 +771,7 @@ fn daemon_activity_updates_the_visible_workspace_and_invalidates_a_search_when_h
             rows: 24,
             cursor: Default::default(),
             dirty_rows: vec![GridRow {
+                images: Vec::new(),
                 links: Vec::new(),
                 wraps: false,
                 wrap_column: None,

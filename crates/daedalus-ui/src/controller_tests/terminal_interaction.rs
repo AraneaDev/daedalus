@@ -9,6 +9,7 @@ fn image_preview_accepts_one_soft_wrapped_path_and_rejects_a_hard_break() {
     let pane = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
     let row = |index, wraps, text: &str| GridRow {
+        images: Vec::new(),
         row_index: index,
         abs_row: u64::from(index) * 2,
         wraps,
@@ -239,6 +240,7 @@ fn terminal_gestures_retire_when_the_screen_generation_or_tab_changes() {
             .state
             .select_session(workspace, PaneRole::Agent, first);
         let row = |text: &str| GridRow {
+            images: Vec::new(),
             row_index: 0,
             abs_row: 0,
             wraps: false,
@@ -582,6 +584,7 @@ fn double_click_selects_the_wrapped_png_path_through_unused_padding() {
     let pane_id = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
     let row = |index, abs_row, text: &str, wrap_column: Option<u16>| GridRow {
+        images: Vec::new(),
         row_index: index,
         abs_row,
         wraps: wrap_column.is_some(),
@@ -653,6 +656,7 @@ fn stationary_hover_tracks_a_terminal_link_update_without_sending_pty_motion() {
     let pane_id = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
     let row = |url: &str| GridRow {
+        images: Vec::new(),
         abs_row: 20,
         row_index: 0,
         wraps: false,
@@ -741,6 +745,7 @@ fn linked_png_preview_preserves_terminal_focus_selection_and_scroll() {
     view.requested_scroll_offset = 4;
     view.selection = Some(selection);
     view.scrolled_rows = Some(vec![GridRow {
+        images: Vec::new(),
         row_index: 0,
         abs_row: 3,
         wraps: false,
@@ -925,6 +930,7 @@ fn selecting_terminal_text_claims_the_size_only_after_a_plain_click() {
     w.app.state.connection = ConnectionState::Connected;
     w.app.state.terminal_resize_ownership = true;
     w.app.state.panes.get_mut(&pane_id).unwrap().viewport_rows = vec![GridRow {
+        images: Vec::new(),
         row_index: 0,
         abs_row: 0,
         wraps: false,
@@ -1367,6 +1373,7 @@ fn keyboard_copy_mode_keeps_wrapped_wide_selections_local() {
     let id = ws.panes[0].id;
     w.app.state.set_workspaces(vec![ws]);
     let row = |index, cells: &[(&str, u8)]| GridRow {
+        images: Vec::new(),
         row_index: index,
         abs_row: u64::from(index) + 10,
         wraps: index == 0,
@@ -1475,6 +1482,7 @@ fn keyboard_copy_mode_clips_to_the_local_pane_after_resize() {
     let pane = w.app.state.panes.get_mut(&id).unwrap();
     pane.viewport_rows = (0..2)
         .map(|row_index| GridRow {
+            images: Vec::new(),
             row_index,
             abs_row: u64::from(row_index),
             wraps: true,
