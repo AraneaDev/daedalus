@@ -460,3 +460,22 @@ fn graphics_animation_lifetime_metadata_updates_all_views_without_ticks() {
         assert!(vt.take_dirty_delta(pane, 4).is_none());
     });
 }
+
+#[test]
+fn graphics_composition_reads_source_row_independently_of_destination() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        // Copy the green bottom pixel of the red/green frame to the top of a blue frame.
+        vt.feed(b"\x1b_Ga=T,i=3,f=24,s=1,v=2,C=1;/wAAAP8A\x1b\\");
+        vt.feed(b"\x1b_Ga=f,i=3,f=24,s=1,v=2;AAD/AAD/\x1b\\");
+        vt.feed(b"\x1b_Ga=c,i=3,r=1,c=2,Y=1,y=0,w=1,h=1,C=1\x1b\\");
+        let snapshot = vt.snapshot(pane, 0);
+        let frames = &snapshot.rows_data[0].images[0]
+            .animation
+            .as_ref()
+            .unwrap()
+            .frames;
+        assert_eq!(rgba(&frames[0].png), [255, 0, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(rgba(&frames[1].png), [0, 255, 0, 255, 0, 0, 255, 255]);
+    });
+}
