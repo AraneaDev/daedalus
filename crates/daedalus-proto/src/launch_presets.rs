@@ -2,6 +2,10 @@ use crate::PaneRole;
 
 /// Resolves built-in preset names used by project manifests and terminal launchers.
 pub fn canonical_agent_preset(name: &str) -> Option<&'static str> {
+    crate::actions::DefaultAgent::from_alias(name).map(crate::actions::DefaultAgent::id)
+}
+
+fn executable_name(name: &str) -> Option<&'static str> {
     crate::actions::DefaultAgent::ALL
         .into_iter()
         .map(crate::actions::DefaultAgent::id)
@@ -17,7 +21,7 @@ pub fn agent_launch_preset(program: &str) -> Option<&'static str> {
             extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("cmd")
         })
         .map_or(executable, |(stem, _)| stem);
-    canonical_agent_preset(name)
+    executable_name(name)
 }
 
 #[cfg(test)]

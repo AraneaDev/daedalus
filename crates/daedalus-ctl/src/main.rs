@@ -57,6 +57,9 @@ fn accepts_workspace_update_and_widget_creation() {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Print the installed agent setup guide offline.
+    #[command(long_flag = "skill")]
+    Skill,
     /// Print a shell completion script without connecting to a daemon.
     Completions {
         #[arg(value_enum)]
@@ -331,6 +334,9 @@ impl From<RoleArg> for PaneRole {
 #[derive(Debug, Subcommand)]
 enum PaneAction {
     Spawn {
+        /// Select a built-in or project program by name or alias.
+        #[arg(long, conflicts_with_all = ["command", "shell"])]
+        program: Option<String>,
         workspace_id: Uuid,
         #[arg(long, value_enum, default_value_t = RoleArg::Agent)]
         role: RoleArg,
@@ -497,6 +503,12 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
     if dae {
         commands::agent_bus::pane_from_env()?;
     }
+    if let Commands::Skill = cli.command {
+        use std::io::Write;
+        let guide = format!(include_str!("agent-guide.md"), env!("CARGO_PKG_VERSION"));
+        std::io::stdout().lock().write_all(guide.as_bytes())?;
+        return Ok(());
+    }
     if let Commands::Completions { shell } = cli.command {
         let mut command = Cli::command().bin_name("daedalus-ctl");
         command.build();
@@ -628,7 +640,8 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         Commands::Events { pane, json } => {
             commands::diagnostics::events(&mut client, pane, json).await?
         }
-        Commands::Completions { .. }
+        Commands::Skill
+        | Commands::Completions { .. }
         | Commands::Screenshot(_)
         | Commands::Rpc {
             action: commands::rpc_actions::Command::Openrpc,
@@ -1285,4 +1298,25 @@ mod tests {
             "--workspace and --dir should conflict on action run"
         );
     }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn embedded_agent_examples_parse() {
+    let mut count = 0;
+    for block in include_str!("agent-guide.md").split("```sh\n").skip(1) {
+        for line in block.split_once("```").unwrap().0.lines() {
+            let mut args: Vec<std::ffi::OsString> = shell_words::split(line)
+                .unwrap()
+                .into_iter()
+                .map(Into::into)
+                .collect();
+            if args[0] == "dae" {
+                args = commands::agent_bus::dae_args(args);
+            }
+            Cli::try_parse_from(args).unwrap_or_else(|err| panic!("{line}: {err}"));
+            count += 1;
+        }
+    }
+    assert!(count >= 7);
 }

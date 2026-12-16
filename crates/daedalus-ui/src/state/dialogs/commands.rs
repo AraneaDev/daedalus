@@ -167,6 +167,7 @@ impl SessionAction {
             Self::Terminal { action, .. } => action.label().into(),
             Self::ReplaceAgent { replacement, .. } => match replacement {
                 AgentReplacement::Preset(preset) => preset.label().into(),
+                AgentReplacement::Program(assignment) => assignment.name.clone(),
                 AgentReplacement::Saved(assignment) => format!("{} · Saved", assignment.name),
             },
             Self::ReplaceWithCustomAgent { .. } => "Custom command".into(),

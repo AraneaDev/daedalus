@@ -11,7 +11,10 @@ def main():
     token = os.environ.get("DAEDALUS_SESSION_TOKEN")
     if not token:
         return
-    provider, endpoint = sys.argv[1:]
+    args = sys.argv[1:]
+    if len(args) == 3 and args[-1] == "--managed-v1":
+        args.pop()
+    provider, endpoint = args
     if provider not in ("codex", "claude"):
         raise ValueError
     event = json.load(sys.stdin)

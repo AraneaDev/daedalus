@@ -10,6 +10,8 @@ pub(super) struct Provider {
     ignore: Vec<String>,
     #[serde(skip)]
     ignoring_line: bool,
+    #[serde(skip)]
+    local_rule: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -21,13 +23,51 @@ struct Settings {
 impl Provider {
     pub fn load(argv: &[String]) -> Option<Self> {
         let path = daedalus_proto::default_config_file_path().with_file_name("providers.toml");
-        match Self::read(&path, argv) {
-            Ok(provider) => provider,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Self::resolve(&path, argv)
+    }
+
+    fn resolve(path: &Path, argv: &[String]) -> Option<Self> {
+        match Self::read(path, argv) {
+            Ok(Some(provider)) => return Some(provider),
+            Ok(None) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "ignoring invalid agent provider settings");
-                None
             }
+        }
+        let name = daedalus_proto::agent_launch_preset(argv.first()?)?;
+        let specific = match name {
+            "claude" => &["do you want to make this edit", "yes, allow all edits"],
+            "codex" => &[
+                "would you like to run the following command",
+                "yes, proceed (y)",
+            ],
+            "agy" => &["allow this action?", "accept these changes?"],
+            _ => return None,
+        };
+        Some(Self {
+            command: vec![name.into()],
+            prompts: super::INPUT_PROMPT_PATTERNS
+                .iter()
+                .chain(specific)
+                .map(|p| (*p).into())
+                .collect(),
+            ignore: Vec::new(),
+            ignoring_line: false,
+            local_rule: None,
+        })
+    }
+
+    pub(super) fn explanation(&self) -> String {
+        match self.local_rule {
+            Some(index) => format!(
+                "providers.toml rule {index} matched the executable and {} leading arguments",
+                self.command.len() - 1
+            ),
+            None => format!(
+                "Built-in {} prompts matched the executable",
+                self.command[0]
+            ),
         }
     }
 
@@ -51,7 +91,7 @@ impl Provider {
         };
         let name = Path::new(executable).file_name().and_then(|n| n.to_str());
         let mut selected = None;
-        for mut rule in settings.provider {
+        for (index, mut rule) in settings.provider.into_iter().enumerate() {
             if rule.command.is_empty()
                 || rule.prompts.is_empty()
                 || rule
@@ -78,6 +118,7 @@ impl Provider {
                 for pattern in rule.prompts.iter_mut().chain(&mut rule.ignore) {
                     pattern.make_ascii_lowercase();
                 }
+                rule.local_rule = Some(index + 1);
                 selected = Some(rule);
             }
         }
@@ -120,5 +161,48 @@ impl Provider {
 
     pub fn matches(&self, lower: &str) -> bool {
         self.prompts.iter().any(|s| lower.contains(s))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_prefix_replaces_builtin_without_exposing_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.toml");
+        for (program, prompt) in [
+            ("codex.exe", "yes, proceed (y)"),
+            ("agy", "accept these changes?"),
+            ("/bin/claude", "do you want to make this edit"),
+        ] {
+            let rule = Provider::resolve(&path, &[program.into()]).unwrap();
+            assert!(rule.matches(prompt));
+            assert!(rule.explanation().starts_with("Built-in"));
+        }
+        let argv = ["agy".into(), "private".into()];
+        std::fs::write(
+            &path,
+            "[[provider]]\ncommand=['agy','private']\nprompts=['local?']",
+        )
+        .unwrap();
+        let rule = Provider::resolve(&path, &argv).unwrap();
+        assert!(rule.matches("local?"));
+        assert!(!rule.matches("accept these changes?"));
+        assert!(rule.explanation().contains("rule 1"));
+        assert!(!rule.explanation().contains("private"));
+        assert!(
+            Provider::resolve(&path, &argv[..1])
+                .unwrap()
+                .matches("accept these changes?")
+        );
+        std::fs::write(&path, "broken").unwrap();
+        assert!(
+            Provider::resolve(&path, &argv)
+                .unwrap()
+                .matches("accept these changes?")
+        );
+        assert!(Provider::resolve(&path, &["custom".into()]).is_none());
     }
 }

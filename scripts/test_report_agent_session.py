@@ -41,6 +41,7 @@ class ReportAgentSession(unittest.TestCase):
                             str(Path(__file__).with_name("report-agent-session.py")),
                             provider,
                             endpoint,
+                            *(["--managed-v1"] if provider == "codex" else []),
                         ],
                         input=json.dumps(event),
                         text=True,

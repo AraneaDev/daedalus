@@ -18,6 +18,7 @@ pub(crate) async fn execute(
 ) -> Result<(), ClientError> {
     match action {
         PaneAction::Spawn {
+            program,
             workspace_id,
             role,
             shell,
@@ -27,7 +28,25 @@ pub(crate) async fn execute(
             command,
         } => {
             let env_map = parse_env_pairs(&env)?;
-            let cmd = if command.is_empty() {
+            let cmd = if let Some(name) = program {
+                if let Some(agent) = daedalus_proto::actions::DefaultAgent::from_alias(&name) {
+                    agent.argv()
+                } else {
+                    let programs = match client.request(ClientMessage::ListWorkspaces).await? {
+                        ResponsePayload::Workspaces(list) => list
+                            .into_iter()
+                            .find(|ws| ws.id == WorkspaceId(workspace_id))
+                            .and_then(|ws| ws.manifest)
+                            .map(|m| m.programs)
+                            .unwrap_or_default(),
+                        other => return Err(unexpected_response(other)),
+                    };
+                    Some(
+                        daedalus_proto::programs::program_argv(&programs, &name)
+                            .ok_or_else(|| format!("Unknown program {name}"))?,
+                    )
+                }
+            } else if command.is_empty() {
                 None
             } else {
                 Some(command)

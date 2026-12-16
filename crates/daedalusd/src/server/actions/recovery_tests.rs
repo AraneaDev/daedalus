@@ -372,9 +372,15 @@ async fn recovery_keeps_missing_directories_and_never_leaks_opted_out_output() {
 
 #[tokio::test]
 async fn recovery_offers_a_fresh_shell_after_an_expired_native_session() {
+    for (provider, flag) in [("codex", "resume"), ("agy", "--conversation")] {
+        expired_native_session(provider, flag).await;
+    }
+}
+
+async fn expired_native_session(provider: &str, flag: &str) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let executable = root.join("codex");
+    let executable = root.join(provider);
     fs::write(&executable, "#!/bin/sh\nif [ -f started ]; then echo expired; exit 42; fi\n: > started\necho original\nexec /bin/cat\n").unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(
@@ -399,7 +405,7 @@ async fn recovery_offers_a_fresh_shell_after_an_expired_native_session() {
             PaneRole::Agent,
             Some(vec![
                 executable.to_str().unwrap().into(),
-                "resume".into(),
+                flag.into(),
                 session.to_string(),
             ]),
             None,
@@ -462,7 +468,10 @@ async fn recovery_offers_a_fresh_shell_after_an_expired_native_session() {
     second.close_all().await;
     let third = registry(root);
     third.restore_persisted_workspaces().await.unwrap();
-    let entries = list(&third, workspace_id).await.entries;
+    let restored = list(&third, workspace_id).await;
+    assert!(restored.reopened.unwrap().is_empty());
+    let entries = restored.entries;
+    assert!(!entries[0].history.contains("original"));
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].pane_id, fresh.id);
     assert!(entries[0].resume.is_none());

@@ -97,6 +97,7 @@ impl SavedPane {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Session {
+    Agy(Uuid),
     Claude(Uuid),
     Codex(Uuid),
 }
@@ -107,6 +108,7 @@ pub(crate) fn validated_resume(provider: &str, session: &str) -> Option<Session>
         return None;
     }
     match provider {
+        "agy" => Some(Session::Agy(uuid)),
         "codex" => Some(Session::Codex(uuid)),
         "claude" => Some(Session::Claude(uuid)),
         _ => None,
@@ -123,6 +125,17 @@ impl Session {
         let program = program.strip_suffix(".exe").unwrap_or(program);
         let id = match (program, args) {
             ("codex", [verb, id, ..]) if verb == "resume" => id.as_str(),
+            // Restrict Agy to an unambiguous local conversation. A project,
+            // remote selector or second flag could change the target.
+            ("agy", [flag, id])
+                if matches!(flag.as_str(), "--conversation" | "--resume" | "-r") =>
+            {
+                id.as_str()
+            }
+            ("agy", [arg]) => match arg.split_once('=')? {
+                ("--conversation" | "--resume", id) => id,
+                _ => return None,
+            },
             ("claude", args) => {
                 let mut flags = args
                     .iter()
@@ -160,6 +173,7 @@ impl Session {
 
     pub(crate) fn provider(self) -> &'static str {
         match self {
+            Self::Agy(_) => "agy",
             Self::Codex(_) => "codex",
             Self::Claude(_) => "claude",
         }
@@ -167,6 +181,7 @@ impl Session {
 
     pub(crate) fn label(self) -> String {
         match self {
+            Self::Agy(id) => format!("Agy · {id}"),
             Self::Claude(id) => format!("Claude Code · {id}"),
             Self::Codex(id) => format!("Codex · {id}"),
         }
@@ -174,6 +189,7 @@ impl Session {
 
     pub(crate) fn argv(self) -> Vec<String> {
         match self {
+            Self::Agy(id) => vec!["agy".into(), "--conversation".into(), id.to_string()],
             Self::Claude(id) => vec!["claude".into(), "--resume".into(), id.to_string()],
             Self::Codex(id) => vec!["codex".into(), "resume".into(), id.to_string()],
         }
@@ -220,7 +236,7 @@ pub(crate) fn normalize(workspaces: &mut [crate::persistence::PersistedWorkspace
         for pane in &mut ws.recovery.panes {
             pane.name.retain(plain);
             if pane.role != PaneRole::Agent
-                || matches!(pane.resume, Some(Session::Claude(id) | Session::Codex(id)) if id.is_nil())
+                || matches!(pane.resume, Some(Session::Agy(id) | Session::Claude(id) | Session::Codex(id)) if id.is_nil())
             {
                 pane.resume = None;
             }
@@ -269,6 +285,15 @@ mod tests {
             )
         };
         for args in [
+            vec!["/bin/agy", "--conversation", &value],
+            vec!["agy", "-r", &value],
+            vec!["agy.exe", &format!("--resume={id}")],
+        ] {
+            let session = recognize(&args).unwrap();
+            assert_eq!(session.argv(), ["agy", "--conversation", &value]);
+            assert_eq!(session.label(), format!("Agy · {id}"));
+        }
+        for args in [
             vec!["/bin/claude", "--resume", &value, "--unknown"],
             vec!["claude", "--session-id", &value],
             vec!["claude.exe", &format!("--resume={id}")],
@@ -285,6 +310,11 @@ mod tests {
             ["codex", "resume", &value]
         );
         for args in [
+            vec!["agy", "--continue"],
+            vec!["agy", "--conversation", "latest"],
+            vec!["agy", "--conversation", &value, "--remote-agent"],
+            vec!["agy", "--resume", &value, "-r", &value],
+            vec!["sh", "-c", "agy", "--conversation", &value],
             vec!["sh", "-c", "claude", "--resume", &value],
             vec!["claude", "--resume", "current"],
             vec!["codex", "resume", "--last"],

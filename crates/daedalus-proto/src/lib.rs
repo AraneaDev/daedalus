@@ -9,6 +9,7 @@ pub mod codec;
 pub mod hosts;
 mod launch_presets;
 mod paste;
+pub mod programs;
 pub mod project;
 pub mod remote;
 pub mod rpc;

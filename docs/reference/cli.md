@@ -68,6 +68,8 @@ daedalus-ctl completions powershell | Out-String | Invoke-Expression
 
 ## Agent teams
 
+Run `daedalus-ctl --skill` to print the versioned setup guide and agent examples offline.
+
 Use `daedalus-ctl agent helpers --workspace ID` to list approved helpers. Filter by
 `--parent PANE_UUID` or repeat `--helper PANE_UUID`. Add `--wait SECONDS` (1 to 86400) to wait
 for the selected group, or `--json` to print the result. See
@@ -207,6 +209,10 @@ starts at 120 columns by 40 rows. Set `DAEDALUS_HEADLESS_COLS` and
 `DAEDALUS_HEADLESS_ROWS` to change those defaults. Explicit `--cols` and
 `--rows` take precedence. These settings apply only when spawning a pane.
 Reading or arranging panes leaves resize ownership with the attached viewer.
+
+Use `daedalus-ctl pane spawn "$WORKSPACE_ID" --program claude-code` to launch by name or alias. The
+[project catalogue](../guide/agent-coordination.md#project-programs-and-role-templates) also
+supplies named argument lists. Use `--program` on its own without `--shell` or a trailing command.
 
 ```sh
 daedalus-ctl pane geometry "$PANE_ID" --json

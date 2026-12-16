@@ -12,10 +12,10 @@ pub enum PresetExecutable {
 }
 
 impl PresetExecutable {
-    /// Custom first, then every detectable agent CLI, then Cargo.
-    pub(super) const ALL: [Self; DefaultAgent::DETECTION_ORDER.len() + 2] = {
-        let agents = DefaultAgent::DETECTION_ORDER;
-        let mut all = [Self::Custom; DefaultAgent::DETECTION_ORDER.len() + 2];
+    /// Custom first, then every agent program, then Cargo.
+    pub(super) const ALL: [Self; DefaultAgent::PROGRAMS.len() + 2] = {
+        let agents = DefaultAgent::PROGRAMS;
+        let mut all = [Self::Custom; DefaultAgent::PROGRAMS.len() + 2];
         let mut index = 0;
         while index < agents.len() {
             all[index + 1] = Self::Agent(agents[index]);

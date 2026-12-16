@@ -473,6 +473,10 @@ pub struct RunnerInsight {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WorkspaceManifest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<crate::programs::ProgramPreset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_templates: Vec<crate::programs::RoleTemplate>,
     #[serde(default)]
     pub agent_preset: Option<String>,
     #[serde(default)]

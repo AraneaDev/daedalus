@@ -67,7 +67,9 @@ pub fn manifest_launch_targets(
         None => (
             match selected_preset {
                 Some("shell") => ManifestTarget::DefaultShell,
-                Some(preset) => ManifestTarget::Command(vec![preset.into()]),
+                Some(preset) => ManifestTarget::Command(
+                    crate::programs::program_argv(&[], preset).expect("known agent program"),
+                ),
                 None => ManifestTarget::Unconfigured,
             },
             selected_preset,

@@ -5,6 +5,16 @@ use daedalus_ui::settings::TerminalLaunchMode;
 use daedalus_ui::state::{AgentPickerChoice, AgentPreset, AgentReplacement, SessionAction};
 
 impl DaedalusApp {
+    fn project_programs(&self) -> Vec<Assignment> {
+        self.state
+            .active_workspace()
+            .and_then(|ws| ws.manifest.as_ref())
+            .into_iter()
+            .flat_map(|m| &m.programs)
+            .map(|p| p.assignment())
+            .collect()
+    }
+
     pub(super) fn open_agent_picker(&mut self) {
         let current = self
             .state
@@ -18,6 +28,8 @@ impl DaedalusApp {
                 Err(error) => self.show_toast(error, true),
             }
         }
+        let programs = self.project_programs();
+        self.state.picker.add_programs(programs);
         if let Some(pane) = self.state.focused_pane_id()
             && self
                 .state
@@ -63,6 +75,11 @@ impl DaedalusApp {
             ),
             Err(error) => self.show_toast(error, true),
         }
+        choices.extend(
+            self.project_programs()
+                .into_iter()
+                .map(|program| choice(AgentReplacement::Program(program))),
+        );
         choices.push(SessionAction::ReplaceWithCustomAgent {
             workspace,
             pane,
@@ -205,6 +222,15 @@ impl DaedalusApp {
                 });
                 self.state.focused_role = PaneRole::Agent;
             }
+            Some(AgentPickerChoice::Program(program)) => {
+                if !self.project_programs().contains(&program) {
+                    self.show_toast("The program changed. Reopen Add agent.", true);
+                    return;
+                }
+                if !self.launch_assignment(workspace_id, program, AssignmentLaunch::Direct) {
+                    self.show_toast("Reconnect to launch the program.", true);
+                }
+            }
             Some(AgentPickerChoice::Custom) => {
                 self.open_custom_agent(workspace_id, None, self.state.terminal_navigation());
             }
@@ -252,6 +278,13 @@ impl DaedalusApp {
             Some(AgentPickerChoice::Preset(preset)) => {
                 self.replace_agent(workspace_id, old_pane_id, AgentReplacement::Preset(preset));
             }
+            Some(AgentPickerChoice::Program(program)) => {
+                self.replace_agent(
+                    workspace_id,
+                    old_pane_id,
+                    AgentReplacement::Program(program),
+                );
+            }
             Some(AgentPickerChoice::Custom) => {
                 self.open_custom_agent(workspace_id, old_pane_id, self.state.terminal_navigation());
             }
@@ -298,6 +331,12 @@ impl DaedalusApp {
     ) {
         let (cols, rows) = self.terminal_pane_size(PaneRole::Agent);
         let navigation = self.state.advance_terminal_navigation();
+        if let AgentReplacement::Program(program) = &replacement
+            && !self.project_programs().contains(program)
+        {
+            self.show_toast("The program changed. Reopen Terminal actions.", true);
+            return;
+        }
         self.send_command(match replacement {
             AgentReplacement::Preset(preset) => UiCommand::ReplaceAgentPreset {
                 workspace_id,
@@ -307,14 +346,16 @@ impl DaedalusApp {
                 rows,
                 navigation,
             },
-            AgentReplacement::Saved(assignment) => UiCommand::ReplaceSavedAgent {
-                workspace_id,
-                old_pane_id,
-                assignment,
-                cols,
-                rows,
-                navigation,
-            },
+            AgentReplacement::Program(assignment) | AgentReplacement::Saved(assignment) => {
+                UiCommand::ReplaceSavedAgent {
+                    workspace_id,
+                    old_pane_id,
+                    assignment,
+                    cols,
+                    rows,
+                    navigation,
+                }
+            }
         });
         self.state.focused_role = PaneRole::Agent;
         self.request_redraw();

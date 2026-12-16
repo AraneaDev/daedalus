@@ -1,7 +1,14 @@
 import { readBrowserPreference } from "./workbench-browser-preferences.js";
 import { argumentLines, byId, on } from "./workbench-ui.js";
 
-const agentPresetIds = ["shell", "codex", "claude", "agy"];
+// Checked against DefaultAgent by the embedded asset tests.
+const agentPrograms = [
+  ["shell", ">", ["interactive-shell"], null],
+  ["codex", "X", ["openai-codex"], ["codex"]],
+  ["claude", "C", ["claude-code"], ["claude"]],
+  ["agy", "A", ["antigravity"], ["agy"]]
+];
+const agentPresetIds = agentPrograms.map(([id]) => id);
 
 export function createPaneForm({
   terminalTasks, activeWorkspace, workspaceId, workspaceGeneration, features, paneId, menuPane, actionRpc, announce, inDialog, labeledPanes, paneSummary, refreshWorkspace, setPane, showDialog, swapDialog, terminal, terminalMenuIsCurrent, terminalSize,
@@ -16,10 +23,11 @@ export function createPaneForm({
       return;
     }
     const assignments = new Map();
+    const programs = new Map();
     const focused = agentOnly && !replace && paneSummary()?.role === "agent" ? paneSummary() : null;
     paneRequest = { workspace: activeWorkspace().id, generation: workspaceGeneration(), oldPane: oldPane?.id,
       sibling: paneId(), tasks: terminalTasks.layout(), tab: terminalTasks.active()?.id,
-      replacementTarget: focused?.id, selection: terminal.paneSelection, replace, agentOnly, assignments };
+      replacementTarget: focused?.id, selection: terminal.paneSelection, replace, agentOnly, assignments, programs };
     byId("pane-dialog-heading").textContent = replace ? "Replace agent" : agentOnly ? "Add agent" : "Add terminal";
     byId("pane-form").reset();
     byId("pane-role").closest(".workspace-composer-field").hidden = replace || agentOnly;
@@ -40,7 +48,20 @@ export function createPaneForm({
     byId("pane-status").textContent = "";
     const presets = byId("pane-preset");
     for (const option of [...presets.options]) {
-      if (option.value.startsWith("saved:")) option.remove();
+      if (option.value.startsWith("saved:") || option.value.startsWith("program:")) option.remove();
+      const entry = agentPrograms.find(([id]) => id === option.value);
+      if (entry && !option.dataset.icon) {
+        option.dataset.icon = entry[1];
+        option.textContent = entry[1] + " · " + option.textContent;
+        option.title = entry[2].join(", ");
+      }
+    }
+    for (const program of activeWorkspace().manifest?.programs ?? []) {
+      const value = "program:" + program.id;
+      programs.set(value, structuredClone(program));
+      const option = new Option(program.icon + " " + program.id + " · " + program.argv[0], value);
+      option.title = program.aliases.join(", ");
+      presets.add(option);
     }
     for (const assignment of activeWorkspace().setup ?? []) {
       if ((replace || agentOnly) && assignment.role !== "agent") continue;
@@ -51,7 +72,8 @@ export function createPaneForm({
     if (agentOnly) {
       byId("pane-role").value = "agent";
       const preferred = readBrowserPreference("default-agent", "shell");
-      if (agentPresetIds.includes(preferred)) presets.value = preferred;
+      const entry = agentPrograms.find(([id, , aliases]) => id === preferred || aliases.includes(preferred));
+      if (entry) presets.value = entry[0];
     } else if (!replace && paneSummary()) byId("pane-role").value = paneSummary().role;
     if (adjacent) byId("pane-role").value = "agent";
     if (replace && agentPresetIds.includes(oldPane?.launch_preset)) presets.value = oldPane.launch_preset;
@@ -106,7 +128,15 @@ export function createPaneForm({
           reviewed.argv.length === 1 && reviewed.argv[0].toLowerCase() === "shell") return null;
       return reviewed.argv;
     }
-    return [preset];
+    if (preset.startsWith("program:")) {
+      const program = paneRequest.programs.get(preset);
+      const current = activeWorkspace().manifest?.programs?.find(({ id }) => id === program?.id);
+      if (!current || JSON.stringify(current) !== JSON.stringify(program)) {
+        throw new Error("The program changed. Reopen the terminal dialog.");
+      }
+      return program.argv.slice();
+    }
+    return agentPrograms.find(([id]) => id === preset)[3].slice();
   }
   function parseEnvironment(value) {
     const env = Object.create(null);

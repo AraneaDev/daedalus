@@ -59,6 +59,51 @@ pub(crate) struct Launch {
     pub typed_brief: Option<String>,
 }
 
+/// Only an explicit template role selects project instructions. Resolve before creating a worktree.
+pub(crate) fn role_launch(
+    spec: &AgentSpec,
+    manifest: Option<&WorkspaceManifest>,
+    brief: String,
+) -> Result<Option<Launch>, String> {
+    let Some(key) = spec.role.strip_prefix("template-") else {
+        return Ok(None);
+    };
+    let builtin = daedalus_proto::programs::RoleTemplate::builtin(key);
+    let template = builtin
+        .as_ref()
+        .or_else(|| {
+            manifest?
+                .role_templates
+                .iter()
+                .find(|role| role.role.eq_ignore_ascii_case(key))
+        })
+        .ok_or_else(|| format!("Unknown role template {key}"))?;
+    let programs = manifest.map_or(&[][..], |m| m.programs.as_slice());
+    let argv = daedalus_proto::programs::program_argv(programs, &template.program)
+        .ok_or_else(|| format!("Unknown program {}", template.program))?;
+    if argv
+        .first()
+        .and_then(|p| daedalus_proto::agent_launch_preset(p))
+        != Some(spec.client.id())
+    {
+        return Err(format!(
+            "Choose the client for {} before starting {}",
+            template.program, spec.role
+        ));
+    }
+    let settings = WorkspaceManifest {
+        agent_preset: Some(spec.client.id().into()),
+        agent_command: Some(argv),
+        ..Default::default()
+    };
+    let brief = format!(
+        "{brief}\n{}\nFirst task: {}",
+        template.instructions, template.task
+    );
+    // Keep instructions and the first task in a single paste after this launch becomes idle.
+    Ok(Some(launch(spec, Some(&settings), brief, false)))
+}
+
 /// The command for `spec`. The workspace's own agent command is the base only for the client it
 /// names, so a Codex row on a Claude workspace still starts `codex`.
 pub(crate) fn launch(
@@ -78,7 +123,10 @@ pub(crate) fn launch(
         })
         .and_then(|manifest| manifest.agent_command.clone())
         .filter(|command| !command.is_empty())
-        .unwrap_or_else(|| vec![spec.client.id().to_owned()]);
+        .unwrap_or_else(|| {
+            daedalus_proto::programs::program_argv(&[], spec.client.id())
+                .expect("team client has a program")
+        });
     // A line `cmd.exe` parses again carries no text it would read: validation already keeps
     // the model to plain characters, and a model that is not stays off such a line.
     if let Some(model) = spec
@@ -203,6 +251,56 @@ mod tests {
 
     fn argv(spec: &AgentSpec) -> Vec<String> {
         launch(spec, None, BRIEF.into(), true).argv
+    }
+
+    #[test]
+    fn role_program_preserves_argv_and_queues_one_combined_first_task() {
+        let manifest = crate::manifest::parse_project_manifest(
+            r#"
+[[programs]]
+id = "review"
+aliases = ["local"]
+icon = "R"
+argv = ["codex", "--profile", "two words"]
+[[role_templates]]
+role = "inspect"
+program = "local"
+instructions = "Read the tests."
+task = "Report gaps."
+"#,
+        )
+        .unwrap()
+        .workspace_manifest;
+        let mut agent = spec(
+            AgentClient::Codex,
+            Some("model"),
+            Permissions::ClientDefault,
+        );
+        assert_eq!(role_launch(&agent, Some(&manifest), BRIEF.into()), Ok(None));
+        agent.role = "template-review".into();
+        assert!(
+            role_launch(&agent, None, BRIEF.into())
+                .unwrap()
+                .unwrap()
+                .typed_brief
+                .unwrap()
+                .contains("Check the current diff")
+        );
+        agent.role = "template-inspect".into();
+        let plan = role_launch(&agent, Some(&manifest), BRIEF.into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            plan.argv,
+            ["codex", "--profile", "two words", "--model", "model"]
+        );
+        assert_eq!(
+            plan.typed_brief.unwrap(),
+            format!("{BRIEF}\nRead the tests.\nFirst task: Report gaps.")
+        );
+        agent.client = AgentClient::Claude;
+        assert!(role_launch(&agent, Some(&manifest), BRIEF.into()).is_err());
+        assert!(role_launch(&agent, None, BRIEF.into()).is_err());
     }
 
     #[test]

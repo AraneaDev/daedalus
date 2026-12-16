@@ -78,7 +78,7 @@ struct Args {
     dir: Option<PathBuf>,
 
     /// Default Agent pane preset (overrides `config.toml` `default_agent` when set).
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, ignore_case = true)]
     agent: Option<AgentPreset>,
 
     /// Optional path to UI `config.toml` (defaults to `$DAEDALUS_CONFIG` or `~/.config/daedalus/config.toml`).

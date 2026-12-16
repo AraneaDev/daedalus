@@ -324,3 +324,37 @@ fn recovery_group_previews_only_saved_task_members_before_confirmation() {
         if workspace_id == id && selected == panes)
     );
 }
+
+#[test]
+fn agy_confirmation_is_cancelled_on_escape_or_machine_change() {
+    for switch in [false, true] {
+        let mut state = saved();
+        let id = state.entries[0].pane_id;
+        state.entries[0].resume = Some(format!("Agy · {}", uuid::Uuid::new_v4()));
+        let (mut w, _) = load(state);
+        choose(&mut w, Inspect(id));
+        choose(&mut w, Resume(id));
+        assert_eq!(choices(&w)[0].label(), "Cancel");
+        assert!(w.idle());
+        if switch {
+            w.app
+                .edit_machine(daedalus_proto::hosts::HostEdit::Add {
+                    name: "Build".into(),
+                    endpoint: "ssh://build".into(),
+                    token_env: None,
+                })
+                .unwrap();
+            let remote = w.app.machine_rows()[1].id;
+            w.app.choose_machine(remote, None, None, None);
+            assert!(w.app.state.action_palette.recovery.is_none());
+        } else {
+            w.app.handle_ui_action(UiAction::ActionPaletteCancel);
+        }
+        assert!(!w.app.state.action_palette.open);
+        assert!(
+            !w.commands
+                .try_iter()
+                .any(|cmd| matches!(cmd, UiCommand::Recovery { .. }))
+        );
+    }
+}

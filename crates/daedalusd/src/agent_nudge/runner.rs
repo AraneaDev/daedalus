@@ -106,9 +106,14 @@ async fn deliver(registry: &Registry, delivery: Delivery) {
         registry.with_nudges(|nudges| nudges.failed(workspace, &name));
         return;
     }
-    if let Err(error) = handle.paste_unattended(text.into_bytes()).await {
+    if let Err(error) = handle.paste_unattended(text.as_bytes().to_vec()).await {
         warn!(%workspace, %name, %error, "Could not type a nudge into an agent pane");
-        registry.with_nudges(|nudges| nudges.failed(workspace, &name));
+        if nudge {
+            registry.with_nudges(|nudges| nudges.failed(workspace, &name));
+        } else {
+            // A write can fail after partial delivery. Never automatically repeat a first task.
+            undelivered(registry, workspace, name, text).await;
+        }
     }
 }
 

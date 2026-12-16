@@ -163,6 +163,16 @@ record!(WidgetConfig {} defaulted {
     show_warnings: Option<bool>,
 });
 
+record!(crate::programs::ProgramPreset {
+    id: String, aliases: Vec<String>, icon: String, argv: Vec<String>,
+});
+record!(crate::programs::RoleTemplate {
+    role: String,
+    program: String,
+    instructions: String,
+    task: String,
+});
+
 record!(WorkspaceManifest {
     agent_preset: Option<String>,
     agent_command: Option<Vec<String>>,
@@ -172,6 +182,8 @@ record!(WorkspaceManifest {
     status_providers: Vec<StatusProvider>,
     sidebar_widgets: Vec<SidebarWidget>,
 } optional {
+    programs: Vec<crate::programs::ProgramPreset>,
+    role_templates: Vec<crate::programs::RoleTemplate>,
     runner_widget: WidgetConfig,
     service_widget: WidgetConfig,
 });

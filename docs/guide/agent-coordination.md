@@ -114,6 +114,16 @@ the OS or your desktop blocks focus requests, check the in-app alert and agent r
 
 ### Customize prompt detection
 
+Claude Code, Codex and Agy have built-in prompt rules for direct launches.
+Run `daedalusd --explain-provider agy` on the daemon host to see which rules and
+recovery method apply. Supply the executable and arguments as you would at launch.
+The command exits without starting the provider or printing its arguments. Avoid
+secrets in arguments because your shell can save the command.
+
+Daedalus checks local rules first, then built-in rules, then generic prompts for
+unknown executables. A matching local rule replaces all prompt phrases for that
+launch. It cannot grant a session credential or change which program Resume runs.
+
 For agents without status reports, you can replace the built-in prompt patterns for a
 specific launch command. On the daemon host, put `providers.toml` beside `config.toml`.
 The usual Linux location is `~/.config/daedalus/providers.toml`. When the daemon uses
@@ -370,6 +380,45 @@ Each role row has:
 the next free number. **Save as shape** keeps the rows under a **Shape name** for every workspace
 on this daemon. **Delete shape** removes a saved shape after a second step, **Delete Review pair**
 or **Keep**.
+
+### Project programs and role templates
+
+Use **template-review** with Codex to check a diff for regressions, or **template-build**
+with Claude to identify files for a task and verify the change. These names are reserved.
+
+Define reusable launch settings in the workspace’s `.daedalus.toml`. For example, this project
+offers a Codex profile and a role that uses it.
+
+```toml
+[[programs]]
+id = "review"
+aliases = ["local-review"]
+icon = "R"
+argv = ["codex", "--profile", "review"]
+
+[[role_templates]]
+role = "inspect"
+program = "local-review"
+instructions = "Check regression coverage and cite paths."
+task = "Read the current diff and report gaps to the lead."
+```
+
+Open the workspace and choose **review** in Add agent or Replace agent, or run
+`daedalus-ctl pane spawn WORKSPACE_ID --program local-review`. The project’s
+`[agent]` preset also accepts the alias. Each argv element stays separate. Program names
+and aliases must be unique ignoring ASCII case, including the built-in names and aliases
+`antigravity`, `claude-code`, `openai-codex` and `interactive-shell`. Missing executables
+stay visible so the launch can report an error on the daemon host.
+
+Review project instructions and arguments before starting a template. Enter **template-inspect** as
+the team role and choose **Codex**, or use
+`daedalus-ctl agent team add --role template-inspect --client codex`. Save the row in a shape to
+reuse it. Template names allow 1–23 letters, digits, underscores or dashes. Both text fields are
+single lines of up to 4096 bytes each. A template requires a direct Claude, Codex or Agy program
+matching the selected client. Its instructions and first task arrive together with the board brief
+once the new terminal is idle and quiet. A replacement terminal never receives the previous launch’s
+task. After two minutes the board offers the undelivered brief for copying. Ordinary roles keep
+their usual launch behavior.
 
 ### Goal and extra agents
 

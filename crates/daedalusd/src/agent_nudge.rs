@@ -425,7 +425,9 @@ impl Nudges {
             }
             if let Some(brief) = &mut agent.brief {
                 let since = *brief.since.get_or_insert(now);
-                if let Some(view) = view.filter(|view| view.pane == brief.pane && quiet(view, now))
+                if now.saturating_duration_since(since) < BRIEF_TIMEOUT
+                    && let Some(view) =
+                        view.filter(|view| view.pane == brief.pane && quiet(view, now))
                 {
                     let brief = agent.brief.take().expect("brief is pending");
                     deliveries.push(Delivery::Brief {
@@ -1004,6 +1006,43 @@ mod tests {
             .retain(|member| member.name != "builder");
         bench.note(vec![]);
         assert!(bench.due(Instant::now(), quiet(bench.builder)).is_empty());
+    }
+
+    #[test]
+    fn first_task_is_consumed_once_per_launch_and_deadline_wins_over_ready() {
+        let mut bench = Bench::new();
+        let workspace = bench.workspace;
+        let old = bench.builder;
+        let new = PaneId::new();
+        let t = Instant::now();
+        let queue =
+            |n: &mut Nudges, pane| n.queue_brief(workspace, "builder", pane, "first task".into());
+        let tick = |n: &mut Nudges, now, view| n.due(now, &views(&[("builder", view)]));
+        let n = &mut bench.nudges;
+        queue(n, old);
+        assert!(tick(n, t, quiet(new)).is_empty());
+        queue(n, new);
+        assert!(tick(n, t, quiet(old)).is_empty());
+        assert!(matches!(tick(n, t, quiet(new)).as_slice(),
+            [Delivery::Brief { pane, text, .. }] if *pane == new && text == "first task"));
+        assert!(tick(n, t, quiet(new)).is_empty());
+        queue(n, old);
+        assert!(
+            tick(
+                n,
+                t,
+                PaneView {
+                    idle: false,
+                    ..quiet(old)
+                }
+            )
+            .is_empty()
+        );
+        assert!(matches!(
+            tick(n, t + BRIEF_TIMEOUT, quiet(old)).as_slice(),
+            [Delivery::BriefExpired { .. }]
+        ));
+        assert!(tick(n, t + BRIEF_TIMEOUT + secs(1), quiet(old)).is_empty());
     }
 
     #[test]
