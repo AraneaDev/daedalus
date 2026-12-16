@@ -246,6 +246,8 @@ export function createTerminalInput({
     return x > 0 && x <= grid.cols && y > 0 && y <= grid.rows ? { x, y } : null;
   }
 
+  const legacyMousePoint = ({ x, y }) => x <= 223 && y <= 223;
+
   function mouseReport(event, code, kind, point) {
     const modes = mouseModes();
     if (!modes) return false;
@@ -254,7 +256,7 @@ export function createTerminalInput({
     const { x, y } = point;
     const modifier = modes.mouse === "Press" ? 0 : 8 * Number(event.altKey) + 16 * Number(event.ctrlKey);
     if (modes.sgr_mouse) raw(escapePrefix + "[<" + (code + modifier) + ";" + x + ";" + y + (kind === "up" ? "m" : "M"));
-    else if (x <= 223 && y <= 223) raw([27, 91, 77, (kind === "up" ? 3 : code) + modifier + 32, x + 32, y + 32]);
+    else if (legacyMousePoint(point)) raw([27, 91, 77, (kind === "up" ? 3 : code) + modifier + 32, x + 32, y + 32]);
     else return false;
     if (kind === "down") {
       pressedMouse = {
@@ -299,7 +301,10 @@ export function createTerminalInput({
     if (!press || (event && press.pointer !== event.pointerId)) return;
     if (event?.type === "pointerup" && event.button !== press.button) return;
     if (press.target === currentPane() && press.modes.mouse !== "Press" && press.modes.sgr_mouse === mouseModes()?.sgr_mouse) {
-      mouseReport(event ?? press, press.button, "up", event?.type === "pointerup" ? cellAtPointer(event, true) : press.point);
+      const point = event?.type === "pointerup" && cellAtPointer(event, true);
+      // Outside the legacy coordinate range, release at the last reported cell.
+      const release = point && (press.modes.sgr_mouse || legacyMousePoint(point)) ? point : press.point;
+      mouseReport(event ?? press, press.button, "up", release);
     }
     pressedMouse = null;
   }

@@ -1203,3 +1203,43 @@ test("right_click_route keeps Program local to one terminal and Shift opens Term
   assert(calls.filter(({ request }) => request.action === "terminal.send_bytes")
     .every(({ request }) => request.pane_id === fixture.pane));
 });
+
+test("right_click_route releases a legacy drag at its last encodable cell", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, async (page) => {
+    await page.setViewportSize({ width: 3200, height: 900 });
+    await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const grid = body.result.value.snapshot;
+      if (grid) {
+        grid.cols = 240;
+        grid.terminal_modes = { mouse: "Drag", sgr_mouse: false };
+      }
+      await route.fulfill({ response, json: body });
+    });
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Initial text").waitFor();
+  await output.click({ button: "right", position: { x: 2, y: 2 } });
+  await page.getByRole("button", { name: "Send right-click to program" }).click();
+  const box = await output.boundingBox();
+  const cell = await page.locator("#terminal-measure").evaluate((node) => node.getBoundingClientRect().width);
+  const move = (column) => page.mouse.move(box.x + (column - 0.5) * cell, box.y + 2);
+  await move(220);
+  await page.mouse.down({ button: "right" });
+  await move(222);
+  await move(224);
+  await page.mouse.up({ button: "right" });
+  // Wait for an ordered write after the physical release.
+  await page.keyboard.press("Enter");
+  const bytes = () => calls.filter(({ request }) => request.action === "terminal.send_bytes")
+    .flatMap(({ request }) => request.data);
+  await poll(() => bytes().at(-1) === 13);
+  assert.deepEqual(bytes(), [
+    27, 91, 77, 34, 252, 33,
+    27, 91, 77, 66, 254, 33,
+    27, 91, 77, 35, 254, 33,
+    13,
+  ]);
+  assert(!await page.locator("#terminal-menu").isVisible());
+});
