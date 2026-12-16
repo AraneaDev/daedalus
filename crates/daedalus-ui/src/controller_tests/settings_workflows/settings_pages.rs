@@ -446,3 +446,36 @@ fn cargo_workspaces_with_workbench_support_share_shortcut_preferences() {
     });
     assert_eq!(w.app.state.focused_pane_id(), Some(pane));
 }
+
+#[test]
+fn notification_choices_survive_restart_and_keep_toml_default_until_overridden() {
+    use daedalus_ui::settings::AlertControl::*;
+    let mut w = Workbench::new();
+    w.app.open_workspace_settings();
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(Vec::new()));
+    for control in [Delay, Placement, Terminal] {
+        apply_control(&mut w, Control::AlertPreference(control));
+    }
+    let profile = w.root.path().join("config.toml");
+    let restored = DaedalusApp::new(
+        w.app.config.clone(),
+        UiConfig::parse("desktop_notifications = true").unwrap(),
+        None,
+        &profile,
+        None,
+    );
+    assert!(restored.ui_config.desktop_enabled());
+    assert_eq!(restored.ui_config.alerts.delay_seconds, 5);
+    assert!(restored.ui_config.alerts.top);
+    assert!(restored.ui_config.alerts.terminal);
+    apply_control(&mut w, Control::AlertPreference(Desktop));
+    let restored = DaedalusApp::new(
+        w.app.config.clone(),
+        UiConfig::default(),
+        None,
+        &profile,
+        None,
+    );
+    assert!(restored.ui_config.desktop_enabled());
+}

@@ -492,3 +492,42 @@ fn phase_13_monitored_transition_notifies_once_after_switch() {
         assert!(w.app.state.inbox.commands("Done").is_empty());
     }
 }
+
+#[test]
+fn delayed_alert_is_cancelled_by_opening_the_moved_banner() {
+    let (mut w, mut list) = setup();
+    let alerts = capture_alerts(&mut w);
+    w.app.ui_config.alerts.delay_seconds = 5;
+    w.app.ui_config.alerts.top = true;
+    report(&mut list, ProgramState::Done, 1);
+    refresh(&mut w, &list);
+    assert!(alerts.try_recv().is_err());
+    let viewport = paint(&mut w);
+    assert!(w.app.layout_for(viewport).banner.unwrap().y < 320.);
+    w.app.click_at(viewport);
+    assert_eq!(w.app.state.focused_pane_id(), Some(list[1].panes[2].id));
+    assert_eq!(
+        w.app.poll_alerts(Instant::now() + Duration::from_secs(10)),
+        None
+    );
+    assert!(alerts.try_recv().is_err());
+}
+
+#[test]
+fn delayed_duplicate_alert_is_delivered_once_only_if_still_current() {
+    let (mut w, mut list) = setup();
+    let alerts = capture_alerts(&mut w);
+    w.app.ui_config.alerts.delay_seconds = 5;
+    report(&mut list, ProgramState::Blocked, 1);
+    refresh(&mut w, &list);
+    report(&mut list, ProgramState::Done, 2);
+    refresh(&mut w, &list);
+    refresh(&mut w, &list);
+    assert!(alerts.try_recv().is_err());
+    let deadline = w.app.poll_alerts(Instant::now()).unwrap();
+    assert_eq!(w.app.poll_alerts(deadline), None);
+    refresh(&mut w, &list);
+    assert_eq!(w.app.poll_alerts(deadline + Duration::from_secs(10)), None);
+    assert!(w.app.activate_alert(alerts.try_recv().unwrap().unwrap()));
+    assert!(alerts.try_recv().is_err());
+}

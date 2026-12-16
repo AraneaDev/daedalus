@@ -1,4 +1,5 @@
 import { workspaceTitle } from "./workbench-terminal-tasks.js";
+import { displayLabel } from "./workbench-labels.js";
 import { button, byId, element, on, reorderControls, storageGet, storageSet } from "./workbench-ui.js";
 import {
   workspaceCheckLabel, workspaceChecks, workspaceGroups, workspacePublisherTag, workspaceRowModel, workspaceStatusLevels,
@@ -126,7 +127,7 @@ export function createWorkspaceRail({
     title.className = "workspace-row-name rail-icon";
     title.dataset.icon = "folder";
     title.title = label;
-    title.append(element("span", name));
+    title.append(element("span", model.custom ?? name));
     const branchLine = element("span");
     branchLine.className = branch.name ? "workspace-row-branch rail-icon" : "workspace-row-branch";
     branchLine.dataset.icon = "branch";
@@ -162,6 +163,10 @@ export function createWorkspaceRail({
     const publisherDetail = element("span");
     publisherDetail.className = "workspace-publisher-detail";
     publisherDetail.hidden = true;
+    if (model.custom) {
+      branchLine.hidden = true;
+      statusLabel.hidden = true;
+    }
     open.append(title, branchLine, status, publisherBadges, publisherDetail);
     if (location) {
       const context = element("span", location);
@@ -219,6 +224,8 @@ export function createWorkspaceRail({
     else if (rect.bottom > bottom) rail.scrollTop += rect.bottom - bottom;
   }
 
+  document.addEventListener("workbench:labels", () => renderWorkspaces([...sidebarWorkspaces.values()], activeId));
+
   function renderWorkspaces(entries, active) {
     activeId = active;
     sidebarWorkspaces = new Map(entries.map((workspace) => [workspace.id, workspace]));
@@ -231,6 +238,7 @@ export function createWorkspaceRail({
           model.name = title + " · " + model.name;
           model.label = title + " · " + model.label;
         }
+        model.custom = displayLabel("workspace", workspace, null, model.name, model.state);
         return model;
       })]);
     const signature = JSON.stringify(groups);

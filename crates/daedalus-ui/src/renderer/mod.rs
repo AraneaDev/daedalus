@@ -234,6 +234,10 @@ impl GpuRenderer {
         })
     }
 
+    pub fn set_style(&mut self, style: crate::personalization::TerminalStyle<'_>) -> bool {
+        self.text_renderer.set_style(style)
+    }
+
     pub fn set_spacing(&mut self, width: f32, height: f32) -> bool {
         self.text_renderer.set_spacing(width, height)
     }
@@ -1166,6 +1170,16 @@ pub(crate) mod tests {
                 .as_deref()
                 .is_some_and(|title| title.starts_with('#') && title.ends_with(" · API"))
         );
+
+        state
+            .titles
+            .entry(state.workspaces[0].id)
+            .or_default()
+            .workspace = Some("Local".into());
+        state.labels.workspace = "Repo {name}".into();
+        let compact = SidebarCards::new(&state, compact_sidebar, 1., &theme, None);
+        let title = compact.cards[0].condensed_title.as_deref().unwrap();
+        assert!(title.starts_with('#') && title.ends_with(" · Repo Local · API"));
     }
 
     #[test]

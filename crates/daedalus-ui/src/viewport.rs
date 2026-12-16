@@ -176,6 +176,12 @@ impl DaedalusApp {
                     })
             })
         };
+        if self.ui_config.alerts.top
+            && self.state.toast.inbox_target.is_some()
+            && let Some(banner) = &mut layout.banner
+        {
+            banner.y = banner.y.min(8. * scale_factor);
+        }
         if self.state.toast.current.is_none()
             && self.state.connection == ConnectionState::Connected
             && !self.state.has_input_overlay()

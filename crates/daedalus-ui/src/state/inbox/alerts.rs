@@ -112,7 +112,7 @@ impl Alerts {
             return None;
         }
         self.pending.push_back(target.clone());
-        if !config.desktop_notifications {
+        if !config.external_alerts() {
             return None;
         }
         // Inferred waits have no revision. Give each transition a distinct handle,
@@ -124,6 +124,10 @@ impl Alerts {
 }
 
 impl AppState {
+    pub fn desktop_alert(&self, event: Uuid) -> Option<&InboxPane> {
+        self.inbox.alerts.desktop.get(&event)
+    }
+
     pub fn desktop_alerts(&self) -> impl Iterator<Item = (Uuid, &InboxPane)> {
         self.inbox
             .alerts

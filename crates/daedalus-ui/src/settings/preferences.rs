@@ -4,6 +4,17 @@ use crate::config::{DEFAULT_FONT_SIZE, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use crate::sidebar_panel::SidebarPanel;
 use crate::theme::{ThemeName, ThemePreference};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AlertControl {
+    Desktop,
+    Terminal,
+    Delay,
+    Placement,
+    SelectSound,
+    Preview,
+    ClearSound,
+}
+
 #[derive(Clone, Debug)]
 pub struct ProfilePreferences {
     pub theme: ThemePreference,
@@ -12,6 +23,8 @@ pub struct ProfilePreferences {
     pub font_size: String,
     pub worktree_parent: Option<std::path::PathBuf>,
     pub worktree_preview: bool,
+    pub alerts: crate::config::AlertPreferences,
+    pub desktop_enabled: bool,
     pub sidebar_panels: [bool; 2],
 }
 
@@ -24,6 +37,8 @@ impl Default for ProfilePreferences {
             font_size: DEFAULT_FONT_SIZE.to_string(),
             worktree_parent: None,
             worktree_preview: false,
+            alerts: Default::default(),
+            desktop_enabled: false,
             sidebar_panels: [false; 2],
         }
     }
@@ -42,6 +57,11 @@ fn agent_name(preset: AgentPreset) -> &'static str {
 impl SettingsDialog {
     pub fn set_profile_preferences(&mut self, preferences: ProfilePreferences) {
         self.profile_preferences = preferences;
+    }
+
+    pub fn sync_alerts(&mut self, config: &crate::config::UiConfig) {
+        self.profile_preferences.alerts.clone_from(&config.alerts);
+        self.profile_preferences.desktop_enabled = config.desktop_enabled();
     }
 
     /// Mirror a theme the app applied and saved, so the preferences page shows it.
@@ -109,6 +129,19 @@ impl SettingsDialog {
         if self.profile_preferences.worktree_parent.is_some() {
             rows.push(vec![Control::ResetWorktreeParent]);
         }
+        rows.extend([
+            vec![Control::AlertPreference(AlertControl::Desktop)],
+            vec![Control::AlertPreference(AlertControl::Terminal)],
+            vec![Control::AlertPreference(AlertControl::Delay)],
+            vec![Control::AlertPreference(AlertControl::Placement)],
+            vec![Control::AlertPreference(AlertControl::SelectSound)],
+        ]);
+        if self.profile_preferences.alerts.sound.is_some() {
+            rows.push(vec![
+                Control::AlertPreference(AlertControl::Preview),
+                Control::AlertPreference(AlertControl::ClearSound),
+            ]);
+        }
         rows.push(vec![Control::ApplyPreferenceFont]);
         rows
     }
@@ -124,6 +157,29 @@ impl SettingsDialog {
                 agent_name(prefs.agent)
             ),
             Control::ChoosePreferenceAgent(preset) => agent_name(preset).into(),
+            Control::AlertPreference(control) => match control {
+                AlertControl::Desktop => "Desktop alerts · OS controls placement".into(),
+                AlertControl::Terminal => "Also notify the launching terminal".into(),
+                AlertControl::Delay if prefs.alerts.delay_seconds == 0 => {
+                    "External alerts · Immediate".into()
+                }
+                AlertControl::Delay => {
+                    format!("External alerts · After {} s", prefs.alerts.delay_seconds)
+                }
+                AlertControl::Placement if prefs.alerts.top => "Inbox banner · Top right".into(),
+                AlertControl::Placement => "Inbox banner · Bottom right".into(),
+                AlertControl::SelectSound => match prefs
+                    .alerts
+                    .sound
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                {
+                    Some(name) => format!("Alert sound · {}", name.to_string_lossy()),
+                    None => "Choose alert sound (WAV)…".into(),
+                },
+                AlertControl::Preview => "Preview sound".into(),
+                AlertControl::ClearSound => "Remove sound".into(),
+            },
             Control::PreferenceFont => format!("Terminal font size   {}", prefs.font_size),
             Control::ApplyPreferenceFont => "Apply font size".into(),
             Control::ChooseWorktreeParent => format!(
@@ -150,8 +206,10 @@ impl SettingsDialog {
             }
             Control::ChoosePreferenceAgent(preset) => {
                 self.finish_picker_choice(Control::PreferenceAgent);
+                self.first_row = 0;
                 return SettingsAction::SetPreferenceAgent(preset);
             }
+            Control::AlertPreference(control) => return SettingsAction::AlertPreference(control),
             Control::ApplyPreferenceFont => {
                 let size = self.profile_preferences.font_size.trim().parse::<f32>();
                 if let Ok(size) = size

@@ -40,7 +40,9 @@ fn machines_same_ids_never_replay_input_or_old_bridge_events() {
     assert!(app.send_command(command()));
     app.handle_daemon_event(UiEvent::Disconnected);
     assert!(!app.send_command(command()));
+    app.ui_config.labels.title = "{name} · {branch}".into();
     app.choose_machine(Uuid::nil(), None, None, None);
+    assert_eq!(app.state.labels.title, "{name} · {branch}");
     let (tx, back) = channel();
     app.bridge = Some(Box::new(move |cmd| tx.send(cmd).is_ok()));
     app.handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));

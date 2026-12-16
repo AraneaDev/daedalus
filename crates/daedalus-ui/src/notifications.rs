@@ -2,9 +2,13 @@
 //! information stays in the client and is checked again on its event loop.
 use super::{AppEvent, DaedalusApp, EventLoopProxy, PaneId, WorkspaceId};
 use daedalus_ui::state::inbox::InboxPane;
+use std::time::Instant;
 use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{process::Command, sync::Semaphore};
 use uuid::Uuid;
+mod channels;
+mod pending;
+pub(super) use pending::Pending;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct AlertKey {
@@ -50,11 +54,58 @@ impl DaedalusApp {
         let alerts = self.state.observe_inbox_alerts(&self.ui_config);
         if let Some(source) = self.machines.notification_source() {
             for (event, target) in alerts {
-                (self.notify)(
-                    Some(AlertKey::new(source, event, &target)),
-                    target.status.label(),
-                );
+                self.schedule_alert(AlertKey::new(source, event, &target), target.status.label());
             }
+        }
+    }
+
+    pub(super) fn schedule_alert(&mut self, key: AlertKey, status: &'static str) {
+        let delay = self.ui_config.alerts.delay_seconds;
+        if delay == 0 {
+            self.send_alert(key, status);
+        } else {
+            self.pending_alerts
+                .schedule(key, Instant::now(), Duration::from_secs(delay.into()));
+        }
+    }
+
+    pub(super) fn poll_alerts(&mut self, now: Instant) -> Option<Instant> {
+        let source = self.machines.notification_source();
+        let status = |key: &AlertKey| {
+            if source == Some((key.machine, key.connection)) {
+                return self
+                    .state
+                    .desktop_alert(key.event)
+                    .filter(|target| target.pane == key.pane && target.workspace == key.workspace)
+                    .map(|target| target.status.label());
+            }
+            self.machines
+                .remote_alerts
+                .iter()
+                .find_map(|(&target, &event)| {
+                    (AlertKey::remote(target, event) == *key).then_some(target.status?.label())
+                })
+        };
+        let (due, next) = self.pending_alerts.poll(now, |key| status(key).is_some());
+        for key in due {
+            if let Some(label) = status(&key) {
+                self.send_alert(key, label);
+            }
+        }
+        next
+    }
+
+    fn send_alert(&self, key: AlertKey, status: &'static str) {
+        if self.ui_config.desktop_enabled() {
+            (self.notify)(Some(key), status);
+        }
+        if self.ui_config.alerts.terminal {
+            channels::outer_terminal(status);
+        }
+        if let Some(path) = &self.ui_config.alerts.sound {
+            channels::sound(path.clone(), || {
+                tracing::debug!("Notification sound unavailable")
+            });
         }
     }
 
@@ -113,6 +164,77 @@ impl DaedalusApp {
             window.focus_window();
         }
         true
+    }
+
+    pub(super) fn change_alert_preference(&mut self, control: daedalus_ui::settings::AlertControl) {
+        use daedalus_ui::settings::{AlertControl::*, Control};
+        self.state.settings.clear_error();
+        let mut alerts = self.ui_config.alerts.clone();
+        match control {
+            Desktop => alerts.desktop = Some(!self.ui_config.desktop_enabled()),
+            Terminal => alerts.terminal = !alerts.terminal,
+            Placement => alerts.top = !alerts.top,
+            Delay => {
+                alerts.delay_seconds = match alerts.delay_seconds {
+                    0 => 5,
+                    5 => 15,
+                    15 => 30,
+                    30 => 60,
+                    _ => 0,
+                }
+            }
+            SelectSound => {
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Choose inbox alert sound")
+                    .add_filter("WAV audio", &["wav"]);
+                if let Some(window) = self.window.as_deref() {
+                    dialog = dialog.set_parent(window);
+                }
+                let Some(path) = dialog.pick_file() else {
+                    return;
+                };
+                if !channels::wav_file(&path) {
+                    self.state.settings.show_error("Choose a local WAV file.");
+                    return;
+                }
+                alerts.sound = Some(path);
+            }
+            ClearSound => {
+                alerts.sound = None;
+                self.state
+                    .settings
+                    .set_focus(Control::AlertPreference(SelectSound));
+            }
+            Preview => {
+                let Some(path) = alerts.sound else { return };
+                let proxy = self.proxy.clone();
+                let generation = self.machines.generation;
+                let revision = self.state.settings.revision();
+                if !channels::sound(path, move || {
+                    if let Some(proxy) = proxy {
+                        let _ =
+                            proxy.send_event(AppEvent::SoundPreviewFailed(generation, revision));
+                    }
+                }) {
+                    self.state
+                        .settings
+                        .show_error("Sound player busy. Try again shortly.");
+                }
+                return;
+            }
+        }
+        if let Err(error) = self.preferences.save_alerts(&alerts) {
+            self.state
+                .settings
+                .show_error(format!("Could not save alerts: {error}"));
+            return;
+        }
+        // A newly enabled channel only receives future events.
+        if matches!(control, Desktop | Terminal | SelectSound | ClearSound) {
+            self.pending_alerts = Pending::new();
+        }
+        self.ui_config.alerts = alerts;
+        self.state.settings.sync_alerts(&self.ui_config);
     }
 
     pub(super) fn test_notification(&mut self) {
@@ -270,4 +392,12 @@ async fn phase_05_alert_helper_requires_success_and_an_explicit_action() {
         assert_eq!(deliver(fake).await.unwrap(), clicked);
     }
     assert!(deliver(Command::new("/usr/bin/false")).await.is_err());
+    let missing = tempfile::tempdir().unwrap();
+    assert_eq!(
+        deliver(Command::new(missing.path().join("absent")))
+            .await
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
 }

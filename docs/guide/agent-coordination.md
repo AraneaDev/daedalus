@@ -71,8 +71,30 @@ desktop_notifications = true
 
 Desktop notifications are off by default. To try one without enabling ongoing alerts,
 press **Ctrl+K** (**Cmd+K** on macOS) and choose **Test desktop notification**.
-The test has no terminal target. To enable alerts, save the settings above at the top
-level of `config.toml` and restart the app.
+The test has no terminal target. Turn on **Desktop alerts** in **Preferences** to
+enable ongoing alerts. This choice overrides `desktop_notifications` for this profile.
+Until you change it, Daedalus reads the top-level setting in `config.toml` at startup.
+
+**Preferences** also lets you adjust inbox alerts on this device.
+
+- **Inbox banner** switches between bottom right (the default) and top right in
+  Daedalus. The OS controls the placement of desktop notifications.
+- **External alerts** cycles through immediate delivery and delays of 5, 15, 30 and
+  60 seconds. The inbox banner appears immediately. Open the alert through the inbox
+  or banner before the deadline to cancel external delivery. Replaced reports and machine switches
+  also cancel pending alerts. Repeated updates for the same event stay silent.
+- **Choose alert sound** adds a short local WAV clip. Use **Preview sound** to
+  check playback or **Remove sound** to stop using it. Playback stops after ten
+  seconds and uses `/usr/bin/paplay` on Linux, `/usr/bin/afplay` on macOS and
+  Windows PowerShell on Windows. The terminal activity ping is separate.
+- **Also notify the launching terminal** sends only the status through standard
+  error when it is a terminal and `TERM_PROGRAM` identifies WezTerm or iTerm2.
+  Redirected output and unsupported terminals receive nothing. The terminal
+  may require notification permission.
+
+Sound and terminal delivery are both off by default. Each enabled channel receives
+one attempt per event, even when another channel is unavailable. Changing channels
+clears pending external alerts.
 
 - Linux needs [notify-send](https://manpages.debian.org/testing/libnotify-bin/notify-send.1.en.html)
   at `/usr/bin/notify-send` with `--action` support and an action-capable notification service.

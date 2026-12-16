@@ -99,6 +99,7 @@ enum AppEvent {
     Daemon(uuid::Uuid, UiEvent),
     ActivateAlert(notifications::AlertKey),
     NotificationTestFailed,
+    SoundPreviewFailed(uuid::Uuid, u64),
     Monitor(uuid::Uuid, daedalus_ui::machines::HostSnapshot),
     Accessibility(accesskit_winit::Event),
     #[cfg(target_os = "linux")]
@@ -160,6 +161,7 @@ impl UiEventSink for EventLoopProxySink {
 
 struct DaedalusApp {
     notify: notifications::Delivery,
+    pending_alerts: notifications::Pending<notifications::AlertKey>,
     checking_updates: bool,
     machines: host_runtime::Machines,
     config: BridgeConfig,
@@ -183,6 +185,7 @@ struct DaedalusApp {
     occluded: bool,
     proxy: Option<EventLoopProxy<AppEvent>>,
     window: Option<Arc<Window>>,
+    displayed_title: String,
     renderer: Option<GpuRenderer>,
     accessibility: Option<accesskit_winit::Adapter>,
     accessibility_active: bool,
@@ -198,6 +201,9 @@ struct DaedalusApp {
     pending_find_anchor: Option<terminal_search::FindAnchor>,
     state: AppState,
     modifiers: ModifiersState,
+    applied_layout: Option<bool>,
+    personalization_hash: Option<u64>,
+    chord: daedalus_ui::personalization::ChordState,
     key_repeats: KeyRepeatGuard,
     composition: Option<keyboard::Composition>,
     pointer: pointer::PointerState,
@@ -273,6 +279,7 @@ impl DaedalusApp {
         ui_config.default_agent = preferences.default_agent().unwrap_or(config.default_agent);
         config.default_agent = default_agent_override.unwrap_or(ui_config.default_agent);
         let bridge_default_agent = Arc::new(std::sync::Mutex::new(config.default_agent));
+        ui_config.alerts = preferences.alerts();
         if let Some(size) = preferences.terminal_font_size() {
             ui_config.font_size = size;
         }
@@ -280,12 +287,14 @@ impl DaedalusApp {
         for panel in daedalus_ui::sidebar_content::SidebarPanel::ALL {
             state.sidebar.panels[panel.index()] = preferences.sidebar_panel_default(panel);
         }
+        state.labels = ui_config.labels.clone();
         state.reduced_motion = ui_config.reduced_motion;
         state.set_theme(ui_config.theme);
         let widget_directory = profile.with_extension("widgets");
         state.workspace_widgets = daedalus_ui::workspace_widgets::load_all(&widget_directory);
         Self {
             machines,
+            pending_alerts: notifications::Pending::new(),
             notify: notifications::delivery(proxy.clone()),
             project_setups: Default::default(),
             widget_directory,
@@ -312,6 +321,7 @@ impl DaedalusApp {
             checking_updates: false,
             proxy,
             window: None,
+            displayed_title: String::new(),
             renderer: None,
             accessibility: None,
             accessibility_active: false,
@@ -327,6 +337,9 @@ impl DaedalusApp {
             pending_find_anchor: None,
             state,
             modifiers: ModifiersState::empty(),
+            applied_layout: None,
+            personalization_hash: None,
+            chord: Default::default(),
             key_repeats: KeyRepeatGuard::default(),
             composition: None,
             pointer: pointer::PointerState::default(),
@@ -680,7 +693,9 @@ impl DaedalusApp {
             }
             UiAction::FontZoomIn => self.apply_font_size_delta(1.0),
             UiAction::FontZoomOut => self.apply_font_size_delta(-1.0),
-            UiAction::FontZoomReset => self.set_font_size(self.ui_config.font_size),
+            UiAction::FontZoomReset => {
+                self.set_font_size(self.ui_config.terminal_style(self.state.zoomed()).size)
+            }
             UiAction::ToggleActionPalette
             | UiAction::ToggleCommandPalette
             | UiAction::CommandPaletteText(_)

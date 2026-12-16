@@ -6,6 +6,7 @@ pub mod bridge;
 pub mod config;
 pub mod geometry;
 pub mod input;
+pub mod labels;
 pub mod layout;
 mod layout_metrics;
 pub mod links;

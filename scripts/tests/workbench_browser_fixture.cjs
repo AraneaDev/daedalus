@@ -16,6 +16,7 @@ require("./browser/workspace-status.cjs");
 require("./browser/launch-presets.cjs");
 require("./browser/workspace-rail.cjs");
 require("./browser/split-layout.cjs");
+require("./browser/labels.cjs");
 require("./browser/terminal-tasks.cjs");
 require("./browser/review.cjs");
 require("./browser/terminal-preferences.cjs");

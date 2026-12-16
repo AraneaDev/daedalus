@@ -243,6 +243,10 @@ impl DaedalusApp {
                 }
             }
             SettingsAction::ResetWorktreeParent => self.set_worktree_parent(None),
+            SettingsAction::AlertPreference(control) => {
+                self.change_alert_preference(control);
+                self.request_redraw();
+            }
             SettingsAction::SetPreferenceFont(size) => {
                 self.set_terminal_font_preference(size);
                 self.request_redraw();

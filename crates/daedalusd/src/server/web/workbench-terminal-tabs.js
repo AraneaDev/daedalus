@@ -1,3 +1,4 @@
+import { displayLabel } from "./workbench-labels.js";
 import { imageTabId } from "./workbench-image-preview.js";
 import { button, byId, element } from "./workbench-ui.js";
 
@@ -188,17 +189,28 @@ export function createTerminalTabs({
   }
   new ResizeObserver(revealTerminalTab).observe(byId("terminals"));
 
+  document.addEventListener("workbench:labels", () => renderTerminalTabs(session.activeWorkspace));
+
   function renderTerminalTabs(workspace) {
     const selected = agentTabAttention.get(session.paneId);
     if (selected?.unread && terminalIsVisible()) selected.unread = false;
+    let focusedName;
     const entries = labeledPanes(workspace?.panes ?? []).map(([pane, name]) => {
+      if (pane.id === session.paneId) focusedName = name;
       const status = typeof pane.status === "string" ? pane.status : "exited";
       const exitCode = pane.status?.exited?.code;
       const failed = status === "exited" && exitCode != null && exitCode !== 0;
       const exited = terminalExitLabel(pane);
       const detail = [pane.launch_preset, exited || status].filter(Boolean).join(" · ");
-      return { id: pane.id, label: name, exited, detail, role: pane.role, failed, status, mark: agentTabMark(pane, status) };
+      return { id: pane.id, label: displayLabel("tab", workspace, pane, name) ?? name, exited, detail, role: pane.role, failed, status, mark: agentTabMark(pane, status) };
     });
+    const focused = workspace?.panes?.find(({ id }) => id === session.paneId);
+    const title = displayLabel("title", workspace, focused, focusedName) ?? "Daedalus Workbench";
+    if (document.title !== title) document.title = title;
+    const caption = byId("pane-caption");
+    const text = focused && displayLabel("pane", workspace, focused, focusedName);
+    caption.hidden = !text;
+    if (caption.textContent !== (text ?? "")) caption.textContent = text ?? "";
     const imageTab = imagePreview().tab();
     if (imageTab && imageTab.workspace === workspace?.id) {
       entries.push({ id: imageTabId, label: imageTab.name, exited: "", detail: imageTab.path, role: "image" });

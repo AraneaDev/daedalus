@@ -19,6 +19,7 @@ pub(super) struct Composition {
 
 impl DaedalusApp {
     pub(super) fn invalidate_input(&mut self) {
+        self.chord = Default::default();
         self.key_repeats = Default::default();
         if let Some(composition) = &mut self.composition {
             composition.invalidated = true;
@@ -26,6 +27,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn handle_ime(&mut self, event: Ime) {
+        self.chord = Default::default();
         match event {
             Ime::Preedit(text, _) if text.is_empty() => {
                 if let Some(composition) = &mut self.composition {
@@ -63,6 +65,9 @@ impl DaedalusApp {
             return;
         }
         let overlay = self.state.active_overlay();
+        if overlay.is_some() {
+            self.chord = Default::default();
+        }
         if overlay.is_none() && self.copy_mode_key(logical_key, repeat) {
             self.key_repeats.suppress(physical_key);
             self.request_redraw();
@@ -169,6 +174,21 @@ impl DaedalusApp {
             self.key_repeats.suppress(physical_key);
             return;
         }
+        if overlay.is_none()
+            && !repeat
+            && self.composition.is_none()
+            && let Some(binding) = self.chord.press(
+                &self.ui_config.personalization,
+                logical_key,
+                self.modifiers,
+                cfg!(target_os = "macos"),
+                std::time::Instant::now(),
+            )
+        {
+            self.key_repeats.suppress(physical_key);
+            self.run_binding(binding);
+            return;
+        }
         let terminal_shortcut = if cfg!(target_os = "windows") && overlay.is_none() {
             windows_terminal_shortcut(logical_key, self.modifiers)
         } else {
@@ -219,6 +239,43 @@ impl DaedalusApp {
         });
         let action = self.key_repeats.press(physical_key, repeat, action);
         self.handle_ui_action(action);
+    }
+
+    fn run_binding(&mut self, binding: daedalus_ui::personalization::Binding) {
+        use daedalus_ui::personalization::Binding;
+        match binding {
+            Binding::Consumed => {}
+            Binding::Command(command) => {
+                if self.state.global_palette_commands().contains(&command) {
+                    self.handle_ui_action(command.ui_action());
+                } else {
+                    self.show_toast("Command unavailable here", false);
+                }
+            }
+            Binding::Workspace(index) => {
+                if let Some(id) = self
+                    .state
+                    .workspaces_in_sidebar_order()
+                    .get(index)
+                    .map(|w| w.id)
+                {
+                    self.activate_workspace(id);
+                } else {
+                    self.show_toast("Workspace unavailable", false);
+                }
+            }
+            Binding::Terminal(index) => {
+                if let Some((id, _)) = self
+                    .state
+                    .active_workspace()
+                    .and_then(|w| self.state.visible_terminal_tabs(w).into_iter().nth(index))
+                {
+                    self.activate_session(HitTarget::SelectSession(id));
+                } else {
+                    self.show_toast("Terminal unavailable", false);
+                }
+            }
+        }
     }
 
     fn copy_mode_key(&mut self, key: &Key, repeat: bool) -> bool {

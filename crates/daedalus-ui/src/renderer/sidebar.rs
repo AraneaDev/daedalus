@@ -165,9 +165,18 @@ impl Card {
         };
         let readable_height = rect.height.min(viewport_height);
         let show_location = readable_height >= (location_top + WORKSPACE_LOCATION_HEIGHT) * s;
+        let title = state.rail_title(ws);
+        let custom = state.format_label(&state.labels.workspace, ws, None, &title);
         let condensed_title = location
             .filter(|_| !show_location)
-            .map(|location| format!("{} · {}", location.short_id, state.rail_title(ws)));
+            .map(|location| {
+                format!(
+                    "{} · {}",
+                    location.short_id,
+                    custom.as_ref().unwrap_or(&title)
+                )
+            })
+            .or_else(|| custom.clone());
         let location = location.filter(|_| show_location).map(|location| {
             let left = rect.x + 29. * s;
             let bounds = Rect::new(
@@ -187,7 +196,11 @@ impl Card {
             needs_reply: activity.agent.is_some_and(InboxStatus::waiting),
             full: readable_height >= SIDEBAR_ROW_LOGICAL_HEIGHT * s,
             title_width: (rect.right() - left - 32. * s).max(1.0),
-            status: activity.label,
+            status: if custom.is_some() {
+                String::new()
+            } else {
+                activity.label
+            },
             status_width: (rect.width - 47. * s).max(1.0),
             badges: Vec::new(),
         };
@@ -213,7 +226,9 @@ impl Card {
         if !card.full {
             return card;
         }
-        if let Some((label, _)) = workspace_branch_badge(ws) {
+        if custom.is_none()
+            && let Some((label, _)) = workspace_branch_badge(ws)
+        {
             let mut rect = sidebar_branch_badge_rect(card.rect, s);
             let first_action = card.badges.first().map_or_else(
                 || sidebar_workspace_close_rect(card.rect, s),

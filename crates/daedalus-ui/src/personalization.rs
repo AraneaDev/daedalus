@@ -1,7 +1,9 @@
 //! Local terminal settings. A draft is validated as a unit before replacing the
 //! active settings, including conflicts with shortcuts the user did not edit.
+mod bindings;
 use crate::input::{FocusDirection, UiAction, translate_primary_shift_char};
 use crate::theme::{Rgba, Theme};
+pub use bindings::{Binding, ChordState};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use winit::keyboard::{Key, ModifiersState};
@@ -23,6 +25,8 @@ pub struct Personalization {
     pub scroll_speed: f32,
     pub sound: Sound,
     pub palette: Option<[Rgba; 16]>,
+    layouts: Layouts,
+    extra: bindings::Bindings,
     bindings: BTreeMap<char, UiAction>,
     swaps: BTreeMap<char, UiAction>,
 }
@@ -35,6 +39,8 @@ impl Default for Personalization {
             scroll_speed: 1.,
             sound: Sound::Ping,
             palette: None,
+            layouts: Default::default(),
+            extra: Default::default(),
             bindings: BTreeMap::new(),
             swaps: SWAPS
                 .iter()
@@ -51,8 +57,65 @@ struct Draft {
     cell_width: Option<f32>,
     scroll_speed: Option<f32>,
     sound: Sound,
-    palette: Option<[String; 16]>,
+    #[serde(deserialize_with = "parse_palette")]
+    palette: Option<[Rgba; 16]>,
     keys: BTreeMap<String, String>,
+    bindings: BTreeMap<String, String>,
+    layouts: Layouts,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Layouts {
+    split: LayoutStyle,
+    zoomed: LayoutStyle,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LayoutStyle {
+    font_family: Option<String>,
+    font_size: Option<f32>,
+    cell_width: Option<f32>,
+    line_height: Option<f32>,
+    #[serde(deserialize_with = "parse_palette")]
+    palette: Option<[Rgba; 16]>,
+}
+
+fn parse_palette<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<[Rgba; 16]>, D::Error> {
+    let colors = <[String; 16]>::deserialize(d)?;
+    let mut palette = [Rgba::from_rgb_u8(0, 0, 0); 16];
+    for (slot, value) in palette.iter_mut().zip(colors) {
+        *slot = color(&value).map_err(serde::de::Error::custom)?;
+    }
+    Ok(Some(palette))
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TerminalStyle<'a> {
+    pub family: Option<&'a str>,
+    pub size: f32,
+    pub width: f32,
+    pub height: f32,
+    pub palette: Option<[Rgba; 16]>,
+}
+
+impl crate::config::UiConfig {
+    pub fn terminal_style(&self, zoomed: bool) -> TerminalStyle<'_> {
+        let base = &self.personalization;
+        let style = if zoomed {
+            &base.layouts.zoomed
+        } else {
+            &base.layouts.split
+        };
+        TerminalStyle {
+            family: style.font_family.as_deref().or(self.font_family.as_deref()),
+            size: style.font_size.unwrap_or(self.font_size),
+            width: style.cell_width.unwrap_or(base.cell_width),
+            height: style.line_height.unwrap_or(base.line_height),
+            palette: style.palette.or(base.palette),
+        }
+    }
 }
 
 fn color(value: &str) -> Result<Rgba, String> {
@@ -125,20 +188,31 @@ impl TryFrom<Draft> for Personalization {
                 Err(format!("{name} must be between {min} and {max}"))
             }
         };
+        for style in [&draft.layouts.split, &draft.layouts.zoomed] {
+            scale("line_height", style.line_height, 0.8, 2.)?;
+            scale("cell_width", style.cell_width, 0.8, 2.)?;
+            if style.font_size.is_some_and(|size| {
+                !(crate::config::MIN_FONT_SIZE..=crate::config::MAX_FONT_SIZE).contains(&size)
+            }) {
+                return Err("Layout font_size must be between 8 and 32".into());
+            }
+            if style
+                .font_family
+                .as_ref()
+                .is_some_and(|name| name.trim().is_empty())
+            {
+                return Err("Layout font_family must be nonempty".into());
+            }
+        }
         let mut settings = Self {
             line_height: scale("line_height", draft.line_height, 0.8, 2.)?,
             cell_width: scale("cell_width", draft.cell_width, 0.8, 2.)?,
             scroll_speed: scale("scroll_speed", draft.scroll_speed, 0.25, 8.)?,
             sound: draft.sound,
+            layouts: draft.layouts,
+            palette: draft.palette,
             ..Self::default()
         };
-        if let Some(colors) = draft.palette {
-            let mut palette = [Rgba::from_rgb_u8(0, 0, 0); 16];
-            for (slot, value) in palette.iter_mut().zip(colors) {
-                *slot = color(&value)?;
-            }
-            settings.palette = Some(palette);
-        }
         let mut owners = BTreeMap::new();
         for &(name, original) in ACTIONS {
             let key = match draft.keys.remove(name) {
@@ -161,6 +235,7 @@ impl TryFrom<Draft> for Personalization {
                     .insert(key, translate_primary_shift_char(&original.to_string()));
             }
         }
+        settings.extra = bindings::Bindings::parse(draft.bindings, &owners)?;
         settings.swaps.clear();
         for &(name, original, dir) in SWAPS {
             let key = draft

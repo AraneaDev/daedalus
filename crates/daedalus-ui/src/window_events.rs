@@ -78,21 +78,19 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         self.ui_config.theme = theme_name;
         self.state.set_theme(theme_name);
         let mut theme = Theme::from_preset(theme_name);
-        let prefs = &self.ui_config.personalization;
-        prefs.apply_palette(&mut theme);
-        let mut renderer = match GpuRenderer::new(
-            Arc::clone(&window),
-            theme,
-            self.ui_config.font_size,
-            self.ui_config.font_family.as_deref(),
-        ) {
-            Ok(r) => r,
-            Err(err) => {
-                error!(error = %err, "failed to initialize GPU renderer");
-                event_loop.exit();
-                return;
-            }
-        };
+        let style = self.ui_config.terminal_style(self.state.zoomed());
+        if let Some(palette) = style.palette {
+            theme.ansi_16 = palette;
+        }
+        let mut renderer =
+            match GpuRenderer::new(Arc::clone(&window), theme, style.size, style.family) {
+                Ok(r) => r,
+                Err(err) => {
+                    error!(error = %err, "failed to initialize GPU renderer");
+                    event_loop.exit();
+                    return;
+                }
+            };
 
         #[cfg(target_os = "linux")]
         super::preferences::portal::watch_system_theme(proxy.clone());
@@ -101,7 +99,8 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         self.state.recap.focus(self.focused);
         window.request_redraw();
         self.window = Some(window);
-        renderer.set_spacing(prefs.cell_width, prefs.line_height);
+        renderer.set_spacing(style.width, style.height);
+        self.applied_layout = Some(self.state.zoomed());
         self.renderer = Some(renderer);
         self.start_machine_bridge();
         self.start_monitors();
@@ -122,6 +121,17 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             }
             AppEvent::ActivateAlert(key) => {
                 self.activate_alert(key);
+            }
+            AppEvent::SoundPreviewFailed(generation, revision) => {
+                if self.machines.generation == generation
+                    && self.state.settings.open
+                    && self.state.settings.revision() == revision
+                {
+                    self.state
+                        .settings
+                        .show_error("Cannot preview WAV. Check the file and audio player.");
+                    self.request_redraw();
+                }
             }
             AppEvent::NotificationTestFailed => self.show_toast(
                 "Desktop notifications unavailable. Check your notification settings.",
@@ -207,6 +217,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 self.state.recap.focus(false);
                 self.wheel_scroll = WheelScroll::default();
                 self.modifiers = ModifiersState::empty();
+                self.chord = Default::default();
                 self.key_repeats = KeyRepeatGuard::default();
                 // Losing focus ends pointer capture without committing a task edit.
                 if self.pointer.task_preview().is_some() {
@@ -258,7 +269,10 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 button: MouseButton::Left,
                 ..
             } => match state {
-                ElementState::Pressed => self.handle_left_mouse_down(),
+                ElementState::Pressed => {
+                    self.chord = Default::default();
+                    self.handle_left_mouse_down()
+                }
                 ElementState::Released => self.handle_left_mouse_up(),
             },
             WindowEvent::MouseWheel { delta, phase, .. } => {
@@ -282,6 +296,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         if Instant::now() >= self.machines.reload_at
             && self.state.action_palette.machine_picker.is_none()
         {
+            self.read_personalization(false);
             self.reload_machines();
         }
         self.poll_workbench();
@@ -359,6 +374,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         self.retry_due_snapshots(now);
 
         let background_deadline = self.poll_background_machines(now);
+        let alert_deadline = self.poll_alerts(now);
         let toast_deadline = self.state.workspace_toast_deadline(TOAST_TTL);
 
         let next_deadline = match (self.pending_resize_flush_at, toast_deadline) {
@@ -370,6 +386,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
 
         if let Some(deadline) = next_deadline
             .into_iter()
+            .chain(alert_deadline)
             .chain(background_deadline)
             .chain(self.state.task_views.refresh_at)
             .chain(
@@ -405,6 +422,7 @@ impl DaedalusApp {
     }
 
     fn redraw(&mut self) {
+        self.sync_terminal_style();
         self.sync_history_visit();
         self.expire_toast_if_due(Instant::now());
         self.flush_due_resizes(false);
@@ -415,6 +433,15 @@ impl DaedalusApp {
         self.retarget_header_focus();
         let layout = self.layout_for(metrics);
         self.refresh_pointer_feedback(&layout, metrics);
+        if self.pointer.hovered_url.is_none()
+            && let Some(window) = &self.window
+        {
+            let title = self.state.window_title();
+            if self.displayed_title != title {
+                window.set_title(&title);
+                self.displayed_title = title;
+            }
+        }
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };

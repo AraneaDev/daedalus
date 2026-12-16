@@ -29,6 +29,23 @@ impl TextRenderer {
             .filter(|_| pane_rect.terminal_footer.is_none())
             .and_then(|pane| split_pane_details(state, layout, pane_rect, pane))
             .unwrap_or_else(|| pane_title(state, pane_rect, pane_state, split_names));
+        let title = pane_state
+            .zip(state.active_workspace())
+            .and_then(|(pane, ws)| {
+                let name = split_names
+                    .iter()
+                    .find(|(id, _)| *id == pane.summary.id)
+                    .map_or_else(
+                        || {
+                            state
+                                .session_name(pane.summary.id)
+                                .unwrap_or(pane.summary.role.label())
+                        },
+                        |(_, name)| name.as_str(),
+                    );
+                state.format_label(&state.labels.pane, ws, Some(&pane.summary), name)
+            })
+            .unwrap_or(title);
         let title = match pane_state
             .filter(|_| is_focused)
             .and_then(|pane| crate::agent_board::terminal_context(state, pane.summary.id))

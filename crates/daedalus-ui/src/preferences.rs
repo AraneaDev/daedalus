@@ -50,6 +50,8 @@ impl DaedalusApp {
             font_size: self.ui_config.font_size.to_string(),
             worktree_parent: self.preferences.worktree_parent(),
             worktree_preview: self.state.daemon_features.worktree_preview,
+            alerts: self.ui_config.alerts.clone(),
+            desktop_enabled: self.ui_config.desktop_enabled(),
             sidebar_panels: daedalus_ui::sidebar_content::SidebarPanel::ALL
                 .map(|panel| self.preferences.sidebar_panel_default(panel)),
         };
@@ -86,7 +88,7 @@ impl DaedalusApp {
     pub(super) fn set_terminal_font_preference(&mut self, size: f32) {
         self.ui_config.font_size = size;
         self.state.settings.sync_font_size(size);
-        self.set_font_size(size);
+        self.set_font_size(self.ui_config.terminal_style(self.state.zoomed()).size);
         if let Err(error) = self.preferences.save_terminal_font_size(size) {
             self.state
                 .settings
@@ -109,27 +111,82 @@ impl DaedalusApp {
     }
 
     pub(super) fn reload_personalization(&mut self) {
-        let path = &self.machines.profile;
-        let result = std::fs::read_to_string(path)
-            .map_err(|e| e.to_string())
-            .and_then(|contents| {
-                self.ui_config
-                    .personalization
-                    .reload(&contents)
-                    .map_err(|e| e.message().to_owned())
-            });
-        if let Err(error) = result {
-            self.show_toast(format!("Could not reload personalization: {error}"), true);
+        self.read_personalization(true);
+    }
+
+    pub(super) fn read_personalization(&mut self, manual: bool) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let contents = match std::fs::read_to_string(&self.machines.profile) {
+            Ok(contents) => contents,
+            Err(error) => {
+                if manual {
+                    self.show_toast(format!("Could not reload personalization: {error}"), true);
+                }
+                return;
+            }
+        };
+        let mut hash = DefaultHasher::new();
+        contents.hash(&mut hash);
+        let fingerprint = hash.finish();
+        if self.personalization_hash.replace(fingerprint) == Some(fingerprint) && !manual {
             return;
         }
-        let prefs = &self.ui_config.personalization;
+        let mut next = match daedalus_ui::config::UiConfig::parse_for_reload(&contents) {
+            Ok(config) => config,
+            Err(error) => {
+                self.show_toast(format!("Could not reload personalization: {error}"), true);
+                return;
+            }
+        };
+        let size = self
+            .preferences
+            .terminal_font_size()
+            .unwrap_or(next.font_size);
+        if self.ui_config.labels != next.labels {
+            self.state.labels = next.labels.clone();
+            self.ui_config.labels = next.labels.clone();
+            self.request_redraw();
+        }
+        if self.ui_config.personalization != next.personalization
+            || self.ui_config.font_family != next.font_family
+            || self.ui_config.font_size != size
+        {
+            let zoomed = self.state.zoomed();
+            next.font_size = size;
+            let style_changed =
+                self.ui_config.terminal_style(zoomed) != next.terminal_style(zoomed);
+            self.chord = Default::default();
+            self.ui_config.personalization = next.personalization;
+            self.ui_config.font_family = next.font_family;
+            if self.ui_config.font_size != size {
+                self.ui_config.font_size = size;
+                self.state.settings.sync_font_size(size);
+            }
+            if style_changed {
+                self.applied_layout = None;
+                self.sync_terminal_style();
+            }
+        }
+        if manual {
+            self.show_toast("Personalization reloaded", false);
+        }
+    }
+
+    pub(super) fn sync_terminal_style(&mut self) {
+        let zoomed = self.state.zoomed();
+        if self.applied_layout.replace(zoomed).is_some_and(|previous| {
+            previous == zoomed
+                || self.ui_config.terminal_style(previous) == self.ui_config.terminal_style(zoomed)
+        }) {
+            return;
+        }
+        let style = self.ui_config.terminal_style(zoomed);
         if let Some(renderer) = &mut self.renderer
-            && renderer.set_spacing(prefs.cell_width, prefs.line_height)
+            && renderer.set_style(style)
         {
             self.schedule_resize_flush();
         }
         self.apply_theme(self.ui_config.theme);
-        self.show_toast("Personalization reloaded", false);
     }
 
     fn apply_theme(&mut self, theme: ThemeName) {
@@ -137,7 +194,9 @@ impl DaedalusApp {
         self.state.set_theme(theme);
         if let Some(renderer) = &mut self.renderer {
             let mut theme = Theme::from_preset(theme);
-            self.ui_config.personalization.apply_palette(&mut theme);
+            if let Some(palette) = self.ui_config.terminal_style(self.state.zoomed()).palette {
+                theme.ansi_16 = palette;
+            }
             renderer.set_theme(theme);
         }
         for pane in self.state.panes.values_mut() {

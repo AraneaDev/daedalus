@@ -12,7 +12,6 @@ use daedalus_ui::{
         route_command,
     },
     state::inbox::{AlertReceipts, InboxStatus},
-    theme::Theme,
 };
 use std::{
     collections::HashMap,
@@ -500,6 +499,7 @@ impl DaedalusApp {
         let name = m.name(id);
         snapshot.name = name.clone();
         let mut notice = None;
+        let mut alerts = Vec::new();
         let targets = merge_hosts(std::slice::from_ref(&snapshot), "")
             .into_iter()
             .map(|r| r.target)
@@ -549,13 +549,13 @@ impl DaedalusApp {
                     {
                         continue;
                     }
-                    if self.ui_config.desktop_notifications {
+                    if self.ui_config.external_alerts() {
                         let event = Uuid::new_v4();
                         m.remote_alerts.insert(target, event);
-                        (self.notify)(
-                            Some(super::notifications::AlertKey::remote(target, event)),
+                        alerts.push((
+                            super::notifications::AlertKey::remote(target, event),
                             status.label(),
-                        );
+                        ));
                     }
                     notice = Some((
                         format!(
@@ -571,6 +571,9 @@ impl DaedalusApp {
         if id != m.active && m.enabled(id) {
             m.snapshots.insert(id, snapshot);
             self.sync_machine_inbox();
+        }
+        for (key, status) in alerts {
+            self.schedule_alert(key, status);
         }
         if let Some((text, error)) = notice {
             self.show_toast(text, error);
@@ -711,6 +714,7 @@ impl DaedalusApp {
         next.state.recap.focus(self.focused);
         next.system_theme = self.system_theme;
         next.window = self.window.take();
+        next.displayed_title.clear();
         next.clipboard = self.clipboard.take();
         next.accessibility = self.accessibility.take();
         next.terminal_controls = self.terminal_controls.retire_for_switch();
@@ -724,6 +728,9 @@ impl DaedalusApp {
         // endpoint-specific preferences on the controller that owns them.
         next.theme_preference = self.theme_preference;
         next.ui_config.clone_from(&self.ui_config);
+        next.state.labels.clone_from(&self.ui_config.labels);
+        next.personalization_hash = self.personalization_hash;
+        next.applied_layout = None;
         next.config.default_agent = self.config.default_agent;
         if let Ok(mut hint) = next.bridge_default_agent.lock() {
             *hint = next.config.default_agent;
@@ -734,19 +741,16 @@ impl DaedalusApp {
         next.state.set_theme(theme);
         if let Some(renderer) = next.renderer.as_mut() {
             renderer.clear_terminal_cache();
-            let prefs = &next.ui_config.personalization;
-            let mut palette = Theme::from_preset(theme);
-            prefs.apply_palette(&mut palette);
-            renderer.set_theme(palette);
-            renderer.set_font_size(next.ui_config.font_size);
-            renderer.set_spacing(prefs.cell_width, prefs.line_height);
         }
+        next.sync_terminal_style();
         if let Some(window) = &next.window {
             window.set_title("Daedalus Workbench");
         }
         // Outstanding helpers still hold permits from this window's delivery
         // instance. Switching machines must not create another pool for them.
         std::mem::swap(&mut self.notify, &mut next.notify);
+        // Never revive a deferred notification on returning to a parked host.
+        self.pending_alerts = super::notifications::Pending::new();
         self.focused = false;
         self.state.recap.focus(false);
         self.pointer.cancel_gestures();

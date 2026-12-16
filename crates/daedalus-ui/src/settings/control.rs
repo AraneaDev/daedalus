@@ -36,6 +36,7 @@ pub enum Control {
     ApplyPreferenceFont,
     ChooseWorktreeParent,
     ResetWorktreeParent,
+    AlertPreference(super::AlertControl),
     PreferenceSidebarPanel(crate::sidebar_panel::SidebarPanel),
     AssignmentsPage,
     WidgetsPage,

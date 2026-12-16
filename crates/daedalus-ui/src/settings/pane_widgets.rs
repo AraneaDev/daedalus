@@ -252,6 +252,16 @@ impl SettingsDialog {
 
     pub fn checkbox_checked(&self, control: Control) -> Option<bool> {
         match control {
+            Control::AlertPreference(super::AlertControl::Desktop)
+                if self.is_preferences_page() =>
+            {
+                Some(self.profile_preferences.desktop_enabled)
+            }
+            Control::AlertPreference(super::AlertControl::Terminal)
+                if self.is_preferences_page() =>
+            {
+                Some(self.profile_preferences.alerts.terminal)
+            }
             Control::PreferenceSidebarPanel(panel) if self.is_preferences_page() => {
                 Some(self.profile_preferences.sidebar_panels[panel.index()])
             }

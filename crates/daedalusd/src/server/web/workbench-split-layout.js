@@ -1,3 +1,4 @@
+import { displayLabel } from "./workbench-labels.js";
 import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 import {
@@ -408,6 +409,7 @@ function renderSplitLayout() {
     if (hasPanelPresets() && header.name !== label && panes.some(([other]) => other.id !== pane.id && other.role === pane.role)) {
       header.name += " · " + label;
     }
+    header.name = displayLabel("pane", session.activeWorkspace, pane, header.name) ?? header.name;
     return header;
   });
   const signature = JSON.stringify([session.workspaceId, session.workspaceGeneration, liveSlot, [...slots], missing, headers]);
@@ -605,6 +607,7 @@ function createSplitCard(pane) {
 }
 
 document.addEventListener("workbench:workspace", renderSplitLayout);
+document.addEventListener("workbench:labels", renderSplitLayout);
 
 function refreshSplitPanes() {
   const area = byId("split-terminals");

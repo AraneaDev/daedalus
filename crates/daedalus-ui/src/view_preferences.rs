@@ -102,6 +102,14 @@ impl ViewPreferences {
         write(&self.profile.join("team-shape.json"), &shape)
     }
 
+    pub fn alerts(&self) -> crate::config::AlertPreferences {
+        read(&self.profile.join("alerts.json")).unwrap_or_default()
+    }
+
+    pub fn save_alerts(&self, alerts: &crate::config::AlertPreferences) -> Result<(), String> {
+        write(&self.profile.join("alerts.json"), alerts)
+    }
+
     pub fn terminal_font_size(&self) -> Option<f32> {
         read::<f32>(&self.profile.join("terminal-font.json"))
             .filter(|value| value.is_finite())
