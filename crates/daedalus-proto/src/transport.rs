@@ -100,11 +100,51 @@ pub enum IpcStream {
     #[cfg(windows)]
     NamedPipeClient(tokio::net::windows::named_pipe::NamedPipeClient),
     Tcp(tokio::net::TcpStream),
+    /// A registered temporary transport with piped stdin and stdout.
+    Process(Box<TransportProcess>),
+}
+
+#[derive(Debug)]
+pub struct TransportProcess {
+    stdin: tokio::process::ChildStdin,
+    stdout: tokio::process::ChildStdout,
+    _cancel: tokio::sync::oneshot::Sender<()>,
+    id: u32,
+}
+
+impl TransportProcess {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
 }
 
 impl IpcStream {
+    /// Own a newly spawned transport with piped stdin and stdout.
+    /// Panics if the process has no PID or either pipe is missing.
+    pub fn from_process(mut child: tokio::process::Child) -> Self {
+        let (cancel, closed) = tokio::sync::oneshot::channel();
+        let process = TransportProcess {
+            id: child.id().expect("newly spawned child"),
+            stdin: child.stdin.take().expect("piped stdin"),
+            stdout: child.stdout.take().expect("piped stdout"),
+            _cancel: cancel,
+        };
+        // Reap even when no further children are launched. kill_on_drop also
+        // covers cancellation during runtime shutdown.
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = child.wait() => {},
+                _ = closed => { let _ = child.kill().await; }
+            }
+        });
+        Self::Process(Box::new(process))
+    }
+
     /// Connects to a Unix socket, Windows named pipe, or `tcp://` endpoint.
     pub async fn connect(endpoint: &Path) -> std::io::Result<Self> {
+        if let Some(result) = crate::hosts::connect_temporary(endpoint) {
+            return result;
+        }
         match parse_endpoint(endpoint) {
             IpcEndpoint::Tcp(addr) => {
                 let stream = tokio::net::TcpStream::connect(&addr).await?;
@@ -171,6 +211,7 @@ impl AsyncRead for IpcStream {
             #[cfg(windows)]
             Self::NamedPipeClient(stream) => Pin::new(stream).poll_read(cx, buf),
             Self::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
+            Self::Process(child) => Pin::new(&mut child.stdout).poll_read(cx, buf),
         }
     }
 }
@@ -189,6 +230,7 @@ impl AsyncWrite for IpcStream {
             #[cfg(windows)]
             Self::NamedPipeClient(stream) => Pin::new(stream).poll_write(cx, buf),
             Self::Tcp(stream) => Pin::new(stream).poll_write(cx, buf),
+            Self::Process(child) => Pin::new(&mut child.stdin).poll_write(cx, buf),
         }
     }
 
@@ -201,6 +243,7 @@ impl AsyncWrite for IpcStream {
             #[cfg(windows)]
             Self::NamedPipeClient(stream) => Pin::new(stream).poll_flush(cx),
             Self::Tcp(stream) => Pin::new(stream).poll_flush(cx),
+            Self::Process(child) => Pin::new(&mut child.stdin).poll_flush(cx),
         }
     }
 
@@ -213,6 +256,7 @@ impl AsyncWrite for IpcStream {
             #[cfg(windows)]
             Self::NamedPipeClient(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::Process(child) => Pin::new(&mut child.stdin).poll_shutdown(cx),
         }
     }
 }

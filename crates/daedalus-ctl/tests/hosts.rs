@@ -236,3 +236,102 @@ fn ambient_agent_identity_is_rejected_before_selecting_another_daemon() {
         }
     }
 }
+
+#[test]
+fn explicit_auth_does_not_override_inherited_agent_scope_for_named_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["server", "list"][..],
+        &["--server", "blue", "ping"],
+        &["--host", "lab", "server", "connect", "blue"],
+        &["server", "relay", "blue"],
+    ] {
+        let out = cli(&dir)
+            .env("DAEDALUS_AUTH_TOKEN", "dagent.fixture")
+            .args(["--auth-token", "unrelated"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("unscoped shell"));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn named_server_uses_one_scrubbed_ssh_session_for_authentication_and_rpc() {
+    use daedalus_proto::{
+        ClientMessage, PongInfo, Request, ResponsePayload, ServerMessage, read_frame, write_frame,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    success(&dir, &["host", "add", "Lab", "ssh://worker"]);
+    let ssh = dir.path().join("ssh");
+    std::fs::write(&ssh, r#"#!/bin/sh
+set -eu
+[ "$*" = "-T -o BatchMode=yes -o ConnectTimeout=10 -- worker daedalus-ctl server relay blue" ]
+[ -z "${DAEDALUS_AUTH_TOKEN:-}${DAEDALUS_HUMAN_TOKEN:-}${DAEDALUS_AUTOMATION_TOKEN:-}${DAEDALUS_HOST_TOKEN_LAB:-}" ]
+echo used >> "$XDG_RUNTIME_DIR/logins"
+exec "$REMOTE_CLI" server relay blue
+"#).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let root = dir.path().join("daedalus");
+    let server = root.join("server-blue");
+    std::fs::create_dir_all(&server).unwrap();
+    for path in [&root, &server] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let credential = uuid::Uuid::new_v4().to_string();
+    std::fs::write(server.join("token"), &credential).unwrap();
+    let listener = tokio::net::UnixListener::bind(server.join("rpc.sock")).unwrap();
+    let mut command = tokio::process::Command::from(cli(&dir));
+    command
+        .env("PATH", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("REMOTE_CLI", env!("CARGO_BIN_EXE_daedalus-ctl"))
+        .env("DAEDALUS_HUMAN_TOKEN", "secret-human")
+        .env("DAEDALUS_AUTOMATION_TOKEN", "secret-automation")
+        .args(["--host", "Lab", "--server", "blue", "ping"])
+        .kill_on_drop(true);
+    let daemon = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        for id in 1..=3 {
+            let req: Request = read_frame(&mut stream).await.unwrap().unwrap();
+            assert_eq!(req.id, id);
+            let payload = if id == 1 {
+                assert!(
+                    matches!(req.payload, ClientMessage::Authenticate{ token } if token == credential)
+                );
+                ResponsePayload::Ok
+            } else {
+                assert_eq!(req.payload, ClientMessage::Ping);
+                ResponsePayload::Pong(PongInfo {
+                    version: "mock".into(),
+                    ..Default::default()
+                })
+            };
+            write_frame(
+                &mut stream,
+                &ServerMessage::Response {
+                    id,
+                    result: Ok(payload),
+                },
+            )
+            .await
+            .unwrap();
+        }
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(command.output(), daemon)
+    })
+    .await
+    .unwrap();
+    let out = result.unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("daedalusd vmock"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(&credential));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("logins")).unwrap(),
+        "used\n"
+    );
+}

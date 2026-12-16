@@ -22,6 +22,7 @@ pub struct ActionFeed {
     path: PathBuf,
     saved: StoredFeed,
     supported: bool,
+    live_epoch: Option<uuid::Uuid>,
     pending: Option<u64>,
     serial: u64,
     deadline: Instant,
@@ -37,16 +38,23 @@ impl ActionFeed {
             saved: read(&path).unwrap_or_default(),
             path,
             supported: false,
+            live_epoch: None,
             pending: None,
             serial: 0,
             deadline: Instant::now(),
         }
     }
 
-    pub fn connection(&mut self, supported: bool) {
+    pub fn connection(&mut self, supported: bool, epoch: Option<uuid::Uuid>) {
+        // The persisted cursor can belong to a prior daemon at this endpoint.
+        self.live_epoch = epoch;
         self.supported = supported;
         self.pending = None;
         self.deadline = Instant::now();
+    }
+
+    pub fn live_epoch(&self) -> Option<uuid::Uuid> {
+        self.live_epoch
     }
 
     pub fn supported(&self) -> bool {
@@ -79,6 +87,13 @@ impl ActionFeed {
         let Ok(page) = page else {
             return false;
         };
+        // A background transport can resolve to a different daemon.
+        if self
+            .live_epoch
+            .is_some_and(|epoch| epoch != page.cursor.epoch)
+        {
+            return false;
+        }
         let changed = self.saved.cursor != Some(page.cursor) || page.gap;
         if !changed {
             return false;
@@ -150,6 +165,29 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn background_pages_cannot_change_the_foreground_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut feed = ActionFeed::new(&dir.path().join("profile"), Path::new("socket"));
+        let foreground = Uuid::new_v4();
+        feed.connection(true, Some(foreground));
+        let UiCommand::ReadActionEvents { token, .. } = feed.request(Instant::now()).unwrap()
+        else {
+            panic!()
+        };
+        let page = EventPage {
+            cursor: EventCursor {
+                epoch: Uuid::new_v4(),
+                sequence: 1,
+            },
+            events: vec![],
+            gap: true,
+        };
+        assert!(!feed.received(token, Ok(page)));
+        assert_eq!(feed.live_epoch(), Some(foreground));
+        assert_eq!(feed.saved.cursor, None);
+    }
+
+    #[test]
     fn feed_restores_cursor_and_discards_stale_replies_after_a_gap() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
@@ -160,7 +198,7 @@ mod tests {
             epoch: Uuid::new_v4(),
             sequence: 8,
         };
-        feed.connection(true);
+        feed.connection(true, Some(cursor.epoch));
         let UiCommand::ReadActionEvents { token, after: None } =
             feed.request(Instant::now()).unwrap()
         else {
@@ -183,7 +221,11 @@ mod tests {
         );
         assert!(feed.sidebar_rows(WorkspaceId::new()).is_empty());
         let mut fresh = ActionFeed::new(&profile, endpoint);
-        fresh.connection(true);
+        assert_eq!(feed.live_epoch(), Some(cursor.epoch));
+        feed.connection(false, None);
+        assert_eq!(feed.live_epoch(), None);
+        fresh.connection(true, None);
+        assert_eq!(fresh.live_epoch(), None);
         let UiCommand::ReadActionEvents {
             token: pending,
             after,

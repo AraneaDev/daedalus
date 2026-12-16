@@ -110,6 +110,7 @@ async fn dispatch(
                 agent_launch_metadata_supported: standard,
                 default_pane_fallback_supported: standard,
                 bounded_scrollback_offsets_supported: true,
+                daemon_epoch: Some(registry.action_cursor().await.epoch),
                 agent_board_supported: standard,
                 worktree_preview_supported: false,
                 action_api_version: standard.then_some(daedalus_proto::actions::VERSION),

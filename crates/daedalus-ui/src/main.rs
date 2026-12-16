@@ -69,6 +69,10 @@ struct Args {
     #[arg(long, env = "DAEDALUS_SOCKET")]
     socket: Option<PathBuf>,
 
+    /// Add a session-only machine from JSON containing name, argv and optional token_env. Repeatable.
+    #[arg(long, value_name = "JSON")]
+    temporary_profile: Vec<String>,
+
     /// Bearer token for an authenticated daemon.
     #[arg(long, env = "DAEDALUS_AUTH_TOKEN", hide_env_values = true)]
     auth_token: Option<String>,
@@ -888,6 +892,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     app.state.remote_host = remote_host;
     app.machines.tokens = tokens;
+    for spec in args.temporary_profile {
+        app.machines.add_temporary(&spec)?;
+    }
     app.start_update_check(false);
     event_loop.run_app(&mut app)?;
     Ok(())

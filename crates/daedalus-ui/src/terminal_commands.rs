@@ -237,6 +237,22 @@ impl DaedalusApp {
 
     pub(super) fn open_clicked_link(&mut self, role: PaneRole, col: u16, row: u16) {
         if let Some(pane) = self.state.pane_at(role)
+            && let Some(address) =
+                daedalus_ui::links::terminal_address_at(pane.visible_rows(), row.into(), col.into())
+        {
+            if self
+                .pointer
+                .hovered_url
+                .as_deref()
+                .is_some_and(|shown| shown != address)
+            {
+                self.update_link_hover(Some(address));
+                return;
+            }
+            self.peek_address(&address);
+            return;
+        }
+        if let Some(pane) = self.state.pane_at(role)
             && let Some(path) =
                 workspace_png_at(pane.visible_rows(), usize::from(row), usize::from(col))
         {

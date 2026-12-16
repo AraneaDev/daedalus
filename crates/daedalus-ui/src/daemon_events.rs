@@ -82,7 +82,7 @@ impl DaedalusApp {
         self.setup_disconnected();
         self.history.connection(false);
         self.interrupt_workspace_activity();
-        self.action_feed.connection(false);
+        self.action_feed.connection(false, None);
         self.diagnostics.disconnected();
         self.runner_failure_ticket = None;
         self.update_diagnostics_rows();
@@ -168,7 +168,9 @@ impl DaedalusApp {
                 token,
                 result,
             } => self.on_image_preview(pane_id, token, result),
-            UiEvent::ActionFeedCapability(supported) => self.action_feed.connection(supported),
+            UiEvent::ActionFeedCapability(supported, epoch) => {
+                self.action_feed.connection(supported, epoch)
+            }
             UiEvent::ActionFeedPage { token, result } => {
                 if self.action_feed.received(token, result) {
                     self.update_diagnostics_rows();

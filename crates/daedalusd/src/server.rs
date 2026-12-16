@@ -7,7 +7,7 @@ mod legacy_actions;
 mod live;
 mod outbound;
 #[cfg(unix)]
-mod runtime_directory;
+pub mod runtime_directory;
 mod subscription;
 mod task_exit;
 mod web;

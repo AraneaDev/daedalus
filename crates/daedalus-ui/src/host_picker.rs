@@ -30,6 +30,7 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
             enabled,
             active,
             primary,
+            temporary,
             endpoint,
             error,
             ..
@@ -44,6 +45,8 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
             "Review before connecting"
         } else if let Some(error) = &error {
             error
+        } else if temporary && host.open_generation.is_none() {
+            "Open transport"
         } else if connection.is_none() {
             "Connecting"
         } else {
@@ -54,6 +57,7 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
             if enabled
                 && !active
                 && !primary
+                && !temporary
                 && connection.is_none()
                 && host.open_generation.is_none()
             {
@@ -71,7 +75,7 @@ pub(super) fn machine_choices(hosts: Vec<MachineRow>) -> Vec<SessionAction> {
                 format!("Close connection · {name}"),
             ));
         }
-        if !primary {
+        if !primary && !temporary {
             if enabled {
                 edits.push(row(
                     Choice::Test(id),

@@ -1,5 +1,6 @@
 //! Per-profile SSH host directory shared by the desktop and command line.
 mod diagnostics;
+mod temporary;
 use crate::remote::SshTarget;
 pub use diagnostics::{
     DiagnosedHost, HostDiagnostic, MachineEndpoint, check_protocol, diagnose_host, login_command,
@@ -10,13 +11,18 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+pub use temporary::TemporaryProfile;
+pub(crate) use temporary::connect_temporary;
 use uuid::Uuid;
 
 pub const TOKEN_ENV_PREFIX: &str = "DAEDALUS_HOST_TOKEN_";
 
 /// Both the SSH client and external editors must run without daemon credentials.
 pub fn scrub_credentials(command: &mut std::process::Command) {
-    command.env_remove("DAEDALUS_AUTH_TOKEN");
+    command
+        .env_remove("DAEDALUS_AUTH_TOKEN")
+        .env_remove("DAEDALUS_HUMAN_TOKEN")
+        .env_remove("DAEDALUS_AUTOMATION_TOKEN");
     for (key, _) in std::env::vars_os() {
         if key
             .as_encoded_bytes()
@@ -122,6 +128,20 @@ fn valid_name(name: &str) -> bool {
             .any(|reserved| name.eq_ignore_ascii_case(reserved))
 }
 
+fn validate_token_env(key: &str) -> Result<(), String> {
+    let suffix = key.strip_prefix(TOKEN_ENV_PREFIX).unwrap_or_default();
+    if suffix.is_empty()
+        || !suffix
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return Err(format!(
+            "expected a variable name starting with {TOKEN_ENV_PREFIX}"
+        ));
+    }
+    Ok(())
+}
+
 impl HostBook {
     pub fn load(profile: &Path) -> Result<Self, String> {
         let path = profile.with_extension("hosts.json");
@@ -156,16 +176,7 @@ impl HostBook {
                 return Err("duplicate SSH endpoint".into());
             }
             if let Some(key) = &host.token_env {
-                let suffix = key.strip_prefix(TOKEN_ENV_PREFIX).unwrap_or_default();
-                if suffix.is_empty()
-                    || !suffix
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                {
-                    return Err(format!(
-                        "expected a variable name starting with {TOKEN_ENV_PREFIX}"
-                    ));
-                }
+                validate_token_env(key)?;
             }
         }
         Ok(())
@@ -180,6 +191,15 @@ impl HostBook {
         profile: &Path,
         edit: HostEdit,
         expected: Option<&Self>,
+    ) -> Result<Self, String> {
+        Self::edit_checked(profile, edit, expected, |_| Ok(()))
+    }
+
+    pub fn edit_checked(
+        profile: &Path,
+        edit: HostEdit,
+        expected: Option<&Self>,
+        validate: impl FnOnce(&Self) -> Result<(), String>,
     ) -> Result<Self, String> {
         let path = profile.with_extension("hosts.json");
         let dir = path
@@ -245,6 +265,7 @@ impl HostBook {
             HostEdit::Import { .. } => book.import(&config)?,
         }
         book.validate()?;
+        validate(&book)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
         serde_json::to_writer_pretty(&mut temp, &book).map_err(|e| e.to_string())?;
         temp.flush()

@@ -37,8 +37,8 @@ pub use rpc::{
     ServerMessage, SetupInspection, WorktreeDestination,
 };
 pub use runtime_paths::{
-    default_config_file_path, default_events_socket_path, default_runtime_dir, default_socket_path,
-    default_state_file_path, strip_windows_verbatim_prefix,
+    NamedServer, default_config_file_path, default_events_socket_path, default_runtime_dir,
+    default_socket_path, default_state_file_path, strip_windows_verbatim_prefix,
 };
 pub use terminal_grid::{
     Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds,

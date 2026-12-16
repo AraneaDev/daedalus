@@ -7,6 +7,7 @@ pub(super) mod host;
 pub(super) mod pane;
 pub(super) mod rpc_actions;
 pub(super) mod screenshot;
+pub(super) mod server;
 pub(crate) mod service;
 pub(crate) mod status;
 pub(super) mod stdio;

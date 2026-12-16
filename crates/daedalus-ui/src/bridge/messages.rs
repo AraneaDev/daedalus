@@ -570,7 +570,7 @@ pub enum UiEvent {
         ticket: uuid::Uuid,
         result: Result<(), String>,
     },
-    ActionFeedCapability(bool),
+    ActionFeedCapability(bool, Option<uuid::Uuid>),
     ActionFeedPage {
         token: u64,
         result: Result<daedalus_proto::actions_v2::EventPage, String>,

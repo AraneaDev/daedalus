@@ -445,6 +445,9 @@ pub struct PongInfo {
     /// Narrow history pages can use offsets beyond the number of retained rows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bounded_scrollback_offsets_supported: bool,
+    /// Identity of this daemon process, negotiated on the terminal connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_epoch: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

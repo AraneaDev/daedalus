@@ -353,6 +353,7 @@ export function createTerminalInput({
   }
 
   viewport.addEventListener("pointerdown", (event) => {
+    if (event.target.closest("a[data-peek-address]")) return;
     if (event.target.closest("a") && (event.ctrlKey || event.metaKey)) return;
     if (event.pointerType !== "mouse" || event.shiftKey || ![0, 1, 2].includes(event.button)) return;
     if (!mouseReport(event, event.button, "down")) return;

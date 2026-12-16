@@ -86,6 +86,7 @@ fn machine_picker_prioritizes_pins_and_attention_across_duplicate_ids() {
         endpoint: format!("ssh://{name}"),
         open_generation: None,
         primary: false,
+        temporary: false,
         active: false,
         enabled: true,
         connection: Some(Uuid::new_v4()),
@@ -129,4 +130,76 @@ fn machine_picker_filters_by_full_pane_id_then_focuses_that_terminal() {
     w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
     assert_eq!(w.app.state.focused_pane_id(), Some(pane));
     assert!(w.app.state.action_palette.machine_picker.is_none());
+}
+
+#[test]
+fn temporary_profiles_open_only_by_choice_and_never_edit_the_ssh_catalog() {
+    let mut w = Workbench::new();
+    w.app
+        .edit_machine(HostEdit::Add {
+            name: "Saved".into(),
+            endpoint: "ssh://example".into(),
+            token_env: None,
+        })
+        .unwrap();
+    let path = w.root.path().join("config.hosts.json");
+    let before = std::fs::read(&path).unwrap();
+    let spec = r#"{"name":"Sandbox","argv":["fixture","opaque argument"]}"#;
+    w.app.machines.add_temporary(spec).unwrap();
+    assert!(w.app.machines.add_temporary(spec).is_err());
+    assert!(
+        w.app
+            .edit_machine(HostEdit::Add {
+                name: "sandbox".into(),
+                endpoint: "ssh://other".into(),
+                token_env: None,
+            })
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(
+        w.app
+            .machines
+            .add_temporary(r#"{"name":"saved","argv":["fixture"]}"#)
+            .is_err()
+    );
+    let rows = w.app.machine_rows();
+    let temp = rows.iter().find(|r| r.temporary).unwrap();
+    let id = temp.id;
+    assert!(temp.open_generation.is_none());
+    let choices = machine_choices(rows);
+    assert_eq!(
+        choices
+            .iter()
+            .filter(|c| c.label().contains("Sandbox"))
+            .count(),
+        1
+    );
+    assert!(
+        !choices
+            .iter()
+            .any(|c| c.label().contains("opaque argument"))
+    );
+    w.app.open_machines();
+    submit(&mut w.app, "Sandbox");
+    assert!(
+        w.app
+            .config
+            .socket_path
+            .to_string_lossy()
+            .starts_with("temporary://")
+    );
+    assert!(!w.app.config.auto_spawn_daemon);
+    let generation = w.app.machines.generation;
+    w.app.choose_machine(Uuid::nil(), None, None, None);
+    w.app.close_machine(id, generation).unwrap();
+    assert!(
+        w.app
+            .machine_rows()
+            .iter()
+            .any(|h| h.id == id && h.open_generation.is_none())
+    );
+    w.app.shutdown_machines();
+    assert!(!w.app.machine_rows().iter().any(|r| r.temporary));
+    assert_eq!(before, std::fs::read(path).unwrap());
 }

@@ -3,7 +3,7 @@
 use super::{AppEvent, BridgeConfig, DaedalusApp, UiEvent};
 use daedalus_proto::{
     PaneId, WorkspaceId, WorkspaceInfo,
-    hosts::{HostBook, HostEdit},
+    hosts::{HostBook, HostEdit, TemporaryProfile},
 };
 use daedalus_ui::{
     layout::HitTarget,
@@ -45,6 +45,7 @@ pub(super) struct MachineRow {
     pub name: String,
     pub endpoint: String,
     pub primary: bool,
+    pub temporary: bool,
     pub open_generation: Option<Uuid>,
     pub active: bool,
     pub enabled: bool,
@@ -64,6 +65,7 @@ pub(super) struct Machines {
     primary: BridgeConfig,
     pub tokens: HashMap<String, String>,
     book: HostBook,
+    temporary: Vec<TemporaryProfile>,
     pub reload_at: Instant,
     read_error: Option<String>,
     active: Uuid,
@@ -93,6 +95,7 @@ impl Machines {
             tokens: HashMap::new(),
             read_error: book.as_ref().err().cloned(),
             book: book.unwrap_or_default(),
+            temporary: Vec::new(),
             reload_at: Instant::now() + Duration::from_secs(5),
             active: PRIMARY,
             generation: Uuid::new_v4(),
@@ -115,6 +118,37 @@ impl Machines {
         Some((self.active, self.connection?))
     }
 
+    pub(super) fn add_temporary(&mut self, spec: &str) -> Result<(), String> {
+        let profile = TemporaryProfile::register(spec)?;
+        let name = profile.name.to_lowercase();
+        if self
+            .book
+            .hosts
+            .iter()
+            .any(|h| h.name.to_lowercase() == name)
+            || self.temporary.iter().any(|h| h.name.to_lowercase() == name)
+        {
+            return Err("Duplicate temporary machine name".into());
+        }
+        self.temporary.push(profile);
+        Ok(())
+    }
+
+    fn check_temporary_names(&self, book: &HostBook) -> Result<(), String> {
+        if self.temporary.iter().any(|t| {
+            book.hosts
+                .iter()
+                .any(|h| h.name.to_lowercase() == t.name.to_lowercase() || h.id == t.id())
+        }) {
+            return Err("A saved machine conflicts with a temporary profile.".into());
+        }
+        Ok(())
+    }
+
+    fn temporary(&self, id: Uuid) -> Option<&TemporaryProfile> {
+        self.temporary.iter().find(|h| h.id() == id)
+    }
+
     fn replace_book(&mut self, book: HostBook) {
         if book != self.book {
             self.watches.clear();
@@ -124,11 +158,15 @@ impl Machines {
         }
         self.parked.retain(|id, _| {
             *id == PRIMARY
+                || self.temporary.iter().any(|h| h.id() == *id)
                 || (same_endpoint(*id, &self.book, &book)
                     && book.hosts.iter().any(|h| h.id == *id && h.enabled))
         });
-        self.inactive_receipts
-            .retain(|id, _| *id == PRIMARY || same_endpoint(*id, &self.book, &book));
+        self.inactive_receipts.retain(|id, _| {
+            *id == PRIMARY
+                || self.temporary.iter().any(|h| h.id() == *id)
+                || same_endpoint(*id, &self.book, &book)
+        });
         self.book = book;
         self.read_error = None;
     }
@@ -144,14 +182,18 @@ impl Machines {
                 token: self.primary.auth_token.clone(),
             });
         }
-        let host = self
-            .book
-            .hosts
-            .iter()
-            .find(|h| h.id == id)
-            .ok_or("Unknown machine")?;
-        let token = host
-            .token_env
+        let (endpoint, token_env) = if let Some(profile) = self.temporary(id) {
+            (profile.endpoint(), &profile.token_env)
+        } else {
+            let host = self
+                .book
+                .hosts
+                .iter()
+                .find(|h| h.id == id)
+                .ok_or("Unknown machine")?;
+            (host.endpoint.clone().into(), &host.token_env)
+        };
+        let token = token_env
             .as_ref()
             .map(|name| {
                 self.tokens
@@ -162,7 +204,7 @@ impl Machines {
             .transpose()?;
         Ok(MachineEndpoint {
             id,
-            endpoint: host.endpoint.clone().into(),
+            endpoint,
             token,
         })
     }
@@ -176,6 +218,9 @@ impl Machines {
             }
             .into();
         }
+        if let Some(profile) = self.temporary(id) {
+            return profile.name.clone();
+        }
         self.book
             .hosts
             .iter()
@@ -184,7 +229,9 @@ impl Machines {
             .unwrap_or_else(|| "Removed machine".into())
     }
     fn enabled(&self, id: Uuid) -> bool {
-        id == PRIMARY || self.book.hosts.iter().any(|h| h.id == id && h.enabled)
+        id == PRIMARY
+            || self.temporary(id).is_some()
+            || self.book.hosts.iter().any(|h| h.id == id && h.enabled)
     }
 }
 
@@ -202,7 +249,7 @@ impl DaedalusApp {
     pub(super) fn sync_machine_inbox(&mut self) {
         let m = &self.machines;
         let inbox = &mut self.state.inbox;
-        inbox.machine_name = if m.book.hosts.is_empty() {
+        inbox.machine_name = if m.book.hosts.is_empty() && m.temporary.is_empty() {
             String::new()
         } else {
             m.name(m.active)
@@ -212,6 +259,7 @@ impl DaedalusApp {
         inbox.stale.clear();
         for id in std::iter::once(PRIMARY)
             .chain(m.book.hosts.iter().map(|h| h.id))
+            .chain(m.temporary.iter().map(TemporaryProfile::id))
             .filter(|id| *id != m.active && m.enabled(*id))
         {
             if m.parked.contains_key(&id) {
@@ -266,6 +314,7 @@ impl DaedalusApp {
             m.primary.socket_path.to_string_lossy().into_owned(),
         ))
         .chain(m.book.hosts.iter().map(|h| (h.id, h.endpoint.clone())))
+        .chain(m.temporary.iter().map(|h| (h.id(), "Temporary".into())))
         .map(|(id, endpoint)| {
             let active = m.active == id;
             let mut error = m.errors.get(&id).cloned();
@@ -309,6 +358,7 @@ impl DaedalusApp {
                 name: m.name(id),
                 endpoint,
                 primary: id == PRIMARY,
+                temporary: m.temporary(id).is_some(),
                 open_generation: if active {
                     Some(m.generation)
                 } else {
@@ -339,6 +389,10 @@ impl DaedalusApp {
                 return false;
             }
         };
+        if let Err(error) = m.check_temporary_names(&book) {
+            m.read_error = Some(error);
+            return false;
+        }
         m.read_error = None;
         if book == m.book {
             return false;
@@ -380,8 +434,12 @@ impl DaedalusApp {
                     .into(),
             );
         }
-        let book =
-            HostBook::edit_if_current(&self.machines.profile, edit, Some(&self.machines.book))?;
+        let book = HostBook::edit_checked(
+            &self.machines.profile,
+            edit,
+            Some(&self.machines.book),
+            |book| self.machines.check_temporary_names(book),
+        )?;
         self.apply_machines(book);
         Ok(())
     }
@@ -667,7 +725,8 @@ impl DaedalusApp {
         let mut keep = true;
         match HostBook::load(&self.machines.profile) {
             Ok(book) if row.primary => {
-                keep = same_endpoint(old, &self.machines.book, &book);
+                keep = self.machines.temporary(old).is_some()
+                    || same_endpoint(old, &self.machines.book, &book);
                 self.machines.replace_book(book);
                 keep &= self.machines.enabled(old);
             }
@@ -770,6 +829,7 @@ impl DaedalusApp {
         m.primary = self.machines.primary.clone();
         m.book = self.machines.book.clone();
         m.read_error = self.machines.read_error.take();
+        m.temporary = std::mem::take(&mut self.machines.temporary);
         m.tokens = std::mem::take(&mut self.machines.tokens);
         m.parked = std::mem::take(&mut self.machines.parked);
         m.inactive_receipts = std::mem::take(&mut self.machines.inactive_receipts);
@@ -898,6 +958,7 @@ impl DaedalusApp {
         self.machines.parked.clear();
         self.bridge.take();
         self.runtime.take();
+        self.machines.temporary.clear();
     }
 
     // One immutable generation per bridge, including its endpoint. The queue

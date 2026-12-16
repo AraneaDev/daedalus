@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod managed;
+mod named_server;
 use clap::Parser;
 use daedalus_proto::{
     default_events_socket_path, default_runtime_dir, default_socket_path, default_state_file_path,
@@ -18,6 +19,12 @@ struct Args {
     /// Explain prompt and recovery selection for a direct Agent command and exit.
     #[arg(long, num_args=1.., allow_hyphen_values=true)]
     explain_provider: Option<Vec<String>>,
+    /// Serve an isolated local namespace with a private generated credential.
+    #[arg(long)]
+    server: Option<String>,
+    /// Correlate a CLI launch with the instance that acquired the lock.
+    #[arg(long, hide = true, requires = "server")]
+    server_instance: Option<uuid::Uuid>,
     /// Linux only. Keep a single Runner alive across daemon upgrades in a private socket directory.
     #[cfg(target_os = "linux")]
     #[arg(long, num_args=1.., trailing_var_arg=false, allow_hyphen_values=true)]
@@ -49,7 +56,39 @@ struct Args {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    let mut instance = None;
+    if let Some(name) = &args.server {
+        let server = daedalus_proto::NamedServer::new(name)?;
+        #[cfg(target_os = "linux")]
+        if args.live_worker || args.live_runner.is_some() {
+            return Err("named servers cannot use Live Runner".into());
+        }
+        if args.socket.is_some()
+            || args.runtime_dir.is_some()
+            || args.events_socket.is_some()
+            || args.state_file.is_some()
+            || args.auth_token.is_some()
+            || args.human_token.is_some()
+            || args.automation_token.is_some()
+        {
+            return Err("named servers require their own paths and credentials".into());
+        }
+        instance = Some(named_server::Instance::acquire(
+            &server,
+            args.server_instance,
+        )?);
+        args.auth_token = Some(server.token()?);
+        args.socket = Some(server.socket_path());
+        args.runtime_dir = Some(server.runtime_dir());
+        args.events_socket = Some(server.events_socket_path());
+        args.state_file = Some(server.state_file_path());
+        // SAFETY: single-threaded startup, before any task or child sees the environment.
+        unsafe {
+            std::env::set_var("DAEDALUS_SOCKET", server.socket_path());
+            std::env::set_var("DAEDALUS_EVENTS_SOCKET", server.events_socket_path());
+        }
+    }
     // SAFETY: startup is still single-threaded. Remove the inherited credential before
     // starting Tokio, tracing, or any subprocesses. Clap has already copied its value.
     unsafe {
@@ -69,10 +108,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
-        .block_on(run(args))
+        .block_on(run(args, instance))
 }
 
-async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
+async fn run(
+    args: Args,
+    instance: Option<named_server::Instance>,
+) -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -132,7 +174,18 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     }
     server
         .serve(async {
-            let ctrl_c = tokio::signal::ctrl_c();
+            let ctrl_c = async {
+                let stop = async {
+                    match &instance {
+                        Some(instance) => instance.wait().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {},
+                    _ = stop => {},
+                }
+            };
             #[cfg(unix)]
             {
                 use tokio::signal::unix::{SignalKind, signal};
@@ -145,7 +198,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             }
             #[cfg(not(unix))]
             {
-                let _ = ctrl_c.await;
+                ctrl_c.await;
             }
         })
         .await?;

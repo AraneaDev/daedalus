@@ -91,6 +91,24 @@ fn explicit_link_at(row: &GridRow, col: usize) -> Option<&str> {
         .map(|span| span.url.as_str())
 }
 
+/// Internal Peek addresses are never passed to the OS URL opener.
+pub fn terminal_address_at(rows: &[GridRow], row: usize, col: usize) -> Option<String> {
+    let address = if let Some(url) = explicit_link_at(rows.get(row)?, col) {
+        url.to_owned()
+    } else {
+        let (token, click) = terminal_token_at(rows, row, col)?;
+        let unwrapped = token.trim_start_matches(is_leading_wrapper);
+        let address =
+            unwrapped.trim_end_matches(|ch| ch == '.' || is_trailing_wrapper_or_punct(ch));
+        let start = token.len() - unwrapped.len();
+        if !(start..start + address.len()).contains(&click) {
+            return None;
+        }
+        address.to_owned()
+    };
+    address.starts_with("daedalus://peek/").then_some(address)
+}
+
 /// Read a printed workspace PNG path without resolving it on the client.
 pub fn workspace_png_at(rows: &[GridRow], row: usize, col: usize) -> Option<String> {
     if let Some(url) = explicit_link_at(rows.get(row)?, col) {

@@ -629,3 +629,42 @@ test("terminal labels filter live and finished records without relaunch", async 
   assert(!calls.some(({ request }) => ["terminal.close", "terminal.spawn", "recovery.open"].includes(request.action)));
   assert.deepEqual(errors, []);
 });
+
+test("terminal addresses peek by live identity and ignore stale or disconnected targets", async (t) => {
+  const { row } = require("./fixture.cjs");
+  const address = "daedalus://peek/" + fixture.cursor.epoch + "/" + fixture.workspace + "/" + secondPane;
+  const stale = address.replace(fixture.cursor.epoch, replacementPane);
+  const other = address.replace(fixture.workspace, installerPane);
+  const { page, calls, errors } = await start(t, {
+    ...userWorkspace, panes: userWorkspace.panes.map((pane) => ({ ...pane, role: "agent" })),
+  }, async (page, state) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: (s) => { window.copied = s; } } });
+    });
+    state.tasks = empty();
+    state.copyRows = [{ ...row(address.slice(0, 60), 0, 12), wraps: true },
+      row(address.slice(60), 1, 13), row(stale, 2, 14), row(other, 3, 15)];
+    state.terminalTail = (id) => ["Only " + id];
+  });
+  const link = (url) => page.locator('a[data-peek-address="' + url + '"]').first();
+  await page.waitForSelector("#organize-terminals:enabled");
+  await link(stale).click();
+  await link(other).click();
+  await page.evaluate(() => {
+    const empty = document.getElementById("empty-state");
+    const kind = empty.dataset.kind;
+    empty.dataset.kind = "unavailable";
+    document.querySelector("a[data-peek-address]").click();
+    empty.dataset.kind = kind;
+  });
+  assert.equal(await page.locator("#terminal-organizer").isVisible(), false);
+  assert(!calls.some(({ request }) => request.action === "terminal.snapshot"));
+  await link(address).click();
+  await page.getByText("Only " + secondPane).waitFor();
+  await active(page, fixture.pane);
+  await page.click("#task-copy-address");
+  assert.equal(await page.evaluate(() => window.copied), address);
+  assert(!calls.some(({ request }) => request.action === "terminal.input"));
+  assert.deepEqual(errors, []);
+});

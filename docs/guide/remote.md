@@ -119,6 +119,40 @@ PNG previews, the daemon reads the file from the workspace on its host and sends
 the client. See [terminal links and image previews](workspaces.md#terminal-links-and-image-previews)
 for details.
 
+## Temporary machines
+
+Use `--temporary-profile` once per machine when launching the desktop. Each
+JSON object supplies a unique display name and an argument list. The first
+element names a trusted local executable. The remaining elements are passed
+directly to it, with no local shell expansion. For example, from PowerShell 7.3+
+on Windows, connect to a daemon in a WSL distribution with `socat` installed.
+
+```powershell
+daedalus-ui.exe --temporary-profile '{"name":"Linux lab","argv":["wsl.exe","--distribution","Ubuntu","--exec","socat","-","UNIX-CONNECT:/run/user/1000/daedalus/daedalusd.sock"]}'
+```
+
+Adjust the distribution and socket path to match the running daemon. For a
+disposable sandbox, a local relay can expose its private socket directly.
+
+```sh
+daedalus-ui --temporary-profile '{"name":"Sandbox","argv":["socat","-","UNIX-CONNECT:/tmp/my-lab/daemon.sock"]}'
+```
+
+The relay must carry a binary stream on stdin and stdout without a PTY,
+prompts or banners. A Fly relay can use a preauthenticated client with
+`ssh`, `console`, `--app`, the app name, `-C` and the complete remote command
+as separate arguments. The provider controls remote command parsing.
+Pin the target machine and allow multiple independent connections for
+background requests. Keep secrets out of argv and shell history. For daemon
+authentication add a field such as `"token_env":"DAEDALUS_HOST_TOKEN_LAB"`
+and set that variable before starting the desktop.
+
+Choose the temporary entry in **Machines** to launch the relay. The desktop
+retries lost connections. **Close connection** cancels the bridge and releases
+its local relay processes. The entry stays available for this window. Quitting
+removes the registration and leaves saved SSH aliases and remote daemons alone.
+Normal desktop history and view preferences still apply.
+
 ## Saved machines
 
 Open **Machines** from the desktop command palette to set up a trusted host.
@@ -224,3 +258,40 @@ items read on the active machine only. If the connection drops during selection,
 choose a current result after reconnecting. Input stays blocked if the new
 connection cannot verify the selected terminal. Replacing an endpoint or its
 token variable clears its previous notification receipts.
+
+## Named servers
+
+Run more than one daemon under the same account. Each name gets a separate RPC
+socket, events socket, credential, shell integration directory and workspace
+state. Omitting the name keeps the original daemon and socket settings.
+
+```sh
+daedalus-ctl server create blue
+daedalus-ctl server list
+daedalus-ctl server connect blue
+daedalus-ctl --server blue workspace list
+daedalus-ctl server stop blue
+```
+
+Names start with a lowercase ASCII letter or digit and accept up to 32 lowercase
+letters, digits, hyphens and underscores. The name `default` is reserved.
+`connect` authenticates and prints the version. Pass `--server blue` to each
+subsequent command. Stopping a server ends its running processes. Creating it
+again reuses its saved workspace state. To see startup diagnostics in the
+foreground, run `daedalusd --server blue` without any path or token overrides.
+
+For a saved SSH host, add `--host` to the same commands.
+
+```sh
+daedalus-ctl --host lab server create blue
+daedalus-ctl --host lab server list
+daedalus-ctl --host lab server connect blue
+daedalus-ctl --host lab --server blue ping
+daedalus-ctl --host lab server stop blue
+```
+
+Use a Unix SSH host with noninteractive SSH access and both executables on its
+PATH. Named commands use the saved SSH destination and port. The remote CLI
+authenticates locally and relays RPC over the same SSH session. The named
+credential stays on the remote host. The saved host socket and token stay
+unchanged. A missing server fails without connecting to the default daemon.

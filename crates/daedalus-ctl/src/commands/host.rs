@@ -45,7 +45,7 @@ pub(crate) enum Action {
     },
 }
 
-fn lookup(profile: &Path, name: &str) -> Result<SavedHost, ClientError> {
+pub(super) fn lookup(profile: &Path, name: &str) -> Result<SavedHost, ClientError> {
     let name = name.to_lowercase();
     HostBook::load(profile)?
         .hosts

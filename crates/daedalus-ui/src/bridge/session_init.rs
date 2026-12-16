@@ -89,6 +89,7 @@ pub(super) async fn initialize_session(
     sink.emit(UiEvent::Connected);
     sink.emit(UiEvent::ActionFeedCapability(
         !conn.capabilities.action_v2_ids.is_empty(),
+        conn.capabilities.daemon_epoch,
     ));
     Ok(deferred)
 }
