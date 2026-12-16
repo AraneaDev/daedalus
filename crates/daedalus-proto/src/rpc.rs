@@ -64,6 +64,7 @@ pub struct SetupInspection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
+    MachineFile(crate::machine_file::Request),
     ExecuteActionV2(Box<crate::actions_v2::ActionCall>),
     RegisterDesktopClient {
         session_id: uuid::Uuid,
@@ -349,6 +350,27 @@ pub enum ClientMessage {
         turn: uuid::Uuid,
         acknowledge: bool,
     },
+    ReviewMachineCommand(MachineCommand),
+    ConfirmMachineCommand {
+        challenge: uuid::Uuid,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineCommand {
+    pub machine: String,
+    pub argv: Vec<String>,
+    pub timeout_seconds: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub timed_out: bool,
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,6 +475,7 @@ pub struct PongInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum ResponsePayload {
+    MachineFile(crate::machine_file::Reply),
     ActionV2(Box<crate::actions_v2::ActionReply>),
     LocalClient(crate::actions_v2::client_local::ClientReply),
     ActionEventsV2(crate::actions_v2::EventPage),
@@ -517,6 +540,11 @@ pub enum ResponsePayload {
         turn: uuid::Uuid,
         complete: bool,
     },
+    MachineCommandReview {
+        challenge: uuid::Uuid,
+        command: MachineCommand,
+    },
+    MachineCommandOutput(CommandOutput),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

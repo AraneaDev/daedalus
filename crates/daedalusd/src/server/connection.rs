@@ -119,12 +119,15 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
 
 /// State a single RPC connection carries between its requests.
 struct ConnState {
+    #[cfg(unix)]
+    upload: Option<super::machine_file::Upload>,
     registry: Arc<Registry>,
     credentials: Arc<Credentials>,
     filter: Arc<Subscription>,
     grant: Grant,
     local_socket: bool,
     local_registration: Option<DesktopRegistration>,
+    pending_command: Option<super::machine_command::Review>,
 }
 
 pub(super) async fn handle_client(
@@ -180,6 +183,9 @@ pub(super) async fn handle_client(
             grant,
             local_socket,
             local_registration: None,
+            #[cfg(unix)]
+            upload: None,
+            pending_command: None,
         },
     );
 
@@ -251,8 +257,13 @@ async fn reader_task(
 ) {
     loop {
         // Stop intake on shutdown or subscription lag, including partial frames.
+        #[cfg(unix)]
+        let deadline = state.upload.as_ref().map(|u| u.deadline);
+        #[cfg(not(unix))]
+        let deadline: Option<Instant> = None;
         let frame = tokio::select! {
             biased;
+            _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await } }, if deadline.is_some() => break,
             _ = wait_until_set(&mut reader_shutdown) => break,
             _ = wait_until_set(&mut reader_lag) => break,
             frame = read_frame::<_, Request>(&mut reader) => frame,
@@ -260,6 +271,8 @@ async fn reader_task(
         match frame {
             Ok(Some(req)) => {
                 let finish_during_shutdown = must_finish_during_shutdown(&req.payload);
+                let reauthenticating = matches!(req.payload, ClientMessage::Authenticate { .. });
+                let confirming = matches!(req.payload, ClientMessage::ConfirmMachineCommand { .. });
                 let dispatch = dispatch_connection_message(&mut state, req.payload);
                 let result = if finish_during_shutdown {
                     // Blocking Git and Compose commands can outlive their await.
@@ -269,9 +282,16 @@ async fn reader_task(
                     tokio::select! {
                         biased;
                         _ = wait_until_set(&mut reader_shutdown) => break,
+                        // Confirmation occupies this connection exclusively. EOF or
+                        // further input cancels execution and closes the connection.
+                        _ = tokio::io::AsyncReadExt::read_u8(&mut reader), if confirming => break,
+                        _ = wait_until_set(&mut reader_lag), if confirming => break,
                         result = dispatch => result,
                     }
                 };
+                // Never accept another request on the previous grant after
+                // a failed role change. Flush the refusal before closing.
+                let failed_reauthentication = reauthenticating && result.is_err();
                 let frame = match encode_rpc_response(req.id, result) {
                     Ok(frame) => frame,
                     Err(error) => {
@@ -279,7 +299,7 @@ async fn reader_task(
                         break;
                     }
                 };
-                if !out_tx.send(frame).await {
+                if !out_tx.send(frame).await || failed_reauthentication {
                     break;
                 }
             }
@@ -300,6 +320,7 @@ async fn dispatch_connection_message(
     state: &mut ConnState,
     payload: ClientMessage,
 ) -> Result<ResponsePayload, ProtoError> {
+    let review = state.pending_command.take();
     if let Some(workspace) = state.grant.workspace
         && !matches!(payload, ClientMessage::Authenticate { .. })
         && !agent_scope_allows(&payload, workspace)
@@ -316,7 +337,34 @@ async fn dispatch_connection_message(
             .registry
             .managed_runner
             .load(std::sync::atomic::Ordering::Acquire);
+    #[cfg(unix)]
+    let pending = state.upload.take();
     match payload {
+        #[cfg(unix)]
+        ClientMessage::MachineFile(request) => {
+            state.grant.require_file_owner()?;
+            if state
+                .registry
+                .managed_runner
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Err(ProtoError::Unauthorized(
+                    "Machine files unavailable.".into(),
+                ));
+            }
+            let path = state
+                .registry
+                .state_path()
+                .ok_or_else(super::machine_file::denied)?
+                .to_owned();
+            let (response, upload) = tokio::task::spawn_blocking(move || {
+                super::machine_file::execute(&path, request, pending)
+            })
+            .await
+            .map_err(|_| ProtoError::Internal("File worker failed.".into()))??;
+            state.upload = upload;
+            Ok(ResponsePayload::MachineFile(response))
+        }
         ClientMessage::Authenticate { token } => state.credentials.grant_ipc(&token).map(|grant| {
             state.grant = grant;
             ResponsePayload::Ok
@@ -363,6 +411,16 @@ async fn dispatch_connection_message(
                 )
                 .await;
             Ok(ResponsePayload::WorktreeProvisioned(provisioned))
+        }
+        ClientMessage::ReviewMachineCommand(command) => {
+            let review =
+                super::machine_command::Review::prepare(&state.registry, state.grant, command)?;
+            let response = review.response();
+            state.pending_command = Some(review);
+            Ok(response)
+        }
+        ClientMessage::ConfirmMachineCommand { challenge } => {
+            super::machine_command::confirm(&state.registry, state.grant, review, challenge).await
         }
         ClientMessage::RegisterDesktopClient { session_id } => {
             if state.local_registration.is_some() {
@@ -496,6 +554,167 @@ mod tests {
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::agent_bus::Request as Bus;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_reauthentication_ends_the_owner_connection() {
+        use std::time::Duration;
+        let runtime = tempfile::TempDir::new().unwrap();
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(runtime.path()).unwrap(),
+            broadcast::channel(16).0,
+            None,
+        ));
+        let mut credentials = Credentials::shared(Some("shared".into()));
+        credentials
+            .configure_roles(Some("owner".into()), None)
+            .unwrap();
+        let (server, mut peer) = tokio::net::UnixStream::pair().unwrap();
+        let (_shutdown, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(handle_client(
+            IpcStream::Unix(server),
+            registry,
+            Arc::new(credentials),
+            shutdown_rx,
+            Instant::now() + Duration::from_secs(5),
+        ));
+        for (id, token) in [(1, "owner"), (2, "invalid")] {
+            write_frame(
+                &mut peer,
+                &Request {
+                    id,
+                    payload: ClientMessage::Authenticate {
+                        token: token.into(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            let Some(ServerMessage::Response { id: reply, result }) =
+                read_frame(&mut peer).await.unwrap()
+            else {
+                panic!("expected authentication reply");
+            };
+            assert_eq!(id, reply);
+            if id == 1 {
+                assert_eq!(result, Ok(ResponsePayload::Ok));
+            } else {
+                assert!(matches!(result, Err(ProtoError::Unauthorized(_))));
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("a failed role change must end the previous owner session")
+            .unwrap();
+        assert!(
+            read_frame::<_, ServerMessage>(&mut peer)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_review_requires_owner_and_is_consumed_on_its_connection() {
+        use crate::persistence::StateStore;
+        use daedalus_proto::{actions::ActionOrigin, rpc::MachineCommand};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let runtime = tempfile::TempDir::new().unwrap();
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = runtime.path().join("state.commands.json");
+        let enable = || fs::write(&policy, r#"{"enabled":true,"machine":"lab"}"#).unwrap();
+        enable();
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(runtime.path()).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::new(
+                runtime.path().canonicalize().unwrap().join("state"),
+            )),
+        ));
+        let connection = |origin| ConnState {
+            registry: registry.clone(),
+            credentials: Arc::default(),
+            filter: Arc::default(),
+            grant: Grant::full(origin),
+            local_socket: true,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+        };
+        let request = ClientMessage::ReviewMachineCommand(MachineCommand {
+            machine: "lab".into(),
+            argv: vec!["/bin/echo".into(), "a b".into(), "$HOME".into()],
+            timeout_seconds: 5,
+        });
+        for origin in [
+            ActionOrigin::DaemonRpc,
+            ActionOrigin::AutomationAuthenticated,
+        ] {
+            assert!(
+                dispatch_connection_message(&mut connection(origin), request.clone())
+                    .await
+                    .is_err()
+            );
+        }
+        let mut owner = connection(ActionOrigin::HumanAuthenticated);
+        let mut other = connection(ActionOrigin::HumanAuthenticated);
+        let confirmation = |reply| match reply {
+            ResponsePayload::MachineCommandReview { challenge, .. } => {
+                ClientMessage::ConfirmMachineCommand { challenge }
+            }
+            _ => panic!("missing review"),
+        };
+        let confirm = confirmation(
+            dispatch_connection_message(&mut owner, request.clone())
+                .await
+                .unwrap(),
+        );
+        assert!(
+            dispatch_connection_message(&mut other, confirm.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            matches!(dispatch_connection_message(&mut owner, confirm.clone()).await,
+            Ok(ResponsePayload::MachineCommandOutput(output)) if output.stdout == b"a b $HOME\n")
+        );
+        assert!(
+            dispatch_connection_message(&mut owner, confirm)
+                .await
+                .is_err()
+        );
+
+        let confirm = confirmation(
+            dispatch_connection_message(&mut owner, request.clone())
+                .await
+                .unwrap(),
+        );
+        fs::write(&policy, "{}").unwrap();
+        assert!(
+            dispatch_connection_message(&mut owner, confirm.clone())
+                .await
+                .is_err()
+        );
+        enable();
+        assert!(
+            dispatch_connection_message(&mut owner, confirm)
+                .await
+                .is_err()
+        );
+        registry
+            .managed_runner
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(
+            dispatch_connection_message(&mut owner, request)
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn an_agent_token_cannot_send_as_the_person() {
         use daedalus_proto::actions_v2::{ActionCall, ActionRequest};
@@ -560,6 +779,9 @@ mod tests {
             grant: credentials.grant_ipc(&token).unwrap(),
             local_socket: true,
             local_registration: None,
+            #[cfg(unix)]
+            upload: None,
+            pending_command: None,
         };
         let refused = |result: Result<ResponsePayload, ProtoError>| matches!(result, Err(ProtoError::Unauthorized(message)) if message.contains("agent token"));
         assert!(refused(

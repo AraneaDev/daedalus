@@ -4,6 +4,7 @@ mod common;
 pub(crate) mod diagnostics;
 mod document_io;
 pub(super) mod host;
+pub(super) mod machine_command;
 pub(super) mod pane;
 pub(super) mod rpc_actions;
 pub(super) mod screenshot;
