@@ -15,6 +15,50 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use thiserror::Error;
 
+/// Inputs interpreted on the daemon host. An exact path replaces the parent preference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeTarget {
+    pub base: Option<String>,
+    pub path: Option<PathBuf>,
+    pub parent: Option<PathBuf>,
+    pub intent: crate::actions_v2::BranchIntent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeTargetPreview {
+    /// Canonical Git checkout from which the daemon resolved the starting commit.
+    pub source_root: PathBuf,
+    pub path: PathBuf,
+    pub commit: String,
+}
+
+/// An exact review of the registrations and terminals a group close would stop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseGroupPreview {
+    pub epoch: uuid::Uuid,
+    pub primary: WorkspaceId,
+    pub members: Vec<CloseGroupMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseGroupMember {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub root: PathBuf,
+    pub deferred: bool,
+    pub panes: Vec<CloseGroupPane>,
+    pub team: Option<crate::agent_team::Team>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseGroupPane {
+    pub root_pid: Option<u32>,
+    pub id: PaneId,
+    pub role: PaneRole,
+    pub status: PaneStatus,
+}
+
 /// A desktop-selected parent and the daemon path the person reviewed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeDestination {
@@ -102,6 +146,19 @@ pub enum ClientMessage {
         root_dir: PathBuf,
         env: HashMap<String, String>,
     },
+    PreviewWorktreeV2 {
+        repo_dir: PathBuf,
+        branch: String,
+        target: WorktreeTarget,
+    },
+    CreatePreviewedWorktreeV2 {
+        repo_dir: PathBuf,
+        branch: String,
+        target: WorktreeTarget,
+        preview: WorktreeTargetPreview,
+        options: Option<crate::actions::PaneProvisionOptions>,
+        env: HashMap<String, String>,
+    },
     PreviewWorktree {
         repo_dir: PathBuf,
         branch: String,
@@ -131,6 +188,12 @@ pub enum ClientMessage {
     },
     ResolveWorkspaceDirectory {
         root_dir: PathBuf,
+    },
+    PreviewCloseGroup {
+        id: WorkspaceId,
+    },
+    CloseWorkspaceGroup {
+        preview: CloseGroupPreview,
     },
     CloseWorkspace {
         id: WorkspaceId,
@@ -463,6 +526,10 @@ pub struct PongInfo {
     pub agent_board_supported: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worktree_preview_supported: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close_group_supported: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree_target_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_api_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -498,6 +565,7 @@ pub enum ResponsePayload {
     Workspaces(Vec<WorkspaceInfo>),
     Worktrees(Vec<GitWorktreeInfo>),
     WorktreePreview(PathBuf),
+    WorktreePreviewV2(WorktreeTargetPreview),
     WorktreeProvisioned(crate::actions_v2::ProvisionedWorkspace),
     PaneSpawned(PaneSummary),
     /// An ensure request reused a pane, or found a role the user left closed.
@@ -525,6 +593,9 @@ pub enum ResponsePayload {
         matches: Vec<SearchMatch>,
     },
     FailureTrace(Option<FailureTrace>),
+    CloseGroupPreview(Option<CloseGroupPreview>),
+    /// Registrations were closed, but terminal process termination was not confirmed.
+    CloseGroupWarning(String),
     Ok,
     Workbench(WorkbenchState),
     WorkbenchConflict(WorkbenchState),

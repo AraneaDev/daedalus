@@ -188,6 +188,17 @@ impl Registry {
     ) -> (Result<(), ProtoError>, bool) {
         // Taken before the close takes the lifecycle lock, and held so no team starts meanwhile.
         let _team = self.team_lock(id).await;
+        // Freeze registration through publication. A link cannot appear after review.
+        let registration = self.create_lock.clone().lock_owned().await;
+        if let Err(error) = self
+            .guard_primary_close(
+                id,
+                !compose_down && worktree == WorktreeRemoval::Keep && !remove_clean,
+            )
+            .await
+        {
+            return (Err(error), false);
+        }
         // A close that would be refused must not stop the team first.
         if let Err(error) = self.validate_close(id, compose_down, worktree).await {
             return (Err(error), false);
@@ -205,7 +216,7 @@ impl Registry {
             .ok()
             .map(|workspace| workspace.canonical_root);
         let (result, committed) = self
-            .close_workspace_tracked(id, compose_down, worktree)
+            .close_registered_workspace(id, compose_down, worktree, registration)
             .await;
         if result.is_ok()
             && remove_clean

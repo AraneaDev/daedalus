@@ -1,5 +1,5 @@
 use super::DaedalusApp;
-use daedalus_ui::bridge::UiCommand;
+use daedalus_ui::bridge::{UiCommand, WorktreeReview};
 use daedalus_ui::state::{ConnectionState, WorktreeControl};
 
 impl DaedalusApp {
@@ -34,7 +34,8 @@ impl DaedalusApp {
 
     pub(super) fn refresh_worktree_preview(&mut self) {
         let modal = &mut self.state.worktree_modal;
-        if !self.state.daemon_features.worktree_preview
+        if !(self.state.daemon_features.worktree_preview
+            || self.state.daemon_features.worktree_target)
             || !modal.open
             || modal.submitting
             || self.state.connection != ConnectionState::Connected
@@ -49,13 +50,22 @@ impl DaedalusApp {
         if branch.is_empty() {
             return;
         }
-        let parent = self.preferences.worktree_parent();
-        modal.parent = parent.clone();
+        let parent = if self.state.daemon_features.worktree_preview {
+            self.preferences.worktree_parent()
+        } else {
+            None
+        };
+        let target = self
+            .state
+            .daemon_features
+            .worktree_target
+            .then(|| modal.target(parent.clone()));
         if !self.send_command(UiCommand::PreviewWorktree {
             ticket,
             repo_dir,
             branch,
             parent,
+            target,
         }) {
             self.state.worktree_modal.finish_preview(
                 ticket,
@@ -125,9 +135,11 @@ impl DaedalusApp {
 
     pub(super) fn activate_worktree_focus(&mut self) {
         match self.state.worktree_modal.focus {
-            WorktreeControl::Branch | WorktreeControl::Intent | WorktreeControl::Create => {
-                self.submit_worktree_modal()
-            }
+            WorktreeControl::Branch
+            | WorktreeControl::Base
+            | WorktreeControl::Path
+            | WorktreeControl::Intent
+            | WorktreeControl::Create => self.submit_worktree_modal(),
             WorktreeControl::Checkouts if self.state.worktree_modal.discovery_error.is_some() => {
                 self.discover_worktrees()
             }
@@ -151,22 +163,25 @@ impl DaedalusApp {
             return;
         };
         let modal = &self.state.worktree_modal;
-        let preview = if self.state.daemon_features.worktree_preview {
-            if self.preferences.worktree_parent() != modal.parent {
-                self.refresh_worktree_preview();
-                self.request_redraw();
-                return;
-            }
-            let Some(expected) = modal.destination() else {
-                return;
-            };
-            Some(daedalus_proto::WorktreeDestination {
-                parent: modal.parent.clone(),
-                expected: expected.to_path_buf(),
-            })
+        if !self.state.can_create_worktree() {
+            return;
+        }
+        let parent = if self.state.daemon_features.worktree_preview {
+            self.preferences.worktree_parent()
         } else {
             None
         };
+        let preview = modal.review().cloned();
+        let changed = match &preview {
+            Some(WorktreeReview::Target { target, .. }) => *target != modal.target(parent),
+            Some(WorktreeReview::Destination(destination)) => destination.parent != parent,
+            None => false,
+        };
+        if changed {
+            self.refresh_worktree_preview();
+            self.request_redraw();
+            return;
+        }
         if self.send_command(UiCommand::CreateWorktreeWorkspace {
             preview,
             session: self.state.worktree_modal.session(),

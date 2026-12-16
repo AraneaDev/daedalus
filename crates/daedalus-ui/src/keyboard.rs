@@ -237,7 +237,23 @@ impl DaedalusApp {
                     winit::keyboard::NamedKey::Enter | winit::keyboard::NamedKey::Space
                 )
             ) || matches!(logical_key, winit::keyboard::Key::Character(text) if text == " "));
-        let shortcut = if activate_find_control {
+        if overlay == Some(ActiveOverlay::Worktree) && self.form_paste_key(logical_key) {
+            if !repeat && let Some(text) = self.form_clipboard() {
+                self.commit_text(text);
+            }
+            return;
+        }
+        let path_input = overlay == Some(ActiveOverlay::Worktree)
+            && self.state.worktree_modal.focus == daedalus_ui::state::WorktreeControl::Path
+            && self.modifiers.difference(ModifiersState::SHIFT).is_empty();
+        let shortcut = if path_input
+            && matches!(
+                logical_key,
+                Key::Named(winit::keyboard::NamedKey::Space) | Key::Character(_)
+            ) {
+            let raw = text.or_else(|| logical_key.to_text()).unwrap_or_default();
+            filter_modal_text(raw, true).map(UiAction::WorktreeModalText)
+        } else if activate_find_control {
             Some(UiAction::SearchActivateControl)
         } else {
             overlay
@@ -507,7 +523,10 @@ impl DaedalusApp {
                 self.request_redraw();
             }
             Some(ActiveOverlay::Worktree) => {
-                if let Some(cleaned) = filter_modal_text(&text, false) {
+                if let Some(cleaned) = filter_modal_text(
+                    &text,
+                    self.state.worktree_modal.focus == daedalus_ui::state::WorktreeControl::Path,
+                ) {
                     self.handle_ui_action(UiAction::WorktreeModalText(cleaned));
                 }
             }

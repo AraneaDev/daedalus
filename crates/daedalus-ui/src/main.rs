@@ -737,6 +737,7 @@ impl DaedalusApp {
             | UiAction::PickerCancel
             | UiAction::WorktreeModalText(_)
             | UiAction::WorktreeModalSetText(_)
+            | UiAction::WorktreeTargetSetText(_, _)
             | UiAction::WorktreeModalBackspace
             | UiAction::WorktreeSelectBranch(_)
             | UiAction::WorktreeCycleFocus(_)
@@ -754,6 +755,7 @@ impl DaedalusApp {
             | UiAction::CloseModalToggleWorktree
             | UiAction::CloseModalToggleForce
             | UiAction::CloseModalToggleTeamWorktrees
+            | UiAction::CloseModalMember(_)
             | UiAction::CloseModalConfirm
             | UiAction::CloseModalActivate
             | UiAction::CloseModalCycleFocus(_)

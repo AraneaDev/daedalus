@@ -264,8 +264,11 @@ impl AppState {
             && self.worktree_modal.open
             && !self.worktree_modal.submitting
             && !self.worktree_modal.branch_input.trim().is_empty()
-            && (!self.daemon_features.worktree_preview
-                || self.worktree_modal.destination().is_some())
+            && if self.daemon_features.worktree_target {
+                self.worktree_modal.commit().is_some()
+            } else {
+                !self.daemon_features.worktree_preview || self.worktree_modal.review().is_some()
+            }
     }
 
     pub fn new() -> Self {

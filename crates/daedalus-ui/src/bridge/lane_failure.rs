@@ -23,6 +23,9 @@ pub(super) enum LaneFailure {
         workspace_id: WorkspaceId,
         ticket: Uuid,
     },
+    PreviewCloseGroup {
+        ticket: Uuid,
+    },
     CloseWorkspaceTeam {
         workspace_id: WorkspaceId,
         ticket: Uuid,
@@ -109,6 +112,10 @@ impl LaneFailure {
                 workspace_id,
                 ticket,
                 result: Box::new(Err(daedalus_proto::agent_team::TEAM_ACTION_FAILED.into())),
+            },
+            Self::PreviewCloseGroup { ticket } => UiEvent::CloseGroupPreview {
+                ticket,
+                result: Err("Could not check linked workspaces.".into()),
             },
             Self::CloseWorkspaceTeam {
                 workspace_id,

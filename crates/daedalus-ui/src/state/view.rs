@@ -90,7 +90,10 @@ pub struct ToastState {
 pub struct DaemonFeatures {
     pub image_session: Option<uuid::Uuid>,
     pub worktree_discovery: bool,
+    /// Local daemon supports the parent folder saved on this device.
     pub worktree_preview: bool,
+    pub close_group: bool,
+    pub worktree_target: bool,
     pub workbench: bool,
     pub automation: Option<uuid::Uuid>,
     pub recovery: bool,

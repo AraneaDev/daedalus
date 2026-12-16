@@ -32,7 +32,7 @@ mod workspace;
 
 pub use messages::{
     AnchoredScrollback, AssignmentLaunch, DiagnosticReport, FileReply, PaneSelection,
-    SettingsPresetLaunch, TaskSelection, TerminalResizeOutcome, UiCommand, UiEvent,
+    SettingsPresetLaunch, TaskSelection, TerminalResizeOutcome, UiCommand, UiEvent, WorktreeReview,
 };
 
 use std::path::PathBuf;
@@ -325,10 +325,7 @@ async fn run_connected(
     }
     session.send_replace(None);
     if cmd_rx.try_recv().is_ok() {
-        sink.emit(UiEvent::Toast {
-            message: "Connection lost. Pending commands were not sent.".into(),
-            is_error: true,
-        });
+        sink.emit(UiEvent::UnsentCommands);
     }
     sink.emit(UiEvent::Disconnected);
     conn.close().await;
@@ -408,6 +405,7 @@ async fn session_loop(
                     continue;
                 };
                 let close_id = match &cmd {
+                    UiCommand::CloseWorkspaceGroup { preview } => Some(preview.primary),
                     UiCommand::CloseWorkspace { id, .. } => Some(*id),
                     _ => None,
                 };
@@ -526,6 +524,7 @@ async fn handle_command(
         UiCommand::AgentBoard { .. }
         | UiCommand::AgentPlan { .. }
         | UiCommand::AgentTeam { .. }
+        | UiCommand::PreviewCloseGroup { .. }
         | UiCommand::CloseWorkspaceTeam { .. }
         | UiCommand::AgentTerminalTail { .. } => {}
         UiCommand::ReconcileWorkspaceMembership => reconcile_membership(conn, sink).await?,
@@ -597,6 +596,43 @@ async fn handle_command(
         }
         UiCommand::SetProjectOrder { repositories } => {
             workspace::set_project_order(conn, sink, repositories).await?;
+        }
+        UiCommand::CloseWorkspaceGroup { preview } => {
+            let warning = match conn
+                .call(ClientMessage::CloseWorkspaceGroup { preview })
+                .await?
+            {
+                ResponsePayload::Ok => None,
+                ResponsePayload::CloseGroupWarning(message) => Some(message),
+                _ => {
+                    return Err(RpcError::Proto(ProtoError::InvalidRequest(
+                        "Unexpected group close reply.".into(),
+                    )));
+                }
+            };
+            // The close has committed. A failed read must never reach the
+            // session's unknown-command-outcome path and mask a stop warning.
+            let message = match reconcile_membership(conn, sink).await {
+                Ok(()) => warning,
+                Err(error) => {
+                    warn!("workspace refresh after group close failed: {error:?}");
+                    // Transport failures already trigger reconnect. Retry a
+                    // rejected read through the normal membership lane too.
+                    if matches!(error, RpcError::Proto(_)) {
+                        conn.membership_notifications().notify_one();
+                    }
+                    let outcome = warning.unwrap_or_else(|| "Workspace group closed.".into());
+                    Some(format!(
+                        "{outcome} The workspace list could not be refreshed."
+                    ))
+                }
+            };
+            if let Some(message) = message {
+                sink.emit(UiEvent::Toast {
+                    message,
+                    is_error: true,
+                });
+            }
         }
         UiCommand::CloseWorkspace {
             id,

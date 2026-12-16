@@ -6,7 +6,7 @@ use crate::layout::{
 use std::ops::Range;
 
 const WORKTREE_MODAL_LOGICAL_WIDTH: f32 = 600.0;
-const WORKTREE_BODY_LOGICAL_HEIGHT: f32 = 260.;
+const WORKTREE_BODY_LOGICAL_HEIGHT: f32 = 346.;
 const WORKTREE_MODAL_LOGICAL_HEIGHT: f32 = MODAL_HEADER_HEIGHT + WORKTREE_BODY_LOGICAL_HEIGHT;
 const WORKTREE_PAD_LOGICAL: f32 = 17.;
 
@@ -95,6 +95,23 @@ pub fn worktree_branch_intents(modal: Rect, scale: f32) -> [Rect; 2] {
     ]
 }
 
+pub fn worktree_target_rects(modal: Rect, scale: f32) -> [Rect; 2] {
+    let input = worktree_input_rect(modal, scale);
+    let s = worktree_content_scale(modal, scale);
+    let gap = (10. * s).min(input.width * 0.1);
+    let width = (input.width - gap) * 0.4;
+    let y = worktree_branch_intents(modal, scale)[0].bottom() + 26. * s;
+    [
+        Rect::new(input.x, y, width, input.height),
+        Rect::new(
+            input.x + width + gap,
+            y,
+            input.width - width - gap,
+            input.height,
+        ),
+    ]
+}
+
 pub struct WorktreeListLayout {
     pub panel: Rect,
     pub viewport: Rect,
@@ -132,7 +149,7 @@ impl WorktreeListLayout {
         let row_stride = ROW_STRIDE * unit;
         let panel = Rect::new(
             input.x,
-            input.bottom() + 58. * unit,
+            input.bottom() + 120. * unit,
             input.width,
             72. * unit + extra_rows as f32 * row_stride,
         );

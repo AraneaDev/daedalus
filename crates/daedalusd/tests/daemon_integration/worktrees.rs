@@ -7,6 +7,106 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
+#[tokio::test]
+async fn worktree_exact_target_rpc_checks_review_before_registering_headless_workspace() {
+    use daedalus_proto::{WorktreeTarget, actions_v2::BranchIntent};
+    let dir = TempDir::new().unwrap();
+    let sock = dir.path().join("daedalusd.sock");
+    let repo_dir = dir.path().join("app");
+    std::fs::create_dir(&repo_dir).unwrap();
+    run_git(&repo_dir, &["init", "-b", "main"]);
+    run_git(
+        &repo_dir,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    );
+    let server = DaemonServer::bind_with_supervisor(
+        sock.clone(),
+        dir.path().join("runtime"),
+        test_supervisor(),
+    )
+    .await
+    .unwrap();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        server
+            .serve(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+    });
+    let mut client = IpcStream::connect(&sock).await.unwrap();
+    let ResponsePayload::Pong(info) = send_rpc(&mut client, 1, ClientMessage::Ping).await else {
+        panic!("expected ping response")
+    };
+    assert!(info.worktree_target_supported);
+    let path = dir.path().join("my trees/checkout");
+    let target = WorktreeTarget {
+        base: Some("main".into()),
+        path: Some(path.clone()),
+        parent: None,
+        intent: BranchIntent::Create,
+    };
+    let ResponsePayload::WorktreePreviewV2(preview) = send_rpc(
+        &mut client,
+        2,
+        ClientMessage::PreviewWorktreeV2 {
+            repo_dir: repo_dir.clone(),
+            branch: "topic".into(),
+            target: target.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("expected preview")
+    };
+    let create = |preview| ClientMessage::CreatePreviewedWorktreeV2 {
+        repo_dir: repo_dir.clone(),
+        branch: "topic".into(),
+        target: target.clone(),
+        preview,
+        options: None,
+        env: HashMap::from([("TEST_WORKTREE".into(), "selected".into())]),
+    };
+    let mut stale = preview.clone();
+    stale.commit.clear();
+    assert!(matches!(
+        send_rpc_result(&mut client, 3, create(stale)).await,
+        Err(ProtoError::InvalidRequest(_))
+    ));
+    assert!(!path.parent().unwrap().exists());
+    let ResponsePayload::WorktreeProvisioned(result) =
+        send_rpc(&mut client, 4, create(preview)).await
+    else {
+        panic!("expected creation result")
+    };
+    assert!(result.outcomes.is_empty());
+    let ResponsePayload::Workspaces(workspaces) =
+        send_rpc(&mut client, 5, ClientMessage::ListWorkspaces).await
+    else {
+        panic!("expected workspace list")
+    };
+    assert_eq!(workspaces.len(), 1);
+    let workspace = &workspaces[0];
+    assert_eq!(workspace.id, result.workspace_id);
+    assert_eq!(workspace.injected_env["TEST_WORKTREE"], "selected");
+    assert_eq!(
+        workspace.root_dir.canonicalize().unwrap(),
+        path.canonicalize().unwrap()
+    );
+    assert!(workspace.panes.is_empty());
+    let _ = shutdown_tx.send(());
+    handle.await.unwrap().unwrap();
+}
+
 fn echo_worktree_env_command() -> Vec<String> {
     #[cfg(unix)]
     {

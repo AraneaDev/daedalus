@@ -735,7 +735,7 @@ impl Registry {
         lock.lock_owned().await
     }
 
-    async fn team_lock(&self, id: WorkspaceId) -> OwnedMutexGuard<()> {
+    pub(super) async fn team_lock(&self, id: WorkspaceId) -> OwnedMutexGuard<()> {
         let lock = Arc::clone(
             self.team_locks
                 .lock()

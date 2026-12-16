@@ -1,4 +1,5 @@
 mod agent_availability;
+mod close_linked_group;
 
 use super::workspace_close::{WorkspaceCleanupCommands, WorkspaceCloseOptions};
 use super::*;

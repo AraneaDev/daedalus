@@ -305,7 +305,7 @@ impl PaneHandle {
                         summary.status = status();
                         let _ = reply.send((summary.clone(), true));
                     }
-                    PaneCmd::VerifyStopped { reply } => {
+                    PaneCmd::VerifyStopped { reply } | PaneCmd::Close { reply } => {
                         let _ = reply.send(verify_stopped());
                     }
                     PaneCmd::GetActivity { reply } => {
