@@ -1,4 +1,5 @@
 import { displayLabel } from "./workbench-labels.js";
+import { releaseTerminalImages } from "./workbench-terminal-render.js";
 import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import { button, byId, element, on } from "./workbench-ui.js";
 import {
@@ -39,7 +40,11 @@ const agentHeaderStates = {
   error: ["Error", "Agent error", "danger"],
 };
 const splitPaneCache = new Map();
-function clearSplitPaneCache() { splitPaneCache.clear(); }
+function clearSplitPaneCache() {
+  splitPaneCache.clear();
+  for (const view of document.querySelectorAll("#split-terminals .split-pane pre")) releaseTerminalImages(view);
+}
+document.addEventListener("workbench:connection", clearSplitPaneCache);
 const splitFlights = new WeakSet();
 const splitWrites = new Map();
 let splitDrag;
@@ -630,6 +635,7 @@ async function refreshSplitPane(card, workspace, generation) {
     if (!isCurrent()) return;
     const grid = mergeTerminalGrid(update.snapshot ?? previous, update.deltas);
     if (!grid && update.deltas.length) {
+      releaseTerminalImages(card.querySelector("pre"));
       splitPaneCache.delete(target);
       return;
     }
@@ -646,7 +652,10 @@ async function refreshSplitPane(card, workspace, generation) {
       splitPaneCache.set(target, update.deltas.length ? { seq, cols, rows, rows_data } : grid);
     }
   } catch {
-    if (isCurrent() && !previous) card.querySelector("pre").textContent = "Terminal output unavailable.";
+    if (!isCurrent()) return;
+    const view = card.querySelector("pre");
+    if (releaseTerminalImages(view, previous?.rows_data)) splitPaneCache.delete(target);
+    if (!previous) view.textContent = "Terminal output unavailable.";
   } finally { splitFlights.delete(card); }
 }
 function updateSplitDimension(card) {

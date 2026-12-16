@@ -145,7 +145,7 @@ function runElement(run) {
   }
   if (run.bg !== "var(--well)") {
     part.classList.add("terminal-colored-background");
-    part.style.backgroundColor = run.bg;
+    part.style.setProperty("--cell-background", run.bg);
   }
   if (run.flags.has("BOLD")) part.style.fontWeight = "bold";
   if (run.flags.has("ITALIC")) part.style.fontStyle = "italic";
@@ -170,6 +170,21 @@ function imagePixels(png) {
   }
 }
 
+const uint = (value) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+
+function remainingAnimationBytes({ frames, current, loops, playing, revision, elapsed_ms = 0 }, png, bytes) {
+  if (!Array.isArray(frames) || !frames.length || frames.length > 64 || frames[0]?.png !== png
+    || !uint(current) || current >= frames.length || !uint(loops) || typeof playing !== "boolean"
+    || !Number.isSafeInteger(revision) || revision < 0 || !Number.isSafeInteger(elapsed_ms) || elapsed_ms < 0) return -1;
+  for (const frame of frames) {
+    if (!uint(frame?.duration_ms) || typeof frame.png !== "string"
+      || frame.png.length + 64 > bytes || !imagePixels(frame.png)
+      || frame.png.slice(0, 32) !== png.slice(0, 32)) return -1;
+    bytes -= frame.png.length + 64;
+  }
+  return bytes;
+}
+
 export function terminalImageBudget() {
   let bytes = 2 * 1024 * 1024;
   let pixels = 4 * 1024 * 1024;
@@ -179,14 +194,19 @@ export function terminalImageBudget() {
     let count = 0;
     for (const image of row.images) {
       if (!placements || !image) break;
-      const { col, cols, rows, row_offset, png } = image;
+      const { col, cols, rows, row_offset, png, x_offset = 0, y_offset = 0, z = 0, animation } = image;
       if (![col, cols, rows, row_offset].every((n) => Number.isInteger(n) && n >= 0 && n <= 65535)
         || !cols || cols > 512 || rows > 512 || row_offset >= rows || col >= row.cells.length
+        || !uint(x_offset) || !uint(y_offset) || !uint(z + 0x80000000) || !uint(image.id)
         || typeof png !== "string" || png.length + 128 > bytes) break;
       const area = imagePixels(png);
       if (!area || area > 1024 * 1024 || area > pixels) break;
-      pixels -= area;
-      bytes -= png.length + 128;
+      const left = bytes - png.length - 128;
+      const available = animation ? remainingAnimationBytes(animation, png, left) : left;
+      const total = area * (animation?.frames?.length ?? 1);
+      if (available < 0 || total > pixels) break;
+      pixels -= total;
+      bytes = available;
       placements--;
       count++;
     }
@@ -197,12 +217,24 @@ export function terminalImageBudget() {
 // The DOM is the decode queue. Removed rows drop out automatically, and
 // rapid replacement can leave at most one obsolete bitmap in flight.
 let decoding = false;
+let enqueueOrder = 0;
+
+// Replacing an unstarted frame keeps its queue position. A fast loop cannot
+// jump ahead of static images or animation frames waiting in other panes.
+function nextCanvas() {
+  let first;
+  for (const canvas of document.querySelectorAll(".terminal-image canvas[data-pending]")) {
+    if (!first || canvas.order < first.order) first = canvas;
+  }
+  return first;
+}
+
 async function decodeTerminalImages() {
   if (decoding) return;
   decoding = true;
   try {
     let canvas;
-    while ((canvas = document.querySelector(".terminal-image canvas[data-pending]"))) {
+    while ((canvas = nextCanvas())) {
       delete canvas.dataset.pending;
       let bitmap;
       try {
@@ -211,6 +243,8 @@ async function decodeTerminalImages() {
         for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
         delete canvas.png;
         bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+        // A newer frame may already be queued. Present this one until it is
+        // ready even when decoding takes longer than the frame duration.
         if (!canvas.isConnected) continue;
         canvas.width = bitmap.width;
         canvas.height = bitmap.height;
@@ -226,30 +260,135 @@ async function decodeTerminalImages() {
   }
 }
 
-function terminalImage({ col, cols, rows, row_offset, png }, width, remaining) {
-  const clip = element("span");
+// The final visible frame needs no wake-up, even during its own duration.
+export function animationFrame({ frames, current, loops, playing }, elapsed) {
+  const cycle = frames.reduce((sum, frame) => sum + frame.duration_ms, 0);
+  if (!playing || !cycle) return [current, null];
+  const end = loops ? cycle * loops : Infinity;
+  const position = Math.min(Math.floor(elapsed), end - 1);
+  let deadline = position - position % cycle;
+  for (let i = 0; i < frames.length; i++) {
+    const index = (current + i) % frames.length;
+    const duration = frames[index].duration_ms;
+    deadline += duration;
+    if (position < deadline) return [index, deadline < end && duration < cycle ? deadline : null];
+  }
+}
+
+// Keep only bounded numeric clocks across row replacement and pane switches.
+// No frame data or DOM references survive through this cache.
+const starts = new Map();
+function animationStart(key, elapsed = 0) {
+  const start = starts.get(key) ?? performance.now() - elapsed;
+  starts.delete(key);
+  starts.set(key, start);
+  if (starts.size > 1024) starts.delete(starts.keys().next().value);
+  return start;
+}
+
+function queueImage(canvas, png) {
+  canvas.png = png;
+  if (canvas.dataset.pending != null) return;
+  canvas.order = ++enqueueOrder;
+  canvas.dataset.pending = "";
+  queueMicrotask(decodeTerminalImages);
+}
+
+function animatedClip(animation, key) {
+  if (!customElements.get("terminal-animation")) {
+    customElements.define("terminal-animation", class extends HTMLElement {
+      update = () => {
+        clearTimeout(this.timer);
+        this.timer = null;
+        if (!this.visible || document.hidden || !this.isConnected) return;
+        const elapsed = performance.now() - this.start;
+        const [index, deadline] = animationFrame(this.animation, elapsed);
+        if (index !== this.index) {
+          this.index = index;
+          queueImage(this.firstElementChild, this.animation.frames[index].png);
+        }
+        if (deadline != null) this.timer = setTimeout(this.update, Math.min(2147483647, Math.ceil(deadline - elapsed)));
+      };
+
+      connectedCallback() {
+        this.observer = new IntersectionObserver(([entry]) => {
+          this.visible = entry.isIntersecting;
+          this.update();
+        });
+        this.observer.observe(this);
+        document.addEventListener("visibilitychange", this.update);
+      }
+
+      disconnectedCallback() {
+        this.visible = false;
+        this.update();
+        this.observer.disconnect();
+        document.removeEventListener("visibilitychange", this.update);
+      }
+    });
+  }
+  const node = element("terminal-animation");
+  node.animation = animation;
+  node.start = animationStart(key, animation.elapsed_ms);
+  return node;
+}
+
+function terminalImage(image, width, remaining, pane) {
+  const { col, cols, rows, row_offset, png, x_offset = 0, y_offset = 0, z = 0, animation } = image;
+  const clip = animation ? animatedClip(animation, JSON.stringify([pane, image.id, animation.revision])) : element("span");
   clip.className = "terminal-image";
+  clip.layer = z;
   clip.setAttribute("aria-hidden", "true");
   const columns = (count) => "calc(" + count + " * 1ch * var(--terminal-width, 1))";
   clip.style.left = columns(col);
   clip.style.width = columns(Math.min(cols, width - col));
   clip.style.height = Math.min(rows - row_offset, remaining) + "lh";
   const canvas = element("canvas");
-  canvas.style.width = columns(cols);
-  canvas.style.height = rows + "lh";
-  canvas.style.top = -row_offset + "lh";
-  canvas.png = png;
-  canvas.dataset.pending = "";
+  const x = "min(" + x_offset + "px, " + columns(1) + " - 1px)";
+  const y = "min(" + y_offset + "px, 1lh - 1px)";
+  canvas.style.left = x;
+  canvas.style.top = "calc(" + y + " - " + row_offset + "lh)";
+  canvas.style.width = "calc(" + columns(cols) + " - " + x + ")";
+  canvas.style.height = "calc(" + rows + "lh - " + y + ")";
+  if (!animation) queueImage(canvas, png);
   clip.append(canvas);
-  queueMicrotask(decodeTerminalImages);
   return clip;
 }
 
-export function rowNode(row, cursor, highlights = [], printedLinks = [], count = 0, remaining = 0) {
+// Each pane has a single stacking context. Reserve a slot for explicit
+// backgrounds between the two negative image layers, and zero for text.
+export function layerImages(output) {
+  const images = [...output.querySelectorAll(".terminal-image")].sort((a, b) => a.layer - b.layer);
+  const background = -1 - images.filter((image) => image.layer < 0 && image.layer >= -1073741824).length;
+  output.style.setProperty("--cell-layer", background);
+  let layer = -1 - images.filter((image) => image.layer < 0).length;
+  for (const image of images) {
+    if (layer === background) layer++;
+    if (layer === 0) layer++;
+    image.style.zIndex = layer++;
+  }
+}
+
+// A disconnected terminal keeps selectable text. Drop the decoded surfaces
+// and their source frames together, including any rows behind a history page.
+export function releaseTerminalImages(output, ...pages) {
+  let released = false;
+  function release(row) {
+    if (!row?.images?.length) return;
+    delete row.images;
+    released = true;
+  }
+  for (const page of pages) page?.forEach(release);
+  for (const node of output.children) release(node.row);
+  for (const image of output.querySelectorAll(".terminal-image")) image.remove();
+  return released;
+}
+
+export function rowNode(row, cursor, highlights = [], printedLinks = [], count = 0, remaining = 0, pane) {
   const node = element("span");
   node.className = "terminal-row";
   node.dataset.row = row.abs_row;
   for (const run of cellRuns(row, cursor, highlights, printedLinks)) node.append(runElement(run));
-  for (let i = 0; i < count; i++) node.append(terminalImage(row.images[i], row.cells.length, remaining));
+  for (let i = 0; i < count; i++) node.append(terminalImage(row.images[i], row.cells.length, remaining, pane));
   return node;
 }

@@ -26,6 +26,9 @@ impl AppState {
     /// Second half of a daemon disconnect: interrupts every pending state
     /// request and marks the connection as reconnecting.
     pub fn daemon_disconnected(&mut self) {
+        for pane in self.panes.values_mut() {
+            pane.clear_images();
+        }
         self.inbox.disconnected();
         if self.toast.inbox_target.is_some() {
             self.toast = Default::default();

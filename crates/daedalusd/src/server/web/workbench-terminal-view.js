@@ -1,5 +1,5 @@
 import { printedTerminalLinks } from "./workbench-terminal-links.js";
-import { rowNode, terminalImageBudget } from "./workbench-terminal-render.js";
+import { layerImages, releaseTerminalImages, rowNode, terminalImageBudget } from "./workbench-terminal-render.js";
 import { mergeTerminalGrid } from "./workbench-terminal-state.js";
 import { byId, on } from "./workbench-ui.js";
 
@@ -45,6 +45,13 @@ export function createTerminalView({
   let resizeAttempt;
   const maxResizeAttempts = 2;
   let renderDeferred = false;
+
+  function releaseImages() {
+    if (releaseTerminalImages(screen, terminal.grid?.rows_data, terminal.history, terminal.copy?.rows)) {
+      terminal.grid = null;
+    }
+  }
+  document.addEventListener("workbench:connection", releaseImages);
 
   function currentTerminalGrid() {
     return terminal.grid;
@@ -165,6 +172,8 @@ export function createTerminalView({
     } : null;
     const printedLinks = printedTerminalLinks(rows);
     const admitImages = terminalImageBudget();
+    const pane = output === screen ? session.paneId : output.closest(".split-pane")?.dataset.pane;
+    let hasImages = false;
     rows.forEach((row, index) => {
       if (!row) return;
       const column = cursor?.visible && index === cursor.row ? cursor.col : null;
@@ -174,15 +183,17 @@ export function createTerminalView({
       const printed = links ? JSON.stringify(links) : null;
       const old = output.children[index];
       const count = admitImages(row);
+      if (count) hasImages = true;
       const remaining = count ? rows.length - index : 0;
       if (old?.row === row && old.imageCount === count && old.remaining === remaining
         && old.cursor === column && old.highlight === highlight && old.printed === printed) return;
-      const node = rowNode(row, column, spans, links, count, remaining);
+      const node = rowNode(row, column, spans, links, count, remaining, [session.daemonEpoch, pane]);
       Object.assign(node, { row, cursor: column, highlight, printed, imageCount: count, remaining });
       if (old) old.replaceWith(node);
       else output.append(node);
     });
     while (output.children.length > rows.length) output.lastElementChild.remove();
+    if (hasImages) layerImages(output);
     if (focusedLink && !output.contains(focused)) {
       const row = [...output.children].find((node) => node.dataset.row === focusedLink.row);
       const replacement = row && [...row.querySelectorAll("a")].find((link) =>
@@ -282,6 +293,7 @@ export function createTerminalView({
     }
     const grid = mergeTerminalGrid(update.snapshot ?? terminal.grid, update.deltas);
     if (!grid && update.deltas.length) {
+      releaseImages();
       terminal.grid = null;
       return;
     }
@@ -326,6 +338,7 @@ export function createTerminalView({
       applyTerminalUpdate(update);
     } catch (error) {
       if (generation === terminal.generation) {
+        releaseImages();
         if (error.code === "pane_not_found") void refreshWorkspace();
         else if (!terminal.grid) byId("terminal-meta").textContent = error.message;
       }

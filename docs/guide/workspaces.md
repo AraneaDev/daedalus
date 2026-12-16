@@ -750,8 +750,16 @@ and rows for predictable sizing. Without them it assumes an 8 by 16 pixel cell.
 Placements follow absolute rows. Reflow and partial scrolling regions can shift content
 relative to an image.
 
-Each terminal supports up to 64 stored images and 64 placements. A single image can
-occupy up to 1,048,576 pixels, with at most 2048 pixels per side. Visible placements
-share a 2 MiB encoded budget and a 4,194,304 pixel budget. External files, shared
-memory, compressed transfers, animation, cropping, stacking and virtual placements
-are unsupported.
+Each terminal supports up to 64 stored images and 64 placements. A single image can occupy up to
+1,048,576 pixels, with at most 2048 pixels per side. Visible placements share a 2 MiB encoded budget
+and a 4,194,304 pixel budget. Use zlib compression (`o=z`), pixel crops, offsets, relative
+placements and layer order within these limits. Animation frames share those budgets. Playback can
+loop or pause. Hidden panes stop scheduling frames and resume at the elapsed position. Loading mode
+and virtual placements are unsupported.
+
+Terminal escape sequences cannot request files or shared memory. To display a
+static PNG from a [granted folder](../reference/cli.md#machine-files), run
+`daedalus-ctl machine-file build-01 display /srv/reports/plot.png` in a local
+terminal with the owner credential. The CLI reads through the daemon and sends
+the image as direct chunks. The command requires terminal output and a local
+connection. It cannot confirm whether the terminal displayed the image.

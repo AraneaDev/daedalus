@@ -967,10 +967,12 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 name = "daedalus-ctl"
 version = "0.0.53"
 dependencies = [
+ "base64 0.23.1",
  "clap",
  "clap_complete",
  "daedalus-proto",
  "daedalusd",
+ "png",
  "serde",
  "serde_json",
  "shell-words",
@@ -1042,8 +1044,10 @@ dependencies = [
  "base64 0.23.1",
  "cc",
  "daedalus-proto",
+ "flate2",
  "pkg-config",
  "png",
+ "serde_json",
  "unicode-width",
  "vte",
 ]

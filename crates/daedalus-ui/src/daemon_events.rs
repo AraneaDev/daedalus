@@ -73,6 +73,9 @@ impl DaedalusApp {
             );
         }
         self.state.daemon_disconnected();
+        if let Some(renderer) = &mut self.renderer {
+            renderer.clear_inline_images();
+        }
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;
         self.pause_layout_saves();

@@ -48,7 +48,7 @@ pub use runtime_paths::{
 };
 pub use terminal_grid::{
     Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds,
-    InlineImage, MouseTracking, SearchMatch, SearchSpan, TerminalModes,
+    ImageAnimation, ImageFrame, InlineImage, MouseTracking, SearchMatch, SearchSpan, TerminalModes,
 };
 pub use terminal_labels::{
     edit_terminal_label, matches_terminal_labels, normalize_terminal_labels, terminal_labels,

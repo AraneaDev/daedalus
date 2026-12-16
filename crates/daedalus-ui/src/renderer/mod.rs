@@ -114,6 +114,7 @@ pub struct GpuRenderer {
     presented_recap: PresentedRecap,
     find_query_presented: bool,
     capture: capture::Capture,
+    images: inline_image::Images,
 }
 
 impl GpuRenderer {
@@ -232,6 +233,7 @@ impl GpuRenderer {
             presented_recap: PresentedRecap::default(),
             find_query_presented: false,
             capture: capture::Capture::default(),
+            images: inline_image::Images::default(),
         })
     }
 
@@ -302,6 +304,19 @@ impl GpuRenderer {
         self.text_renderer.release_notes_limit
     }
 
+    pub fn clear_inline_images(&mut self) {
+        self.images = inline_image::Images::default();
+    }
+
+    /// Consume an expired deadline once, until the next render sets a new one.
+    pub fn image_deadline(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let next = self.images.deadline?;
+        if next <= now {
+            self.images.deadline = None;
+        }
+        Some(next)
+    }
+
     pub fn render(
         &mut self,
         state: &AppState,
@@ -330,7 +345,11 @@ impl GpuRenderer {
             &self.theme,
             (screen_w, screen_h),
             self.scale_factor,
-            cell_size,
+            inline_image::Frame {
+                cell: cell_size,
+                images: &mut self.images,
+                now: std::time::Instant::now(),
+            },
             cards.as_ref(),
         );
         self.find_query_presented = false;
@@ -365,7 +384,10 @@ impl GpuRenderer {
         let (frame, suboptimal) = match acquired {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Occluded => return Ok(FrameStatus::Occluded),
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                self.clear_inline_images();
+                return Ok(FrameStatus::Occluded);
+            }
             wgpu::CurrentSurfaceTexture::Timeout => return Err(RenderError::Timeout),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 return Err(RenderError::Reconfigure);

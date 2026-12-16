@@ -562,7 +562,12 @@ impl PaneOutput {
                     && self
                         .frames
                         .front()
-                        .is_some_and(|(frame, _, _)| frame.seq <= *after + 1))
+                        .is_some_and(|(frame, _, _)| frame.seq <= *after + 1)
+                    // Retained animation timestamps describe the earlier send.
+                    // A viewer catching up needs the current playback position.
+                    && !self.frames.iter().any(|(frame,_,_)| frame.seq > *after && frame.dirty_rows.iter()
+                        .flat_map(|row|&row.images)
+                        .any(|image| image.animation.as_ref().is_some_and(|a| a.playing))))
         }) else {
             return TerminalUpdate {
                 snapshot: Some(self.snapshot()),

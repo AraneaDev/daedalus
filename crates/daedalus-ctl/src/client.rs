@@ -103,6 +103,11 @@ impl DaemonClient {
         }
     }
 
+    pub(crate) fn local_graphics_import(&self) -> bool {
+        matches!(self.connection_kind, ConnectionKind::Local)
+            && !matches!(self.stream, IpcStream::Tcp(_) | IpcStream::Process(_))
+    }
+
     pub(crate) fn into_stream(self) -> IpcStream {
         self.stream
     }

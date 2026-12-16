@@ -24,7 +24,13 @@ pub(crate) fn retained_delta_bytes(delta: &GridDelta) -> usize {
             + row
                 .images
                 .iter()
-                .map(|image| image.png.capacity())
+                .map(|image| {
+                    image.png.capacity()
+                        + image.animation.as_ref().map_or(0, |a| {
+                            a.frames.capacity() * size_of::<daedalus_proto::ImageFrame>()
+                                + a.frames.iter().map(|f| f.png.capacity()).sum::<usize>()
+                        })
+                })
                 .sum::<usize>()
             + row.links.capacity() * size_of::<LinkSpan>()
             + row
@@ -51,7 +57,10 @@ fn bound_images(rows: &mut [GridRow]) -> usize {
     let mut remaining = IMAGE_BYTES;
     for row in rows {
         row.images.retain(|image| {
-            let Some(left) = remaining.checked_sub(image.png.len() + 128) else {
+            let frames = image.animation.as_ref().map_or(0, |a| {
+                a.frames.iter().map(|f| f.png.len() + 64).sum::<usize>()
+            });
+            let Some(left) = remaining.checked_sub(image.png.len() + 256 + frames) else {
                 return false;
             };
             remaining = left;
@@ -129,6 +138,10 @@ mod tests {
             rows: 1,
             row_offset: 0,
             png: "A".repeat(IMAGE_BYTES / 2),
+            x_offset: 0,
+            y_offset: 0,
+            z: 0,
+            animation: None,
         };
         let row = GridRow {
             images: vec![image],

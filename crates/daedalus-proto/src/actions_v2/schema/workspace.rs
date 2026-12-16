@@ -292,6 +292,19 @@ record!(LinkSpan {
     url: String,
 });
 
+record!(ImageFrame {
+    png: String,
+    duration_ms: u32,
+});
+record!(ImageAnimation {
+    frames: Vec<ImageFrame>,
+    playing: bool,
+    loops: u32,
+    current: u32,
+    revision: u64,
+} defaulted {
+    elapsed_ms: u64,
+});
 record!(InlineImage {
     id: u32,
     col: u16,
@@ -299,6 +312,12 @@ record!(InlineImage {
     rows: u16,
     row_offset: u16,
     png: String,
+} defaulted {
+    x_offset: u32,
+    y_offset: u32,
+    z: i32,
+} optional {
+    animation: Option<ImageAnimation>,
 });
 
 record!(GridRow {

@@ -7,7 +7,9 @@ use copy::CopyBuffer;
 use daedalus_proto::{
     CursorState, FailureTrace, GridDelta, GridRow, GridSnapshot, HistoryPageBounds, PaneSummary,
 };
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 static NEXT_SCROLLBACK_GENERATION: AtomicU64 = AtomicU64::new(1);
 // Shared by every pane so a stamp never repeats, even for a pane id that is closed and reopened.
@@ -27,6 +29,8 @@ pub struct PaneViewState {
     pub summary: PaneSummary,
     pub(crate) grid_received: bool,
     pub cursor: CursorState,
+    // Anchor animations when the update arrives, even if a different tab is visible.
+    image_starts: HashMap<(u32, u64), (Instant, u64)>,
     pub viewport_rows: Vec<GridRow>,
     pub scrollback_len: usize,
     /// Offset of the rows currently displayed.
@@ -86,6 +90,7 @@ impl PaneViewState {
             summary,
             grid_received: false,
             cursor: CursorState::default(),
+            image_starts: HashMap::new(),
             viewport_rows: Vec::new(),
             scrollback_len: 0,
             scroll_offset: 0,
@@ -166,6 +171,41 @@ impl PaneViewState {
         true
     }
 
+    pub(crate) fn image_start(&self, id: u32, revision: u64) -> Option<(Instant, u64)> {
+        self.image_starts.get(&(id, revision)).copied()
+    }
+
+    fn sync_image_clocks(&mut self, now: Instant) {
+        self.image_starts = self
+            .viewport_rows
+            .iter()
+            .chain(self.scrolled_rows.iter().flatten())
+            .flat_map(|row| &row.images)
+            .filter_map(|image| {
+                let animation = image.animation.as_ref()?;
+                let key = (image.id, animation.revision);
+                // Keep elapsed time separate. A remote animation may predate
+                // this machine's monotonic clock.
+                let seed = (now, animation.elapsed_ms);
+                Some((key, self.image_starts.get(&key).copied().unwrap_or(seed)))
+            })
+            .collect();
+    }
+
+    pub(crate) fn clear_images(&mut self) {
+        self.image_starts.clear();
+        for row in self
+            .viewport_rows
+            .iter_mut()
+            .chain(self.scrolled_rows.iter_mut().flatten())
+        {
+            row.images.clear();
+        }
+        if let Some(copy) = &mut self.copy {
+            copy.clear_images();
+        }
+    }
+
     /// Replaces the cached viewport with a full `GridSnapshot` and marks all rows dirty.
     /// Returns true when saved history was erased or the screen switched since the last update.
     pub fn apply_snapshot(&mut self, snapshot: GridSnapshot) -> bool {
@@ -193,6 +233,7 @@ impl PaneViewState {
         self.scroll_offset = 0;
         self.invalidate_offset_request();
         self.scrolled_rows = None;
+        self.sync_image_clocks(Instant::now());
         if erased && self.selection.is_none() {
             self.retire_copy_range();
         }
@@ -243,6 +284,7 @@ impl PaneViewState {
             self.viewport_rows.truncate(target_rows);
         }
 
+        let mut images_changed = (resized || erased) && !self.image_starts.is_empty();
         for row in delta.dirty_rows {
             let idx = row.row_index as usize;
             if idx >= self.viewport_rows.len() {
@@ -258,6 +300,7 @@ impl PaneViewState {
                     });
                 }
             }
+            images_changed |= !row.images.is_empty() || !self.viewport_rows[idx].images.is_empty();
             self.viewport_rows[idx] = row;
             if let Some(visible_index) = idx.checked_sub(self.live_view_start) {
                 self.mark_row_dirty(visible_index);
@@ -271,6 +314,9 @@ impl PaneViewState {
             self.invalidate_offset_request();
             self.scrolled_rows = None;
             self.mark_all_visible_dirty();
+        }
+        if images_changed {
+            self.sync_image_clocks(Instant::now());
         }
         if erased && self.selection.is_none() {
             self.retire_copy_range();
@@ -458,7 +504,20 @@ impl PaneViewState {
         self.live_view_start = 0;
         self.history_page = if offset_from_bottom == 0 { None } else { page };
         self.scrolled_rows = (offset_from_bottom != 0).then_some(rows);
+        self.sync_image_clocks(Instant::now());
         self.mark_all_visible_dirty();
+    }
+
+    /// Local scrolling can hide an anchor while leaving part of its image visible.
+    /// History pages already carry the daemon's clipping offset.
+    pub(crate) fn rows_above_viewport(&self) -> &[GridRow] {
+        if let Some(copy) = &self.copy {
+            copy.rows_above_viewport()
+        } else if self.scroll_offset == 0 {
+            &self.viewport_rows[..self.live_view_start.min(self.viewport_rows.len())]
+        } else {
+            &[]
+        }
     }
 
     /// Returns the rows currently visible in the pane viewport (scrolled history or live viewport).

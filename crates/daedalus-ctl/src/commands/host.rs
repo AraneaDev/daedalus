@@ -147,6 +147,8 @@ pub(crate) async fn execute(action: Action, profile: &Path) -> Result<(), Client
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum FileAction {
+    /// Display a PNG from a locally granted folder in the current terminal.
+    Display { path: String },
     /// Save to a new local file and print the SHA-256 revision.
     Read { remote: String, local: PathBuf },
     /// Upload to a new remote file.
@@ -194,6 +196,26 @@ pub(crate) async fn transfer(
     use std::io::Write;
 
     let (path, begin, bytes) = match action {
+        FileAction::Display { path } => {
+            use std::io::IsTerminal;
+            if !client.local_graphics_import() || !std::io::stdout().is_terminal() {
+                return Err("display requires a local daemon and terminal".into());
+            }
+            let response = client
+                .request(ClientMessage::MachineFile(Request {
+                    machine,
+                    path,
+                    operation: Operation::Read,
+                }))
+                .await?;
+            let ResponsePayload::MachineFile(Reply::Content { bytes, revision }) = response else {
+                return Err("unexpected file response".into());
+            };
+            if !valid_revision(&revision) {
+                return Err("invalid file response".into());
+            }
+            return display_png(&bytes, std::io::stdout().lock());
+        }
         FileAction::Read { remote, local } => {
             let response = client
                 .request(ClientMessage::MachineFile(Request {
@@ -331,6 +353,75 @@ fn print_written(response: ResponsePayload) -> Result<(), ClientError> {
         }
         _ => Err("unexpected file response".into()),
     }
+}
+
+fn display_png(bytes: &[u8], mut out: impl std::io::Write) -> Result<(), ClientError> {
+    use base64::prelude::*;
+    if bytes.len() > daedalus_proto::machine_file::LIMIT || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+    {
+        return Err("expected a PNG up to 2 MiB".into());
+    }
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_limits(png::Limits {
+        bytes: 8 * 1024 * 1024,
+    });
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let info = decoder.read_header_info()?;
+    if info.width > 2048 || info.height > 2048 || info.width * info.height > 1_048_576 {
+        return Err("unsupported image dimensions".into());
+    }
+    let mut reader = decoder.read_info()?;
+    if reader.info().animation_control.is_some() {
+        return Err("expected a static PNG".into());
+    }
+    let size = reader
+        .output_buffer_size()
+        .filter(|n| *n <= 4 * 1024 * 1024)
+        .ok_or("image exceeds pixel limit")?;
+    reader.next_frame(&mut vec![0; size])?;
+    reader.finish()?;
+    // Never forward a pathname or raw bytes to the terminal parser.
+    let encoded = BASE64_STANDARD.encode(bytes);
+    let mut parts = encoded.as_bytes().chunks(4096).peekable();
+    let mut header = "a=T,f=100,t=d,q=2,";
+    while let Some(part) = parts.next() {
+        write!(out, "\x1b_G{header}m={};", u8::from(parts.peek().is_some()))?;
+        out.write_all(part)?;
+        out.write_all(b"\x1b\\")?;
+        header = "q=2,";
+    }
+    out.flush()?;
+    Ok(())
+}
+
+#[test]
+fn graphics_transfer_bounds_only_direct_chunks_reach_the_terminal() {
+    let mut output = Vec::new();
+    assert!(display_png(b"\x1b_Gt=f;file", &mut output).is_err());
+    assert!(output.is_empty());
+    let png = |width| {
+        let mut bytes = Vec::new();
+        let encoder = png::Encoder::new(&mut bytes, width, 1);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![0; width as usize])
+            .unwrap();
+        bytes
+    };
+    assert!(display_png(&png(2049), &mut output).is_err());
+    let mut bytes = png(1);
+    assert!(display_png(&bytes[..bytes.len() - 12], &mut output).is_err());
+    assert!(output.is_empty());
+    bytes.extend_from_slice(b"\x1b_Gt=f;file");
+    bytes.resize(4000, 0);
+    display_png(&bytes, &mut output).unwrap();
+    let data = String::from_utf8(output).unwrap();
+    assert!(data.starts_with("\x1b_Ga=T,f=100,t=d,q=2,m=1;"));
+    assert!(data.contains("\x1b_Gq=2,m=0;"));
+    assert!(!data.contains("t=f"));
 }
 
 fn valid_revision(value: &str) -> bool {

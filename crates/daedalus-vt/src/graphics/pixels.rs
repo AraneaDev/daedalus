@@ -1,8 +1,14 @@
 use super::{Control, INVALID, Result, TOO_BIG, UNSUPPORTED};
 use base64::prelude::*;
+use daedalus_proto::{ImageAnimation, ImageFrame};
 use png::{BitDepth, ColorType};
+use std::time::Instant;
 
+#[derive(Clone)]
 pub(super) struct Image {
+    pub anonymous: bool,
+    started: Option<Instant>,
+    pub animation: Option<daedalus_proto::ImageAnimation>,
     pub png: String,
     width: u32,
     height: u32,
@@ -87,46 +93,333 @@ pub(super) fn normalize(c: Control, bytes: &[u8]) -> Result<Image> {
         };
         rgba.extend_from_slice(&p);
     }
+    encode(width, height, &rgba)
+}
+
+fn encode(width: u32, height: u32, rgba: &[u8]) -> Result<Image> {
     let mut encoded = Vec::new();
     let mut encoder = png::Encoder::new(&mut encoded, width, height);
     encoder.set_color(ColorType::Rgba);
     encoder.set_depth(BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header().map_err(|_| INVALID)?;
-    writer.write_image_data(&rgba).map_err(|_| INVALID)?;
+    writer.write_image_data(rgba).map_err(|_| INVALID)?;
     writer.finish().map_err(|_| INVALID)?;
     Ok(Image {
+        animation: None,
+        anonymous: false,
+        started: None,
         width,
         height,
         png: BASE64_STANDARD.encode(encoded),
     })
 }
 
+// Only called for PNGs written by encode. Keeping normalized PNGs as the
+// backing store avoids retaining a second decoded copy for every frame.
+fn unpack(png: &str, pixels: usize) -> Result<Vec<u8>> {
+    let bytes = BASE64_STANDARD.decode(png).map_err(|_| INVALID)?;
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .map_err(|_| INVALID)?;
+    let mut raw = vec![0; pixels * 4];
+    reader.next_frame(&mut raw).map_err(|_| INVALID)?;
+    Ok(raw)
+}
+
+impl Image {
+    // Sample only when a client asks for a grid. The playback clock never
+    // invalidates a row or schedules a daemon redraw.
+    pub fn animation_at(&self, now: Instant) -> Option<ImageAnimation> {
+        let mut animation = self.animation.clone()?;
+        if let Some(start) = self.started {
+            animation.elapsed_ms = now.saturating_duration_since(start).as_millis() as u64;
+        }
+        Some(animation)
+    }
+
+    pub fn cost(&self) -> (usize, usize) {
+        let mut bytes = self.png.len() + 256;
+        let mut pixels = self.pixels();
+        if let Some(a) = &self.animation {
+            for frame in &a.frames {
+                bytes += frame.png.len() + 64;
+                pixels += self.pixels();
+            }
+        }
+        (bytes, pixels)
+    }
+
+    pub fn crop(&self, c: Control) -> Result<Self> {
+        let w = if c.w == 0 { self.width } else { c.w }.min(self.width.saturating_sub(c.x));
+        let h = if c.h == 0 { self.height } else { c.h }.min(self.height.saturating_sub(c.y));
+        dimensions(w, h)?;
+        let crop = |png: &str| {
+            let raw = unpack(png, self.pixels())?;
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for y in c.y..c.y + h {
+                let start = ((y * self.width + c.x) * 4) as usize;
+                out.extend_from_slice(&raw[start..start + (w * 4) as usize]);
+            }
+            encode(w, h, &out)
+        };
+        let mut view = crop(&self.png)?;
+        view.started = self.started;
+        if let Some(a) = &self.animation {
+            let mut a = a.clone();
+            for frame in &mut a.frames {
+                frame.png = crop(&frame.png)?.png;
+            }
+            view.animation = Some(a);
+        }
+        Ok(view)
+    }
+}
+
+fn frame_index(n: u16, count: usize) -> Result<usize> {
+    if n == 0 || usize::from(n) > count {
+        return Err("ENOENT:frame not found");
+    }
+    Ok(usize::from(n - 1))
+}
+
+fn blend(dst: &mut [u8], src: &[u8]) {
+    let source = u32::from(src[3]) * 255;
+    let background = u32::from(dst[3]) * (255 - u32::from(src[3]));
+    let alpha = source + background;
+    if alpha != 0 {
+        for channel in 0..3 {
+            let weighted = u32::from(src[channel]) * source + u32::from(dst[channel]) * background;
+            dst[channel] = ((weighted + alpha / 2) / alpha) as u8;
+        }
+        dst[3] = ((alpha + 127) / 255) as u8;
+    }
+}
+
+impl Image {
+    pub fn edit(&mut self, c: Control, data: &[u8], revision: u64, now: Instant) -> Result<()> {
+        let mut a = self.animation.take().unwrap_or_else(|| ImageAnimation {
+            frames: vec![ImageFrame {
+                png: self.png.clone(),
+                duration_ms: 0,
+            }],
+            playing: false,
+            loops: 0,
+            elapsed_ms: 0,
+            current: 0,
+            revision,
+        });
+        // Implicit pause and deletion target the frame displayed right now.
+        let implicit_pause = c.action == b'a' && c.width == 1 && c.cols == 0;
+        let implicit_delete = c.action == b'd' && c.rows == 0;
+        if (implicit_pause || implicit_delete)
+            && let Some(start) = self.started
+        {
+            let elapsed = now.saturating_duration_since(start).as_millis() as u64;
+            a.current = a.frame_at(elapsed).ok_or(INVALID)?.0 as u32;
+        }
+        let count = a.frames.len();
+        match c.action {
+            b'a' => {
+                match c.width {
+                    0 => (),
+                    1 => a.playing = false,
+                    3 => a.playing = true,
+                    _ => return Err(UNSUPPORTED),
+                }
+                if c.height != 0 {
+                    a.loops = c.height - 1;
+                }
+                if c.cols != 0 {
+                    a.current = frame_index(c.cols, count)? as u32;
+                }
+                if c.rows != 0 {
+                    let i = frame_index(c.rows, count)?;
+                    if c.z != 0 {
+                        a.frames[i].duration_ms = c.z.max(0) as u32;
+                    }
+                }
+            }
+            b'd' => {
+                let i = if c.rows == 0 {
+                    a.current as usize
+                } else {
+                    frame_index(c.rows, count)?
+                };
+                if count == 1 {
+                    return Err(INVALID);
+                }
+                a.frames.remove(i);
+                if i < a.current as usize || a.current as usize == count - 1 {
+                    a.current -= 1;
+                }
+            }
+            b'f' | b'c' => self.compose(&mut a, c, data)?,
+            _ => return Err(INVALID),
+        }
+        self.started = a.playing.then_some(now);
+        a.revision = revision;
+        self.png.clone_from(&a.frames[0].png);
+        self.animation = Some(a);
+        Ok(())
+    }
+
+    fn compose(&self, a: &mut ImageAnimation, c: Control, data: &[u8]) -> Result<()> {
+        let count = a.frames.len();
+        let (source, target, base, replace) = if c.action == b'f' {
+            if c.x_offset > 1 {
+                return Err(UNSUPPORTED);
+            }
+            let target = if c.rows == 0 {
+                count
+            } else {
+                frame_index(c.rows, count)?
+            };
+            if target == count && count >= super::MAX_COUNT {
+                return Err(TOO_BIG);
+            }
+            let base = if target < count { c.rows } else { c.cols };
+            (normalize(c, data)?, target, base, c.x_offset == 1)
+        } else {
+            let src = frame_index(c.rows, count)?;
+            let target = frame_index(c.cols, count)?;
+            if src == target {
+                return Err(INVALID);
+            }
+            let image = Image {
+                width: self.width,
+                height: self.height,
+                png: a.frames[src].png.clone(),
+                animation: None,
+                anonymous: false,
+                started: None,
+            };
+            let view = image.crop(Control {
+                x: c.x_offset,
+                y: c.y_offset,
+                ..c
+            })?;
+            (view, target, c.cols, c.still)
+        };
+        if source.width > self.width.saturating_sub(c.x)
+            || source.height > self.height.saturating_sub(c.y)
+        {
+            return Err(INVALID);
+        }
+        let mut out = if base == 0 {
+            c.y_offset.to_be_bytes().repeat(self.pixels())
+        } else {
+            unpack(&a.frames[frame_index(base, count)?].png, self.pixels())?
+        };
+        let src = unpack(&source.png, source.pixels())?;
+        for (row, line) in src.chunks_exact((source.width * 4) as usize).enumerate() {
+            let start = ((row + c.y as usize) * self.width as usize + c.x as usize) * 4;
+            let dest = &mut out[start..start + line.len()];
+            if replace {
+                dest.copy_from_slice(line);
+            } else {
+                for (d, s) in dest.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+                    blend(d, s);
+                }
+            }
+        }
+        let png = encode(self.width, self.height, &out)?.png;
+        if target == count {
+            a.frames.push(ImageFrame {
+                png,
+                duration_ms: 40,
+            });
+        } else {
+            a.frames[target].png = png;
+        }
+        if c.action == b'f' && c.z != 0 {
+            a.frames[target].duration_ms = c.z.max(0) as u32;
+        }
+        Ok(())
+    }
+}
+
 #[test]
-fn repeated_placements_charge_full_encoded_and_decoded_sizes() {
-    use super::{Graphics, MAX_BYTES, Placement};
-    let mut store = Graphics::default();
-    store.images.insert(
-        7,
-        Image {
-            width: 1024,
-            height: 1024,
-            png: "x".repeat(MAX_BYTES / 2),
-        },
-    );
-    let place = || Placement {
-        id: 7,
-        top: 0,
-        col: 0,
-        cols: 1,
-        rows: 1,
-        alternate: false,
+fn graphics_animation_lifetime_pause_uses_elapsed_time() {
+    let c = Control {
+        width: 2,
+        height: 1,
+        format: 24,
+        ..Control::default()
     };
-    store.placements.push(place());
-    assert_eq!(store.check_placement(&store.images[&7], None), Err(TOO_BIG));
-    store.images.get_mut(&7).unwrap().png.clear();
-    store.placements.extend([place(), place()]);
-    assert!(store.check_placement(&store.images[&7], None).is_ok());
-    store.placements.push(place());
-    assert_eq!(store.check_placement(&store.images[&7], None), Err(TOO_BIG));
+    let mut image = normalize(c, &[255, 0, 0, 0, 255, 0]).unwrap();
+    let now = Instant::now();
+    image
+        .edit(
+            Control {
+                action: b'f',
+                width: 1,
+                height: 1,
+                format: 32,
+                x: 1,
+                cols: 1,
+                z: 75,
+                ..Control::default()
+            },
+            &[0, 0, 255, 128],
+            1,
+            now,
+        )
+        .unwrap();
+    image
+        .edit(
+            Control {
+                action: b'a',
+                width: 3,
+                height: 3,
+                rows: 1,
+                z: 50,
+                ..Control::default()
+            },
+            &[],
+            2,
+            now,
+        )
+        .unwrap();
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/graphics.json")).unwrap();
+    for sample in fixture["samples"].as_array().unwrap() {
+        let mut paused = image.clone();
+        let elapsed = std::time::Duration::from_millis(sample[0].as_u64().unwrap());
+        let attached = image.animation_at(now + elapsed).unwrap();
+        assert_eq!(attached.elapsed_ms, sample[0].as_u64().unwrap());
+        let visible = sample[1].as_u64().unwrap() as usize;
+        assert_eq!(attached.frame_at(attached.elapsed_ms).unwrap().0, visible);
+        let mut deleted = image.clone();
+        deleted
+            .edit(
+                Control {
+                    action: b'd',
+                    delete: b'F',
+                    ..Control::default()
+                },
+                &[],
+                3,
+                now + elapsed,
+            )
+            .unwrap();
+        assert_eq!(deleted.png, attached.frames[1 - visible].png);
+        assert_eq!(deleted.animation.as_ref().unwrap().frames.len(), 1);
+        paused
+            .edit(
+                Control {
+                    action: b'a',
+                    width: 1,
+                    ..Control::default()
+                },
+                &[],
+                3,
+                now + elapsed,
+            )
+            .unwrap();
+        let a = paused.animation.unwrap();
+        assert!(!a.playing);
+        assert_eq!(a.current, sample[1].as_u64().unwrap() as u32);
+        assert_eq!(a.frame_at(u64::MAX), Some((a.current as usize, None)));
+    }
 }

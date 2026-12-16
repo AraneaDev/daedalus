@@ -130,6 +130,39 @@ fn terminal_mode_changes_publish_a_grid_event_without_cells() {
 }
 
 #[test]
+fn graphics_animation_lifetime_replay_samples_a_fresh_snapshot() {
+    let (events, _) = broadcast::channel(2);
+    let (writer, _reader) = mpsc::channel(1);
+    let mut output = PaneOutput::new(
+        WorkspaceId::new(),
+        PaneId::new(),
+        PaneRole::Service,
+        8,
+        2,
+        EventPublisher::new(events),
+        Default::default(),
+    );
+    let initial = output.updates(None, None).snapshot.unwrap();
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../daedalus-vt/tests/graphics.json")).unwrap();
+    for command in fixture["commands"].as_array().unwrap().iter().take(3) {
+        output.feed(command.as_str().unwrap().as_bytes(), &writer);
+    }
+    output.flush_delta();
+    let update = output.updates(Some(initial.seq), None);
+    assert!(update.deltas.is_empty());
+    let fresh = update.snapshot.unwrap();
+    assert!(
+        fresh
+            .rows_data
+            .iter()
+            .flat_map(|r| &r.images)
+            .any(|image| image.animation.as_ref().is_some_and(|a| a.playing))
+    );
+    assert!(output.updates(Some(fresh.seq), None).snapshot.is_none());
+}
+
+#[test]
 fn terminal_updates_replay_retained_frames_and_resync_after_history_gap() {
     let (events, _) = broadcast::channel(2);
     let (writer, _reader) = mpsc::channel(1);

@@ -204,6 +204,9 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             WindowEvent::ThemeChanged(theme) => self.follow_system_theme(Some(theme)),
             WindowEvent::Occluded(hidden) => {
                 self.occluded = hidden;
+                if hidden && let Some(renderer) = &mut self.renderer {
+                    renderer.clear_inline_images();
+                }
                 self.sync_history_visit();
                 self.state.recap.focus(self.focused && !hidden);
                 if !hidden {
@@ -408,8 +411,20 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             (None, None) => None,
         };
 
+        let image_deadline = if self.occluded {
+            None
+        } else {
+            self.renderer
+                .as_mut()
+                .and_then(|renderer| renderer.image_deadline(now))
+        };
+        if image_deadline.is_some_and(|deadline| deadline <= now) {
+            self.request_redraw();
+        }
+
         if let Some(deadline) = next_deadline
             .into_iter()
+            .chain(image_deadline.filter(|deadline| *deadline > now))
             .chain(alert_deadline)
             .chain(background_deadline)
             .chain(self.updates.next_poll)
