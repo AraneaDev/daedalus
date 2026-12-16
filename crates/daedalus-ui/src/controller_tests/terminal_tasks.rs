@@ -1256,7 +1256,33 @@ fn peek_addresses_require_a_live_daemon_workspace_and_pane() {
     w.app.peek_address(&address);
     assert!(!w.app.state.action_palette.open);
     w.app.state.connection = ConnectionState::Connected;
-    w.app.peek_address(&address);
+    let pane = w.app.state.panes.get_mut(&original.unwrap()).unwrap();
+    pane.scroll_offset = 1;
+    pane.scrolled_rows = Some(vec![daedalus_proto::GridRow {
+        images: vec![],
+        row_index: 0,
+        abs_row: 0,
+        wraps: false,
+        wrap_column: None,
+        links: vec![],
+        cells: address
+            .chars()
+            .map(|ch| daedalus_proto::Cell {
+                text: ch.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+    }]);
+    // The row changed under the pointer. The first click must only update the preview URL.
+    w.app.pointer.hovered_url = Some(format!(
+        "daedalus://peek/{epoch}/{}/{}",
+        ws.id, ws.panes[2].id
+    ));
+    w.app.open_clicked_link(PaneRole::Agent, 2, 0);
+    assert_eq!(w.app.pointer.hovered_url.as_deref(), Some(address.as_str()));
+    assert!(!w.app.state.action_palette.open);
+    assert_eq!(w.app.state.focused_pane_id(), original);
+    w.app.open_clicked_link(PaneRole::Agent, 2, 0);
     let palette = &w.app.state.action_palette;
     assert!(palette.open);
     assert!(
