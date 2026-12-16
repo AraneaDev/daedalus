@@ -111,6 +111,10 @@ function menuRows(view, entry, events) {
         boardStatus(COPY_BRIEF_FAILED, true);
       }
     }));
+    menu.append(menuItem("Edit brief", () => {
+      done();
+      late.editBrief(view, brief);
+    }));
   }
   const remove = menuItem(REMOVE_FROM_BOARD, () => {
     view.agentMenu = false;

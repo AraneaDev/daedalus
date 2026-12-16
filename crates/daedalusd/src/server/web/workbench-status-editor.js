@@ -67,17 +67,19 @@ function renderStatusEditor() {
     return;
   }
   updateStatusAgentPicker(session.activeWorkspace);
-  const statuses = session.activeWorkspace.external_statuses;
+  const reports = session.activeWorkspace.external_statuses;
+  const statuses = reports.filter(({ sequence }) => sequence == null);
+  const hasScoped = statuses.length !== reports.length;
   const parent = byId("clear-status-controls");
-  stableList(parent, JSON.stringify(statuses), () => {
+  stableList(parent, JSON.stringify([statuses, hasScoped]), () => {
     const clear = (source, label) => {
       const control = button(label, () => clearWorkspaceStatus(source), "status.clear", "close");
       control.dataset.focusKey = source ?? "";
       return control;
     };
     return statuses.length
-      ? [...statuses.map(({ source, label }) => clear(source, "Clear " + label + " · " + source)), clear(null, "Clear all external statuses")]
-      : [element("p", "No external status has been published.")];
+      ? [...statuses.map(({ source, label }) => clear(source, "Clear " + label + " · " + source)), clear(null, hasScoped ? "Clear all editable statuses" : "Clear all external statuses")]
+      : [element("p", hasScoped ? "Only the publisher can clear these reports." : "No external status has been published.")];
   }, "button", byId("external-status-source"));
   updateStatusControls();
 }

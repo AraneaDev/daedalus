@@ -1,4 +1,5 @@
 use super::footer_widget::FooterWidget;
+use super::inline_image::{Frame, Images};
 use super::{
     banner_appearance, overlay_quads::collect_overlay_quads, paint_scrollbar, pane,
     push_chrome_badge, push_control, push_focus_underline, quads::QuadInstance, sidebar,
@@ -38,7 +39,11 @@ pub fn collect_quads(
         theme,
         (screen_w, screen_h),
         scale,
-        cell_size,
+        Frame {
+            cell: cell_size,
+            images: &mut Images::default(),
+            now: std::time::Instant::now(),
+        },
         cards.as_ref(),
     );
     (frame.quads, frame.base_quad_count)
@@ -56,7 +61,7 @@ pub(super) fn collect_prepared_quads(
     theme: &Theme,
     (screen_w, screen_h): (f32, f32),
     s: f32,
-    cell_size: (f32, f32),
+    mut frame: Frame<'_>,
     cards: Option<&SidebarCards>,
 ) -> PreparedQuads {
     let border_w = s.round().max(1.0);
@@ -149,7 +154,8 @@ pub(super) fn collect_prepared_quads(
         push_focus_underline(&mut quads, rect, s, theme.text_muted);
     }
 
-    paint_panes(&mut quads, state, layout, theme, s, border_w, cell_size);
+    frame.images.begin();
+    paint_panes(&mut quads, state, layout, theme, s, border_w, &mut frame);
     paint_workspace_header(&mut quads, state, layout, theme, s, border_w);
     paint_board(&mut quads, &mut clips, state, layout, theme, s, border_w);
 
@@ -173,6 +179,8 @@ pub(super) fn collect_prepared_quads(
 
     let base_quad_count = quads.len() as u32;
 
+    // Foreground placements cover terminal glyphs but stay below modal controls.
+    frame.images.finish(&mut quads);
     paint_top_overlays(
         &mut quads,
         state,
@@ -196,11 +204,11 @@ fn paint_panes(
     theme: &Theme,
     s: f32,
     border_w: f32,
-    cell_size: (f32, f32),
+    frame: &mut Frame<'_>,
 ) {
     // 3. Semantic panes (background, header, pills, merged cell bgs, selection, decorations, cursor, border).
     for pane_rect in &layout.panes {
-        pane::collect_pane_quads(quads, pane_rect, state, theme, s, border_w, cell_size);
+        pane::collect_pane_quads(quads, pane_rect, state, theme, s, border_w, frame);
     }
 
     if state.active_workspace_id.is_some()

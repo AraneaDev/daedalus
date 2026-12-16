@@ -8,7 +8,7 @@ use crate::registry::Registry;
 use crate::registry::client_local::DesktopRegistration;
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions_v2::client_local::ClientType;
-use daedalus_proto::transport::{IpcReadHalf, IpcStream, IpcWriteHalf};
+use daedalus_proto::transport::{IpcReadHalf, IpcStream};
 use daedalus_proto::{
     ClientMessage, CodecError, MAX_FRAME_SIZE, ProtoError, Request, ResponsePayload, ServerEvent,
     ServerMessage, encode_frame, read_frame, read_frame_with_limit, write_frame,
@@ -121,7 +121,6 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
 
 /// State a single RPC connection carries between its requests.
 struct ConnState {
-    #[cfg(unix)]
     upload: Option<super::machine_file::Upload>,
     registry: Arc<Registry>,
     credentials: Arc<Credentials>,
@@ -169,7 +168,15 @@ pub(super) async fn handle_client(
     let event_lag = lag_tx.clone();
     let writer_closed = lag_tx.clone();
 
-    let writer_fut = writer_task(writer, out_rx, writer_lag, writer_closed);
+    let (active_tx, active_rx) = watch::channel(grant);
+    let writer_fut = writer_task(
+        writer,
+        out_rx,
+        writer_lag,
+        writer_closed,
+        credentials.clone(),
+        active_rx,
+    );
 
     let event_rx = registry.subscribe_events();
     let sub_out_tx = out_tx.clone();
@@ -182,6 +189,7 @@ pub(super) async fn handle_client(
         done_tx,
         reader_shutdown,
         reader_lag,
+        active_tx,
         ConnState {
             registry,
             credentials,
@@ -191,7 +199,6 @@ pub(super) async fn handle_client(
             #[cfg(windows)]
             named_pipe,
             local_registration: None,
-            #[cfg(unix)]
             upload: None,
             pending_command: None,
         },
@@ -211,13 +218,20 @@ pub(super) async fn handle_client(
 }
 
 async fn writer_task(
-    mut writer: IpcWriteHalf,
+    mut writer: impl AsyncWrite + Unpin,
     mut out_rx: mpsc::Receiver<OutboundFrame>,
     mut writer_lag: watch::Receiver<bool>,
     writer_closed: watch::Sender<bool>,
+    credentials: Arc<Credentials>,
+    active: watch::Receiver<Grant>,
 ) {
     let write_messages = async {
         while let Some(frame) = out_rx.recv().await {
+            // Subscriptions can outlive the last incoming request. Stop even
+            // queued events when a named owner credential has been rotated.
+            if credentials.revalidate(*active.borrow()).is_err() {
+                break;
+            }
             let result = async {
                 writer.write_all(&frame.bytes).await?;
                 writer.flush().await
@@ -236,6 +250,24 @@ async fn writer_task(
     };
     drop(out_rx);
     writer_closed.send_replace(true);
+}
+
+#[cfg(test)]
+pub(super) fn check_owner_stream(credentials: Arc<Credentials>, grant: Grant, expected: usize) {
+    use tokio::io::AsyncReadExt;
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (writer, mut reader) = tokio::io::duplex(128);
+            let (tx, rx) = Outbound::channel(2, 128);
+            assert!(tx.send(Box::new([1u8])).await);
+            drop(tx);
+            let (lag, stopped) = watch::channel(false);
+            let (_guard, active) = watch::channel(grant);
+            writer_task(writer, rx, stopped, lag, credentials, active).await;
+            assert_eq!(reader.read(&mut [0]).await.unwrap(), expected);
+        });
 }
 
 async fn event_task(
@@ -261,14 +293,12 @@ async fn reader_task(
     done_tx: watch::Sender<bool>,
     mut reader_shutdown: watch::Receiver<bool>,
     mut reader_lag: watch::Receiver<bool>,
+    active: watch::Sender<Grant>,
     mut state: ConnState,
 ) {
     loop {
         // Stop intake on shutdown or subscription lag, including partial frames.
-        #[cfg(unix)]
         let deadline = state.upload.as_ref().map(|u| u.deadline);
-        #[cfg(not(unix))]
-        let deadline: Option<Instant> = None;
         let frame = tokio::select! {
             biased;
             _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await } }, if deadline.is_some() => break,
@@ -280,7 +310,12 @@ async fn reader_task(
             Ok(Some(req)) => {
                 let finish_during_shutdown = must_finish_during_shutdown(&req.payload);
                 let reauthenticating = matches!(req.payload, ClientMessage::Authenticate { .. });
-                let confirming = matches!(req.payload, ClientMessage::ConfirmMachineCommand { .. });
+                let exclusive = matches!(
+                    req.payload,
+                    ClientMessage::ConfirmMachineCommand { .. }
+                        | ClientMessage::StartShellAgent { .. }
+                        | ClientMessage::SendObserved { .. }
+                );
                 let dispatch = dispatch_connection_message(&mut state, req.payload);
                 let result = if finish_during_shutdown {
                     // Blocking Git and Compose commands can outlive their await.
@@ -290,16 +325,19 @@ async fn reader_task(
                     tokio::select! {
                         biased;
                         _ = wait_until_set(&mut reader_shutdown) => break,
-                        // Confirmation occupies this connection exclusively. EOF or
+                        // Guarded launches and confirmations use one request at a time. EOF or
                         // further input cancels execution and closes the connection.
-                        _ = tokio::io::AsyncReadExt::read_u8(&mut reader), if confirming => break,
-                        _ = wait_until_set(&mut reader_lag), if confirming => break,
+                        _ = tokio::io::AsyncReadExt::read_u8(&mut reader), if exclusive => break,
+                        _ = wait_until_set(&mut reader_lag), if exclusive => break,
                         result = dispatch => result,
                     }
                 };
                 // Never accept another request on the previous grant after
                 // a failed role change. Flush the refusal before closing.
                 let failed_reauthentication = reauthenticating && result.is_err();
+                if reauthenticating && result.is_ok() {
+                    active.send_replace(state.grant);
+                }
                 let frame = match encode_rpc_response(req.id, result) {
                     Ok(frame) => frame,
                     Err(error) => {
@@ -322,6 +360,81 @@ async fn reader_task(
     drop(out_tx);
 }
 
+// OSC 7 is terminal output. Only an OS sample of the live PTY root may
+// determine the destination of an owner-authorized upload.
+fn pane_upload_target(pid: u32, basename: &str) -> Result<String, ProtoError> {
+    use super::machine_file::denied;
+    if std::path::Path::new(basename).file_name() != Some(std::ffi::OsStr::new(basename))
+        || basename.contains('\\')
+        || basename.chars().any(char::is_control)
+    {
+        return Err(denied());
+    }
+    let dir = process_directory(pid)
+        .filter(|dir| dir.is_absolute())
+        .ok_or_else(denied)?;
+    dir.join(basename)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| denied())
+}
+
+#[cfg(target_os = "linux")]
+fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let proc = format!("/proc/{pid}/cwd");
+    let path = std::fs::read_link(&proc).ok()?;
+    let actual = std::fs::metadata(&proc).ok()?;
+    let resolved = std::fs::metadata(&path).ok()?;
+    ((actual.dev(), actual.ino()) == (resolved.dev(), resolved.ino())).then_some(path)
+}
+
+#[cfg(target_os = "macos")]
+fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
+    use nix::libc;
+    use std::os::unix::ffi::OsStringExt;
+    let mut buffer = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let size = i32::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: proc_pidinfo gets a writable buffer of the requested type and exact size.
+    let bytes = unsafe {
+        libc::proc_pidinfo(
+            pid.try_into().ok()?,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            buffer.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if bytes != size {
+        return None;
+    }
+    // SAFETY: the initialized structure is entirely numeric, with a fixed-size path array.
+    let path = unsafe { buffer.assume_init() }.pvi_cdir.vip_path;
+    let bytes: Vec<u8> = path.into_iter().flatten().map(|b| b as u8).collect();
+    let end = bytes.iter().position(|&b| b == 0)?;
+    Some(std::ffi::OsString::from_vec(bytes[..end].to_vec()).into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_directory(_: u32) -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn granted_file_transaction_uses_only_the_live_directory_and_a_basename() {
+    let pid = std::process::id();
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(
+        std::path::PathBuf::from(pane_upload_target(pid, "log 1.txt").unwrap()),
+        cwd.join("log 1.txt")
+    );
+    for bad in ["", "..", ".", "../secret", "/tmp/x", "x/", "a\\b", "x\n"] {
+        assert!(pane_upload_target(pid, bad).is_err());
+    }
+    assert!(pane_upload_target(u32::MAX, "file").is_err());
+}
+
 /// Answers the messages that read or change this connection's own state,
 /// and hands everything else to the shared router.
 async fn dispatch_connection_message(
@@ -329,6 +442,7 @@ async fn dispatch_connection_message(
     payload: ClientMessage,
 ) -> Result<ResponsePayload, ProtoError> {
     let review = state.pending_command.take();
+    state.credentials.revalidate(state.grant)?;
     if let Some(workspace) = state.grant.workspace
         && !matches!(payload, ClientMessage::Authenticate { .. })
         && !agent_scope_allows(&payload, workspace)
@@ -338,6 +452,16 @@ async fn dispatch_connection_message(
         } else {
             "This agent token only reaches agent and plan actions in its own workspace.".into()
         }));
+    }
+    if matches!(
+        payload,
+        ClientMessage::StartShellAgent { .. } | ClientMessage::ResolveShellAgent { .. }
+    ) && (!state.local_socket
+        || state.grant.origin == daedalus_proto::actions::ActionOrigin::AutomationAuthenticated)
+    {
+        return Err(ProtoError::Unauthorized(
+            "Named shell launches require a local owner connection.".into(),
+        ));
     }
     let worktrees = state.grant.origin
         != daedalus_proto::actions::ActionOrigin::AutomationAuthenticated
@@ -352,13 +476,13 @@ async fn dispatch_connection_message(
     let native = state.local_socket;
     let targets = worktrees
         && (native
-            || state.grant
-                == Grant::full(daedalus_proto::actions::ActionOrigin::HumanAuthenticated));
-    #[cfg(unix)]
+            || (state.grant.workspace.is_none()
+                && state.grant.origin
+                    == daedalus_proto::actions::ActionOrigin::HumanAuthenticated));
     let pending = state.upload.take();
     match payload {
-        #[cfg(unix)]
-        ClientMessage::MachineFile(request) => {
+        ClientMessage::MachineFile(mut request) => {
+            use daedalus_proto::machine_file::Operation;
             state.grant.require_file_owner()?;
             if state
                 .registry
@@ -374,18 +498,59 @@ async fn dispatch_connection_message(
                 .state_path()
                 .ok_or_else(super::machine_file::denied)?
                 .to_owned();
+            let pane = match &request.operation {
+                Operation::BeginPaneUpload { pane_id } => Some(*pane_id),
+                Operation::Append { .. } | Operation::Commit { .. } => {
+                    pending.as_ref().and_then(|upload| upload.pane)
+                }
+                _ => None,
+            };
+            let root = if let Some(id) = pane {
+                let handle = state.registry.get_pane(id).await?;
+                Some(
+                    handle
+                        .monitor_root()
+                        .ok_or_else(super::machine_file::denied)?,
+                )
+            } else {
+                None
+            };
             let (response, upload) = tokio::task::spawn_blocking(move || {
-                super::machine_file::execute(&path, request, pending)
+                if let Some(root) = root {
+                    let pid = root.live_pid().ok_or_else(super::machine_file::denied)?;
+                    request.path = pane_upload_target(pid, &request.path)?;
+                    if !root.is_current() {
+                        return Err(super::machine_file::denied());
+                    }
+                    if matches!(request.operation, Operation::BeginPaneUpload { .. }) {
+                        request.operation = Operation::Begin { revision: None };
+                    }
+                }
+                let (reply, mut upload) = super::machine_file::execute(&path, request, pending)?;
+                if let Some(upload) = &mut upload {
+                    upload.pane = pane;
+                }
+                Ok((reply, upload))
             })
             .await
             .map_err(|_| ProtoError::Internal("File worker failed.".into()))??;
             state.upload = upload;
             Ok(ResponsePayload::MachineFile(response))
         }
-        ClientMessage::Authenticate { token } => state.credentials.grant_ipc(&token).map(|grant| {
-            state.grant = grant;
-            ResponsePayload::Ok
-        }),
+        ClientMessage::Authenticate { token } => {
+            let grant = state.credentials.grant_ipc(&token)?;
+            if grant != state.grant {
+                // Already queued events cannot be narrowed to another workspace.
+                if grant.workspace.is_some() {
+                    return Err(ProtoError::Unauthorized(
+                        "Reconnect with the scoped credential.".into(),
+                    ));
+                }
+                state.filter.unsubscribe().await;
+                state.grant = grant;
+            }
+            Ok(ResponsePayload::Ok)
+        }
         ClientMessage::ExplainDetection { pane_id } if local_worktrees => {
             let pane = state.registry.get_pane(pane_id).await?;
             Ok(ResponsePayload::DetectorReport(
@@ -710,6 +875,134 @@ mod tests {
         );
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn granted_file_transaction_checks_live_pane_and_grants_at_commit() {
+        use crate::persistence::StateStore;
+        use daedalus_proto::{
+            PaneRole,
+            actions::ActionOrigin,
+            machine_file::{Operation, Request},
+        };
+        use std::time::Duration;
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let runtime = tempfile::TempDir::new().unwrap();
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let allowed = runtime.path().canonicalize().unwrap().join("allowed");
+        fs::create_dir(&allowed).unwrap();
+        let policy = runtime.path().join("state.files.json");
+        let enable = || {
+            fs::write(
+                &policy,
+                serde_json::json!({"machine":"lab","read":[allowed],"write":[allowed]}).to_string(),
+            )
+            .unwrap()
+        };
+        enable();
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(runtime.path()).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::new(
+                runtime.path().canonicalize().unwrap().join("state"),
+            )),
+        ));
+        let connection = |origin| ConnState {
+            registry: registry.clone(),
+            credentials: Arc::default(),
+            filter: Arc::default(),
+            grant: Grant::full(origin),
+            local_socket: true,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+        };
+        let ws = registry
+            .create_workspace("Upload".into(), allowed.clone(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let pane_id = registry
+            .spawn_pane(
+                ws,
+                PaneRole::Agent,
+                Some(vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    r"printf '\033]7;file://localhost/tmp\007'; touch ready; exec sleep 60".into(),
+                ]),
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !allowed.join("ready").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let request = |operation| {
+            ClientMessage::MachineFile(Request {
+                machine: "lab".into(),
+                path: "one file".into(),
+                operation,
+            })
+        };
+        let begin = request(Operation::BeginPaneUpload { pane_id });
+        let append = request(Operation::Append {
+            offset: 0,
+            bytes: b"ok".to_vec(),
+        });
+        let commit = request(Operation::Commit { length: 2 });
+        let dispatch = dispatch_connection_message;
+        assert!(
+            dispatch(
+                &mut connection(ActionOrigin::AutomationAuthenticated),
+                begin.clone()
+            )
+            .await
+            .is_err()
+        );
+        let mut owner = connection(ActionOrigin::HumanAuthenticated);
+        let target = allowed.join("one file");
+        dispatch(&mut owner, begin.clone()).await.unwrap();
+        dispatch(&mut owner, append.clone()).await.unwrap();
+        fs::write(&policy, "{}").unwrap();
+        assert!(dispatch(&mut owner, commit.clone()).await.is_err());
+        assert!(!target.exists());
+        enable();
+        dispatch(&mut owner, begin.clone()).await.unwrap();
+        dispatch(&mut owner, append.clone()).await.unwrap();
+        dispatch(&mut owner, commit.clone()).await.unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"ok");
+        // A create-only collision is decided atomically at publication.
+        dispatch(&mut owner, begin.clone()).await.unwrap();
+        dispatch(
+            &mut owner,
+            request(Operation::Append {
+                offset: 0,
+                bytes: b"no".to_vec(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(dispatch(&mut owner, commit.clone()).await.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"ok");
+        fs::remove_file(&target).unwrap();
+        dispatch(&mut owner, begin).await.unwrap();
+        dispatch(&mut owner, append).await.unwrap();
+        registry.close_pane(pane_id).await.unwrap();
+        assert!(dispatch(&mut owner, commit).await.is_err());
+        assert!(!target.exists());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn machine_review_requires_owner_and_is_consumed_on_its_connection() {
@@ -743,6 +1036,7 @@ mod tests {
         };
         let request = ClientMessage::ReviewMachineCommand(MachineCommand {
             machine: "lab".into(),
+            directory: "/".into(),
             argv: vec!["/bin/echo".into(), "a b".into(), "$HOME".into()],
             timeout_seconds: 5,
         });
@@ -877,7 +1171,6 @@ mod tests {
             #[cfg(windows)]
             named_pipe: false,
             local_registration: None,
-            #[cfg(unix)]
             upload: None,
             pending_command: None,
         };
@@ -904,8 +1197,17 @@ mod tests {
             )
             .await
         ));
-        let detector_requests = || {
+        let owner_requests = || {
             [
+                ClientMessage::ResolveShellAgent {
+                    alias: "test".into(),
+                },
+                ClientMessage::StartShellAgent {
+                    pane_id: daedalus_proto::PaneId::new(),
+                    alias: "test".into(),
+                    argv: vec!["codex".into()],
+                    timeout_ms: 1000,
+                },
                 ClientMessage::ExplainDetection {
                     pane_id: daedalus_proto::PaneId::new(),
                 },
@@ -913,7 +1215,7 @@ mod tests {
                 ClientMessage::FetchDetectionRules,
             ]
         };
-        for request in detector_requests() {
+        for request in owner_requests() {
             assert!(refused(
                 dispatch_connection_message(&mut state, request).await
             ));
@@ -955,7 +1257,7 @@ mod tests {
         ] {
             state.local_socket = local;
             state.grant = Grant::full(origin);
-            for request in detector_requests() {
+            for request in owner_requests() {
                 assert!(matches!(
                     dispatch_connection_message(&mut state, request).await,
                     Err(ProtoError::Unauthorized(_))

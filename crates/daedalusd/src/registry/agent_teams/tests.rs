@@ -369,6 +369,264 @@ async fn starting_from_a_shape_with_an_over_long_name_is_refused() {
     fixture.close().await;
 }
 
+#[cfg(target_os = "linux")]
+mod delivery {
+    use super::*;
+    use crate::agent_nudge::{BriefLaunch, runner::run_once};
+    use crate::agent_teams::launch::{Launch, LaunchInput};
+    use daedalus_proto::agent_bus::EventKind;
+    use daedalus_proto::programs::{ProgramReadiness, SubmitKey};
+    use tokio::time::{sleep, timeout};
+
+    fn join(name: &str, pane: PaneId) -> Request {
+        Request::Join {
+            name: name.into(),
+            pane,
+            model: None,
+            client: None,
+            deliver_brief: false,
+        }
+    }
+
+    async fn waiting_program(f: &Fixture, body: &str, brief: String, delay: u16) -> PaneId {
+        let script = format!(
+            r#"stty raw -echo
+printf '\033]7501;state=idle\007'
+{body}
+IFS= read -r line
+printf '%s\n' "$line" > received
+IFS= read -r rest
+:"#
+        );
+        let plan = Launch {
+            argv: vec!["/bin/sh".into(), "-c".into(), script],
+            preset: "generic",
+            typed_brief: Some(brief.clone()),
+            input: LaunchInput {
+                readiness: Some(ProgramReadiness::Status),
+                submit_key: SubmitKey::CtrlJ,
+                paste_delay_ms: delay,
+                stop_key: None,
+            },
+        };
+        let (pane, generation) = f
+            .registry
+            .spawn_agent_pane(f.workspace, &plan, f.checkout.clone(), 80, 24)
+            .await
+            .unwrap();
+        f.registry
+            .agent_bus(f.workspace, join("worker", pane.id))
+            .await
+            .unwrap();
+        let launch = BriefLaunch {
+            generation: generation.unwrap(),
+            input: plan.input,
+        };
+        f.registry
+            .with_nudges(|n| n.queue_brief(f.workspace, "worker", pane.id, brief, launch));
+        let handle = f.registry.get_pane(pane.id).await.unwrap();
+        timeout(Duration::from_secs(3), async {
+            while handle.summary().await.unwrap().program_status.is_none() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        pane.id
+    }
+
+    async fn check_next_line(f: &Fixture, pane: PaneId) {
+        // A stale submit would terminate the first line before this marker.
+        timeout(Duration::from_secs(4), async {
+            f.registry
+                .get_pane(pane)
+                .await
+                .unwrap()
+                .send_input(b"marker\n".to_vec())
+                .await
+                .unwrap();
+            loop {
+                if let Ok(line) = std::fs::read_to_string(f.checkout.join("received"))
+                    && line.ends_with('\n')
+                {
+                    assert!(
+                        line.ends_with("marker\n"),
+                        "unexpected submit before marker"
+                    );
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn template_ready_once_leave_during_delay_cancels_submit_on_the_same_pane() {
+        let f = Fixture::new(&[]).await;
+        let pane =
+            waiting_program(&f, "dd bs=1 count=1 of=pasted 2>/dev/null", "x".into(), 800).await;
+        tokio::join!(run_once(&f.registry), async {
+            timeout(Duration::from_secs(3), async {
+                while std::fs::read(f.checkout.join("pasted")).unwrap_or_default() != b"x" {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            f.registry
+                .agent_bus(
+                    f.workspace,
+                    Request::Leave {
+                        name: "worker".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            f.registry
+                .agent_bus(f.workspace, join("successor", pane))
+                .await
+                .unwrap();
+        });
+        check_next_line(&f, pane).await;
+        f.close().await;
+    }
+
+    #[tokio::test]
+    async fn template_ready_once_blocked_writer_expires_once_without_a_queued_submit() {
+        let f = Fixture::new(&[]).await;
+        let brief = "x".repeat(64000);
+        let pane = waiting_program(
+            &f,
+            "while [ ! -f resume ]; do sleep 0.02; done",
+            brief.clone(),
+            0,
+        )
+        .await;
+        timeout(Duration::from_secs(5), async {
+            run_once(&f.registry).await;
+            run_once(&f.registry).await;
+        })
+        .await
+        .unwrap();
+        let BusReply::Timeline { page } = f
+            .registry
+            .agent_bus(f.workspace, Request::Timeline { after: 0 })
+            .await
+            .unwrap()
+        else {
+            panic!("expected timeline")
+        };
+        let drafts = page.events.iter().filter(|e| {
+            matches!(&e.kind, EventKind::BriefUndelivered { brief: text, .. } if text == &brief)
+        });
+        assert_eq!(drafts.count(), 1);
+        std::fs::write(f.checkout.join("resume"), "").unwrap();
+        check_next_line(&f, pane).await;
+        f.close().await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn template_ready_once_delivers_one_combined_line_to_each_client() {
+    let delayed = r#"readiness = "status"
+submit_key = "ctrl-j"
+paste_delay_ms = 25"#;
+    // A terminal echo of the task itself can look like an approval request.
+    // An immediate submit belongs to the same write as that task.
+    for (executable, settings, task) in [
+        ("local-agent", delayed, "Report gaps."),
+        ("claude", delayed, "Report gaps."),
+        ("codex", delayed, "Report gaps."),
+        ("agy", delayed, "Report gaps."),
+        ("claude", "", "Do not approve."),
+        ("local-agent", r#"readiness = "status""#, "Do not approve."),
+    ] {
+        let fixture = Fixture::new(&[]).await;
+        let script = fixture.bin.join(executable);
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+printf '\033]7501;state=idle\007\033]7501;state=idle\007'
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> received
+    printf '\033]7501;state=idle\007'
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let manifest = crate::manifest::parse_project_manifest(&format!(
+            r#"
+[[programs]]
+id = "review"
+icon = "R"
+argv = ["{executable}"]
+{settings}
+[[role_templates]]
+role = "inspect"
+program = "review"
+instructions = "Read the tests."
+task = "{task}"
+"#
+        ))
+        .unwrap()
+        .workspace_manifest;
+        let registry = &fixture.registry;
+        registry
+            .workspaces
+            .write()
+            .await
+            .get_mut(&fixture.workspace)
+            .unwrap()
+            .manifest = Some(manifest);
+        let mut spec = lead();
+        spec.role = "template-inspect".into();
+        spec.client = match executable {
+            "agy" => AgentClient::Agy,
+            "codex" => AgentClient::Codex,
+            _ => AgentClient::Claude,
+        };
+        let reply = registry
+            .team_start(fixture.workspace, String::new(), vec![spec], None, 0, SIZE)
+            .await
+            .unwrap();
+        assert_eq!(errors(started(&reply).1), [None], "{reply:?}");
+        let received = fixture.checkout.join("received");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let handle = registry
+            .get_pane(started(&reply).1[0].pane.unwrap())
+            .await
+            .unwrap();
+        while handle.summary().await.unwrap().program_status.is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "{executable} never signalled readiness"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        while !received.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "{executable} did not receive {task}"
+            );
+            crate::agent_nudge::runner::run_once(registry).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        crate::agent_nudge::runner::run_once(registry).await;
+        let line = std::fs::read_to_string(received).unwrap();
+        assert_eq!(line.lines().count(), 1);
+        assert!(line.starts_with("[daedalus] "), "{line:?}");
+        assert!(
+            line.ends_with(&format!("Read the tests. First task: {task}\n")),
+            "{line:?}"
+        );
+        fixture.close().await;
+    }
+}
+
 #[tokio::test]
 async fn an_agy_member_gets_the_planned_team_brief_typed() {
     let fixture = Fixture::new(&[AgentClient::Claude, AgentClient::Agy]).await;

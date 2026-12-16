@@ -7,7 +7,7 @@
 use super::{ProtoError, Registry, WorkspaceId};
 use crate::agent_bus::brief::{Roster, RosterMember, brief_for};
 use crate::agent_bus::{TeamOp, TeamOpReply};
-use crate::agent_teams::launch::{launch, reparses_command_line, role_launch};
+use crate::agent_teams::launch::{launch, reparses_command_line, role_launch, role_program};
 use crate::agent_teams::store::TeamWorktree;
 use crate::agent_teams::worktrees::create_team_worktree;
 use crate::worktree::CreatedWorktree;
@@ -84,7 +84,7 @@ impl Registry {
         // still learn about the ones after them.
         let roster = Roster {
             lead: lead.clone(),
-            members: agents.iter().map(roster_member).collect(),
+            members: self.planned_members(id, &agents).await,
             goal: goal.clone(),
             extra_agents,
         };
@@ -361,6 +361,18 @@ impl Registry {
                 });
                 continue;
             };
+            if let Some((generation, key)) =
+                self.with_nudges(|n| n.stop_key(id, &name, member.pane))
+                && let Ok(handle) = self.get_pane(member.pane).await
+                && let Err(error) = crate::agent_nudge::runner::bounded_write(handle.launch_write(
+                    generation,
+                    key.bytes().to_vec(),
+                    true,
+                ))
+                .await
+            {
+                tracing::debug!(%error, "Skipped the team program's stop key");
+            }
             match self.close_pane(member.pane).await {
                 Ok(()) | Err(ProtoError::PaneNotFound(_)) => {}
                 // A member whose terminal still runs stays on the board, where it can be seen.
@@ -459,8 +471,8 @@ impl Registry {
         };
 
         let (cols, rows) = size;
-        let pane = match self.spawn_agent_pane(id, &plan, cwd, cols, rows).await {
-            Ok(summary) => summary.id,
+        let (pane, generation) = match self.spawn_agent_pane(id, &plan, cwd, cols, rows).await {
+            Ok((summary, generation)) => (summary.id, generation),
             Err(error) => {
                 let reason = format!(
                     "The terminal for {name} ({}) did not open: {}",
@@ -478,8 +490,12 @@ impl Registry {
                 Request::Join {
                     name: name.clone(),
                     pane,
-                    model: spec.model.clone(),
-                    client: Some(spec.client.id().to_owned()),
+                    model: if plan.preset == "generic" {
+                        None
+                    } else {
+                        spec.model.clone()
+                    },
+                    client: Some(plan.preset.to_owned()),
                     deliver_brief: false,
                 },
             )
@@ -508,7 +524,11 @@ impl Registry {
                 TeamOp::Joined {
                     name: name.clone(),
                     role: spec.role.clone(),
-                    permissions: spec.permissions,
+                    permissions: if plan.preset == "generic" {
+                        Permissions::ClientDefault
+                    } else {
+                        spec.permissions
+                    },
                     branch: worktree.as_ref().map(|_| format!("{BRANCH_PREFIX}{name}")),
                 },
             )
@@ -523,7 +543,15 @@ impl Registry {
             return Err(self.undo_joined(id, name, started, reason).await);
         }
         if let Some(text) = plan.typed_brief {
-            self.with_nudges(|nudges| nudges.queue_brief(id, name, pane, text));
+            if let Some(generation) = generation {
+                let launch = crate::agent_nudge::BriefLaunch {
+                    generation,
+                    input: plan.input,
+                };
+                self.with_nudges(|nudges| nudges.queue_brief(id, name, pane, text, launch));
+            } else if let Err(error) = self.agent_brief_undelivered(id, name.clone(), text).await {
+                tracing::warn!(%error, "Could not record an undelivered agent brief");
+            }
         }
         Ok(StartedAgent {
             pane,
@@ -646,6 +674,28 @@ impl Registry {
         }
     }
 
+    /// The client selection on older team requests does not describe a generic program.
+    async fn planned_members(&self, id: WorkspaceId, agents: &[AgentSpec]) -> Vec<RosterMember> {
+        let workspaces = self.workspaces.read().await;
+        let manifest = workspaces.get(&id).and_then(|ws| ws.manifest.as_ref());
+        agents
+            .iter()
+            .map(|agent| {
+                let generic = role_program(agent, manifest).is_some_and(|p| p.generic_agent());
+                let client = if generic {
+                    "generic"
+                } else {
+                    agent.client.id()
+                };
+                RosterMember {
+                    name: agent.name.clone(),
+                    client: Some(client.to_owned()),
+                    model: if generic { None } else { agent.model.clone() },
+                }
+            })
+            .collect()
+    }
+
     /// The board as it stands plus `adding`, for the brief of an agent added later.
     async fn current_roster(
         &self,
@@ -671,7 +721,7 @@ impl Registry {
                 model: member.model.clone(),
             })
             .collect();
-        members.extend(adding.iter().map(roster_member));
+        members.extend(self.planned_members(id, adding).await);
         let extra_agents = board.team.map_or(0, |team| {
             let used = usize::from(team.extra_used) + board.agent_requests.len();
             u8::try_from(usize::from(team.extra_agents).saturating_sub(used)).unwrap_or(0)
@@ -769,14 +819,6 @@ fn trimmed_models(agents: Vec<AgentSpec>) -> Vec<AgentSpec> {
             ..agent
         })
         .collect()
-}
-
-fn roster_member(agent: &AgentSpec) -> RosterMember {
-    RosterMember {
-        name: agent.name.clone(),
-        client: Some(agent.client.id().to_owned()),
-        model: agent.model.clone(),
-    }
 }
 
 fn goal_not_created(lead: Option<&str>) -> String {

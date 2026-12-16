@@ -7,9 +7,12 @@ pub(crate) struct Options {
     /// Expected machine ID from the target server's private policy.
     #[arg(long)]
     machine: String,
+    /// Absolute working directory on the target. Windows targets require a drive-qualified path.
+    #[arg(long, default_value = "/")]
+    directory: String,
     #[arg(long,default_value_t=15,value_parser=clap::value_parser!(u32).range(1..=60))]
     timeout_seconds: u32,
-    /// Absolute executable and literal arguments after --.
+    /// Absolute executable and literal arguments after --. Use a native .exe on Windows.
     #[arg(last = true, required = true)]
     argv: Vec<String>,
 }
@@ -32,6 +35,7 @@ pub(crate) async fn execute(
     }
     let requested = MachineCommand {
         machine: options.machine,
+        directory: options.directory,
         argv: options.argv,
         timeout_seconds: options.timeout_seconds,
     };
@@ -45,10 +49,10 @@ pub(crate) async fn execute(
         return Err("Command review did not match request.".into());
     }
     eprintln!(
-        "Machine {:?}, {} seconds, argv {:?}",
-        command.machine, command.timeout_seconds, command.argv
+        "Run once as the daemon account on machine {:?}.\nDirectory {:?}\nTimeout {} seconds\nargv {:?}",
+        command.machine, command.directory, command.timeout_seconds, command.argv
     );
-    eprint!("Type {} to run this command once: ", command.machine);
+    eprint!("Type {} within 60 seconds to confirm. ", command.machine);
     io::stderr().flush()?;
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;

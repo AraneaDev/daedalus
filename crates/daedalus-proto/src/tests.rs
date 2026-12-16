@@ -282,6 +282,8 @@ async fn round_trips_phase3_types_rpcs_and_events() {
         ports: vec![5532],
     };
     let ext_status = ExternalStatus {
+        pane_id: None,
+        sequence: None,
         source: "cassandra".to_string(),
         level: StatusLevel::Error,
         label: "retry 3/5".to_string(),
@@ -1053,5 +1055,36 @@ fn stopped_workspaces_round_trip_and_older_daemons_read_as_running() {
     assert!(
         !decoded.needs_default_panes(),
         "a stopped workspace waits for Start"
+    );
+}
+
+#[test]
+fn status_source_sequence_keeps_legacy_named_frames_compatible() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct LegacyStatus {
+        source: String,
+        level: StatusLevel,
+        label: String,
+        detail: Option<String>,
+        updated_at_ms: u64,
+    }
+    let old = LegacyStatus {
+        source: "build".into(),
+        level: StatusLevel::Info,
+        label: "ready".into(),
+        detail: None,
+        updated_at_ms: 42,
+    };
+    let bytes = rmp_serde::to_vec_named(&old).unwrap();
+    let mut current: ExternalStatus = rmp_serde::from_slice(&bytes).unwrap();
+    assert_eq!((current.pane_id, current.sequence), (None, None));
+    assert_eq!(rmp_serde::to_vec_named(&current).unwrap(), bytes);
+    current.pane_id = Some(PaneId::new());
+    current.sequence = Some(6);
+    let bytes = rmp_serde::to_vec_named(&current).unwrap();
+    assert_eq!(rmp_serde::from_slice::<LegacyStatus>(&bytes).unwrap(), old);
+    assert_eq!(
+        rmp_serde::from_slice::<ExternalStatus>(&bytes).unwrap(),
+        current
     );
 }

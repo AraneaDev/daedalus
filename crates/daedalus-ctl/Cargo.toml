@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.23"
+png = "0.18"
 clap.workspace = true
 clap_complete = "4"
 daedalus-proto = { path = "../daedalus-proto" }

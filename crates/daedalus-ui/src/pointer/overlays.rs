@@ -17,6 +17,7 @@ use daedalus_ui::state::{
 use daedalus_ui::workspace_form::WorkspaceFormAction;
 
 enum OverlayClick {
+    Feedback(daedalus_ui::state::feedback::Control),
     Consumed,
     Redraw,
     Setup(daedalus_ui::setup_review::SetupAction),
@@ -34,6 +35,26 @@ fn handle_overlay_click(
     scale: f32,
 ) -> Option<OverlayClick> {
     let effect = match state.active_overlay()? {
+        ActiveOverlay::Feedback => {
+            use daedalus_ui::state::feedback::{Control, Layout};
+            let layout = Layout::new(width, height, scale);
+            if let Some((control, _)) = layout.buttons.into_iter().find(|(_, r)| r.contains(x, y)) {
+                OverlayClick::Feedback(control)
+            } else if layout.editor.contains(x, y) {
+                OverlayClick::Feedback(Control::Editor)
+            } else {
+                OverlayClick::Consumed
+            }
+        }
+        ActiveOverlay::ReleaseNotes => {
+            let (modal, [_, close]) =
+                daedalus_ui::layout::overlays::confirmation_rects(width, height, scale);
+            if close.contains(x, y) || !modal.contains(x, y) {
+                OverlayClick::Action(UiAction::ReleaseNotes(None))
+            } else {
+                OverlayClick::Consumed
+            }
+        }
         ActiveOverlay::LocalAction => {
             let (_, [decline, approve]) =
                 daedalus_ui::layout::overlays::local_action_rects(width, height, scale);
@@ -380,6 +401,7 @@ impl DaedalusApp {
             size.height as f32,
             scale_factor,
         ) {
+            Some(OverlayClick::Feedback(control)) => self.activate_feedback(control),
             Some(OverlayClick::Consumed) => {}
             Some(OverlayClick::Redraw) => self.request_redraw(),
             Some(OverlayClick::Setup(action)) => self.handle_setup_action(action),

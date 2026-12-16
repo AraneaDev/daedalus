@@ -6,10 +6,10 @@ mod legacy_actions;
 #[cfg(target_os = "linux")]
 mod live;
 mod machine_command;
-#[cfg(unix)]
 mod machine_file;
-#[cfg(unix)]
 mod machine_policy;
+#[cfg(windows)]
+mod machine_windows;
 mod outbound;
 #[cfg(unix)]
 pub mod runtime_directory;
@@ -286,6 +286,16 @@ impl DaemonServer {
                 )
             })?
             .configure_roles(human, automation)
+    }
+
+    /// Enable explicit owner authentication only on the named IPC listener.
+    pub fn configure_named_owner(
+        &mut self,
+        server: daedalus_proto::NamedServer,
+    ) -> std::io::Result<()> {
+        Arc::get_mut(&mut self.credentials)
+            .ok_or_else(|| std::io::Error::other("configure named owner before serving"))?
+            .configure_named(server)
     }
 
     /// Enables the loopback workbench and returns its per-process launch URL.
@@ -686,11 +696,8 @@ mod tests {
             response,
         );
         assert_eq!(
-            grant.unwrap(),
-            Some(Grant {
-                origin: ActionOrigin::AutomationAuthenticated,
-                workspace: Some(workspace),
-            })
+            grant.unwrap().map(|grant| (grant.origin, grant.workspace)),
+            Some((ActionOrigin::AutomationAuthenticated, Some(workspace)))
         );
         assert!(matches!(
             reply,

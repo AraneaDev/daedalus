@@ -19,11 +19,15 @@ impl DaedalusApp {
             && self.state.active_workspace().is_some_and(|view| {
                 view.id == workspace
                     && source.as_ref().map_or_else(
-                        || !view.external_statuses.is_empty(),
+                        || {
+                            view.external_statuses
+                                .iter()
+                                .any(|status| status.sequence.is_none())
+                        },
                         |source| {
                             view.external_statuses
                                 .iter()
-                                .any(|status| &status.source == source)
+                                .any(|status| status.sequence.is_none() && &status.source == source)
                         },
                     )
             })

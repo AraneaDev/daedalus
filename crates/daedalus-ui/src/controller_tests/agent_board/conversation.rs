@@ -701,3 +701,40 @@ fn the_feed_keeps_its_newest_entry_in_view_while_filters_are_used() {
     );
     assert!(shows(&w, "Note 61"));
 }
+
+#[test]
+fn template_ready_once_undelivered_brief_is_an_independent_local_draft() {
+    use daedalus_ui::agent_board::{EditorKind, Field};
+    let (mut w, _) = conversation_board();
+    let original = "Review the changes.\nCheck first.";
+    let panel = &mut w.app.state.agent_board;
+    panel.set_compose("Keep my conversation draft".into());
+    panel.timeline = vec![event(
+        1,
+        AT_2031,
+        EventKind::BriefUndelivered {
+            name: "reviewer".into(),
+            brief: original.into(),
+        },
+    )];
+    let board = rendered_board(&w);
+    let edit = find(&board, "Edit brief").unwrap().action.clone().unwrap();
+    w.app.activate_agent_board(edit);
+    let editor = w.app.state.agent_board.editor.as_ref().unwrap();
+    assert_eq!(editor.value(Field::Brief), original);
+    let session = editor.session;
+    let revised = "Check the tests.\nThen review.";
+    w.app
+        .activate_agent_board(Action::SetField(Field::Brief, session, revised.into()));
+    w.app
+        .activate_agent_board(Action::Edit(EditorKind::Brief("Other".into())));
+    w.app.activate_agent_board(Action::Submit);
+    let panel = &w.app.state.agent_board;
+    assert_eq!(panel.editor.as_ref().unwrap().value(Field::Brief), revised);
+    assert_eq!(panel.conversation_draft, "Keep my conversation draft");
+    assert!(panel.notice.is_some());
+    if matches!(panel.notice, Some((_, false))) {
+        assert_eq!(w.app.clipboard_text().as_deref(), Some(revised));
+    }
+    assert!(w.idle(), "editing and copying never submit a board request");
+}

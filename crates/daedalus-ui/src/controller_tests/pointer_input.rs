@@ -744,6 +744,8 @@ fn daemon_activity_updates_the_visible_workspace_and_invalidates_a_search_when_h
         .handle_daemon_event(UiEvent::ServerEvent(ServerEvent::ExternalStatusUpdated {
             workspace_id: id,
             status: ExternalStatus {
+                pane_id: None,
+                sequence: None,
                 source: "CI".into(),
                 level: StatusLevel::Warn,
                 label: "Delayed".into(),
@@ -864,6 +866,8 @@ fn overflowing_tall_workspace_cards_leave_creation_controls_reachable() {
             workspace
                 .external_statuses
                 .push(daedalus_proto::ExternalStatus {
+                    pane_id: None,
+                    sequence: None,
                     source: "checks.build".into(),
                     label: "Ready".into(),
                     level: daedalus_proto::StatusLevel::Ok,

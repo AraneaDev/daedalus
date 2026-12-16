@@ -7,6 +7,27 @@ use uuid::Uuid;
 
 pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 
+fn plain_field(value: &str, max: usize, multiline: bool) -> bool {
+    value.len() <= max && !value.trim().is_empty() && !value.chars().any(|c| {
+        (c.is_control() && !(multiline && matches!(c, '\n' | '\t'))) ||
+        matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+}
+
+pub fn valid_alert(event_id: &str, title: &str, body: &str, corner: Option<&str>) -> bool {
+    plain_field(event_id, 128, false)
+        && plain_field(title, 128, false)
+        && plain_field(body, 1024, false)
+        && matches!(
+            corner,
+            None | Some("top-left" | "top-right" | "bottom-left" | "bottom-right")
+        )
+}
+
+pub fn valid_feedback(origin: &str, text: &str) -> bool {
+    matches!(origin, "agent" | "person") && plain_field(text, 4096, true)
+}
+
 pub fn is_operation(id: &str) -> bool {
     ActionKind::from_id(id).is_some_and(ActionKind::is_client_local)
 }
@@ -107,6 +128,8 @@ pub enum ClientCommand {
     Poll,
     /// Advertise support for revision-checked, viewer-local navigation.
     PollViewer,
+    /// Advertise viewer navigation, notifications and feedback draft support.
+    PollInteractive,
     Begin {
         approval_id: Uuid,
     },

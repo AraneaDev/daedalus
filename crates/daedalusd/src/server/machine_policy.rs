@@ -1,11 +1,29 @@
+#[cfg(unix)]
 use crate::file_read::{open_relative, open_workspace_path};
+#[cfg(unix)]
 use nix::unistd::Uid;
 use serde::de::DeserializeOwned;
-use std::{io::Read, os::unix::fs::MetadataExt, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::{io::Read, path::Path};
 
 /// Reopen the policy for each authorization. Keep the validated directory
 /// descriptor for the final lookup so a path change cannot redirect it.
 pub(super) fn load<T: DeserializeOwned>(state: &Path, suffix: &str, max: u64) -> Option<T> {
+    #[cfg(windows)]
+    let file = super::machine_windows::policy(state, suffix)?;
+    #[cfg(unix)]
+    let file = open_private(state, suffix, max)?;
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > max {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+#[cfg(unix)]
+fn open_private(state: &Path, suffix: &str, max: u64) -> Option<std::fs::File> {
     let dir = open_workspace_path(state.parent()?, Path::new(""), true).ok()?;
     let owner = Uid::effective().as_raw();
     let folder = dir.metadata().ok()?;
@@ -19,10 +37,5 @@ pub(super) fn load<T: DeserializeOwned>(state: &Path, suffix: &str, max: u64) ->
     if meta.uid() != owner || meta.mode() & 0o077 != 0 || meta.nlink() != 1 || meta.len() > max {
         return None;
     }
-    let mut bytes = Vec::new();
-    file.take(max + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > max {
-        return None;
-    }
-    serde_json::from_slice(&bytes).ok()
+    Some(file)
 }

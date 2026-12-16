@@ -137,19 +137,27 @@ function workspaceToolRows(workspace) {
   return rows;
 }
 
+function statusScopePrefix(status) {
+  if (status.pane_id) return "Pane " + status.pane_id.slice(0, 8) + " · ";
+  return status.sequence == null ? "" : "Workspace · ";
+}
+
 function workspaceChecks(workspace) {
   const statuses = workspace.external_statuses ?? [];
   return (workspace.manifest?.sidebar_widgets ?? []).map(({ title, provider, statuses: keys }) =>
-    [title, keys.map((key) => [key, statuses.find(({ source }) => source === provider + "." + key)])]);
+    [title, keys.flatMap((key) => {
+      const matches = statuses.filter(({ source }) => source === provider + "." + key);
+      return matches.length ? matches.map((status) => [key, status]) : [[key, undefined]];
+    })]);
 }
 
 function workspaceCheckLabel(key, status) {
   if (!status) return key + " · No report";
-  return (workspaceStatusLevels[status.level] ?? status.level) + " · " + key + " · " + status.label;
+  return (workspaceStatusLevels[status.level] ?? status.level) + " · " + key + " · " + statusScopePrefix(status) + status.label;
 }
 
 export {
-  distinctWorkspacePath, movedProjectOrder, workspaceAgent, workspaceBranch, workspaceCheckLabel, workspaceChecks, workspaceGroups,
+  distinctWorkspacePath, movedProjectOrder, statusScopePrefix, workspaceAgent, workspaceBranch, workspaceCheckLabel, workspaceChecks, workspaceGroups,
   workspaceLabel, workspaceLocation, workspacePathSuffixes, workspacePublisherTag, workspaceRowModel, workspaceRunner,
   workspaceStatusLevels, workspaceToolRows,
 };

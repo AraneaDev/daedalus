@@ -48,7 +48,7 @@ fn closed_receiver_keeps_reader_draining_through_eof() {
     let (tx, rx) = mpsc::channel(1);
     drop(rx);
     let mut pipe = std::io::Cursor::new(vec![0; 16_384]);
-    read_pty_output(&mut pipe, tx);
+    read_pty_output(&mut pipe, tx, Default::default());
     assert_eq!(pipe.position(), 16_384);
 }
 
@@ -127,6 +127,39 @@ fn terminal_mode_changes_publish_a_grid_event_without_cells() {
         daedalus_proto::MouseTracking::Button
     );
     assert!(delta.terminal_modes.sgr_mouse);
+}
+
+#[test]
+fn graphics_animation_lifetime_replay_samples_a_fresh_snapshot() {
+    let (events, _) = broadcast::channel(2);
+    let (writer, _reader) = mpsc::channel(1);
+    let mut output = PaneOutput::new(
+        WorkspaceId::new(),
+        PaneId::new(),
+        PaneRole::Service,
+        8,
+        2,
+        EventPublisher::new(events),
+        Default::default(),
+    );
+    let initial = output.updates(None, None).snapshot.unwrap();
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../daedalus-vt/tests/graphics.json")).unwrap();
+    for command in fixture["commands"].as_array().unwrap().iter().take(3) {
+        output.feed(command.as_str().unwrap().as_bytes(), &writer);
+    }
+    output.flush_delta();
+    let update = output.updates(Some(initial.seq), None);
+    assert!(update.deltas.is_empty());
+    let fresh = update.snapshot.unwrap();
+    assert!(
+        fresh
+            .rows_data
+            .iter()
+            .flat_map(|r| &r.images)
+            .any(|image| image.animation.as_ref().is_some_and(|a| a.playing))
+    );
+    assert!(output.updates(Some(fresh.seq), None).snapshot.is_none());
 }
 
 #[test]
@@ -268,6 +301,7 @@ fn immediate_close_finishes_only_the_initial_conpty_cursor_query() {
         let (reply, _) = oneshot::channel();
         assert!(
             tx.try_send(WriteRequest {
+                proof: None,
                 written: None,
                 data: b"queued".to_vec(),
                 reply,

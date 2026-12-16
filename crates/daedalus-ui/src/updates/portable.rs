@@ -39,10 +39,24 @@ use windows::owned;
 pub(super) use windows::set_new_owner;
 
 pub(super) fn managed(dir: &Path, exe: &Path) -> io::Result<()> {
+    managed_image(dir, exe, "daedalus-ui", "managed-v1", MARKER)
+}
+
+pub(super) fn managed_image(
+    dir: &Path,
+    exe: &Path,
+    binary: &str,
+    marker_name: &str,
+    contents: &[u8],
+) -> io::Result<()> {
     let folder = dir.join("portable");
-    let expected = folder.join(format!("daedalus-ui{}", std::env::consts::EXE_SUFFIX));
-    let marker = folder.join("managed-v1");
-    let denied = || io::Error::other("Downloads require the managed portable client");
+    let expected = folder.join(format!("{binary}{}", std::env::consts::EXE_SUFFIX));
+    let marker = folder.join(marker_name);
+    let denied = || {
+        io::Error::other(format!(
+            "Downloads require a managed portable {binary} installation"
+        ))
+    };
     if exe != expected || !exe.is_absolute() {
         return Err(denied());
     }
@@ -53,18 +67,18 @@ pub(super) fn managed(dir: &Path, exe: &Path) -> io::Result<()> {
         } else {
             meta.is_file()
         }) || !owned(path, &meta)
-            || (path == &marker && meta.len() != MARKER.len() as u64)
+            || (path == &marker && meta.len() != contents.len() as u64)
         {
             return Err(denied());
         }
     }
-    if fs::read(marker)? != MARKER {
+    if fs::read(marker)? != contents {
         return Err(denied());
     }
     Ok(())
 }
 
-fn copy_and_hash(mut body: impl Read, mut out: impl Write) -> io::Result<[u8; 32]> {
+pub(super) fn copy_and_hash(mut body: impl Read, mut out: impl Write) -> io::Result<[u8; 32]> {
     let mut hash = Sha256::new();
     let mut buf = [0; 65536];
     let mut size = 0;
@@ -75,19 +89,49 @@ fn copy_and_hash(mut body: impl Read, mut out: impl Write) -> io::Result<[u8; 32
         }
         size += n as u64;
         if size > MAX_SIZE {
-            return Err(io::Error::other("Client asset too large"));
+            return Err(io::Error::other("Update asset too large"));
         }
         hash.update(&buf[..n]);
         out.write_all(&buf[..n])?;
     }
     if size == 0 {
-        return Err(io::Error::other("Empty client image"));
+        return Err(io::Error::other("Empty update asset"));
     }
     Ok(hash.finalize().into())
 }
 
 pub(super) fn installed_hash(exe: &Path) -> io::Result<[u8; 32]> {
     copy_and_hash(File::open(exe)?, io::sink())
+}
+
+pub(super) fn update_lock(folder: &Path) -> io::Result<File> {
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(folder.join(".update-lock"))?;
+    lock.try_lock().map_err(io::Error::other)?;
+    Ok(lock)
+}
+
+pub(super) fn verify_checksum(name: &str, checksum: &str, digest: [u8; 32]) -> io::Result<()> {
+    let mut expected = String::new();
+    for byte in digest {
+        use std::fmt::Write;
+        write!(expected, "{byte:02x}").expect("writing to a string");
+    }
+    expected.push_str("  ");
+    expected.push_str(name);
+    if checksum.trim_end() != expected {
+        return Err(io::Error::other("Update checksum mismatch"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn verify_elf(path: &Path) -> io::Result<()> {
+    elf::verify(File::open(path)?, std::env::consts::ARCH)
 }
 
 pub(super) fn install(
@@ -101,25 +145,10 @@ pub(super) fn install(
 ) -> io::Result<()> {
     managed(dir, exe)?;
     let folder = dir.join("portable");
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(folder.join(".update-lock"))?;
-    lock.try_lock().map_err(io::Error::other)?;
+    let _lock = update_lock(&folder)?;
     let mut stage = NamedTempFile::new_in(&folder)?;
     let digest = copy_and_hash(body, &mut stage)?;
-    let mut expected = String::new();
-    for byte in digest {
-        use std::fmt::Write;
-        write!(expected, "{byte:02x}").expect("writing to a string");
-    }
-    expected.push_str("  ");
-    expected.push_str(name);
-    if checksum.trim_end() != expected {
-        return Err(io::Error::other("Client checksum mismatch"));
-    }
+    verify_checksum(name, checksum, digest)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -130,7 +159,7 @@ pub(super) fn install(
     #[cfg(windows)]
     windows::set_new_owner(stage.path())?;
     #[cfg(target_os = "linux")]
-    elf::verify(File::open(stage.path())?, std::env::consts::ARCH)?;
+    verify_elf(stage.path())?;
     stage.as_file().sync_all()?;
     managed(dir, exe)?;
     if !policy.active(dir)? {
@@ -152,14 +181,18 @@ pub(super) fn install(
 // the executable in place. Windows requires moving the running image aside first.
 #[cfg(unix)]
 fn replace(stage: NamedTempFile, exe: &Path, backup: &Path) -> io::Result<()> {
-    let link = exe.with_file_name(format!(".backup-{}", uuid::Uuid::new_v4()));
-    fs::hard_link(exe, &link)?;
-    if let Err(e) = fs::rename(&link, backup) {
-        let _ = fs::remove_file(link);
-        return Err(e);
-    }
+    backup_image(exe, backup)?;
     stage.persist(exe)?;
     Ok(())
+}
+
+#[cfg(unix)]
+pub(super) fn backup_image(exe: &Path, backup: &Path) -> io::Result<()> {
+    let link = exe.with_file_name(format!(".backup-{}", uuid::Uuid::new_v4()));
+    fs::hard_link(exe, &link)?;
+    // A previous interrupted swap can leave both names on the same inode.
+    let link = tempfile::TempPath::try_from_path(link)?;
+    fs::rename(&link, backup)
 }
 
 #[cfg(windows)]

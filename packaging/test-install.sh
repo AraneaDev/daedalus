@@ -84,6 +84,49 @@ mode=corrupt reject --portable
 [[ $(cat "$dir/daedalus-ui") == old ]]
 bash "$installer" --portable
 cmp "$fixture/$portable" "$dir/daedalus-ui"
+if [[ $target == linux-* && $EUID != 0 ]]; then
+    arch=x86_64
+    [[ $target != linux-arm64 ]] || arch=aarch64
+    bundle=daedalus-v$release-$arch-unknown-linux-gnu
+    mkdir "$fixture/$bundle"
+    pack_daemon() (
+        cd "$fixture"
+        tar -czf "$bundle.tar.gz" "$bundle"
+        shasum -a 256 "$bundle.tar.gz" > "$bundle.tar.gz.sha256"
+    )
+    pack_daemon
+    reject --portable-daemon
+    cp /bin/bash "$fixture/$bundle/daedalusd"
+    printf '\000\000' | dd of="$fixture/$bundle/daedalusd" bs=1 seek=18 conv=notrunc status=none
+    pack_daemon
+    reject --portable-daemon
+    cp /bin/bash "$fixture/$bundle/daedalusd"
+    pack_daemon
+    for mode in corrupt partial wrong; do
+        reject --portable-daemon
+    done
+    mode=ok
+    [[ ! -e "$dir/daedalusd" && ! -e "$dir/daemon-managed-v1" ]]
+    printf unmanaged > "$dir/daedalusd"
+    reject --portable-daemon
+    [[ $(cat "$dir/daedalusd") == unmanaged && ! -e "$dir/daemon-managed-v1" ]]
+    rm "$dir/daedalusd"
+    ln -s "$root/unused" "$dir/daemon-managed-v1"
+    reject --portable-daemon
+    [[ ! -e "$dir/daedalusd" && ! -e "$root/unused" ]]
+    rm "$dir/daemon-managed-v1"
+    bash "$installer" --portable-daemon
+    cmp /bin/bash "$dir/daedalusd"
+    printf 'daedalusd-v1\n' | cmp - "$dir/daemon-managed-v1"
+    [[ $(stat -c %a "$dir") == 700 && $(stat -c %a "$dir/daedalusd") == 700 ]]
+    [[ $(stat -c %a "$dir/daemon-managed-v1") == 600 ]]
+    reject --portable-daemon
+    cmp "$fixture/$portable" "$dir/daedalus-ui"
+    printf 'daedalus-ui-v1\n' | cmp - "$dir/managed-v1"
+    [[ $(wc -l < "$root/called") == 1 ]]
+else
+    reject --portable-daemon
+fi
 printf other > "$dir/managed-v1"
 reject --portable
 printf '#!/bin/sh\necho unsupported\n' > "$root/uname"

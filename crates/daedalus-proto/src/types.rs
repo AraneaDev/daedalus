@@ -409,6 +409,11 @@ impl StatusLevel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<PaneId>,
+    /// Present only on scoped publications, including clear and expiry events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
     pub source: String,
     pub level: StatusLevel,
     pub label: String,

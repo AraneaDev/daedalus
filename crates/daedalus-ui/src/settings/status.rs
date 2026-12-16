@@ -30,6 +30,7 @@ pub struct StatusForm {
     pub agent: Option<(PaneId, AgentState)>,
     pub(super) agents: Vec<(PaneId, String, AgentState)>,
     statuses: Vec<ExternalStatus>,
+    has_scoped_reports: bool,
     needs_agent_choice: bool,
     status_result: Option<Result<&'static str, String>>,
     pending: Option<PendingStatusUpdate>,
@@ -45,6 +46,7 @@ impl Default for StatusForm {
             agent: None,
             agents: Vec::new(),
             statuses: Vec::new(),
+            has_scoped_reports: false,
             needs_agent_choice: false,
             status_result: None,
             pending: None,
@@ -207,9 +209,14 @@ impl SettingsDialog {
         } else if roster_changed && matches!(self.focus, Control::ChooseStatusAgent(_)) {
             self.focus = Control::StatusAgentPane;
         }
-        let statuses_changed = panel.statuses != statuses;
+        // Only legacy reports can be edited without publisher credentials.
+        let editable = statuses.iter().filter(|s| s.sequence.is_none());
+        let has_scoped_reports = statuses.iter().any(|status| status.sequence.is_some());
+        let statuses_changed = panel.has_scoped_reports != has_scoped_reports
+            || !panel.statuses.iter().eq(editable.clone());
         if statuses_changed {
-            panel.statuses = statuses.to_vec();
+            panel.has_scoped_reports = has_scoped_reports;
+            panel.statuses = editable.cloned().collect();
             if matches!(
                 self.focus,
                 Control::ClearListedStatus(_) | Control::ClearAllStatusSources
@@ -273,10 +280,16 @@ impl SettingsDialog {
             StatusExternalHeading | StatusAgentHeading | StatusSourcesHeading => {
                 control.status_heading()?.into()
             }
+            StatusSourcesEmpty if self.status.has_scoped_reports => {
+                "Only the publisher can clear these reports.".into()
+            }
             StatusSourcesEmpty => "No external status has been published.".into(),
             ClearListedStatus(index) => {
                 let status = self.status.statuses.get(index)?;
                 format!("Clear {} · {}", status.label, status.source)
+            }
+            ClearAllStatusSources if self.status.has_scoped_reports => {
+                "Clear all editable statuses".into()
             }
             ClearAllStatusSources => "Clear all external statuses".into(),
             ChooseStatusAgent(index) => self.status.agents.get(index)?.1.clone(),

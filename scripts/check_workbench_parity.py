@@ -27,6 +27,8 @@ FRAMED_ACTIONS = {
     "file.pick_save",
     "files.list",
     "files.preview",
+    "feedback.draft",
+    "notification.show",
     "pane.view",
     "recovery.clear",
     "recovery.discard",

@@ -178,3 +178,304 @@ fn graphics_reset_preserves_one_pending_redraw() {
     assert!(graphics.changed());
     assert!(!graphics.changed());
 }
+
+fn graphics_error(vt: &mut dyn VtEngine, command: &str, expected: &str) {
+    let events = vt.feed(format!("\x1b_G{command}\x1b\\").as_bytes());
+    assert!(
+        matches!(&events[..], [SemanticEvent::TerminalReply(reply)] if String::from_utf8_lossy(reply).contains(expected)),
+        "{command} {events:?}"
+    );
+}
+
+fn rgba(png: &str) -> Vec<u8> {
+    use base64::prelude::*;
+    let data = BASE64_STANDARD.decode(png).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(data))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    pixels
+}
+
+#[test]
+fn graphics_transfer_bounds() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        // A zlib stream with red and blue RGB pixels, split at a base64 boundary.
+        vt.feed(b"ab\x1b_Ga=T,i=1,p=3,o=z,f=24,s=2,v=1,x=1,w=1,X=2,Y=3,z=5,c=4,r=2,C=1,m=1;eJz7zwAE\x1b\\");
+        vt.feed(b"\x1b_Gm=0;/wEG/wH/\x1b\\");
+        vt.feed(b"\x1b_Ga=T,i=2,p=7,P=1,Q=3,H=1,z=-1,f=24,s=1,v=1;/wAA\x1b\\");
+        let before = vt.snapshot(pane, 0);
+        let images = &before.rows_data[0].images;
+        assert_eq!(images.len(), 2);
+        assert_eq!((images[0].id, images[0].col, images[0].z), (2, 3, -1));
+        assert_eq!(vt.cursor().col, 2);
+        let top = &images[1];
+        assert_eq!(
+            (
+                top.col,
+                top.cols,
+                top.rows,
+                top.x_offset,
+                top.y_offset,
+                top.z
+            ),
+            (2, 4, 2, 2, 3, 5)
+        );
+        assert_eq!(rgba(&top.png), [0, 0, 255, 255]);
+        for (command, error) in [
+            ("a=p,i=1,p=3,P=2,Q=7", "ECYCLE"),
+            ("a=p,i=2,P=1,Q=9", "ENOPARENT"),
+            ("a=p,i=1,x=3", "EINVAL"),
+            ("a=T,i=1,t=f;L3RtcA==", "ENOTSUP"),
+            ("a=T,i=1,f=24,s=1,v=1,m=1;AQ==", "EINVAL"),
+            (
+                "a=T,i=1,f=24,s=1,v=1,o=z;eJztwQENAAAAwqBK75/OHG5AAQAAAAAAAAD3BsEDAIs=",
+                "E2BIG",
+            ),
+            ("a=T,i=1,f=24,s=2,v=1,o=z;eJz7zwAE/wEG", "EINVAL"),
+            ("a=T,i=1,f=24,s=2,v=1,o=z;eJz7zwAE/wEG/wH/AAAA", "EINVAL"),
+        ] {
+            graphics_error(vt, command, error);
+        }
+        assert_eq!(&vt.snapshot(pane, 1).rows_data[0].images, images);
+        vt.feed(b"\r\n\r\n\r\n");
+        vt.resize(5, 3);
+        let after = vt.snapshot(pane, 2);
+        let clipped = &after.rows_data[0].images[0];
+        assert_eq!((clipped.col, clipped.cols, clipped.row_offset), (2, 4, 1));
+        vt.feed(b"\x1b_Ga=d,d=I,i=1,p=3\x1b\\");
+        graphics_error(vt, "a=p,i=2", "ENOENT");
+        assert!(
+            vt.snapshot(pane, 3)
+                .rows_data
+                .iter()
+                .all(|row| row.images.is_empty())
+        );
+    });
+}
+
+#[test]
+fn graphics_animation_lifetime() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        let animation = |vt: &dyn VtEngine| {
+            vt.snapshot(pane, 0).rows_data[0].images[0]
+                .animation
+                .clone()
+                .unwrap()
+        };
+        vt.feed(b"\x1b_Ga=T,i=3,f=24,s=2,v=1,C=1;/wAAAP8A\x1b\\");
+        vt.feed(b"\x1b_Ga=f,i=3,c=1,x=1,f=32,s=1,v=1,z=75;AAD/gA==\x1b\\");
+        vt.feed(b"\x1b_Ga=a,i=3,s=3,v=3,r=1,z=50\x1b\\");
+        let a = animation(vt);
+        assert_eq!((a.current, a.loops, a.playing), (0, 2, true));
+        assert_eq!((a.frames[0].duration_ms, a.frames[1].duration_ms), (50, 75));
+        assert_eq!(rgba(&a.frames[1].png), [255, 0, 0, 255, 0, 127, 128, 255]);
+        vt.feed(b"\x1b_Ga=c,i=3,r=1,c=2,x=1,w=1,h=1,C=1\x1b\\");
+        vt.feed(b"\x1b_Ga=a,i=3,c=2,s=1\x1b\\");
+        let paused = animation(vt);
+        assert_eq!((paused.current, paused.playing), (1, false));
+        assert!(paused.revision > a.revision);
+        assert_eq!(
+            rgba(&paused.frames[1].png),
+            [255, 0, 0, 255, 255, 0, 0, 255]
+        );
+        graphics_error(vt, "a=a,i=3,c=4", "ENOENT");
+        assert_eq!(paused, animation(vt));
+        vt.feed(b"\x1b_Ga=d,d=F,i=3,r=2\x1b\\");
+        assert_eq!(animation(vt).current, 0);
+        for _ in 1..64 {
+            vt.feed(b"\x1b_Ga=f,i=3,s=1,v=1;/wAA/w==\x1b\\");
+        }
+        assert_eq!(animation(vt).frames.len(), 64);
+        graphics_error(vt, "a=f,i=3,s=1,v=1;/wAA/w==", "E2BIG");
+        vt.feed(b"\x1bc");
+        graphics_error(vt, "a=a,i=3,s=3", "ENOENT");
+        assert!(vt.snapshot(pane, 1).rows_data[0].images.is_empty());
+    });
+}
+
+#[test]
+fn graphics_animation_lifetime_cropped_views_share_the_timeline() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"\x1b_Ga=T,i=3,p=1,f=24,s=2,v=1,C=1;/wAAAP8A\x1b\\");
+        vt.feed(b"\x1b_Ga=p,i=3,p=2,x=1,C=1\x1b\\");
+        vt.feed(b"\x1b_Ga=f,i=3,s=1,v=1,Y=4278190335,z=-1;AAD//w==\x1b\\");
+        vt.feed(b"\x1b_Ga=f,i=3,s=1,v=1,r=1,x=1,X=1;AAAAAA==\x1b\\");
+        let snapshot = vt.snapshot(pane, 0);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 2);
+        let full = images[0].animation.as_ref().unwrap();
+        let cropped = images[1].animation.as_ref().unwrap();
+        assert_eq!(full.revision, cropped.revision);
+        assert_eq!(rgba(&full.frames[1].png), [0, 0, 255, 255, 255, 0, 0, 255]);
+        assert_eq!(rgba(&cropped.frames[1].png), [255, 0, 0, 255]);
+        assert_eq!(cropped.frames[1].duration_ms, 0);
+        assert_eq!(rgba(&images[1].png), [0, 0, 0, 0]);
+        for (command, error) in [
+            ("a=f,i=3,s=1,v=1,r=9;AAAAAA==", "ENOENT"),
+            ("a=f,i=3,s=1,v=1,c=9;AAAAAA==", "ENOENT"),
+            ("a=f,i=3,s=1,v=1,x=2;AAAAAA==", "EINVAL"),
+            ("a=f,i=3,s=1,v=1,X=2;AAAAAA==", "ENOTSUP"),
+            ("a=a,i=3,s=2", "ENOTSUP"),
+            ("a=c,i=3,r=1,c=1", "EINVAL"),
+            ("a=d,d=F,i=3,r=3", "ENOENT"),
+        ] {
+            graphics_error(vt, command, error);
+        }
+        assert_eq!(&vt.snapshot(pane, 1).rows_data[0].images, images);
+        vt.feed(b"\x1b_Ga=d,i=3,d=F,r=1\x1b\\");
+        assert_eq!(
+            rgba(&vt.snapshot(pane, 2).rows_data[0].images[1].png),
+            [255, 0, 0, 255]
+        );
+        vt.feed(b"\x1b_Ga=d,i=3,d=F,r=1\x1b\\");
+        graphics_error(vt, "a=p,i=3", "ENOENT");
+    });
+}
+
+#[test]
+fn graphics_transfer_bounds_relative_moves_and_chunk_errors() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"abc\x1b_Ga=T,i=1,p=1,C=1,f=24,s=1,v=1;/wAA\x1b\\");
+        vt.feed(b"\x1b_Ga=p,i=1,p=2,P=1,Q=1,H=-1,V=1\x1b\\");
+        vt.feed(b"\x1b_Ga=p,i=1,p=3,P=1,Q=2,H=1,V=1\x1b\\");
+        let positions = |vt: &dyn VtEngine| {
+            vt.snapshot(pane, 0)
+                .rows_data
+                .iter()
+                .map(|row| row.images[0].col)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(positions(vt), [3, 2, 3]);
+        vt.feed(b"de\x1b_Ga=p,i=1,p=1,C=1\x1b\\");
+        assert_eq!(positions(vt), [5, 4, 5]);
+        graphics_error(vt, "a=p,i=1,p=1,P=1,Q=3", "ECYCLE");
+        graphics_error(vt, "a=p,i=1,p=1,P=1,Q=1", "ECYCLE");
+        graphics_error(vt, "a=p,i=1,p=2,P=1,Q=1,H=-9", "EINVAL");
+        assert_eq!(positions(vt), [5, 4, 5]);
+        vt.feed(b"\x1b_Ga=d,d=I,i=1,p=2\x1b\\");
+        assert!(vt.snapshot(pane, 1).rows_data[2].images.is_empty());
+        graphics_error(vt, "a=T,i=1,m=1;!!!!", "EINVAL");
+        vt.feed(b"\x1b_Ga=T,i=1,m=1;/wAA\x1b\\");
+        graphics_error(vt, "m=0;", "EINVAL");
+        assert_eq!(vt.snapshot(pane, 2).rows_data[0].images.len(), 1);
+    });
+}
+
+#[test]
+fn graphics_animation_lifetime_shared_fixture() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/graphics.json")).unwrap();
+    exercise(|vt| {
+        for command in fixture["commands"].as_array().unwrap() {
+            vt.feed(command.as_str().unwrap().as_bytes());
+        }
+        vt.resize(5, 3);
+        let mut expected: daedalus_proto::InlineImage =
+            serde_json::from_value(fixture["placement"].clone()).unwrap();
+        expected.animation = Some(serde_json::from_value(fixture["animation"].clone()).unwrap());
+        let mut actual = vt.snapshot(PaneId::new(), 0).rows_data[0].images[0].clone();
+        // Compare decoded pixels, independent of encoder compression choices.
+        assert_eq!(rgba(&actual.png), rgba(&expected.png));
+        expected.png.clear();
+        actual.png.clear();
+        let animation = actual.animation.as_mut().unwrap();
+        // The fixture starts at the instant playback begins.
+        animation.elapsed_ms = 0;
+        for (frame, reference) in animation
+            .frames
+            .iter_mut()
+            .zip(&mut expected.animation.as_mut().unwrap().frames)
+        {
+            assert_eq!(rgba(&frame.png), rgba(&reference.png));
+            frame.png.clear();
+            reference.png.clear();
+        }
+        for sample in fixture["samples"].as_array().unwrap() {
+            let (elapsed, frame, next): (u64, usize, Option<u64>) =
+                serde_json::from_value(sample.clone()).unwrap();
+            assert_eq!(animation.frame_at(elapsed), Some((frame, next)));
+        }
+        assert_eq!(actual, expected);
+    });
+}
+
+#[test]
+fn graphics_transfer_bounds_clear_reclaims_anonymous_images() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"\x1b_Ga=T,i=99,s=1,v=1,C=1;/wAA/w==\x1b\\");
+        for _ in 0..70 {
+            vt.feed(b"\x1b_Ga=T,s=1,v=1,C=1;/wAA/w==\x1b\\");
+            assert!(
+                vt.snapshot(pane, 0).rows_data[0]
+                    .images
+                    .iter()
+                    .any(|i| i.id != 99)
+            );
+            vt.feed(b"\x1b[2J");
+        }
+        vt.feed(b"\x1b_Ga=p,i=99,C=1\x1b\\");
+        assert_eq!(vt.snapshot(pane, 1).rows_data[0].images[0].id, 99);
+    });
+}
+
+#[test]
+fn graphics_animation_lifetime_metadata_updates_all_views_without_ticks() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"\x1b_Ga=T,i=3,p=1,f=24,s=2,v=1,C=1;/wAAAP8A\x1b\\");
+        vt.feed(b"\x1b_Ga=f,i=3,c=1,x=1,f=32,s=1,v=1,z=75;AAD/gA==\x1b\\");
+        vt.feed(b"\x1b_Ga=a,i=3,s=3,v=3,r=1,z=50\x1b\\");
+        vt.feed(b"\x1b_Ga=p,i=3,p=2,x=1,C=1\x1b\\");
+        let before = vt.snapshot(pane, 0);
+        let views = &before.rows_data[0].images;
+        assert_eq!(
+            views[0].animation.as_ref().unwrap().elapsed_ms,
+            views[1].animation.as_ref().unwrap().elapsed_ms
+        );
+        vt.feed(b"\x1b_Ga=a,i=3,s=1,c=2,r=2,z=125\x1b\\");
+        let delta = vt.take_dirty_delta(pane, 1).unwrap();
+        let images = &delta.dirty_rows[0].images;
+        assert_eq!(images.len(), 2);
+        for (old, new) in views.iter().zip(images) {
+            let a = new.animation.as_ref().unwrap();
+            assert_eq!(
+                a.frames[1].png,
+                old.animation.as_ref().unwrap().frames[1].png
+            );
+            assert_eq!(
+                (a.current, a.frames[1].duration_ms, a.playing, a.elapsed_ms),
+                (1, 125, false, 0)
+            );
+        }
+        vt.feed(b"\x1b_Ga=a,i=3,s=3\x1b\\");
+        vt.take_dirty_delta(pane, 2).unwrap();
+        vt.snapshot(pane, 3);
+        assert!(vt.take_dirty_delta(pane, 4).is_none());
+    });
+}
+
+#[test]
+fn graphics_composition_reads_source_row_independently_of_destination() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        // Copy the green bottom pixel of the red/green frame to the top of a blue frame.
+        vt.feed(b"\x1b_Ga=T,i=3,f=24,s=1,v=2,C=1;/wAAAP8A\x1b\\");
+        vt.feed(b"\x1b_Ga=f,i=3,f=24,s=1,v=2;AAD/AAD/\x1b\\");
+        vt.feed(b"\x1b_Ga=c,i=3,r=1,c=2,Y=1,y=0,w=1,h=1,C=1\x1b\\");
+        let snapshot = vt.snapshot(pane, 0);
+        let frames = &snapshot.rows_data[0].images[0]
+            .animation
+            .as_ref()
+            .unwrap()
+            .frames;
+        assert_eq!(rgba(&frames[0].png), [255, 0, 0, 255, 0, 255, 0, 255]);
+        assert_eq!(rgba(&frames[1].png), [0, 255, 0, 255, 0, 0, 255, 255]);
+    });
+}

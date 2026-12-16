@@ -251,11 +251,13 @@ fn palette_offers_all_client_controls_without_a_daemon() {
         UpdateCommand::Download,
         UpdateCommand::Restart,
         UpdateCommand::Daemon,
+        UpdateCommand::StageDaemon,
         UpdateCommand::Manual,
         UpdateCommand::Notify,
         UpdateCommand::Automatic,
         UpdateCommand::PackageManager,
         UpdateCommand::Notes,
+        UpdateCommand::ReplayNotes,
         UpdateCommand::Check,
         UpdateCommand::Status,
     ] {

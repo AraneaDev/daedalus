@@ -2,10 +2,12 @@ use super::constant_time_eq;
 use crate::agent_token::{self, AgentKey};
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::{ProtoError, WorkspaceId};
+use sha2::{Digest, Sha256};
 use std::io;
 
 #[derive(Default)]
 pub(super) struct Credentials {
+    named: Option<daedalus_proto::NamedServer>,
     shared: Option<String>,
     human: Option<String>,
     automation: Option<String>,
@@ -16,15 +18,15 @@ pub(super) struct Credentials {
 /// What an RPC connection may do once authenticated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Grant {
+    owner_digest: Option<[u8; 32]>,
     pub(super) origin: ActionOrigin,
     /// Set for an agent pane token: only agent and plan actions in this workspace.
     pub(super) workspace: Option<WorkspaceId>,
 }
 
 impl Grant {
-    #[cfg(unix)]
     pub(super) fn require_file_owner(self) -> Result<(), ProtoError> {
-        if self == Self::full(ActionOrigin::HumanAuthenticated) {
+        if self.origin == ActionOrigin::HumanAuthenticated && self.workspace.is_none() {
             Ok(())
         } else {
             Err(ProtoError::Unauthorized(
@@ -37,6 +39,7 @@ impl Grant {
         Self {
             origin,
             workspace: None,
+            owner_digest: None,
         }
     }
 }
@@ -53,6 +56,14 @@ impl Credentials {
     /// Authenticates an RPC token, including an agent pane's workspace-scoped one. Agents
     /// act as automation, so they can propose plans but not create or approve them.
     pub(super) fn grant_ipc(&self, token: &str) -> Result<Grant, ProtoError> {
+        if self.named.is_some() && token.starts_with("downer.") {
+            let grant = Grant {
+                owner_digest: Some(Sha256::digest(token.as_bytes()).into()),
+                ..Grant::full(ActionOrigin::HumanAuthenticated)
+            };
+            self.revalidate(grant)?;
+            return Ok(grant);
+        }
         self.authenticate_ipc(token)
             .map(Grant::full)
             .or_else(|error| {
@@ -62,9 +73,44 @@ impl Credentials {
                     .map(|workspace| Grant {
                         origin: ActionOrigin::AutomationAuthenticated,
                         workspace: Some(workspace),
+                        owner_digest: None,
                     })
                     .ok_or(error)
             })
+    }
+
+    pub(super) fn configure_named(
+        &mut self,
+        server: daedalus_proto::NamedServer,
+    ) -> io::Result<()> {
+        if self.shared.as_deref() != Some(server.token()?.as_str())
+            || self.human.is_some()
+            || self.automation.is_some()
+        {
+            return Err(io::Error::other("invalid named daemon credentials"));
+        }
+        self.named = Some(server);
+        Ok(())
+    }
+
+    pub(super) fn revalidate(&self, grant: Grant) -> Result<(), ProtoError> {
+        if let Some(server) = &self.named
+            && grant.origin == ActionOrigin::HumanAuthenticated
+        {
+            let current = server.owner_token().ok();
+            if !grant
+                .owner_digest
+                .zip(current)
+                .is_some_and(|(digest, token)| {
+                    constant_time_eq(&digest, &Sha256::digest(token.as_bytes()))
+                })
+            {
+                return Err(ProtoError::Unauthorized(
+                    "invalid named owner credential".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn configure_roles(
@@ -72,6 +118,11 @@ impl Credentials {
         human: Option<String>,
         automation: Option<String>,
     ) -> io::Result<()> {
+        if self.named.is_some() {
+            return Err(io::Error::other(
+                "named servers manage their own credentials",
+            ));
+        }
         let values = [
             self.shared.as_deref(),
             human.as_deref(),
@@ -113,6 +164,7 @@ impl Credentials {
         [&self.shared, &self.human, &self.automation]
             .into_iter()
             .filter_map(|token| token.as_ref().map(String::len))
+            .chain(self.named.as_ref().map(|_| "downer.".len() + 36))
             .chain(self.agent_key.as_ref().map(|_| agent_token::TOKEN_LEN))
             .max()
             .unwrap_or(0)
@@ -218,7 +270,7 @@ fn ipc_origin_and_explicit_authentication_follow_the_credential_configuration() 
     );
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[test]
 fn only_authenticated_humans_can_transfer_machine_files() {
     let mut credentials = Credentials::shared(Some("shared".into()));
@@ -248,4 +300,97 @@ fn only_authenticated_humans_can_transfer_machine_files() {
             .require_file_owner()
             .is_err()
     );
+}
+
+#[cfg(test)]
+#[test]
+fn owner_file_platform_named_rotation() {
+    use daedalus_proto::NamedServer;
+    use std::{fs, process::Command};
+
+    // Put the runtime override in a child so other tests cannot observe it.
+    if std::env::var_os("DAEDALUS_TEST_NAMED_OWNER").is_none() {
+        #[cfg(unix)]
+        let temp = {
+            use std::os::unix::fs::MetadataExt;
+            let uid = std::env::temp_dir().metadata().unwrap().uid();
+            if uid == 0 || uid == nix::unistd::geteuid().as_raw() {
+                tempfile::tempdir().unwrap()
+            } else {
+                tempfile::tempdir_in(".").unwrap()
+            }
+        };
+        #[cfg(not(unix))]
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "server::action_auth::owner_file_platform_named_rotation",
+            ])
+            .env("XDG_RUNTIME_DIR", &root)
+            .env("DAEDALUS_TEST_NAMED_OWNER", &root)
+            .status()
+            .unwrap();
+        assert!(status.success() && root.join("done").exists());
+        return;
+    }
+    let root = std::path::PathBuf::from(std::env::var_os("DAEDALUS_TEST_NAMED_OWNER").unwrap());
+    assert_eq!(daedalus_proto::default_runtime_dir(), root.join("daedalus"));
+    let blue = NamedServer::new("blue").unwrap();
+    let red = NamedServer::new("red").unwrap();
+    for dir in [root.join("daedalus"), blue.runtime_dir(), red.runtime_dir()] {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(dir).unwrap();
+    }
+    for server in [&blue, &red] {
+        fs::write(server.token_path(), uuid::Uuid::new_v4().to_string()).unwrap();
+    }
+    let shared = blue.token().unwrap();
+    let mut credentials = Credentials::shared(Some(shared.clone()));
+    credentials.configure_named(blue.clone()).unwrap();
+    assert!(blue.provision_owner(true).is_err());
+    blue.provision_owner(false).unwrap();
+    assert!(blue.provision_owner(false).is_err());
+    let first = blue.owner_token().unwrap();
+    assert!(credentials.authenticate(first.as_bytes()).is_none());
+    assert!(
+        credentials
+            .grant_ipc(&shared)
+            .unwrap()
+            .require_file_owner()
+            .is_err()
+    );
+    let grant = credentials.grant_ipc(&first).unwrap();
+    grant.require_file_owner().unwrap();
+    credentials.revalidate(grant).unwrap();
+    let path = blue.runtime_dir().join("owner.token");
+    let other = red.runtime_dir().join("owner.token");
+    fs::copy(&path, &other).unwrap();
+    assert!(red.owner_token().is_err());
+    fs::remove_file(other).unwrap();
+    red.provision_owner(false).unwrap();
+    assert!(credentials.grant_ipc(&red.owner_token().unwrap()).is_err());
+    blue.provision_owner(true).unwrap();
+    assert!(credentials.revalidate(grant).is_err());
+    assert!(credentials.grant_ipc(&first).is_err());
+    let next = credentials.grant_ipc(&blue.owner_token().unwrap()).unwrap();
+    let credentials = std::sync::Arc::new(credentials);
+    super::connection::check_owner_stream(credentials.clone(), grant, 0);
+    super::connection::check_owner_stream(credentials.clone(), next, 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(credentials.revalidate(next).is_err());
+    }
+    fs::remove_file(path).unwrap();
+    assert!(credentials.revalidate(next).is_err());
+    fs::write(root.join("done"), b"").unwrap();
 }

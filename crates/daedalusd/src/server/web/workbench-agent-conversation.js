@@ -14,12 +14,12 @@ import {
   renderBoardRegions, writeBoard,
 } from "./workbench-agent-board.js";
 import { agentClientLabel, boardEvents, boardParticipants, member, policyLabel } from "./workbench-agent-model.js";
-import { openDispatch } from "./workbench-agent-operations.js";
+import { openBoardOperation, openDispatch } from "./workbench-agent-operations.js";
 import { closeResultDetails, openResultDetails, renderResultDetails } from "./workbench-agent-result-drawer.js";
 import { frontDrawer } from "./workbench-agent-tasks.js";
 import { outcomeOf, outcomeTones, pill } from "./workbench-agent-work.js";
 import { localClipboardWrite } from "./workbench-client-local.js";
-import { button, byId, element, on, stableList } from "./workbench-ui.js";
+import { button, byId, element, labeledArea, on, stableList } from "./workbench-ui.js";
 
 // The result lines a card shows before Details.
 const RESULT_LINES = 3;
@@ -220,6 +220,32 @@ function resultCard(view, event, briefs) {
 }
 
 // The daemon could not type the brief into the pane, so the reader can copy it to the agent by hand.
+function editBrief(view, brief) {
+  if (!isCurrentBoard(view) || view.operation || view.startDialog || view.writing) return;
+  let input;
+  openBoardOperation(view, "Edit brief", "Copy edited brief", null, (fields) => {
+    input = labeledArea(fields, "board-brief-draft", "Brief", brief, 8);
+    input.required = true;
+  }, null, null, null, {
+    localSubmit: async () => {
+      const status = byId("board-operation-status");
+      const feedback = (message, failed) => {
+        if (!isCurrentBoard(view) || !input.isConnected) return;
+        status.toggleAttribute("data-error", failed);
+        status.textContent = message;
+      };
+      if (!input.value.trim()) return feedback("Enter a brief.", true);
+      try {
+        await localClipboardWrite(input.value);
+        feedback("Brief copied.", false);
+      } catch {
+        feedback(COPY_BRIEF_FAILED, true);
+      }
+    },
+  });
+  input.focus();
+}
+
 function copyBrief(brief) {
   const copy = button(COPY_BRIEF, async () => {
     const view = currentBoardView();
@@ -317,7 +343,9 @@ function feedItems(view, visible, briefs) {
     const text = line(event, briefs);
     if (event.kind === "brief_undelivered") {
       return [[key, JSON.stringify([text, event.brief]), () => {
-        const item = eventRow(quiet(text), copyBrief(event.brief));
+        const edit = button("Edit brief", () => editBrief(view, event.brief));
+        edit.dataset.focusKey = "edit-brief";
+        const item = eventRow(quiet(text), copyBrief(event.brief), edit);
         item.dataset.focusGroup = key;
         return item;
       }]];
@@ -652,5 +680,5 @@ on("refresh-timeline", "click", () => void readTimeline(currentBoardView(), { ex
 
 export {
   closeResultDetails, describeAgentEvent, openResultDetails, readTimeline, renderConversation, renderResultDetails,
-  replyTo, sendToAgent, showResults,
+  editBrief, replyTo, sendToAgent, showResults,
 };

@@ -43,6 +43,11 @@ impl DaedalusApp {
         if choosing_workspace && (!visible || self.state.workspaces.len() < 2) {
             return;
         }
+        if matches!(action, Action::Edit(EditorKind::Brief(_)))
+            && (panel.editor.is_some() || panel.team_draft.is_some())
+        {
+            return;
+        }
         if blocked_while_submitting(panel, &action) {
             return;
         }
@@ -686,6 +691,18 @@ impl DaedalusApp {
 
     fn submit_editor(&mut self) -> bool {
         let panel = &mut self.state.agent_board;
+        if let Some(editor) = panel.editor.as_mut()
+            && matches!(editor.kind, EditorKind::Brief(_))
+        {
+            let text = editor.value(Field::Brief);
+            if text.trim().is_empty() {
+                editor.error = Some("Enter a brief.".into());
+            } else {
+                let text = text.to_owned();
+                self.copy_board_text(text, "Brief copied.");
+            }
+            return true;
+        }
         if panel.needs_review || panel.pending.is_some() {
             return false;
         }

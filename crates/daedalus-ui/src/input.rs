@@ -34,9 +34,11 @@ pub enum UpdateCommand {
     Download,
     Restart,
     Daemon,
+    StageDaemon,
 
     Check,
     Notes,
+    ReplayNotes,
     Status,
     Manual,
     Notify,
@@ -52,8 +54,12 @@ impl UpdateCommand {
             Self::Download => "Client updates · Download portable client for next launch",
             Self::Restart => "Client updates · Restart desktop now",
             Self::Daemon => "Client updates · Update local live daemon from disk",
+            Self::StageDaemon => "Client updates · Review portable daemon update",
             Self::Check => "Check for client updates",
             Self::Notes => "Client updates · Open release notes",
+            Self::ReplayNotes => {
+                "Client updates · What changed in this version (offline release notes)"
+            }
             Self::Status => "Client updates · Show current mode",
             Self::Manual => "Client updates · Manual checks only",
             Self::Notify => "Client updates · Notify only",
@@ -125,6 +131,7 @@ pub enum UiAction {
     ReloadPersonalization,
     TestDesktopNotification,
     ClientUpdate(UpdateCommand),
+    ReleaseNotes(Option<isize>),
     ToggleStandardTheme,
     SwitchWorkspaceNext,
     SwitchWorkspacePrev,
@@ -1446,6 +1453,27 @@ mod tests {
                 translate_search_key(&char_key("v"), None, primary | ModifiersState::ALT, macos),
                 UiAction::Ignore
             );
+        }
+    }
+
+    #[test]
+    fn release_notes_space_activates_close_without_intercepting_shortcuts() {
+        let space = |mods| {
+            translate_overlay_key(
+                &named_key(NamedKey::Space),
+                Some(" "),
+                mods,
+                Some(ActiveOverlay::ReleaseNotes),
+                false,
+            )
+        };
+        assert_eq!(space(ModifiersState::empty()), UiAction::ReleaseNotes(None));
+        for modifier in [
+            ModifiersState::CONTROL,
+            ModifiersState::ALT,
+            ModifiersState::SUPER,
+        ] {
+            assert_eq!(space(modifier), UiAction::Ignore);
         }
     }
 

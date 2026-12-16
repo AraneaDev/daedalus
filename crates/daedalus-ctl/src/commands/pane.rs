@@ -1,3 +1,6 @@
+mod observed;
+pub(crate) use observed::{Address, condition};
+mod labels;
 mod read;
 pub(crate) use read::{ReadFormat, ReadSource};
 
@@ -20,7 +23,30 @@ pub(crate) async fn execute(
     action: PaneAction,
 ) -> Result<(), ClientError> {
     match action {
+        PaneAction::List {
+            workspace,
+            labels,
+            json,
+        } => {
+            labels::list(client, workspace.map(WorkspaceId), &labels, json).await?;
+        }
+        PaneAction::Label {
+            workspace_id,
+            pane_id,
+            assignment,
+            remove,
+        } => {
+            labels::edit(
+                client,
+                WorkspaceId(workspace_id),
+                PaneId(pane_id),
+                assignment,
+                remove,
+            )
+            .await?;
+        }
         PaneAction::Spawn {
+            labels,
             program,
             workspace_id,
             role,
@@ -54,18 +80,31 @@ pub(crate) async fn execute(
             } else {
                 Some(command)
             };
-            match client
-                .request(ClientMessage::SpawnPane {
-                    workspace_id: WorkspaceId(workspace_id),
-                    role: role.into(),
+            let workspace_id = WorkspaceId(workspace_id);
+            let role = role.into();
+            let request = if labels.is_empty() {
+                ClientMessage::SpawnPane {
+                    workspace_id,
+                    role,
                     command: cmd,
                     shell,
                     cols,
                     rows,
                     env: env_map,
-                })
-                .await?
-            {
+                }
+            } else {
+                ClientMessage::SpawnLabeledPane {
+                    workspace_id,
+                    role,
+                    command: cmd,
+                    shell,
+                    cols,
+                    rows,
+                    env: env_map,
+                    labels: daedalus_proto::terminal_labels(&labels)?,
+                }
+            };
+            match client.request(request).await? {
                 ResponsePayload::PaneSpawned(pane) => println!("{}", pane.id),
                 other => return Err(unexpected_response(other)),
             }
@@ -87,7 +126,18 @@ pub(crate) async fn execute(
             bracketed_paste,
             expect,
             keys,
+            wait_observed,
         } => {
+            if let Some(expected) = expect
+                && (matches!(pane_id, Address::Alias(_))
+                    || wait_observed.is_some()
+                    || expected == daedalus_proto::AgentState::Thinking)
+            {
+                return observed::send(client, pane_id, expected, text, keys, wait_observed).await;
+            }
+            let Address::Pane(PaneId(pane_id)) = pane_id else {
+                return Err("Sending by alias requires --expect idle or --expect working.".into());
+            };
             if let Some(expected) = expect {
                 let request = ClientMessage::GuardedInput {
                     pane_id: PaneId(pane_id),
@@ -176,15 +226,20 @@ pub(crate) async fn execute(
             offset,
             ..
         } => {
-            read::execute(
+            let target = pane_id.resolve(client).await?;
+            let text = read::execute(
                 client,
-                PaneId(pane_id),
+                target.0,
                 source,
                 format,
                 scrollback,
                 offset.unwrap_or_default(),
             )
-            .await?
+            .await?;
+            if target.1.is_some() && target != pane_id.resolve(client).await? {
+                return Err("Agent changed during read. Output discarded.".into());
+            }
+            print!("{text}");
         }
         PaneAction::Focus { target, viewer } => {
             navigate(client, target, Edit::Focus(viewer)).await?
@@ -528,29 +583,121 @@ async fn view(
     revision: u64,
     zoom: Option<bool>,
 ) -> Result<(), ClientError> {
-    use daedalus_proto::actions_v2::client_local::{Output, Status};
-    use std::time::Duration;
     let request = ActionRequest::PaneView {
         workspace_id,
         pane_id,
         revision,
         zoom,
     };
+    request_viewer(client, viewer, request).await
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum Notification {
+    Show {
+        #[arg(long)]
+        viewer: Uuid,
+        #[arg(long)]
+        event_id: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        body: String,
+        #[arg(long)]
+        corner: Option<String>,
+        #[arg(long)]
+        sound: Option<bool>,
+    },
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum Feedback {
+    Draft {
+        #[arg(long)]
+        viewer: Uuid,
+        #[arg(long, default_value = "agent")]
+        origin: String,
+        #[arg(long)]
+        text: String,
+    },
+}
+
+pub(crate) async fn notification(
+    client: &mut DaemonClient,
+    Notification::Show {
+        viewer,
+        event_id,
+        title,
+        body,
+        corner,
+        sound,
+    }: Notification,
+) -> Result<(), ClientError> {
+    request_viewer(
+        client,
+        viewer,
+        ActionRequest::NotificationShow {
+            event_id,
+            title,
+            body,
+            corner,
+            sound,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn feedback(
+    client: &mut DaemonClient,
+    Feedback::Draft {
+        viewer,
+        origin,
+        text,
+    }: Feedback,
+) -> Result<(), ClientError> {
+    request_viewer(
+        client,
+        viewer,
+        ActionRequest::FeedbackDraft { origin, text },
+    )
+    .await
+}
+
+async fn request_viewer(
+    client: &mut DaemonClient,
+    viewer: Uuid,
+    request: ActionRequest,
+) -> Result<(), ClientError> {
+    use daedalus_proto::actions_v2::client_local::{Output, Status};
+    use std::time::Duration;
     let ActionValue::ClientReceipt(receipt) = session_action(client, request, Some(viewer)).await?
     else {
         return Err("Expected viewer receipt.".into());
     };
     tokio::time::timeout(Duration::from_secs(6), async {
         loop {
-            let request = ActionRequest::ClientRequestStatus { receipt: receipt.clone() };
+            let request = ActionRequest::ClientRequestStatus {
+                receipt: receipt.clone(),
+            };
             match action(client, request).await? {
                 ActionValue::ClientStatus(Status::Completed(Output::Done)) => return Ok(()),
-                ActionValue::ClientStatus(Status::Pending | Status::Running) => tokio::time::sleep(Duration::from_millis(100)).await,
-                ActionValue::ClientStatus(Status::Indeterminate) => return Err("Viewer disconnected or timed out before confirming the change.".into()),
-                _ => return Err("Viewer unavailable or stale. Refresh terminal tasks and check the active workspace.".into()),
+                ActionValue::ClientStatus(Status::Pending | Status::Running) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await
+                }
+                ActionValue::ClientStatus(Status::Indeterminate) => {
+                    return Err(
+                        "Viewer disconnected or timed out before confirming the change.".into(),
+                    );
+                }
+                _ => return Err(
+                    "Viewer unavailable or stale. Check the active workspace and viewer settings."
+                        .into(),
+                ),
             }
         }
-    }).await.map_err(|_| "Timed out waiting for the viewer to acknowledge the change.")?
+    })
+    .await
+    .map_err(|_| "Timed out waiting for the viewer to acknowledge the change.")?
 }
 
 enum Edit {

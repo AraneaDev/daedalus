@@ -173,6 +173,11 @@ fn menu_rows(
             Action::CopyBrief(brief.to_string()),
             Appearance::Menu,
         )]);
+        rows.push(vec![control(
+            "Edit brief",
+            Action::Edit(EditorKind::Brief(brief.to_string())),
+            Appearance::Menu,
+        )]);
     }
     match blocker {
         Some(blocker) => {

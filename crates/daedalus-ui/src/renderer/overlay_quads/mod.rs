@@ -96,7 +96,9 @@ pub(super) fn collect_overlay_quads(
         Some(ActiveOverlay::CloseWorkspace) => output.close_workspace(),
         Some(ActiveOverlay::CloseTerminal) => output.close_terminal(),
         Some(ActiveOverlay::StopWorkspace) => output.stop_workspace(),
-        Some(ActiveOverlay::LocalAction) => output.local_action(),
+        Some(ActiveOverlay::Feedback) => output.feedback(),
+        Some(ActiveOverlay::ReleaseNotes) => output.prompt_panel(true),
+        Some(ActiveOverlay::LocalAction) => output.prompt_panel(false),
         _ => output.inline(layout),
     }
 }
@@ -113,6 +115,45 @@ fn push_picker_selection(quads: &mut Vec<QuadInstance>, rect: Rect, theme: &Them
 }
 
 impl OverlayQuads<'_> {
+    fn feedback(&mut self) {
+        use crate::state::feedback::{Control, Layout};
+        let Some(draft) = &self.state.feedback else {
+            return;
+        };
+        let layout = Layout::new(self.screen.0, self.screen.1, self.s);
+        let s = layout.scale;
+        push_modal_frame(
+            self.quads,
+            layout.modal,
+            self.screen,
+            self.theme,
+            self.border_w,
+            39. * s,
+        );
+        for (control, rect) in [(Control::Editor, layout.editor)]
+            .into_iter()
+            .chain(layout.buttons)
+        {
+            let focused = draft.focus == control;
+            let border = if focused {
+                self.theme.border_focused
+            } else {
+                self.theme.border_unfocused
+            };
+            push_control(
+                self.quads,
+                rect,
+                self.theme.bg_header,
+                border,
+                self.border_w,
+                4. * s,
+            );
+            if focused && control != Control::Editor {
+                push_focus_underline(self.quads, rect, s, self.theme.border_focused);
+            }
+        }
+    }
+
     fn inline(&mut self, layout: &WorkspaceLayout) {
         let Self {
             quads,

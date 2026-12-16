@@ -3,7 +3,7 @@
 use super::{AppEvent, BridgeConfig, DaedalusApp, UiEvent};
 use daedalus_proto::{
     PaneId, WorkspaceId, WorkspaceInfo,
-    hosts::{HostBook, HostEdit, TemporaryProfile},
+    hosts::{HostBook, HostEdit, SavedLauncher, TemporaryProfile},
 };
 use daedalus_ui::{
     layout::HitTarget,
@@ -66,6 +66,10 @@ pub(super) struct Machines {
     pub tokens: HashMap<String, String>,
     book: HostBook,
     temporary: Vec<TemporaryProfile>,
+    // Keyed by persistent ID, each registration owns a fresh process-local endpoint.
+    launched: HashMap<Uuid, TemporaryProfile>,
+    pub(super) login: Option<super::host_picker::login::Session>,
+    pub(super) servers_busy: bool,
     pub(super) package_busy: bool,
     pub reload_at: Instant,
     read_error: Option<String>,
@@ -97,6 +101,9 @@ impl Machines {
             read_error: book.as_ref().err().cloned(),
             book: book.unwrap_or_default(),
             temporary: Vec::new(),
+            launched: HashMap::new(),
+            login: None,
+            servers_busy: false,
             package_busy: false,
             reload_at: Instant::now() + Duration::from_secs(5),
             active: PRIMARY,
@@ -128,6 +135,11 @@ impl Machines {
             .hosts
             .iter()
             .any(|h| h.name.to_lowercase() == name)
+            || self
+                .book
+                .launchers
+                .iter()
+                .any(|h| h.name.to_lowercase() == name)
             || self.temporary.iter().any(|h| h.name.to_lowercase() == name)
         {
             return Err("Duplicate temporary machine name".into());
@@ -141,6 +153,10 @@ impl Machines {
             book.hosts
                 .iter()
                 .any(|h| h.name.to_lowercase() == t.name.to_lowercase() || h.id == t.id())
+                || book
+                    .launchers
+                    .iter()
+                    .any(|h| h.name.to_lowercase() == t.name.to_lowercase() || h.id == t.id())
         }) {
             return Err("A saved machine conflicts with a temporary profile.".into());
         }
@@ -164,7 +180,16 @@ impl Machines {
         self.temporary.iter().find(|h| h.id() == id)
     }
 
+    pub(super) fn available_launchers(&self) -> impl Iterator<Item = &SavedLauncher> {
+        self.book
+            .launchers
+            .iter()
+            .filter(|h| !self.launched.contains_key(&h.id))
+    }
+
     fn replace_book(&mut self, book: HostBook) {
+        self.launched
+            .retain(|id, _| same_endpoint(*id, &self.book, &book));
         if book != self.book {
             self.watches.clear();
             self.snapshots.clear();
@@ -175,7 +200,8 @@ impl Machines {
             *id == PRIMARY
                 || self.temporary.iter().any(|h| h.id() == *id)
                 || (same_endpoint(*id, &self.book, &book)
-                    && book.hosts.iter().any(|h| h.id == *id && h.enabled))
+                    && (self.launched.contains_key(id)
+                        || book.hosts.iter().any(|h| h.id == *id && h.enabled)))
         });
         self.inactive_receipts.retain(|id, _| {
             *id == PRIMARY
@@ -197,17 +223,18 @@ impl Machines {
                 token: self.primary.auth_token.clone(),
             });
         }
-        let (endpoint, token_env) = if let Some(profile) = self.temporary(id) {
-            (profile.endpoint(), &profile.token_env)
-        } else {
-            let host = self
-                .book
-                .hosts
-                .iter()
-                .find(|h| h.id == id)
-                .ok_or("Unknown machine")?;
-            (host.endpoint.clone().into(), &host.token_env)
-        };
+        let (endpoint, token_env) =
+            if let Some(profile) = self.temporary(id).or_else(|| self.launched.get(&id)) {
+                (profile.endpoint(), &profile.token_env)
+            } else {
+                let host = self
+                    .book
+                    .hosts
+                    .iter()
+                    .find(|h| h.id == id)
+                    .ok_or("Unknown machine")?;
+                (host.endpoint.clone().into(), &host.token_env)
+            };
         let token = token_env
             .as_ref()
             .map(|name| {
@@ -233,7 +260,7 @@ impl Machines {
             }
             .into();
         }
-        if let Some(profile) = self.temporary(id) {
+        if let Some(profile) = self.temporary(id).or_else(|| self.launched.get(&id)) {
             return profile.name.clone();
         }
         self.book
@@ -246,29 +273,35 @@ impl Machines {
     fn enabled(&self, id: Uuid) -> bool {
         id == PRIMARY
             || self.temporary(id).is_some()
+            || self.launched.contains_key(&id)
             || self.book.hosts.iter().any(|h| h.id == id && h.enabled)
     }
 }
 
 fn same_endpoint(id: Uuid, before: &HostBook, after: &HostBook) -> bool {
-    before.hosts.iter().any(|a| {
-        a.id == id
-            && after
-                .hosts
-                .iter()
-                .any(|b| b.id == id && a.endpoint == b.endpoint && a.token_env == b.token_env)
-    })
+    before
+        .launchers
+        .iter()
+        .any(|a| a.id == id && after.launchers.contains(a))
+        || before.hosts.iter().any(|a| {
+            a.id == id
+                && after
+                    .hosts
+                    .iter()
+                    .any(|b| b.id == id && a.endpoint == b.endpoint && a.token_env == b.token_env)
+        })
 }
 
 impl DaedalusApp {
     pub(super) fn sync_machine_inbox(&mut self) {
         let m = &self.machines;
         let inbox = &mut self.state.inbox;
-        inbox.machine_name = if m.book.hosts.is_empty() && m.temporary.is_empty() {
-            String::new()
-        } else {
-            m.name(m.active)
-        };
+        inbox.machine_name =
+            if m.book.hosts.is_empty() && m.temporary.is_empty() && m.launched.is_empty() {
+                String::new()
+            } else {
+                m.name(m.active)
+            };
         self.state.machine_rail.clear();
         inbox.machines.clear();
         inbox.rows_before_active_machine = 0;
@@ -276,6 +309,7 @@ impl DaedalusApp {
         for id in std::iter::once(PRIMARY)
             .chain(m.book.hosts.iter().map(|h| h.id))
             .chain(m.temporary.iter().map(TemporaryProfile::id))
+            .chain(m.book.launchers.iter().map(|h| h.id))
             .filter(|id| m.enabled(*id))
         {
             if id == m.active {
@@ -335,6 +369,13 @@ impl DaedalusApp {
         ))
         .chain(m.book.hosts.iter().map(|h| (h.id, h.endpoint.clone())))
         .chain(m.temporary.iter().map(|h| (h.id(), "Temporary".into())))
+        .chain(
+            m.book
+                .launchers
+                .iter()
+                .filter(|h| m.launched.contains_key(&h.id))
+                .map(|h| (h.id, "Custom launcher".into())),
+        )
         .map(|(id, endpoint)| {
             let active = m.active == id;
             let mut error = m.errors.get(&id).cloned();
@@ -378,7 +419,7 @@ impl DaedalusApp {
                 name: m.name(id),
                 endpoint,
                 primary: id == PRIMARY,
-                temporary: m.temporary(id).is_some(),
+                temporary: m.temporary(id).is_some() || m.launched.contains_key(&id),
                 open_generation: if active {
                     Some(m.generation)
                 } else {
@@ -417,6 +458,12 @@ impl DaedalusApp {
         if book == m.book {
             return false;
         }
+        // Revoke a changed launcher before a reconnect can use its old authorization.
+        if m.launched.contains_key(&m.active) && !same_endpoint(m.active, &m.book, &book) {
+            self.choose_machine(PRIMARY, None, None, None);
+            self.show_toast("Launcher changed. Review it before connecting again.", true);
+            return true;
+        }
         if let Some(active) = m.book.hosts.iter().find(|h| h.id == m.active)
             && !book.hosts.iter().any(|h| {
                 h.id == active.id
@@ -441,6 +488,26 @@ impl DaedalusApp {
         self.start_monitors();
     }
 
+    pub(super) fn connect_launcher(&mut self, reviewed: &SavedLauncher) -> Result<(), String> {
+        let id = reviewed.id;
+        let m = &mut self.machines;
+        if !m.available_launchers().any(|h| h == reviewed) || HostBook::load(&m.profile)? != m.book
+        {
+            return Err("Launcher changed. Review it again.".into());
+        }
+        m.launched.insert(id, reviewed.register(&m.profile)?);
+        if let Err(message) = m.endpoint(id) {
+            m.launched.remove(&id);
+            return Err(message);
+        }
+        self.choose_machine(id, None, None, None);
+        if self.machines.active != id {
+            self.machines.launched.remove(&id);
+            return Err("Could not open launcher. Review it again.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn edit_machine(&mut self, edit: HostEdit) -> Result<(), String> {
         let active = self.machines.active;
         if matches!(
@@ -458,7 +525,14 @@ impl DaedalusApp {
             &self.machines.profile,
             edit,
             Some(&self.machines.book),
-            |book| self.machines.check_temporary_names(book),
+            |book| {
+                if self.machines.launched.contains_key(&active)
+                    && !same_endpoint(active, &self.machines.book, book)
+                {
+                    return Err("Close the launcher before editing it.".into());
+                }
+                self.machines.check_temporary_names(book)
+            },
         )?;
         self.apply_machines(book);
         Ok(())
@@ -827,6 +901,8 @@ impl DaedalusApp {
         }
         // Outstanding helpers still hold permits from this window's delivery
         // instance. Switching machines must not create another pool for them.
+        self.custom_alerts.cancel_pending();
+        std::mem::swap(&mut self.custom_alerts, &mut next.custom_alerts);
         std::mem::swap(&mut self.notify, &mut next.notify);
         // Never revive a deferred notification on returning to a parked host.
         self.pending_alerts = super::notifications::Pending::new();
@@ -851,6 +927,9 @@ impl DaedalusApp {
         m.book = self.machines.book.clone();
         m.read_error = self.machines.read_error.take();
         m.temporary = std::mem::take(&mut self.machines.temporary);
+        m.launched = std::mem::take(&mut self.machines.launched);
+        self.machines.login = None;
+        m.servers_busy = std::mem::take(&mut self.machines.servers_busy);
         m.package_busy = std::mem::take(&mut self.machines.package_busy);
         m.tokens = std::mem::take(&mut self.machines.tokens);
         m.parked = std::mem::take(&mut self.machines.parked);
@@ -937,6 +1016,7 @@ impl DaedalusApp {
             self.choose_machine(PRIMARY, None, None, None);
         }
         self.machines.parked.remove(&id);
+        self.machines.launched.remove(&id);
         self.machines.snapshots.remove(&id);
         self.machines.watches.remove(&id);
         self.machines
@@ -950,6 +1030,7 @@ impl DaedalusApp {
     /// Re-establish watches after a background reconnect, and keep metadata
     /// and snapshot retries progressing without treating a hidden pane as read.
     pub(super) fn poll_background_machines(&mut self, now: Instant) -> Option<Instant> {
+        self.cancel_closed_login();
         self.machines
             .parked
             .values_mut()
@@ -981,6 +1062,7 @@ impl DaedalusApp {
         self.bridge.take();
         self.runtime.take();
         self.machines.temporary.clear();
+        self.machines.launched.clear();
     }
 
     // One immutable generation per bridge, including its endpoint. The queue
@@ -1118,3 +1200,6 @@ impl DaedalusApp {
         self.machines.pending = None;
     }
 }
+
+#[cfg(test)]
+mod tests;

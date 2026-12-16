@@ -11,8 +11,24 @@ pub(super) fn translate(
     is_macos: bool,
 ) -> UiAction {
     match overlay {
+        ActiveOverlay::Feedback => UiAction::Ignore,
         ActiveOverlay::AgentPicker => translate_picker_key(key, mods, is_macos),
         ActiveOverlay::Worktree => translate_worktree_modal_key(key, text, mods, is_macos),
+        ActiveOverlay::ReleaseNotes => match key {
+            Key::Named(NamedKey::Escape | NamedKey::Enter) => UiAction::ReleaseNotes(None),
+            Key::Named(NamedKey::Space)
+                if !mods.control_key() && !mods.alt_key() && !mods.super_key() =>
+            {
+                UiAction::ReleaseNotes(None)
+            }
+            Key::Named(NamedKey::ArrowUp) => UiAction::ReleaseNotes(Some(-1)),
+            Key::Named(NamedKey::ArrowDown) => UiAction::ReleaseNotes(Some(1)),
+            Key::Named(NamedKey::PageUp) => UiAction::ReleaseNotes(Some(-6)),
+            Key::Named(NamedKey::PageDown) => UiAction::ReleaseNotes(Some(6)),
+            Key::Named(NamedKey::Home) => UiAction::ReleaseNotes(Some(isize::MIN)),
+            Key::Named(NamedKey::End) => UiAction::ReleaseNotes(Some(isize::MAX)),
+            _ => UiAction::Ignore,
+        },
         ActiveOverlay::LocalAction => match key {
             Key::Named(NamedKey::Escape) => UiAction::DecideLocalAction(false),
             Key::Named(NamedKey::Enter) if mods.control_key() && !mods.alt_key() => {

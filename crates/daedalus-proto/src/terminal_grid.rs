@@ -90,6 +90,54 @@ impl LinkSpan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageFrame {
+    pub png: String,
+    pub duration_ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAnimation {
+    pub frames: Vec<ImageFrame>,
+    pub playing: bool,
+    /// Zero repeats indefinitely.
+    pub loops: u32,
+    pub current: u32,
+    pub revision: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+impl ImageAnimation {
+    /// Returns the displayed frame and the next change, both relative to the
+    /// start of this revision. A hidden pane can seek without replaying ticks.
+    /// No deadline is needed for a still frame or the end of the last loop.
+    pub fn frame_at(&self, elapsed_ms: u64) -> Option<(usize, Option<u64>)> {
+        let current = self.current as usize;
+        self.frames.get(current)?;
+        let period: u64 = self.frames.iter().map(|f| u64::from(f.duration_ms)).sum();
+        if !self.playing || period == 0 {
+            return Some((current, None));
+        }
+        let end = if self.loops == 0 {
+            u64::MAX
+        } else {
+            period.saturating_mul(self.loops.into())
+        };
+        let position = elapsed_ms.min(end - 1);
+        let mut boundary = position - position % period;
+        for index in (current..self.frames.len()).chain(0..current) {
+            let duration = u64::from(self.frames[index].duration_ms);
+            boundary = boundary.saturating_add(duration);
+            if position < boundary {
+                let next = (boundary < end && duration < period).then_some(boundary);
+                return Some((index, next));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InlineImage {
     pub id: u32,
     pub col: u16,
@@ -99,6 +147,14 @@ pub struct InlineImage {
     pub row_offset: u16,
     /// Base64 encoded RGBA8 PNG, normalized by the terminal engine.
     pub png: String,
+    #[serde(default)]
+    pub x_offset: u32,
+    #[serde(default)]
+    pub y_offset: u32,
+    #[serde(default)]
+    pub z: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<ImageAnimation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

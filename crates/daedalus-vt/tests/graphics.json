@@ -1,0 +1,67 @@
+{
+  "commands": [
+    "ab\u001b_Ga=T,i=3,f=24,s=2,v=1,c=4,r=2,X=2,Y=3,z=5,C=1;/wAAAP8A\u001b\\",
+    "\u001b_Ga=f,i=3,c=1,x=1,f=32,s=1,v=1,z=75;AAD/gA==\u001b\\",
+    "\u001b_Ga=a,i=3,s=3,v=3,r=1,z=50\u001b\\",
+    "\r\n\r\n\r\n"
+  ],
+  "placement": {
+    "id": 3,
+    "col": 2,
+    "cols": 4,
+    "rows": 2,
+    "row_offset": 1,
+    "x_offset": 2,
+    "y_offset": 3,
+    "z": 5,
+    "png": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII="
+  },
+  "animation": {
+    "current": 0,
+    "loops": 2,
+    "playing": true,
+    "revision": 2,
+    "frames": [
+      {
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII=",
+        "duration_ms": 50
+      },
+      {
+        "png": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP4z8Dwn6G+4T8AEHgD/bY8xvIAAAAASUVORK5CYII=",
+        "duration_ms": 75
+      }
+    ]
+  },
+  "samples": [
+    [
+      0,
+      0,
+      50
+    ],
+    [
+      49,
+      0,
+      50
+    ],
+    [
+      50,
+      1,
+      125
+    ],
+    [
+      125,
+      0,
+      175
+    ],
+    [
+      175,
+      1,
+      null
+    ],
+    [
+      250,
+      1,
+      null
+    ]
+  ]
+}

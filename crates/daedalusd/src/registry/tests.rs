@@ -3520,3 +3520,138 @@ async fn phase_06_matching_workspace_always_restores_manual_and_invalidates_old_
         assert_eq!(restored.tabs[0].id, tab);
     }
 }
+
+#[tokio::test]
+async fn status_source_sequence() {
+    let dir = TempDir::new().unwrap();
+    let registry = test_registry(dir.path());
+    let ws = registry
+        .create_workspace("main".into(), dir.path().into(), HashMap::new())
+        .await
+        .unwrap();
+    tokio::time::pause();
+    let update = |source: &str, token: &str, sequence, ttl_ms, publish: bool| {
+        registry.update_scoped_status(
+            Some(ws.id),
+            None,
+            source.into(),
+            daedalus_proto::StatusPublisher {
+                pane_id: None,
+                source_token: token.into(),
+                sequence,
+                ttl_ms,
+            },
+            publish.then(|| (StatusLevel::Ok, "ready".into(), None)),
+        )
+    };
+    let snapshot = || async { registry.list_workspaces().await.remove(0).external_statuses };
+    update("ci", "secret-a", 1, Some(10), true).await.unwrap();
+    update("tests", "secret-b", 1, Some(20), true)
+        .await
+        .unwrap();
+    update("ci", "secret-a", 2, Some(40), true).await.unwrap();
+    registry
+        .publish_external_status(
+            Some(ws.id),
+            None,
+            "ci".into(),
+            StatusLevel::Ok,
+            "legacy".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    let mut reconnect = registry.subscribe_events();
+    assert_eq!(snapshot().await.len(), 3);
+    assert!(
+        !serde_json::to_string(&snapshot().await)
+            .unwrap()
+            .contains("secret-")
+    );
+    assert!(update("ci", "secret-a", 2, None, true).await.is_err());
+    let error = update("ci", "secret-b", 3, None, false).await.unwrap_err();
+    assert!(!error.to_string().contains("secret-"));
+    tokio::time::advance(Duration::from_millis(25)).await;
+    let ServerEvent::ExternalStatusUpdated { status, .. } = reconnect.recv().await.unwrap() else {
+        panic!("expected expiry")
+    };
+    assert_eq!(status.source, "tests");
+    assert_eq!(status.sequence, Some(1));
+    assert!(status.label.is_empty());
+    assert_eq!(snapshot().await.len(), 2);
+    assert!(update("tests", "secret-b", 1, None, true).await.is_err());
+    update("ci", "secret-a", 3, None, false).await.unwrap();
+    assert_eq!(snapshot().await[0].label, "legacy");
+    assert!(update("ci", "secret-a", 3, None, true).await.is_err());
+    assert!(update("ci", "secret-b", 4, None, true).await.is_err());
+    update("ci", "secret-a", 4, None, true).await.unwrap();
+    registry
+        .clear_external_status_tracked(Some(ws.id), None, None)
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    let statuses = snapshot().await;
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].sequence, Some(4));
+}
+
+#[tokio::test]
+async fn status_source_sequence_reused_pane_name() {
+    let dir = TempDir::new().unwrap();
+    let registry = test_registry(dir.path());
+    let ws = registry
+        .create_workspace("main".into(), dir.path().into(), HashMap::new())
+        .await
+        .unwrap();
+    let spawn = || async {
+        let pane = registry
+            .spawn_pane(
+                ws.id,
+                PaneRole::Runner,
+                Some(interactive_shell_command()),
+                None,
+                80,
+                24,
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+        registry
+            .workspaces
+            .write()
+            .await
+            .get_mut(&ws.id)
+            .unwrap()
+            .recovery
+            .tasks
+            .names
+            .insert(pane.id.to_string(), "build".into());
+        pane.id
+    };
+    let publish = |pane, token: &str| {
+        registry.update_scoped_status(
+            None,
+            None,
+            "ci".into(),
+            daedalus_proto::StatusPublisher {
+                pane_id: Some(pane),
+                source_token: token.into(),
+                sequence: 1,
+                ttl_ms: None,
+            },
+            Some((StatusLevel::Ok, "ready".into(), None)),
+        )
+    };
+    let old = spawn().await;
+    publish(old, "old").await.unwrap();
+    registry.close_pane(old).await.unwrap();
+    let new = spawn().await;
+    assert_ne!(old, new);
+    assert!(publish(old, "old").await.is_err());
+    publish(new, "new").await.unwrap();
+    let statuses = registry.list_workspaces().await.remove(0).external_statuses;
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(statuses[0].pane_id, Some(new));
+    registry.close_pane(new).await.unwrap();
+}

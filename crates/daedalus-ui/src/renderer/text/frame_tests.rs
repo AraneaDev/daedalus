@@ -73,6 +73,25 @@ impl Frame {
 }
 
 #[test]
+fn release_notes_once_tracks_only_frames_with_scrollable_notes() {
+    let mut frame = Frame::new();
+    frame.state.release_notes = Some(crate::state::ReleaseNotes {
+        session: uuid::Uuid::new_v4(),
+        title: "What changed in Daedalus 1.0.0".into(),
+        text: "Offline release notes\n".repeat(40),
+        scroll: 0,
+        scroll_limit: 0,
+    });
+    let labels = frame.labels(1200., 800.);
+    assert!(labels.iter().any(|label| label == "Offline release notes"));
+    assert!(labels.iter().any(|label| label == "Close"));
+    assert!(frame.renderer.release_notes_limit.is_some_and(|n| n > 0));
+    frame.state.release_notes = None;
+    frame.labels(1200., 800.);
+    assert_eq!(frame.renderer.release_notes_limit, None);
+}
+
+#[test]
 fn short_terminal_close_keeps_failure_visible_with_a_long_session_name() {
     let mut frame = Frame::new();
     let id = frame.state.focused_pane_id().unwrap();
@@ -3863,4 +3882,28 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
     let row = frame.layout.widget_row(Some(0)).unwrap();
     assert_eq!(row.cells[1].text, "Passed: Unavailable");
     assert_eq!(row.cells[2].bounds, action);
+}
+
+#[test]
+fn feedback_draft_review_displays_origin_destination_and_controls() {
+    use crate::state::feedback::{DESTINATION, Draft};
+    let mut frame = Frame::new();
+    frame.state.feedback = Draft::new("agent", "Check this\nSecond line");
+    for (width, height) in [(1200., 800.), (320., 192.)] {
+        let labels = frame.labels(width, height);
+        for expected in [
+            "Review feedback drafted by an agent",
+            DESTINATION,
+            "Check this",
+            "Second line",
+            "Cancel",
+            "Copy",
+            "Copy & open GitHub",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "{expected:?} missing from {labels:?}"
+            );
+        }
+    }
 }

@@ -95,16 +95,21 @@ impl WorkspaceControls {
                 }
                 for status in workspace_publisher_statuses(workspace) {
                     description.push(format!(
-                        "{} · {} · {}",
+                        "{}{} · {} · {}",
+                        daedalus_ui::sidebar_content::status_scope_prefix(status),
                         status.source,
                         status.level.label(),
                         status.label
                     ));
                 }
                 if state.active_workspace_id == Some(workspace.id)
-                    && let Some((source, detail)) = workspace_publisher_detail(workspace)
+                    && let Some((status, detail)) = workspace_publisher_detail(workspace)
                 {
-                    description.push(format!("{source} · {detail}"));
+                    description.push(format!(
+                        "{}{} · {detail}",
+                        daedalus_ui::sidebar_content::status_scope_prefix(status),
+                        status.source
+                    ));
                 }
                 option.set_description(description.join(" · "));
                 option.add_action(Action::Click);

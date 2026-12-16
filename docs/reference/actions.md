@@ -46,10 +46,12 @@ All successful replies include an event cursor.
 | `client.sessions.list` | Read | None | `client_sessions` |
 | `clipboard.read_text` | Write | None | `client_receipt` |
 | `clipboard.write_text` | Write | `text` | `client_receipt` |
+| `feedback.draft` | Write | `origin`, `text` | `client_receipt` |
 | `file.pick_open` | Write | `kind` | `client_receipt` |
 | `file.pick_save` | Write | `basename`, `kind`, `text` | `client_receipt` |
 | `files.list` | Read | `offset`, `pane_id`, `relative` (optional), `workspace_id` | `files` |
 | `files.preview` | Read | `pane_id`, `relative`, `workspace_id` | `file_preview` |
+| `notification.show` | Write | `body`, `corner` (optional), `event_id`, `sound` (optional), `title` | `client_receipt` |
 | `pane.view` | Write | `pane_id`, `revision`, `workspace_id`, `zoom` (optional) | `client_receipt` |
 | `recovery.clear` | Write | `workspace_id` | `Ok` |
 | `recovery.discard` | Write | `pane_id`, `workspace_id` | `Ok` |

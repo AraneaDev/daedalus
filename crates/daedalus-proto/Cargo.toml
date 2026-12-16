@@ -9,13 +9,22 @@ bitflags.workspace = true
 rmp-serde.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
 uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-nix.workspace = true
+nix = { workspace = true, features = ["fs", "hostname"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "io-util", "net", "time"] }

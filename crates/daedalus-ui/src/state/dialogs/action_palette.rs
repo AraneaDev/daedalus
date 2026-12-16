@@ -170,6 +170,17 @@ impl ActionPaletteState {
     }
 
     fn query_limit(&self) -> usize {
+        if let Some(SessionAction::Machine {
+            choice: super::MachineChoice::Launcher(action),
+            ..
+        }) = self
+            .session_actions
+            .as_ref()
+            .and_then(|actions| actions.first())
+            && matches!(action.as_ref(), super::LauncherChoice::ReviewInput(_))
+        {
+            return 16_384;
+        }
         if matches!(
             self.task_picker.as_ref().and_then(|picker| picker.prompt),
             Some(crate::state::tasks::TaskPrompt::Labels(..))

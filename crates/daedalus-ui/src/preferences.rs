@@ -205,3 +205,36 @@ impl DaedalusApp {
         self.request_redraw();
     }
 }
+
+impl DaedalusApp {
+    pub(super) fn change_controls(
+        &mut self,
+        preview: daedalus_ui::view_preferences::ControlsChange,
+    ) {
+        let restoring = preview.restoring;
+        match self.preferences.apply_controls(&preview) {
+            Ok(config) => {
+                self.ui_config
+                    .personalization
+                    .apply_controls(&config.unwrap_or_default().personalization);
+                self.chord = Default::default();
+                self.applied_layout = None;
+                self.sync_terminal_style();
+                self.request_redraw();
+                self.show_toast(
+                    if restoring {
+                        if preview.invalid_bindings {
+                            "Profile restored. Fix invalid controls before reloading."
+                        } else {
+                            "Controls restored"
+                        }
+                    } else {
+                        "Controls reset. Restore backup is available in Preferences."
+                    },
+                    false,
+                );
+            }
+            Err(error) => self.state.settings.show_error(error),
+        }
+    }
+}

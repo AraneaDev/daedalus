@@ -697,6 +697,17 @@ async fn typed_status_updates_workspace_state_and_incremental_activity() {
     let mut daemon = TypedFixture::start().await;
     let workspace_id = daemon.workspace().await;
     let pane_id = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
+    // Establish an explicit baseline before taking the cursor. Otherwise shell
+    // startup output can produce a detection event between the status writes.
+    assert_eq!(
+        daemon
+            .rpc(Action::SetAgentStatus {
+                pane_id,
+                state: AgentState::Thinking,
+            })
+            .await,
+        Reply::Ok
+    );
     let Reply::Activity(before) = daemon
         .rpc(Action::ReadActivity {
             workspace_id,

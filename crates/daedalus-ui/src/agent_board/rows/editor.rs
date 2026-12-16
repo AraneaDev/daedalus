@@ -162,7 +162,13 @@ pub(in crate::agent_board) fn editor_rows(
         );
     }
     let mut actions = vec![button(cancel_label, Action::CancelEdit)];
-    if !matches!(editor.kind, EditorKind::Reconnect(_))
+    if matches!(editor.kind, EditorKind::Brief(_)) {
+        actions.push(control(
+            "Copy edited brief",
+            Action::Submit,
+            Appearance::Primary,
+        ));
+    } else if !matches!(editor.kind, EditorKind::Reconnect(_))
         && !state.agent_board.needs_review
         && state.agent_board.pending.is_none()
     {

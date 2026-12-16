@@ -662,6 +662,7 @@ fn build_workspace_record(
         bound_ports: Vec::new(),
         containers: Vec::new(),
         external_statuses: Vec::new(),
+        status_publishers: Default::default(),
         manifest: prepared.manifest,
         project: prepared.project,
     }

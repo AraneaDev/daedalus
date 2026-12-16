@@ -1,4 +1,4 @@
-//! Desktop helpers receive a fixed status and return an action. All routing
+//! Only inbox alerts provide an action. All routing
 //! information stays in the client and is checked again on its event loop.
 use super::{AppEvent, DaedalusApp, EventLoopProxy, PaneId, WorkspaceId};
 use daedalus_ui::state::inbox::InboxPane;
@@ -7,6 +7,8 @@ use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{process::Command, sync::Semaphore};
 use uuid::Uuid;
 mod channels;
+mod custom;
+pub(super) use custom::CustomAlerts;
 mod pending;
 pub(super) use pending::Pending;
 
@@ -92,7 +94,7 @@ impl DaedalusApp {
                 self.send_alert(key, label);
             }
         }
-        next
+        next.into_iter().chain(self.poll_custom_alerts(now)).min()
     }
 
     fn send_alert(&self, key: AlertKey, status: &'static str) {
@@ -233,6 +235,9 @@ impl DaedalusApp {
         if matches!(control, Desktop | Terminal | SelectSound | ClearSound) {
             self.pending_alerts = Pending::new();
         }
+        if control == Desktop {
+            self.custom_alerts.cancel_pending();
+        }
         self.ui_config.alerts = alerts;
         self.state.settings.sync_alerts(&self.ui_config);
     }
@@ -267,7 +272,9 @@ pub(super) fn delivery(proxy: Option<EventLoopProxy<AppEvent>>) -> Delivery {
                 let result = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .and_then(|runtime| runtime.block_on(deliver(command(message))));
+                    .and_then(|runtime| {
+                        runtime.block_on(deliver(command("Daedalus", message, true)))
+                    });
                 match (key, result) {
                     (Some(key), Ok(true)) => {
                         let _ = proxy.send_event(AppEvent::ActivateAlert(key));
@@ -299,20 +306,23 @@ async fn deliver(mut command: Command) -> std::io::Result<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn command(message: &'static str) -> Command {
+fn command(title: &str, message: &str, interactive: bool) -> Command {
     let mut cmd = Command::new("/usr/bin/notify-send");
-    cmd.args([
-        "--app-name=Daedalus",
-        "--expire-time=60000",
-        "--action=default=Open",
-        "Daedalus",
-        message,
-    ]);
+    cmd.args(["--app-name=Daedalus", "--expire-time=60000"]);
+    if interactive {
+        cmd.arg("--action=default=Open");
+    }
+    // notify-send renders a subset of markup in the body.
+    let plain = message
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    cmd.args(["--", title, &plain]);
     cmd
 }
 
 #[cfg(target_os = "macos")]
-fn command(message: &'static str) -> Command {
+fn command(title: &str, message: &str, interactive: bool) -> Command {
     let mut cmd = Command::new(
         if std::path::Path::new("/opt/homebrew/bin/alerter").is_file() {
             "/opt/homebrew/bin/alerter"
@@ -320,26 +330,33 @@ fn command(message: &'static str) -> Command {
             "/usr/local/bin/alerter"
         },
     );
-    cmd.args([
-        "--title",
-        "Daedalus",
-        "--message",
-        message,
-        "--actions",
-        "Open",
-        "--timeout",
-        "60",
-    ]);
+    if interactive {
+        cmd.args(["--actions", "Open"]);
+    }
+    // Keep user text from being parsed as another alerter option.
+    let literal = |text: &str| {
+        if text.starts_with('-') {
+            format!(" {text}")
+        } else {
+            text.to_owned()
+        }
+    };
+    cmd.arg("--title")
+        .arg(literal(title))
+        .arg("--message")
+        .arg(literal(message))
+        .args(["--timeout", "60"]);
     cmd
 }
 
 #[cfg(windows)]
-fn command(message: &'static str) -> Command {
+fn command(title: &str, message: &str, _interactive: bool) -> Command {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let mut cmd = Command::new(
         std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
     );
     cmd.creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .env("DAEDALUS_ALERT_TITLE", title)
         .env("DAEDALUS_ALERT_STATUS", message)
         .args([
             "-NoProfile",
@@ -355,7 +372,7 @@ try {
     $icon.Visible = $true
     $icon.add_BalloonTipClicked({ $script:clicked = $true })
     $icon.add_BalloonTipClosed({ $script:closed = $true })
-    $icon.ShowBalloonTip(60000, 'Daedalus', $env:DAEDALUS_ALERT_STATUS, 'Info')
+    $icon.ShowBalloonTip(60000, $env:DAEDALUS_ALERT_TITLE, $env:DAEDALUS_ALERT_STATUS, 'Info')
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while (!$script:clicked -and !$script:closed -and $timer.Elapsed.TotalSeconds -lt 60) {
         [Windows.Forms.Application]::DoEvents()
@@ -371,7 +388,7 @@ try {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn command(_: &'static str) -> Command {
+fn command(_: &str, _: &str, _: bool) -> Command {
     Command::new("/usr/bin/false")
 }
 

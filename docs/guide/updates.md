@@ -8,6 +8,11 @@ returns to stable checks. Switching channels does not downgrade the client.
 **Open release notes** opens the stable release or the full release list
 for the preview channel.
 
+To read the notes included with the installed client, search the command palette
+for **What changed in this version**. This works offline. The first launch
+records the current version for this installation. After an upgrade, one window
+shows the bundled notes. A rollback leaves the last seen version intact.
+
 Notify and automatic modes check at launch and every six hours while
 the desktop stays open. Changing channels alone never enables polling.
 
@@ -64,6 +69,26 @@ to return to manual mode.
 
 Client updates never request administrator access, replace the CLI or change
 a local or remote daemon. Running jobs continue on their existing daemon.
+
+## Review a portable daemon update
+
+On Linux, use `bash packaging/install.sh --portable-daemon` from the source
+tree for a first install. This verifies the release archive and puts the
+daemon and its management marker under `~/.local/share/daedalus/portable/`.
+It leaves existing installs alone. Start a [managed live session](../reference/runtime.md)
+with that daemon. The desktop and daemon are installed separately.
+
+Select the local session and choose **Review portable daemon update**. The
+desktop checks the selected channel and stages the verified daemon using
+`/usr/bin/tar`. Review the path, version and terminal count. Confirmation
+allows a compatibility probe and replacement. If the check or handoff
+fails, inspect the supervisor log before retrying. The desktop attempts to
+restore the previous executable and verify the prior session on health
+failure. A terminal command already in flight may have run.
+
+Package-manager mode disables staging. For remote machines and unsupported
+platforms, use the machine's installer and restart explicitly after saving
+your work.
 
 ## Update a local live daemon
 

@@ -35,11 +35,16 @@ impl DaedalusApp {
     }
 
     pub(super) fn run_local_action(&mut self, prompt: Prompt) {
+        let alert = matches!(prompt.request, ActionRequest::NotificationShow { .. });
         let outcome = match self.perform_local_action(prompt.request) {
             Ok(Some(output)) => Completion::Completed(output),
             Ok(None) => Completion::Cancelled,
             Err(error) => {
-                self.show_toast(failure_message(error), true);
+                if alert {
+                    self.custom_alert_feedback(failure_message(error), true);
+                } else {
+                    self.show_toast(failure_message(error), true);
+                }
                 Completion::Failed(error)
             }
         };
@@ -53,6 +58,26 @@ impl DaedalusApp {
 
     fn perform_local_action(&mut self, request: ActionRequest) -> Result<Option<Output>, Failure> {
         let output = match request {
+            ActionRequest::NotificationShow {
+                event_id,
+                title,
+                body,
+                corner,
+                sound,
+            } => {
+                if self.machines.background
+                    || !self.custom_alert(&event_id, &title, &body, corner.as_deref(), sound)
+                {
+                    return Err(Failure::Unavailable);
+                }
+                Output::Done
+            }
+            ActionRequest::FeedbackDraft { origin, text } => {
+                if self.machines.background || !self.review_feedback(&origin, &text) {
+                    return Err(Failure::Unavailable);
+                }
+                Output::Done
+            }
             ActionRequest::PaneView {
                 workspace_id,
                 pane_id,

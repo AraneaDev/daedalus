@@ -245,9 +245,12 @@ fn validate_catalogue(programs: &[ProgramPreset], roles: &[RoleTemplate]) -> Res
             || !keys.insert(role.role.to_ascii_lowercase())
             || !valid_text(&role.instructions)
             || !valid_text(&role.task)
-            || program_argv(programs, &role.program)
+            || (program_argv(programs, &role.program)
                 .and_then(|argv| daedalus_proto::agent_launch_preset(&argv[0]))
                 .is_none_or(|id| id == "shell")
+                && !programs
+                    .iter()
+                    .any(|program| program.matches(&role.program) && program.generic_agent()))
         {
             return Err(format!("Invalid or duplicate role template {}", role.role));
         }

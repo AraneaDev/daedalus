@@ -39,6 +39,18 @@ impl Guard {
                 "Guarded input requires an idle agent.".into(),
             ));
         }
+        self.clean(last_input, now)
+    }
+
+    pub(crate) fn has_draft(&self) -> bool {
+        self.draft
+    }
+
+    pub(crate) fn clean(
+        &self,
+        last_input: Option<Instant>,
+        now: Instant,
+    ) -> Result<(), ProtoError> {
         if self.draft
             || [last_input, self.last_send]
                 .into_iter()
@@ -50,6 +62,11 @@ impl Guard {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn submitted(&mut self, now: Instant) {
+        self.attended(true);
+        self.last_send = Some(now);
     }
 
     pub(crate) fn sent(&mut self, turn: Uuid, now: Instant) {
@@ -93,6 +110,14 @@ pub(crate) fn prompt_bytes(
             "Guarded prompts require a known agent launch.".into(),
         ));
     }
+    checked_prompt(text, keys, bracketed)
+}
+
+pub(crate) fn checked_prompt(
+    text: &str,
+    keys: &[String],
+    bracketed: bool,
+) -> Result<Vec<u8>, ProtoError> {
     if text.trim().is_empty()
         || text.len() > 65536
         || keys.len() > 32
@@ -167,6 +192,16 @@ mod tests {
                 .check(None, AgentState::Idle, None, None, start + QUIET)
                 .is_err()
         );
+    }
+    #[test]
+    fn template_ready_once_submission_restarts_the_guard_even_without_an_ack() {
+        let start = Instant::now();
+        let mut guard = Guard::default();
+        guard.attended(false);
+        guard.submitted(start);
+        assert!(!guard.has_draft());
+        assert!(guard.clean(None, start).is_err());
+        assert!(guard.clean(None, start + QUIET).is_ok());
     }
     #[test]
     fn later_completion_does_not_finish_an_interrupted_turn() {

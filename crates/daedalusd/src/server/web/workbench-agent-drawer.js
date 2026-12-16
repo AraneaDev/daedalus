@@ -29,7 +29,7 @@ let late;
 function startAgentDrawer(conversationActions, hooks) {
   conversation = conversationActions;
   late = hooks;
-  startActionsMenu(hooks);
+  startActionsMenu({ ...hooks, editBrief: conversationActions.editBrief });
 }
 const openReconnect = (...args) => late.openReconnect(...args);
 const removalBlocker = (...args) => late.removalBlocker(...args);

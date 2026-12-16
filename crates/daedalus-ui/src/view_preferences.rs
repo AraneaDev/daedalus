@@ -1,3 +1,6 @@
+mod controls;
+pub use controls::ControlsChange;
+
 use crate::{agent_preset::AgentPreset, config::clamp_font_size, theme::ThemePreference};
 use daedalus_proto::{PaneId, WorkspaceId};
 use serde::{Deserialize, Serialize};
@@ -18,6 +21,7 @@ pub fn endpoint_scope(endpoint: &Path) -> String {
 }
 
 pub struct ViewPreferences {
+    config: PathBuf,
     profile: PathBuf,
     workspaces: PathBuf,
 }
@@ -47,8 +51,10 @@ pub const DISMISSED_ASKS_KEPT: usize = 200;
 
 impl ViewPreferences {
     pub fn new(profile: &Path, endpoint: &Path) -> Self {
+        let config = profile.to_owned();
         let profile = profile.with_added_extension("views");
         Self {
+            config,
             workspaces: profile.join(endpoint_scope(endpoint)),
             profile,
         }

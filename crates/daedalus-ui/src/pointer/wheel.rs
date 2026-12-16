@@ -17,6 +17,8 @@ pub(super) enum ScrollTarget {
     Settings,
     Recipients,
     LocalApproval,
+    Feedback,
+    ReleaseNotes,
     WorkspaceRecent,
     CloseGroup,
     WorktreeCheckouts,
@@ -85,6 +87,28 @@ impl DaedalusApp {
     ) {
         let scale = metrics.map_or(1., |metrics| metrics.scale_factor);
         match overlay {
+            ActiveOverlay::Feedback => {
+                let steps = self
+                    .wheel_scroll
+                    .steps(ScrollTarget::Feedback, delta, 19. * scale);
+                if steps != 0
+                    && let (Some(m), Some(draft)) = (metrics, &mut self.state.feedback)
+                {
+                    let layout = daedalus_ui::state::feedback::Layout::new(
+                        m.size.width as f32,
+                        m.size.height as f32,
+                        scale,
+                    );
+                    draft.move_rows(&layout, steps.saturating_neg(), false);
+                    self.request_redraw();
+                }
+            }
+            ActiveOverlay::ReleaseNotes => {
+                let steps = self
+                    .wheel_scroll
+                    .steps(ScrollTarget::ReleaseNotes, delta, 19. * scale);
+                self.navigate_release_notes(Some(steps.saturating_neg()));
+            }
             ActiveOverlay::LocalAction => {
                 let steps =
                     self.wheel_scroll

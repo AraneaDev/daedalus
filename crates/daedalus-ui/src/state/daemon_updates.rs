@@ -135,17 +135,31 @@ impl AppState {
 pub(super) const MAX_EXTERNAL_STATUSES: usize = 16;
 
 fn upsert_external_status(statuses: &mut Vec<ExternalStatus>, status: ExternalStatus) {
-    if let Some(pos) = statuses
-        .iter()
-        .position(|existing| existing.source == status.source)
-    {
+    let scoped = status.sequence.is_some();
+    let clearing = status.label.trim().is_empty();
+    if let Some(pos) = statuses.iter().position(|existing| {
+        existing.source == status.source
+            && existing.pane_id == status.pane_id
+            && existing.sequence.is_some() == scoped
+    }) {
+        let previous = statuses[pos].sequence;
+        // Expiry removes the current sequence. A fresh publish must advance it.
+        if scoped && (previous > status.sequence || (!clearing && previous == status.sequence)) {
+            return;
+        }
         statuses.remove(pos);
     }
-    if status.label.trim().is_empty() {
+    if clearing {
         return;
     }
-    if statuses.len() >= MAX_EXTERNAL_STATUSES {
-        statuses.remove(0);
+    let mut peers = statuses
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.sequence.is_some() == scoped);
+    if let Some((oldest, _)) = peers.next()
+        && peers.count() >= MAX_EXTERNAL_STATUSES - 1
+    {
+        statuses.remove(oldest);
     }
     statuses.push(status);
 }

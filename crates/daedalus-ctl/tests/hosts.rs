@@ -214,6 +214,10 @@ async fn fake_ssh() {
     )
     .await
     .unwrap();
+
+    // A real SSH tunnel stays alive until the client tears it down. Exiting
+    // here races that cleanup and can interrupt the test process's exit hooks.
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
 }
 
 #[test]

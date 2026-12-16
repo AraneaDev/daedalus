@@ -11,12 +11,13 @@ try {
   previous = new Map(JSON.parse(storageGet(sessionStorage, receiptKey)));
 } catch { /* Ignore damaged session data. */ }
 
-for (const state of ["blocked", "done"]) {
+for (const state of ["blocked", "done", "custom"]) {
   const toggle = byId("alert-" + state);
   const preference = "daedalus.inbox.alert." + state;
   function apply(value) {
     toggle.checked = value !== "false";
     if (!toggle.checked) {
+      if (state === "custom") byId("custom-alerts").replaceChildren();
       for (const row of [...notices.children]) if (row.dataset.state === state) row.remove();
     }
   }
@@ -77,4 +78,35 @@ export function syncAlerts(workspaces, items, activate) {
 
 export function clearAlerts() {
   notices.replaceChildren();
+}
+
+const delivered = new Set();
+const recent = [];
+
+export function showCustomAlert({ event_id, title, body, corner, sound }) {
+  if (delivered.has(event_id)) return true;
+  const now = performance.now();
+  while (recent.length && recent[0] <= now - 10000) recent.shift();
+  if (!byId("alert-custom").checked || recent.length >= 4) return false;
+
+  const container = byId("custom-alerts");
+  let stack = container.querySelector('[data-corner="' + corner + '"]');
+  if (!stack) {
+    stack = element("div");
+    stack.dataset.corner = corner;
+    container.append(stack);
+  }
+  const row = element("article");
+  row.append(button("Dismiss", () => row.remove()), element("strong", title), element("span", body));
+  stack.prepend(row);
+  stack.scrollTop = 0;
+  setTimeout(() => row.remove(), 15000);
+  delivered.add(event_id);
+  if (delivered.size > 256) delivered.delete(delivered.values().next().value);
+  recent.push(now);
+  const played = sound !== false && playAlert();
+  if (sound === true && !played) {
+    row.append(element("div", "Sound unavailable"));
+  }
+  return true;
 }

@@ -114,6 +114,7 @@ pub struct GpuRenderer {
     presented_recap: PresentedRecap,
     find_query_presented: bool,
     capture: capture::Capture,
+    images: inline_image::Images,
 }
 
 impl GpuRenderer {
@@ -232,6 +233,7 @@ impl GpuRenderer {
             presented_recap: PresentedRecap::default(),
             find_query_presented: false,
             capture: capture::Capture::default(),
+            images: inline_image::Images::default(),
         })
     }
 
@@ -298,6 +300,23 @@ impl GpuRenderer {
         self.text_renderer.local_prompt_scroll_limit
     }
 
+    pub fn release_notes_limit(&self) -> Option<usize> {
+        self.text_renderer.release_notes_limit
+    }
+
+    pub fn clear_inline_images(&mut self) {
+        self.images = inline_image::Images::default();
+    }
+
+    /// Consume an expired deadline once, until the next render sets a new one.
+    pub fn image_deadline(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let next = self.images.deadline?;
+        if next <= now {
+            self.images.deadline = None;
+        }
+        Some(next)
+    }
+
     pub fn render(
         &mut self,
         state: &AppState,
@@ -326,7 +345,11 @@ impl GpuRenderer {
             &self.theme,
             (screen_w, screen_h),
             self.scale_factor,
-            cell_size,
+            inline_image::Frame {
+                cell: cell_size,
+                images: &mut self.images,
+                now: std::time::Instant::now(),
+            },
             cards.as_ref(),
         );
         self.find_query_presented = false;
@@ -361,7 +384,10 @@ impl GpuRenderer {
         let (frame, suboptimal) = match acquired {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Occluded => return Ok(FrameStatus::Occluded),
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                self.clear_inline_images();
+                return Ok(FrameStatus::Occluded);
+            }
             wgpu::CurrentSurfaceTexture::Timeout => return Err(RenderError::Timeout),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 return Err(RenderError::Reconfigure);
@@ -428,14 +454,20 @@ impl GpuRenderer {
             if total_quad_count > base_quad_count || state.has_input_overlay() {
                 self.quad_pipeline
                     .render_range(&mut render_pass, base_quad_count..total_quad_count);
-                self.text_renderer.render_modal(&mut render_pass);
+                return self.text_renderer.render_modal(&mut render_pass);
             }
+            false
         };
-        draw(&mut encoder, &view);
+        let modal_drawn = draw(&mut encoder, &view);
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
         self.capture
-            .draw_pending(&self.device, &self.queue, &self.config, draw);
+            .draw_pending(&self.device, &self.queue, &self.config, |encoder, view| {
+                draw(encoder, view);
+            });
+        if !modal_drawn {
+            self.text_renderer.release_notes_limit = None;
+        }
         self.find_query_presented = true;
         self.text_renderer
             .publish_recap(&mut self.presented_recap, state);
@@ -855,6 +887,8 @@ pub(crate) mod tests {
             ];
             ws.external_statuses = vec![
                 ExternalStatus {
+                    pane_id: None,
+                    sequence: None,
                     source: "ignored-oldest".to_string(),
                     level: StatusLevel::Info,
                     label: "old".to_string(),
@@ -862,6 +896,8 @@ pub(crate) mod tests {
                     updated_at_ms: 1,
                 },
                 ExternalStatus {
+                    pane_id: None,
+                    sequence: None,
                     source: "phrourion".to_string(),
                     level: StatusLevel::Warn,
                     label: "3 dirty".to_string(),
@@ -869,6 +905,8 @@ pub(crate) mod tests {
                     updated_at_ms: 2,
                 },
                 ExternalStatus {
+                    pane_id: None,
+                    sequence: None,
                     source: "cassandra".to_string(),
                     level: StatusLevel::Error,
                     label: "retry".to_string(),

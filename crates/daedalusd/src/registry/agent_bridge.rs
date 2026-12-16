@@ -1,6 +1,6 @@
 use super::{PaneHandle, PaneRole, PaneStatus, ProtoError, Registry, WorkspaceId};
 use crate::agent_bus::{Feed, PaneAvailability, TeamOp, TeamOpReply};
-use crate::agent_nudge::{Nudges, PaneView, is_idle};
+use crate::agent_nudge::{BriefLaunch, Nudges, PaneView, is_idle};
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions::DefaultAgent;
 use daedalus_proto::agent_bus::{ApprovalMode, Reply, Request};
@@ -47,7 +47,10 @@ impl Registry {
                 pane,
                 deliver_brief: true,
                 ..
-            } => Some(*pane),
+            } if panes.online.contains(pane) => Some((
+                *pane,
+                self.get_pane(*pane).await?.launch_generation().await?,
+            )),
             _ => None,
         };
         let reader = match &request {
@@ -68,7 +71,7 @@ impl Registry {
                 nudges.inbox_read(id, name);
             }
             if let (
-                Some(pane),
+                Some((pane, generation)),
                 Reply::Updated {
                     joined_as: Some(name),
                     brief: Some(brief),
@@ -76,7 +79,16 @@ impl Registry {
                 },
             ) = (brief_pane, &reply)
             {
-                nudges.queue_brief(id, name, pane, brief.clone());
+                nudges.queue_brief(
+                    id,
+                    name,
+                    pane,
+                    brief.clone(),
+                    BriefLaunch {
+                        generation,
+                        input: Default::default(),
+                    },
+                );
             }
         });
         drop(lifecycle);
@@ -158,7 +170,26 @@ impl Registry {
         id: WorkspaceId,
         name: &str,
     ) -> Result<Option<(PaneHandle, PaneView)>, ProtoError> {
-        let Reply::Board(board) = self.agent_bus(id, Request::Board).await? else {
+        Ok(self
+            .lock_agent_nudge_target(id, name)
+            .await?
+            .map(|(handle, view, _)| (handle, view)))
+    }
+
+    /// Keep a leave, rejoin or pane move from racing the bounded PTY write.
+    /// Drop this guard before waiting for a program's paste delay.
+    pub(crate) async fn lock_agent_nudge_target(
+        &self,
+        id: WorkspaceId,
+        name: &str,
+    ) -> Result<Option<(PaneHandle, PaneView, tokio::sync::OwnedMutexGuard<()>)>, ProtoError> {
+        let lifecycle = self.lock_workspace_lifecycle(id).await?;
+        let (panes, _) = self.agent_pane_availability(id).await?;
+        let (Reply::Board(board), _, _, lifecycle) = self
+            .agent_bus
+            .request(id, Request::Board, None, panes, lifecycle)
+            .await?
+        else {
             return Err(ProtoError::Internal("Expected an agent board".into()));
         };
         let Some(member) = board
@@ -181,6 +212,10 @@ impl Registry {
             return Ok(None);
         };
         let view = PaneView {
+            generation: handle.launch_generation().await?,
+            generic: summary.launch_preset.as_deref() == Some("generic"),
+            program: summary.program_status.map(|s| s.state),
+            last_output: activity.last_output,
             pane: member.pane,
             idle: is_idle(activity.agent_state)
                 && summary
@@ -190,7 +225,7 @@ impl Registry {
             nudges: member.nudges,
             client_known: agent_client(summary.launch_preset.as_deref()).is_some(),
         };
-        Ok(Some((handle, view)))
+        Ok(Some((handle, view, lifecycle)))
     }
 
     /// Puts "Brief not delivered" on the timeline, so the board can offer the text to copy.

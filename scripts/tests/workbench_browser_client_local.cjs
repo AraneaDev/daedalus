@@ -236,3 +236,143 @@ test("browser approval requires activation and handles clipboard, TOML, links an
   assert(!(await sessions()).find((item) => item.session_id === session.session_id).capabilities.includes("pane.view"));
   assert.deepEqual(errors, []);
 });
+
+async function interactiveViewer(t) {
+  const launch = await daemon(t);
+  const browser = await chromium.launch({ executablePath: process.env.DAEDALUS_CHROMIUM });
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const other = await page.context().newPage();
+  page.setDefaultTimeout(5000);
+  await other.goto(launch.href);
+  let pending;
+  const commands = [];
+  await page.route("**/api/v2/client/register", (route) =>
+    route.fulfill({ json: { credential: "test-tab", poll_viewer: true, poll_interactive: true } }));
+  await page.route("**/api/v2/client/command", (route) => {
+    const command = route.request().postDataJSON();
+    if (command.command === "poll_interactive") {
+      const value = pending ?? null;
+      pending = null;
+      return route.fulfill({ json: { value } });
+    }
+    commands.push(command);
+    return route.fulfill({ json: {} });
+  });
+  await page.goto(launch.href);
+  async function send(request, expires_in_ms = 5000) {
+    const approval_id = randomUUID();
+    pending = { request, approval_id, expires_in_ms };
+    await page.waitForResponse((response) => response.url().endsWith("/client/command") &&
+      response.request().postDataJSON().command === "finish", { timeout: 5000 });
+    const [begin, finish] = commands.splice(0);
+    assert.deepEqual(begin, { command: "begin", approval_id });
+    assert.equal(finish.approval_id, approval_id);
+    return finish.outcome;
+  }
+  return { page, other, send };
+}
+
+test("custom_alert_once keeps notifications private and separate from the inbox", async (t) => {
+  const { page, other, send } = await interactiveViewer(t);
+  await page.evaluate(() => { window.AudioContext = undefined; });
+  const request = { action: "notification.show", event_id: "one", title: "Build", body: "<b>Ready</b>", corner: "top-left", sound: true };
+  const failed = { state: "failed", result: "unavailable" };
+  assert.deepEqual(await send(request, 0), failed);
+  assert.deepEqual(await send({ ...request, title: "bad\u202e" }), failed);
+  assert.deepEqual(await send({ ...request, title: "é".repeat(65) }), failed);
+  assert.equal((await send(request)).state, "completed");
+  assert.equal((await send(request)).state, "completed");
+  const alerts = page.locator('#custom-alerts [data-corner="top-left"] article');
+  assert.equal(await alerts.count(), 1);
+  assert.match(await alerts.innerText(), /<b>Ready<\/b>/);
+  assert.match(await alerts.innerText(), /Sound unavailable/);
+  assert.equal(await page.locator("#inbox-alerts > *").count(), 0);
+  assert.equal(await other.locator("#custom-alerts article").count(), 0);
+  await alerts.getByRole("button", { name: "Dismiss" }).click();
+  await page.evaluate(() => document.getElementById("alert-custom").click());
+  assert.equal(await page.locator("#custom-alerts article").count(), 0);
+  assert.deepEqual(await send({ ...request, event_id: "muted" }), failed);
+  await page.evaluate(() => document.getElementById("alert-custom").click());
+  await page.evaluate(() => {
+    window.AudioContext = class {
+      constructor() { throw new Error("Audio denied"); }
+    };
+  });
+  assert.equal((await send({ ...request, event_id: "denied" })).state, "completed");
+  assert.match(await alerts.first().innerText(), /Sound unavailable/);
+  await page.evaluate(() => {
+    window.AudioContext = class {
+      state = "suspended";
+      createOscillator() { window.queuedAudio = true; }
+    };
+  });
+  assert.equal((await send({ ...request, event_id: "suspended" })).state, "completed");
+  assert.match(await alerts.first().innerText(), /Sound unavailable/);
+  assert.equal(await page.evaluate(() => window.queuedAudio), undefined);
+  assert.equal((await send({ ...request, event_id: "quiet", sound: false })).state, "completed");
+  assert.doesNotMatch(await alerts.first().innerText(), /Sound unavailable/);
+  assert.deepEqual(await send({ ...request, event_id: "limited" }), failed);
+});
+
+test("feedback_draft_review requires a trusted handoff to the fixed destination", async (t) => {
+  const { page, other, send } = await interactiveViewer(t);
+  await page.evaluate(() => {
+    window.effects = [];
+    window.open = () => ({ location: { replace: (url) => window.effects.push(["open", url]) } });
+    navigator.clipboard.writeText = async (text) => window.effects.push(["copy", text]);
+  });
+  const effects = () => page.evaluate(() => window.effects);
+  const request = { action: "feedback.draft", origin: "agent", text: "https://invalid.example/\n\t<script>bad()</script>" };
+  const dialog = page.locator("#feedback-draft");
+  const input = dialog.locator("#feedback-text");
+  assert.equal((await send(request)).state, "completed");
+  assert.match(await dialog.innerText(), /agent/i);
+  assert.equal(await input.inputValue(), request.text);
+  assert.equal(await other.locator("#feedback-text").inputValue(), "");
+  await dialog.getByText("Copy and open GitHub").evaluate((node) => node.click());
+  await dialog.getByText("Cancel").click();
+  assert.deepEqual(await effects(), []);
+  assert.equal((await send({ ...request, origin: "person" })).state, "completed");
+  assert.match(await dialog.innerText(), /Requester marked this draft as personal/);
+  await input.fill("Reviewed");
+  await dialog.getByText("Copy and open GitHub").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(await effects(), [["copy", "Reviewed"], ["open", "https://github.com/AraneaDev/daedalus/issues/new"]]);
+  await page.waitForFunction(() => document.getElementById("feedback-text").value === "");
+  assert.equal((await send(request)).state, "completed");
+  await input.fill("Private copy");
+  await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual((await effects()).slice(2), [["copy", "Private copy"]]);
+});
+
+test("feedback_draft_review cancellation invalidates delayed clipboard handoffs", async (t) => {
+  const { page, send } = await interactiveViewer(t);
+  await page.evaluate(() => {
+    window.opens = 0;
+    window.open = () => { window.opens++; };
+    window.pendingWrites = [];
+    navigator.clipboard.writeText = () => new Promise((resolve) => window.pendingWrites.push(resolve));
+  });
+  const dialog = page.locator("#feedback-draft");
+  const input = dialog.locator("#feedback-text");
+  const request = { action: "feedback.draft", origin: "agent", text: "First" };
+  assert.equal((await send(request)).state, "completed");
+  await dialog.getByText("Copy and open GitHub").click();
+  await dialog.getByText("Cancel").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal((await send({ ...request, text: "Second" })).state, "completed");
+  await dialog.getByText("Copy and open GitHub").click();
+  await page.evaluate(() => window.pendingWrites.shift()());
+  assert.equal(await page.evaluate(() => window.opens), 0);
+  assert.equal(await input.inputValue(), "Second");
+  assert.equal(await input.isEditable(), false);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.evaluate(() => window.pendingWrites.shift()());
+  assert.equal(await page.evaluate(() => window.opens), 0);
+  assert.equal((await send(request)).state, "completed");
+  assert.equal(await input.isEditable(), true);
+});

@@ -16,6 +16,9 @@ use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
 mod commands;
+mod dispatch;
+use daedalus_proto::ObservedTurn;
+use dispatch::Dispatch;
 #[cfg(target_os = "linux")]
 pub mod live;
 mod output;
@@ -102,7 +105,27 @@ fn pane_is_live(status: PaneStatus, observed_exit: bool) -> bool {
 
 #[derive(Debug)]
 enum PaneCmd {
+    Dispatch {
+        generation: Option<Uuid>,
+        request: Dispatch,
+        reply: oneshot::Sender<Result<(), ProtoError>>,
+    },
+    Generation {
+        reply: oneshot::Sender<Result<Uuid, ProtoError>>,
+    },
+    WaitingForPasteEcho {
+        reply: oneshot::Sender<Result<bool, ProtoError>>,
+    },
+    ShellGeneration {
+        generation: Uuid,
+        reply: oneshot::Sender<Result<bool, ProtoError>>,
+    },
+    ObservedTurn {
+        turn: Uuid,
+        reply: oneshot::Sender<Result<ObservedTurn, ProtoError>>,
+    },
     GuardedInput {
+        require_observed: bool,
         turn: Uuid,
         expected: AgentState,
         text: String,
@@ -200,16 +223,22 @@ enum PtyOutput {
     Closed,
 }
 
-fn read_pty_output(reader: &mut impl Read, tx: mpsc::Sender<PtyOutput>) {
+fn read_pty_output(
+    reader: &mut impl Read,
+    tx: mpsc::Sender<PtyOutput>,
+    unread: Arc<std::sync::atomic::AtomicUsize>,
+) {
     let mut buf = [0u8; 4096];
     loop {
         match reader.read(&mut buf) {
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Ok(0) | Err(_) => {
+                unread.fetch_add(1, std::sync::atomic::Ordering::Release);
                 let _ = tx.blocking_send(PtyOutput::Closed);
                 return;
             }
             Ok(n) if !tx.is_closed() => {
+                unread.fetch_add(1, std::sync::atomic::Ordering::Release);
                 let _ = tx.blocking_send(PtyOutput::Bytes(buf[..n].to_vec()));
             }
             // ClosePseudoConsole can wait for pending output to be read. Keep
@@ -241,6 +270,7 @@ fn conpty_reader(mut reader: impl Read, writer: mpsc::OwnedPermit<WriteRequest>)
         // this request, leaving all subsequent replies to the VT engine.
         let (reply, _) = oneshot::channel();
         writer.send(WriteRequest {
+            proof: None,
             written: None,
             data: b"\x1b[1;1R".to_vec(),
             reply,
@@ -251,6 +281,7 @@ fn conpty_reader(mut reader: impl Read, writer: mpsc::OwnedPermit<WriteRequest>)
 }
 
 struct WriteRequest {
+    proof: Option<(dispatch::Proof, oneshot::Sender<()>)>,
     written: Option<Arc<std::sync::atomic::AtomicBool>>,
     data: Vec<u8>,
     reply: oneshot::Sender<Result<(), ProtoError>>,
@@ -335,6 +366,9 @@ impl PaneHandle {
         tokio::spawn(async move {
             while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
+                    PaneCmd::Generation { reply } => {
+                        let _ = reply.send(Ok(summary.id.0));
+                    }
                     PaneCmd::GetSummary { reply } => {
                         summary.status = status();
                         let _ = reply.send((summary.clone(), true));
@@ -402,6 +436,8 @@ impl PaneHandle {
         } = spawned;
         let monitor_root = proc_handle.root_pid().map(MonitorRoot::new);
 
+        let unread = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let queued = unread.clone();
         #[cfg(windows)]
         let startup_writer = write_tx
             .clone()
@@ -413,7 +449,7 @@ impl PaneHandle {
                 #[cfg(windows)]
                 let reader = conpty_reader(reader, startup_writer);
                 let mut reader = reader;
-                read_pty_output(&mut reader, pty_tx);
+                read_pty_output(&mut reader, pty_tx, queued);
             })
             .expect("failed to spawn PTY reader thread");
 
@@ -421,11 +457,24 @@ impl PaneHandle {
             .name(format!("pty-writer-{}", pane_id.short()))
             .spawn(move || {
                 while let Some(WriteRequest {
+                    proof,
                     data,
                     reply,
                     written,
                 }) = write_rx.blocking_recv()
                 {
+                    if let Some((proof, accepted)) = proof
+                        && (reply.is_closed()
+                            || proof.verify().is_err()
+                            || accepted.send(()).is_err())
+                    {
+                        // No byte was written. Preserve the prior guard and launch.
+                        if let Some(written) = written {
+                            written.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        let _ = reply.send(Err(dispatch::rejected()));
+                        continue;
+                    }
                     let res = writer
                         .write_all(&data)
                         .and_then(|_| writer.flush())
@@ -454,6 +503,7 @@ impl PaneHandle {
             event_tx,
             journal,
         );
+        output.observations.unread = unread;
         let exit = output.exit.clone();
         output.runner_completions = runner_completions;
         if let (Some(detector), Some((argv, _))) = (&mut output.detector, &command_launch) {
@@ -469,7 +519,14 @@ impl PaneHandle {
         tokio::spawn(run_pane_actor(
             direct,
             output,
-            PaneCommands::new(master, write_tx, launch_preset, size, monitor_root.clone()),
+            PaneCommands::new(
+                master,
+                write_tx,
+                launch_preset,
+                size,
+                monitor_root.clone(),
+                direct,
+            ),
             writer_handle,
             proc_handle,
             pty_rx,
@@ -633,6 +690,7 @@ impl PaneHandle {
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
             .send(PaneCmd::GuardedInput {
+                require_observed: expand_turn,
                 turn,
                 expected,
                 text,
@@ -950,7 +1008,16 @@ async fn run_pane_actor(
         tokio::select! {
             maybe_out = next_pty_output(&mut pty_rx, child_exit.map(|(_, deadline)| deadline)), if pty_open => {
                 match maybe_out {
-                    Some(PtyOutput::Bytes(bytes)) => output.feed(&bytes, &commands.write_tx),
+                    Some(PtyOutput::Bytes(bytes)) => {
+                        let prompt = output.tracker.prompt_revision();
+                        output.feed(&bytes, &commands.write_tx);
+                        if !direct && output.tracker.prompt_revision() != prompt {
+                            commands.prompt_started(&mut output);
+                        } else if !direct {
+                            commands.bind_ready_alias(&output);
+                        }
+                        output.observations.unread.fetch_sub(1, std::sync::atomic::Ordering::Release);
+                    },
                     Some(PtyOutput::Closed) | None => {
                         pty_open = false;
                         commands.retire_monitor_root();
@@ -965,10 +1032,7 @@ async fn run_pane_actor(
                 if role==PaneRole::Runner && pty_open {
                     output.tick_runner_metadata();
                 }
-                if let Some(detector) = output.detector.as_mut() {
-                    let state = detector.observe_tick(Instant::now());
-                    output.publish_status(state);
-                }
+                output.tick_agent(Instant::now());
             }
             _ = async {
                 #[cfg(windows)]

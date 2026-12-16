@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorKind {
+    Brief(String),
     Join(PaneId),
     Reconnect(String),
     Rebind {
@@ -84,6 +85,7 @@ impl EditorKind {
             Self::Reconnect(_) | Self::Rebind { .. } => {
                 daedalus_proto::board_copy::RECONNECT_PARTICIPANT
             }
+            Self::Brief(_) => "Edit brief",
             Self::Dispatch => "Dispatch task",
             Self::Finish { .. } => "Report result",
             Self::NewGoal => "New goal",
@@ -106,11 +108,13 @@ pub enum Field {
     Result,
     Note,
     Reason,
+    Brief,
 }
 
 impl Field {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Brief => "Brief",
             Self::Name => "Name",
             Self::From => "From",
             Self::To => "To",
@@ -140,6 +144,7 @@ impl Field {
                 | Self::Result
                 | Self::Note
                 | Self::Reason
+                | Self::Brief
         )
     }
 
@@ -165,6 +170,7 @@ impl Field {
             Self::Result => 6,
             Self::Note => 7,
             Self::Reason => 8,
+            Self::Brief => 9,
         }
     }
 }
@@ -175,7 +181,7 @@ pub struct Editor {
     pub kind: EditorKind,
     pub goal_parent: Option<Uuid>,
     pub goal_submitted: bool,
-    values: [String; 9],
+    values: [String; 10],
     pub plan_lead: String,
     pub plan_lead_open: bool,
     pub plan_team: Vec<String>,
@@ -187,14 +193,17 @@ pub struct Editor {
     pub context: Option<String>,
     pub open_participant_picker: Option<Field>,
     original_artifacts: Option<Vec<String>>,
-    preview_lines_from_end: [usize; 9],
-    cursors: [LineCursor; 9],
+    preview_lines_from_end: [usize; 10],
+    cursors: [LineCursor; 10],
     pub error: Option<String>,
 }
 
 impl Editor {
     pub fn new(kind: EditorKind, board: &Board) -> Self {
         let mut values = std::array::from_fn(|_| String::new());
+        if let EditorKind::Brief(brief) = &kind {
+            values[Field::Brief.slot()] = brief.clone();
+        }
         if kind.has_participant_picker(Field::To) {
             values[Field::From.slot()] = board
                 .orchestrator
@@ -239,7 +248,7 @@ impl Editor {
             context: None,
             open_participant_picker: None,
             original_artifacts: None,
-            preview_lines_from_end: [0; 9],
+            preview_lines_from_end: [0; 10],
             cursors,
             error: None,
         }
@@ -303,6 +312,7 @@ impl Editor {
     pub fn fields(&self) -> &'static [Field] {
         use Field::*;
         match self.kind {
+            EditorKind::Brief(_) => &[Brief],
             EditorKind::Join(_) => &[Name],
             EditorKind::Reconnect(_) | EditorKind::Rebind { .. } => &[],
             EditorKind::Dispatch => &[To, Goal, DoneWhen, Artifacts],
@@ -446,6 +456,9 @@ impl Editor {
 
     pub fn request(&self) -> Result<Request, String> {
         let request = match &self.kind {
+            EditorKind::Brief(_) => {
+                return Err("Copy the brief and paste it into the intended terminal.".into());
+            }
             EditorKind::Join(pane) => Request::Join {
                 name: self.required(Field::Name)?,
                 pane: *pane,

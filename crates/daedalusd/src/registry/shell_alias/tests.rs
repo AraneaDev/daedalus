@@ -1,0 +1,268 @@
+use super::*;
+
+#[test]
+fn shell_agent_alias_quotes_literal_arguments_and_rejects_terminal_controls() {
+    let line = command_line(&["exec".into(), "a'b".into(), "$(exit)".into(), "".into()]).unwrap();
+    assert_eq!(line, r#"'/usr/bin/env' '--' 'exec' 'a'\''b' '$(exit)' ''"#);
+    for arg in ["\r", "\n", "\x1b", "\t", "\0"] {
+        assert!(command_line(&["app".into(), arg.into()]).is_err());
+    }
+    for program in ["", "A=B", "--help", "-"] {
+        assert!(command_line(&[program.into()]).is_err());
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod live {
+    use super::*;
+    use crate::persistence::StateStore;
+    use crate::shell_integration::ShellIntegration;
+    use crate::supervisor::{IsolationMode, Supervisor};
+    use daedalus_proto::{PaneRole, WorkspaceId};
+    use std::collections::HashMap;
+    use tempfile::TempDir;
+
+    struct Fixture {
+        registry: Registry,
+        source: WorkspaceId,
+        destination: WorkspaceId,
+        dir: TempDir,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let registry = Registry::new_with_state_store(
+                Supervisor::with_mode(IsolationMode::PgidFallback),
+                ShellIntegration::prepare(root).unwrap(),
+                tokio::sync::broadcast::channel(64).0,
+                Some(StateStore::new(root.join("private/state.json"))),
+            );
+            std::fs::write(root.join(".bashrc"), "PS1='fixture_ready> '\n").unwrap();
+            let create = |name: &str| {
+                registry.create_workspace(name.to_owned(), root.into(), HashMap::new())
+            };
+            let source = create("source").await.unwrap().id;
+            let destination = create("destination").await.unwrap().id;
+            Self {
+                registry,
+                source,
+                destination,
+                dir,
+            }
+        }
+
+        async fn shell(&self) -> PaneHandle {
+            let pane = self
+                .registry
+                .spawn_pane(
+                    self.source,
+                    PaneRole::Agent,
+                    None,
+                    Some("/bin/bash".into()),
+                    100,
+                    24,
+                    HashMap::from([("HOME".into(), self.dir.path().display().to_string())]),
+                )
+                .await
+                .unwrap();
+            let handle = self.registry.get_pane(pane.id).await.unwrap();
+            timeout(Duration::from_secs(5), async {
+                loop {
+                    let screen = handle.snapshot().await.unwrap();
+                    if screen.rows_data.iter().any(|row| {
+                        row.cells
+                            .iter()
+                            .map(|c| c.text.as_str())
+                            .collect::<String>()
+                            .contains("fixture_ready>")
+                    }) {
+                        break;
+                    }
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            handle
+        }
+
+        async fn launch(
+            &self,
+            pane: PaneId,
+            script: &str,
+            budget: u64,
+        ) -> Result<ResponsePayload, ProtoError> {
+            self.registry
+                .start_shell_agent(
+                    pane,
+                    "review".into(),
+                    vec!["/bin/sh".into(), "-c".into(), script.into()],
+                    budget,
+                )
+                .await
+        }
+    }
+
+    const READY: &str = r"printf '\033]7501;state=idle\007'; read x; :";
+
+    #[tokio::test]
+    async fn shell_agent_alias_follows_move_expires_on_exit_and_rejects_stale_input() {
+        let f = Fixture::new().await;
+        let pane = f.shell().await;
+        let other = f.shell().await;
+        let reg = &f.registry;
+        let launched = f.launch(pane.id(), READY, 3000).await.unwrap();
+        let ResponsePayload::ShellAgent { generation, .. } = launched else {
+            panic!()
+        };
+        assert!(
+            matches!(f.launch(other.id(), READY, 3000).await, Err(ProtoError::InvalidRequest(s)) if s.contains("already in use"))
+        );
+        reg.move_pane(f.source, pane.id(), 0, f.destination, 0)
+            .await
+            .unwrap();
+        assert_eq!(reg.resolve_shell_agent("review").await.unwrap(), launched);
+        assert_eq!(pane.workspace_id(), f.destination);
+        pane.send_input(b"\r".to_vec()).await.unwrap();
+        timeout(Duration::from_secs(3), async {
+            while reg.resolve_shell_agent("review").await.is_ok() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            pane.send_observed(AgentState::Idle, "stale".into(), vec![], Some(generation))
+                .await
+                .is_err()
+        );
+        f.launch(other.id(), READY, 3000).await.unwrap();
+        assert_eq!(reg.panes.read().await.len(), 2);
+        reg.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn shell_agent_alias_refuses_draft_unknown_prompt_busy_and_failed_startup() {
+        let f = Fixture::new().await;
+        let draft = f.shell().await;
+        draft.send_input(b"unfinished".to_vec()).await.unwrap();
+        assert!(f.launch(draft.id(), READY, 500).await.is_err());
+        let direct = f
+            .registry
+            .spawn_pane(
+                f.source,
+                PaneRole::Agent,
+                Some(vec!["/bin/cat".into()]),
+                None,
+                80,
+                24,
+                HashMap::new(),
+            )
+            .await
+            .unwrap();
+        assert!(f.launch(direct.id, READY, 500).await.is_err());
+        let blocked = f.shell().await;
+        let script = r"printf '\033]7501;state=blocked:kind=permission:msg=eWVz\007'; read x; :";
+        assert!(
+            matches!(f.launch(blocked.id(), script, 3000).await, Err(ProtoError::InvalidRequest(s)) if s.contains("blocked"))
+        );
+        assert!(f.launch(blocked.id(), READY, 500).await.is_err());
+        let silent = f.shell().await;
+        assert!(
+            matches!(f.launch(silent.id(), "read x; :", 250).await, Err(ProtoError::InvalidRequest(s)) if s.contains("timed out"))
+        );
+        assert!(f.registry.resolve_shell_agent("review").await.is_err());
+        f.registry.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn shell_agent_alias_pending_is_private_and_cancelled_start_frees_name() {
+        let f = Fixture::new().await;
+        let pending = f.shell().await;
+        let other = f.shell().await;
+        let mut launch = Box::pin(f.launch(pending.id(), "read x; :", 5000));
+        let reg = &f.registry;
+        let wait_live = async {
+            loop {
+                let binding = reg
+                    .shell_aliases
+                    .lock()
+                    .await
+                    .get("review")
+                    .map(|entry| entry.binding);
+                if let Some(binding) = binding
+                    && pending.shell_generation(binding.generation).await.unwrap()
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result = &mut launch => panic!("unexpected startup result {result:?}"),
+            () = wait_live => {}
+        }
+        assert!(reg.resolve_shell_agent("review").await.is_err());
+        assert!(
+            matches!(f.launch(other.id(), READY, 1000).await, Err(ProtoError::InvalidRequest(s)) if s.contains("already in use"))
+        );
+        drop(launch);
+        f.launch(other.id(), READY, 3000).await.unwrap();
+        reg.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn shell_agent_alias_timeout_includes_reservation_before_submission() {
+        let f = Fixture::new().await;
+        let pane = f.shell().await;
+        let lock = f.registry.shell_aliases.lock().await;
+        let result = timeout(Duration::from_secs(2), f.launch(pane.id(), READY, 30))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(result.to_string().contains("timed out"));
+        drop(lock);
+        assert!(f.registry.resolve_shell_agent("review").await.is_err());
+        f.launch(pane.id(), READY, 3000).await.unwrap();
+        f.registry.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn shell_agent_alias_rejects_replacement_before_first_ready_poll() {
+        let f = Fixture::new().await;
+        let pane = f.shell().await;
+        let script = r"printf '\033]7501;state=idle\007'; exec /bin/cat";
+        assert!(f.launch(pane.id(), script, 3000).await.is_err());
+        assert!(f.registry.resolve_shell_agent("review").await.is_err());
+        assert!(pane.exit_status().is_none());
+        f.registry.close_all().await;
+    }
+
+    #[tokio::test]
+    async fn shell_agent_alias_replacement_in_same_process_releases_alias() {
+        let f = Fixture::new().await;
+        let pane = f.shell().await;
+        let script = r"printf '\033]7501;state=idle\007'; read x; exec /bin/cat";
+        let launched = f.launch(pane.id(), script, 3000).await.unwrap();
+        let ResponsePayload::ShellAgent { generation, .. } = launched else {
+            panic!()
+        };
+        pane.send_input(b"\r".to_vec()).await.unwrap();
+        timeout(Duration::from_secs(3), async {
+            while f.registry.resolve_shell_agent("review").await.is_ok() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            pane.send_observed(AgentState::Idle, "stale".into(), vec![], Some(generation))
+                .await
+                .is_err()
+        );
+        assert!(pane.exit_status().is_none());
+        f.registry.close_all().await;
+    }
+}

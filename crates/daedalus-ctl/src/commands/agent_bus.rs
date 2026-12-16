@@ -20,6 +20,7 @@ use uuid::Uuid;
 mod helpers;
 mod me;
 mod plan;
+mod start;
 mod team;
 mod text;
 
@@ -66,6 +67,8 @@ enum Switch {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    /// Start a named program at an empty interactive shell prompt.
+    Start(start::Start),
     /// List approved helpers or wait for a group of them to finish.
     Helpers(helpers::Helpers),
     /// Coordinate an approved plan and exchange task handoff results.
@@ -314,6 +317,7 @@ impl Agent {
         // Short forms print text under `dae` and whenever a name was left for the pane to fill in.
         let text = |filled_in: bool| !json && (caller.dae || filled_in);
         let (target, request) = match self.action {
+            Action::Start(start) => return start.run(client, json).await,
             Action::Plan(plan) => return plan.run(client).await,
             Action::Helpers(options) => return options.run(client, caller, json).await,
             Action::Join {

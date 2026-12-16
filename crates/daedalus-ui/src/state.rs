@@ -9,6 +9,7 @@ mod connection;
 mod daemon_updates;
 mod dialogs;
 mod failures;
+pub mod feedback;
 pub mod inbox;
 pub(crate) mod line_cursor;
 mod membership;
@@ -29,9 +30,9 @@ pub use activity::WorkspaceActivityRow;
 pub use dialogs::{
     ActionPaletteState, AgentPickerChoice, AgentReplacement, AutomationChoice,
     CloseTerminalModalState, CloseWorkspaceControl, CloseWorkspaceModalState, CommandGroup,
-    FileChoice, GlobalCommand, ImageUpload, MachineChoice, MachinePicker, PickerState,
-    RecoveryChoice, RuleKind, SessionAction, StopWorkspaceModalState, TerminalMenuAction,
-    WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
+    FileChoice, GlobalCommand, ImageUpload, LauncherChoice, MachineChoice, MachinePicker,
+    PickerState, RecoveryChoice, RuleKind, SessionAction, StopWorkspaceModalState,
+    TerminalMenuAction, WorkspaceLaunchAction, WorktreeControl, WorktreeModalState,
 };
 pub use search::{SearchControl, SearchState};
 pub use view::{
@@ -108,6 +109,8 @@ impl FailureRecipients {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveOverlay {
+    Feedback,
+    ReleaseNotes,
     FailureRecipients,
     SetupReview,
     WorkspaceForm,
@@ -144,9 +147,20 @@ pub struct TerminalTabScope {
     zoomed: bool,
 }
 
+#[derive(Debug)]
+pub struct ReleaseNotes {
+    /// Distinguish replays so delayed accessibility clicks cannot close a new dialog.
+    pub session: uuid::Uuid,
+    pub title: String,
+    pub text: String,
+    pub scroll: usize,
+    pub scroll_limit: usize,
+}
+
 /// Top-level UI application state shared between input handling, daemon bridge events, and rendering.
 #[derive(Debug)]
 pub struct AppState {
+    pub release_notes: Option<ReleaseNotes>,
     pub titles: HashMap<WorkspaceId, crate::view_preferences::DisplayTitles>,
     pub task_views: tasks::TaskViews,
     pub persistence_health: Option<daedalus_proto::PersistenceHealth>,
@@ -195,6 +209,7 @@ pub struct AppState {
     pub close_modal: CloseWorkspaceModalState,
     pub terminal_close_modal: CloseTerminalModalState,
     pub stop_workspace_modal: StopWorkspaceModalState,
+    pub feedback: Option<feedback::Draft>,
     pub local_prompt: LocalPromptView,
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
@@ -222,6 +237,7 @@ impl AppState {
                 self.local_prompt.prompt.is_some(),
                 ActiveOverlay::LocalAction,
             ),
+            (self.feedback.is_some(), ActiveOverlay::Feedback),
             (
                 self.failure_recipients.is_some(),
                 ActiveOverlay::FailureRecipients,
@@ -241,6 +257,7 @@ impl AppState {
                 self.stop_workspace_modal.target.is_some(),
                 ActiveOverlay::StopWorkspace,
             ),
+            (self.release_notes.is_some(), ActiveOverlay::ReleaseNotes),
             (self.search.is_some(), ActiveOverlay::Search),
         ]
         .into_iter()
@@ -319,6 +336,8 @@ impl AppState {
             close_modal: CloseWorkspaceModalState::default(),
             terminal_close_modal: CloseTerminalModalState::default(),
             stop_workspace_modal: StopWorkspaceModalState::default(),
+            feedback: None,
+            release_notes: None,
             local_prompt: LocalPromptView::default(),
             search: None,
             spawning_workspaces: HashSet::new(),

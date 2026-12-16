@@ -414,11 +414,33 @@ Review project instructions and arguments before starting a template. Enter **te
 the team role and choose **Codex**, or use
 `daedalus-ctl agent team add --role template-inspect --client codex`. Save the row in a shape to
 reuse it. Template names allow 1–23 letters, digits, underscores or dashes. Both text fields are
-single lines of up to 4096 bytes each. A template requires a direct Claude, Codex or Agy program
-matching the selected client. Its instructions and first task arrive together with the board brief
+single lines of up to 4096 bytes each. Choose the matching client for a direct
+Claude, Codex or Agy program. Its instructions and first task arrive together with the board brief
 once the new terminal is idle and quiet. A replacement terminal never receives the previous launch’s
 task. After two minutes the board offers the undelivered brief for copying. Ordinary roles keep
 their usual launch behavior.
+
+For a custom interactive program, choose an explicit readiness policy in
+`[[programs]]`. The program runs with its own arguments. For example, a program
+that reports idle status can use these settings.
+
+```toml
+[[programs]]
+id = "review-tool"
+icon = "R"
+argv = ["review-tool"]
+readiness = "status"
+submit_key = "enter"
+stop_key = "escape"
+paste_delay_ms = 250
+```
+
+Choose `status` for an explicit idle report, or `quiet` for a program that can
+safely receive a brief after ten quiet seconds. Submission accepts `enter` or
+`ctrl-j`. The stop key accepts `escape` or `ctrl-c`. The delay between pasting
+and submitting can range from 0 to 5000 milliseconds. Check the terminal after
+an interrupted delivery. Use **Edit brief** to review undelivered text and copy
+your revision without sending it or replacing the current message draft.
 
 ### Goal and extra agents
 

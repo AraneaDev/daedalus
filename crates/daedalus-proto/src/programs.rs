@@ -10,6 +10,66 @@ pub struct ProgramPreset {
     pub aliases: Vec<String>,
     pub icon: String,
     pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<ProgramReadiness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_key: Option<SubmitKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_key: Option<StopKey>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "paste_delay"
+    )]
+    pub paste_delay_ms: Option<u16>,
+}
+
+fn paste_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    let delay = Option::<u16>::deserialize(d)?;
+    if delay.is_some_and(|ms| ms > 5000) {
+        return Err(serde::de::Error::custom("paste_delay_ms must be 0–5000"));
+    }
+    Ok(delay)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProgramReadiness {
+    Status,
+    Quiet,
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubmitKey {
+    #[default]
+    Enter,
+    CtrlJ,
+}
+
+impl SubmitKey {
+    pub fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Enter => b"\r",
+            Self::CtrlJ => b"\n",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StopKey {
+    Escape,
+    CtrlC,
+}
+
+impl StopKey {
+    pub fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Escape => b"\x1b",
+            Self::CtrlC => b"\x03",
+        }
+    }
 }
 
 impl ProgramPreset {
@@ -19,6 +79,37 @@ impl ProgramPreset {
                 .aliases
                 .iter()
                 .any(|a| a.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Only an explicit readiness policy opts a custom executable into first-task delivery.
+    pub fn generic_agent(&self) -> bool {
+        let Some(program) = self.argv.first() else {
+            return false;
+        };
+        let file = program
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let stem = file.strip_suffix(".exe").unwrap_or(&file);
+        self.readiness.is_some()
+            && crate::agent_launch_preset(program).is_none()
+            && !matches!(
+                stem,
+                "" | "sh"
+                    | "bash"
+                    | "dash"
+                    | "zsh"
+                    | "fish"
+                    | "ksh"
+                    | "csh"
+                    | "tcsh"
+                    | "nu"
+                    | "cmd"
+                    | "powershell"
+                    | "pwsh"
+            )
     }
 
     pub fn assignment(&self) -> Assignment {

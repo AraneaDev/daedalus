@@ -80,10 +80,18 @@ pub fn workspace_publisher_statuses(workspace: &WorkspaceView) -> &[ExternalStat
     &workspace.external_statuses[workspace.external_statuses.len().saturating_sub(2)..]
 }
 
-pub fn workspace_publisher_detail(workspace: &WorkspaceView) -> Option<(&str, &str)> {
+pub fn status_scope_prefix(status: &ExternalStatus) -> String {
+    match status.pane_id {
+        Some(id) => format!("Pane {} · ", &id.0.to_string()[..8]),
+        None if status.sequence.is_some() => "Workspace · ".into(),
+        None => String::new(),
+    }
+}
+
+pub fn workspace_publisher_detail(workspace: &WorkspaceView) -> Option<(&ExternalStatus, &str)> {
     workspace.external_statuses.iter().rev().find_map(|status| {
         let detail = status.detail.as_deref()?.trim();
-        (!detail.is_empty()).then_some((status.source.as_str(), detail))
+        (!detail.is_empty()).then_some((status, detail))
     })
 }
 
@@ -155,12 +163,20 @@ pub fn workspace_details(ws: &WorkspaceView) -> Vec<SidebarRow> {
             rows.push(SidebarRow::Heading(widget.title.clone()));
             for key in &widget.statuses {
                 let source = format!("{}.{key}", widget.provider);
-                let value = ws.external_statuses.iter().find(|s| s.source == source);
-                let label = value.map_or("No report", |s| &s.label);
-                rows.push(SidebarRow::Detail(
-                    format!("{key} · {label}"),
-                    value.map(|s| s.level),
-                ));
+                let mut matches = ws
+                    .external_statuses
+                    .iter()
+                    .filter(|s| s.source == source)
+                    .peekable();
+                if matches.peek().is_none() {
+                    rows.push(SidebarRow::Detail(format!("{key} · No report"), None));
+                }
+                for status in matches {
+                    rows.push(SidebarRow::Detail(
+                        format!("{key} · {}{}", status_scope_prefix(status), status.label),
+                        Some(status.level),
+                    ));
+                }
             }
         }
     }
@@ -354,18 +370,20 @@ impl SidebarContent {
                 add(widget.title.clone(), None);
                 for key in &widget.statuses {
                     let source = format!("{}.{key}", widget.provider);
-                    let status = workspace
+                    let mut matches = workspace
                         .external_statuses
                         .iter()
-                        .find(|status| status.source == source);
-                    if let Some(status) = status {
+                        .filter(|s| s.source == source)
+                        .peekable();
+                    if matches.peek().is_none() {
+                        add(format!("{key} · No report"), None);
+                    }
+                    for status in matches {
                         grouped.insert(status.source.as_str());
                         add(
                             format!("{key} · {}", status_with_detail(status)),
                             Some(status.level),
                         );
-                    } else {
-                        add(format!("{key} · No report"), None);
                     }
                 }
             }
@@ -563,14 +581,15 @@ impl SidebarContent {
 }
 
 fn status_with_detail(status: &ExternalStatus) -> String {
-    status
-        .detail
-        .as_ref()
-        .filter(|detail| !detail.is_empty())
-        .map_or_else(
-            || status.label.clone(),
-            |detail| format!("{} · {detail}", status.label),
-        )
+    status_scope_prefix(status)
+        + &status
+            .detail
+            .as_ref()
+            .filter(|detail| !detail.is_empty())
+            .map_or_else(
+                || status.label.clone(),
+                |detail| format!("{} · {detail}", status.label),
+            )
 }
 
 #[cfg(test)]

@@ -1,8 +1,5 @@
+use super::tree::ProcessTree;
 use daedalus_proto::rpc::{CommandOutput, MachineCommand};
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
 use std::{io, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -10,14 +7,6 @@ use tokio::{
 };
 
 const LIMIT: usize = 64 * 1024;
-
-// Dropping the request on disconnect or shutdown must also stop the group.
-struct Group(Pid);
-impl Drop for Group {
-    fn drop(&mut self) {
-        let _ = killpg(self.0, Signal::SIGKILL);
-    }
-}
 
 // On cancellation tokio's kill_on_drop alone can leave a zombie until
 // another process starts. Schedule a wait as soon as the request ends.
@@ -48,20 +37,24 @@ async fn drain(mut reader: impl AsyncRead + Unpin, bytes: &mut Vec<u8>) -> io::R
 }
 
 pub(crate) async fn run(command: MachineCommand) -> io::Result<CommandOutput> {
-    let child = Command::new(&command.argv[0])
+    let mut launch = Command::new(&command.argv[0]);
+    launch
         .args(&command.argv[1..])
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .current_dir("/")
+        .current_dir(&command.directory)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    launch.env("PATH", "/usr/bin:/bin");
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        launch.env("SystemRoot", root);
+    }
+    let (child, tree) = ProcessTree::spawn(&mut launch).await?;
     let mut reap = Reap(Some(child));
     let child = reap.0.as_mut().unwrap();
-    let group = Group(Pid::from_raw(child.id().unwrap() as i32));
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
     let mut stdout = Vec::new();
@@ -71,8 +64,8 @@ pub(crate) async fn run(command: MachineCommand) -> io::Result<CommandOutput> {
         tokio::try_join!(
             async {
                 let status = child.wait().await;
-                // Stop remaining group members before awaiting pipe EOF.
-                drop(group);
+                // Stop descendants before awaiting pipe EOF.
+                drop(tree);
                 status
             },
             drain(out, &mut stdout),
@@ -83,7 +76,7 @@ pub(crate) async fn run(command: MachineCommand) -> io::Result<CommandOutput> {
     let (exit_code, timed_out) = match result {
         Ok(status) => (status?.0.code(), false),
         Err(_) => {
-            // The timeout dropped the group guard. Reap the direct child.
+            // The timeout dropped the tree guard. Reap the direct child.
             child.wait().await?;
             (None, true)
         }
@@ -102,12 +95,14 @@ pub(crate) async fn run(command: MachineCommand) -> io::Result<CommandOutput> {
     })
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(all(test, unix))]
+mod owner_command_bound {
     use super::*;
+    use nix::unistd::Pid;
     fn shell(script: &str) -> MachineCommand {
         MachineCommand {
             machine: "local".into(),
+            directory: "/".into(),
             argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
             timeout_seconds: 3,
         }
@@ -177,5 +172,112 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("cancelled command survived");
+    }
+}
+
+#[cfg(test)]
+mod owner_command_bound_tree {
+    use super::*;
+    use std::{env, fs, path::Path};
+
+    const FIXTURE: &str = "process::one_shot::owner_command_bound_tree::fixture";
+
+    // Run the same executable under a Unix process group or Windows job. A
+    // locked file proves the descendant is alive even if its parent is gone.
+    #[test]
+    #[ignore = "subprocess fixture for one-shot command cleanup"]
+    fn fixture() {
+        if env::var_os("DAEDALUS_TEST_GRANDCHILD").is_some() {
+            let lock = fs::File::create_new("child.lock").unwrap();
+            lock.try_lock().unwrap();
+            fs::write("ready", "").unwrap();
+            std::thread::sleep(Duration::from_secs(20));
+        } else if let Ok(size) = fs::read_to_string("stream-size") {
+            use std::io::Write;
+            let size: usize = size.parse().unwrap();
+            let mut out = io::stdout().lock();
+            out.write_all(&vec![b'O'; size]).unwrap();
+            out.flush().unwrap();
+            io::stderr().write_all(&vec![b'E'; size]).unwrap();
+            std::process::exit(17);
+        } else if Path::new("spawn-child").exists() {
+            assert!(
+                std::process::Command::new(env::current_exe().unwrap())
+                    .args(["--ignored", "--exact", FIXTURE])
+                    .env("DAEDALUS_TEST_GRANDCHILD", "1")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+
+    fn fixture_command(root: &Path, timeout_seconds: u32) -> MachineCommand {
+        MachineCommand {
+            machine: "local".into(),
+            directory: root.to_str().unwrap().into(),
+            argv: vec![
+                env::current_exe().unwrap().to_str().unwrap().into(),
+                "--ignored".into(),
+                "--exact".into(),
+                FIXTURE.into(),
+            ],
+            timeout_seconds,
+        }
+    }
+
+    #[tokio::test]
+    async fn captures_each_stream_and_status_with_and_without_truncation() {
+        for size in [32, LIMIT * 3] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("stream-size"), size.to_string()).unwrap();
+            let result = run(fixture_command(dir.path(), 10)).await.unwrap();
+            assert_eq!(result.exit_code, Some(17));
+            assert!(!result.timed_out);
+            assert_eq!(result.stdout_truncated, size > LIMIT);
+            assert_eq!(result.stderr_truncated, size > LIMIT);
+            // The test harness prints its own short header on stdout.
+            assert!(result.stdout.ends_with(&[b'O'; 32]));
+            assert!(result.stdout.len() <= LIMIT);
+            if size > LIMIT {
+                assert_eq!(result.stdout.len(), LIMIT);
+            }
+            assert_eq!(result.stderr, vec![b'E'; size.min(LIMIT)]);
+        }
+    }
+
+    async fn wait_until(mut done: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_and_timeout_release_the_descendant_lock() {
+        for cancel in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            fs::write(root.join("spawn-child"), "").unwrap();
+            let command = fixture_command(root, if cancel { 15 } else { 3 });
+            let task = tokio::spawn(run(command));
+            wait_until(|| root.join("ready").exists()).await;
+            let lock = fs::File::options()
+                .read(true)
+                .write(true)
+                .open(root.join("child.lock"))
+                .unwrap();
+            assert!(lock.try_lock().is_err());
+            if cancel {
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
+            } else {
+                assert!(task.await.unwrap().unwrap().timed_out);
+            }
+            wait_until(|| lock.try_lock().is_ok()).await;
+        }
     }
 }

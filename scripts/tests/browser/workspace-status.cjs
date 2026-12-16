@@ -501,3 +501,19 @@ test("Agent Board registration ignores a preflight error after Cancel opens a ne
   assert.equal(await editor.getByLabel("Agent terminal").inputValue(), secondPane);
   assert(!calls.some(({ request }) => request.action === "agent.join"));
 });
+
+test("scoped reports share a source without sharing clear controls", async (t) => {
+  const report = { source: "ci.build", label: "Passed", level: "ok", sequence: 1 };
+  const { page } = await start(t, {
+    ...userWorkspace,
+    manifest: { sidebar_widgets: [{ title: "Checks", provider: "ci", statuses: ["build"] }] },
+    external_statuses: [report, { ...report, pane_id: fixture.pane }],
+  });
+  const rail = page.getByRole("navigation", { name: "Workspaces" }).getByTestId("workspace-list");
+  await rail.getByText("OK · build · Workspace · Passed", { exact: true }).waitFor();
+  await rail.getByText("OK · build · Pane " + fixture.pane.slice(0, 8) + " · Passed", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Workspace actions" }).click();
+  await page.getByRole("button", { name: "Manage status" }).click();
+  await page.getByText("Only the publisher can clear these reports.", { exact: true }).waitFor();
+  assert.equal(await page.locator("#clear-status-controls button").count(), 0);
+});

@@ -353,7 +353,7 @@ fn is_feed_entry(item: &Item) -> bool {
             | Appearance::BoardMetaWrapped { .. }
     ) || matches!(
         item.action,
-        Some(Action::ToggleFold(_) | Action::CopyBrief(_))
+        Some(Action::ToggleFold(_) | Action::CopyBrief(_) | Action::Edit(EditorKind::Brief(_)))
     )
 }
 

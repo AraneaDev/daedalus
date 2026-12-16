@@ -15,6 +15,6 @@ pub use commands::{
     AgentReplacement, AutomationChoice, CommandGroup, FileChoice, GlobalCommand, ImageUpload,
     RecoveryChoice, RuleKind, SessionAction, TerminalMenuAction, WorkspaceLaunchAction,
 };
-pub use machines::{MachineChoice, MachinePicker};
+pub use machines::{LauncherChoice, MachineChoice, MachinePicker};
 pub use stop_workspace::StopWorkspaceModalState;
 pub use worktree::{WorktreeControl, WorktreeModalState};

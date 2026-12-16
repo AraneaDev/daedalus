@@ -14,7 +14,7 @@ pub(super) fn collect_pane_quads(
     theme: &Theme,
     scale_factor: f32,
     border_w: f32,
-    cell_size: (f32, f32),
+    frame: &mut super::inline_image::Frame<'_>,
 ) {
     let is_focused = pane_rect.role == state.focused_role;
     let pane_state = state.pane_at(pane_rect.role);
@@ -33,11 +33,16 @@ pub(super) fn collect_pane_quads(
             rows: &visible[..visible.len().min(pane_rect.rows as usize)],
             pane_rect,
             theme,
-            cell_size,
+            cell_size: frame.cell,
             border_w,
         };
-        grid.backgrounds(quads);
-        super::inline_image::draw(quads, grid.rows, pane_rect.viewport, cell_size);
+        if (is_focused && state.image_preview_selected()) || state.agent_board_visible() {
+            grid.backgrounds(quads);
+        } else {
+            frame.draw(quads, pane, grid.rows, pane_rect.viewport, |target| {
+                grid.backgrounds(target)
+            });
+        }
         if let Some(search) = &state.search
             && search.pane_id == pane.summary.id
             && !search.matches.is_empty()

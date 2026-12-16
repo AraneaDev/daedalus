@@ -77,7 +77,7 @@ impl Routes {
         {
             Ok(credential) => json_response(
                 StatusCode::OK,
-                json!({"credential": credential, "poll_viewer": true}),
+                json!({"credential": credential, "poll_viewer": true, "poll_interactive": true}),
             ),
             Err(_) => invalid_action(),
         }

@@ -178,7 +178,7 @@ impl CommitPublication {
                 }
                 workspaces.insert(id, *record);
                 if let Some((transfer, outgoing)) = &mut transfer {
-                    transfer.publish(&mut workspaces, std::mem::take(outgoing), id);
+                    transfer.publish(&mut workspaces, std::mem::take(outgoing), id, &event_tx);
                 }
                 deferred.retain(|entry| entry.id != id);
             }

@@ -247,6 +247,105 @@ impl TextRenderer {
         }
     }
 
+    pub(super) fn build_release_notes_items(
+        &mut self,
+        notes: &crate::state::ReleaseNotes,
+        theme: &Theme,
+        width: f32,
+        height: f32,
+    ) {
+        let (modal, [_, close]) =
+            crate::layout::overlays::confirmation_rects(width, height, self.scale_factor);
+        let metrics = close_modal_metrics(modal, self.scale_factor);
+        let s = metrics.scale;
+        let header = metrics.header(modal);
+        self.push_dialog_title(
+            &notes.title,
+            WorkbenchIcon::History,
+            header,
+            theme.text_primary,
+            0.,
+        );
+        let y = header.bottom() + 8. * s;
+        let bounds = Rect::new(
+            modal.x + 14. * s,
+            y,
+            modal.width - 28. * s,
+            close.y - y - 8. * s,
+        );
+        if bounds.height >= CHROME_LINE_HEIGHT_LOGICAL * s && bounds.width > 0. {
+            self.release_notes_limit =
+                self.scrollable_text(&notes.text, bounds, notes.scroll, s, theme);
+        }
+        self.modal_icon_button("Close", close, WorkbenchIcon::Close, s, theme.text_primary);
+    }
+
+    fn scrollable_text(
+        &mut self,
+        target: &str,
+        target_bounds: Rect,
+        scroll_row: usize,
+        s: f32,
+        theme: &Theme,
+    ) -> Option<usize> {
+        let font_scale = s / self.scale_factor;
+        let line_height = CHROME_LINE_HEIGHT_LOGICAL * s;
+        let full_bounds = Rect {
+            height: (target.chars().count() as f32 * line_height).max(target_bounds.height),
+            ..target_bounds
+        };
+        if let Some(mut item) = self.build_chrome_text(
+            ChromeLineSpec {
+                text: target,
+                left: target_bounds.x,
+                top: target_bounds.y,
+                max_w: target_bounds.width,
+                bounds: full_bounds,
+                color: theme.text_primary,
+                bold: false,
+                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
+            },
+            ChromeText::WRAP,
+        ) {
+            let total_rows = item.buffer.layout_runs().count();
+            let mut visible_bounds = target_bounds;
+            let hint_height = CHROME_SUB_LINE_HEIGHT_LOGICAL * s;
+            let fits_hint = target_bounds.height >= line_height + hint_height;
+            if fits_hint && total_rows as f32 * line_height > target_bounds.height {
+                visible_bounds.height -= hint_height;
+            }
+            let visible_rows = (visible_bounds.height / line_height).floor().max(1.) as usize;
+            visible_bounds.height = visible_bounds.height.min(visible_rows as f32 * line_height);
+            let limit = total_rows.saturating_sub(visible_rows);
+            let first_row = scroll_row.min(limit);
+            item.top -= first_row as f32 * line_height;
+            item.bounds = super::rect_to_bounds(visible_bounds);
+            self.modal_items.push(item);
+            if fits_hint && limit > 0 {
+                let hint = format!(
+                    "{}–{} of {} lines · ↑↓",
+                    first_row + 1,
+                    first_row + visible_rows,
+                    total_rows
+                );
+                self.push_modal_line(ChromeLineSpec {
+                    text: &hint,
+                    left: target_bounds.x,
+                    top: visible_bounds.bottom(),
+                    bounds: target_bounds,
+                    max_w: target_bounds.width,
+                    color: theme.text_muted,
+                    bold: false,
+                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
+                    line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
+                });
+            }
+            return Some(limit);
+        }
+        None
+    }
+
     pub(super) fn build_local_action_items(
         &mut self,
         prompt: &daedalus_proto::actions_v2::client_local::Prompt,
@@ -291,59 +390,9 @@ impl TextRenderer {
             font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
             line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
         });
-        let line_height = CHROME_LINE_HEIGHT_LOGICAL * s;
-        let full_bounds = Rect {
-            height: (target.chars().count() as f32 * line_height).max(target_bounds.height),
-            ..target_bounds
-        };
-        if let Some(mut item) = self.build_chrome_text(
-            ChromeLineSpec {
-                text: &target,
-                left: target_bounds.x,
-                top: target_bounds.y,
-                max_w: target_bounds.width,
-                bounds: full_bounds,
-                color: theme.text_primary,
-                bold: false,
-                font_size_logical: CHROME_FONT_SIZE_LOGICAL * font_scale,
-                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL * font_scale,
-            },
-            ChromeText::WRAP,
-        ) {
-            let total_rows = item.buffer.layout_runs().count();
-            let mut visible_bounds = target_bounds;
-            let hint_height = CHROME_SUB_LINE_HEIGHT_LOGICAL * s;
-            let fits_hint = target_bounds.height >= line_height + hint_height;
-            if fits_hint && total_rows as f32 * line_height > target_bounds.height {
-                visible_bounds.height -= hint_height;
-            }
-            let visible_rows = (visible_bounds.height / line_height).floor().max(1.) as usize;
-            visible_bounds.height = visible_bounds.height.min(visible_rows as f32 * line_height);
-            self.local_prompt_scroll_limit = total_rows.saturating_sub(visible_rows);
-            let first_row = scroll_row.min(self.local_prompt_scroll_limit);
-            item.top -= first_row as f32 * line_height;
-            item.bounds = super::rect_to_bounds(visible_bounds);
-            self.modal_items.push(item);
-            if fits_hint && self.local_prompt_scroll_limit > 0 {
-                let hint = format!(
-                    "{}–{} of {} lines · ↑↓",
-                    first_row + 1,
-                    first_row + visible_rows,
-                    total_rows
-                );
-                self.push_modal_line(ChromeLineSpec {
-                    text: &hint,
-                    left: target_bounds.x,
-                    top: visible_bounds.bottom(),
-                    bounds: target_bounds,
-                    max_w: target_bounds.width,
-                    color: theme.text_muted,
-                    bold: false,
-                    font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
-                    line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL * font_scale,
-                });
-            }
-        }
+        self.local_prompt_scroll_limit = self
+            .scrollable_text(&target, target_bounds, scroll_row, s, theme)
+            .unwrap_or_default();
         self.modal_icon_button(
             "Decline",
             decline,

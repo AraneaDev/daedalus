@@ -38,6 +38,14 @@ pub(super) struct CopyBuffer {
 
 const LOST: &str = "Copy range is no longer available. Exit and restart copy mode.";
 
+impl CopyBuffer {
+    pub(super) fn clear_images(&mut self) {
+        for row in self.rows.iter_mut().chain(&mut self.entry_page) {
+            row.images.clear();
+        }
+    }
+}
+
 impl PaneViewState {
     pub fn in_copy_mode(&self) -> bool {
         self.copy.is_some()
@@ -336,6 +344,14 @@ impl PaneViewState {
 }
 
 impl CopyBuffer {
+    pub(super) fn rows_above_viewport(&self) -> &[GridRow] {
+        if self.entry_page.is_empty() {
+            &self.rows[..self.start]
+        } else {
+            &[]
+        }
+    }
+
     pub(super) fn visible(&self) -> &[GridRow] {
         if self.entry_page.is_empty() {
             &self.rows[self.start..]

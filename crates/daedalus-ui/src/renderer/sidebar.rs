@@ -271,7 +271,12 @@ impl Card {
             let color = external_status_color(ext.level, theme);
             card.badges.push(Badge {
                 kind: BadgeKind::External,
-                label: format!("{} {}", format_external_source_tag(&ext.source), ext.label),
+                label: format!(
+                    "{} {}{}",
+                    format_external_source_tag(&ext.source),
+                    crate::sidebar_content::status_scope_prefix(ext),
+                    ext.label
+                ),
                 color,
                 bold: false,
                 border: color.with_alpha(0.65),

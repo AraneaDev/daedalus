@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+mod lifecycle;
+pub use lifecycle::NamedServerPreview;
+
 const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
 
 #[cfg(any(not(unix), test))]
@@ -289,7 +292,7 @@ impl NamedServer {
         self.runtime_dir().join("events.sock")
     }
 
-    pub fn state_file_path(&self) -> PathBuf {
+    fn state_root() -> PathBuf {
         #[cfg(windows)]
         let (state, home) = ("LOCALAPPDATA", "USERPROFILE");
         #[cfg(not(windows))]
@@ -299,8 +302,15 @@ impl NamedServer {
             std::env::var(state).ok().as_deref(),
             std::env::var(home).ok().as_deref(),
         )
-        .with_file_name(format!("server-{}", self.name()))
-        .join("state.json")
+        .parent()
+        .expect("state file has a parent")
+        .to_owned()
+    }
+
+    pub fn state_file_path(&self) -> PathBuf {
+        Self::state_root()
+            .join(format!("server-{}", self.name()))
+            .join("state.json")
     }
 
     pub fn token_path(&self) -> PathBuf {

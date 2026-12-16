@@ -189,6 +189,11 @@ impl TerminalControls {
             .append_cargo(state, workspace, nodes, geometry, &mut self.serial);
     }
 
+    pub(super) fn register_release_notes(&mut self, session: uuid::Uuid) -> NodeId {
+        self.modal_ids
+            .register_release_notes(session, &mut self.serial)
+    }
+
     pub(super) fn register_local_prompt(&mut self, approval: uuid::Uuid) -> NodeId {
         self.modal_ids
             .register_local_prompt(approval, &mut self.serial)

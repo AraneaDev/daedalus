@@ -44,7 +44,10 @@ impl DaedalusApp {
         let assignments = settings.is_assignments_page();
         let widget_editor = settings.widget_editor_page().is_some();
         if self.state.active_overlay() != Some(ActiveOverlay::Settings)
-            || !(assignments || settings.is_status_page() || widget_editor)
+            || !(assignments
+                || settings.is_status_page()
+                || settings.is_preferences_page()
+                || widget_editor)
         {
             return None;
         }
@@ -75,7 +78,11 @@ impl DaedalusApp {
                     || control.picker().is_some()
                     || matches!(
                         control,
-                        Control::SetAgentStatus
+                        Control::ResetControls
+                            | Control::RestoreControls
+                            | Control::ConfirmControls
+                            | Control::CancelControls
+                            | Control::SetAgentStatus
                             | Control::ClearListedStatus(_)
                             | Control::ClearAllStatusSources
                     )

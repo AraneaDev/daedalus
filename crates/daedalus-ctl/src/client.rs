@@ -103,6 +103,11 @@ impl DaemonClient {
         }
     }
 
+    pub(crate) fn local_graphics_import(&self) -> bool {
+        matches!(self.connection_kind, ConnectionKind::Local)
+            && !matches!(self.stream, IpcStream::Tcp(_) | IpcStream::Process(_))
+    }
+
     pub(crate) fn into_stream(self) -> IpcStream {
         self.stream
     }
@@ -110,6 +115,15 @@ impl DaemonClient {
     #[allow(dead_code)]
     pub async fn connect(socket: &Path) -> Result<Self, ClientError> {
         Self::connect_with_auth(socket, None).await
+    }
+
+    pub(crate) async fn connect_owner(
+        server: &daedalus_proto::NamedServer,
+    ) -> Result<Self, ClientError> {
+        let token = server.owner_token()?;
+        let stream = IpcStream::connect(&server.socket_path()).await?;
+        server.check_owner_peer(&stream)?;
+        Self::authenticate(stream, ConnectionKind::Local, None, Some(&token)).await
     }
 
     pub async fn connect_with_auth(
@@ -126,6 +140,15 @@ impl DaemonClient {
             (IpcStream::connect(socket).await?, None)
         };
 
+        Self::authenticate(stream, connection_kind, tunnel, auth_token).await
+    }
+
+    async fn authenticate(
+        stream: IpcStream,
+        connection_kind: ConnectionKind,
+        tunnel: Option<SshTunnel>,
+        auth_token: Option<&str>,
+    ) -> Result<Self, ClientError> {
         let mut client = Self {
             stream,
             connection_kind,

@@ -222,11 +222,18 @@ fn ssh_package_requires_review_and_refreshes_only_the_verified_machine() {
     app.machines.tokens.insert(key.into(), "fixture".into());
     let host = app.machines.package_host(id).unwrap();
     let ticket = Uuid::new_v4();
-    let package = format!("absent amd64 {}", "a".repeat(64));
+    let package = format!("absent amd64 {} {} batch", "a".repeat(64), "b".repeat(64));
     let unexpected = |_: &mut DaedalusApp, _: Uuid| -> Result<(), String> {
         panic!("unconfirmed or failed operation refreshed a host")
     };
-    app.package_finished(ticket, host.clone(), false, Ok(package.clone()), unexpected);
+    app.package_finished(
+        ticket,
+        host.clone(),
+        false,
+        Ok(package.clone()),
+        None,
+        unexpected,
+    );
     assert!(app.state.action_palette.machine_picker.is_none());
     app.open_machines();
     app.state
@@ -238,7 +245,7 @@ fn ssh_package_requires_review_and_refreshes_only_the_verified_machine() {
         choice: MachineChoice::CancelProbe(ticket),
         label: "Cancel".into(),
     }];
-    app.package_finished(ticket, host.clone(), false, Ok(package), unexpected);
+    app.package_finished(ticket, host.clone(), false, Ok(package), None, unexpected);
     let picker = app.state.action_palette.machine_picker.as_ref().unwrap();
     assert!(matches!(
         picker.choices[0],
@@ -257,6 +264,7 @@ fn ssh_package_requires_review_and_refreshes_only_the_verified_machine() {
         host.clone(),
         true,
         Err("failed upgrade".into()),
+        None,
         unexpected,
     );
     let mut probes = vec![];
@@ -265,6 +273,7 @@ fn ssh_package_requires_review_and_refreshes_only_the_verified_machine() {
         host.clone(),
         true,
         Ok("installed".into()),
+        None,
         |_, id| {
             probes.push(id);
             Ok(())
@@ -273,7 +282,7 @@ fn ssh_package_requires_review_and_refreshes_only_the_verified_machine() {
     assert_eq!(probes, vec![host.id]);
     app.edit_machine(HostEdit::Enable { id, enabled: false })
         .unwrap();
-    app.package_finished(ticket, host, true, Ok("installed".into()), unexpected);
+    app.package_finished(ticket, host, true, Ok("installed".into()), None, unexpected);
     assert!(app.machine_rows()[0].active);
     assert!(w.idle());
 }

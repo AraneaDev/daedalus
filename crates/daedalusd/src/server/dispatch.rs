@@ -223,6 +223,43 @@ async fn dispatch(
             }
             Ok(ResponsePayload::Ok)
         }
+        ClientMessage::PublishScopedStatus {
+            workspace_id,
+            root_dir,
+            source,
+            publisher,
+            level,
+            label,
+            detail,
+        } => {
+            let id = registry
+                .update_scoped_status(
+                    workspace_id,
+                    root_dir,
+                    source,
+                    publisher,
+                    Some((level, label, detail)),
+                )
+                .await?;
+            registry
+                .record_action(Some(id), ActionKind::PublishStatus, origin)
+                .await;
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::ClearScopedStatus {
+            workspace_id,
+            root_dir,
+            source,
+            publisher,
+        } => {
+            let id = registry
+                .update_scoped_status(workspace_id, root_dir, source, publisher, None)
+                .await?;
+            registry
+                .record_action(Some(id), ActionKind::ClearStatus, origin)
+                .await;
+            Ok(ResponsePayload::Ok)
+        }
         ClientMessage::ClearExternalStatus {
             workspace_id,
             root_dir,
@@ -276,6 +313,20 @@ async fn dispatch(
             }
             Ok(ResponsePayload::Ok)
         }
+        ClientMessage::SpawnLabeledPane {
+            labels,
+            workspace_id,
+            role,
+            command,
+            shell,
+            cols,
+            rows,
+            env,
+        } => Ok(ResponsePayload::PaneSpawned(
+            registry
+                .spawn_labeled_pane(workspace_id, role, command, shell, cols, rows, env, labels)
+                .await?,
+        )),
         ClientMessage::SpawnPane {
             workspace_id,
             role,
@@ -331,6 +382,42 @@ async fn dispatch(
         ClientMessage::ClosePane { pane_id } => {
             registry.close_pane(pane_id).await?;
             Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::StartShellAgent {
+            pane_id,
+            alias,
+            argv,
+            timeout_ms,
+        } => {
+            registry
+                .start_shell_agent(pane_id, alias, argv, timeout_ms)
+                .await
+        }
+        ClientMessage::ResolveShellAgent { alias } => registry.resolve_shell_agent(&alias).await,
+        ClientMessage::SendObserved {
+            pane_id,
+            expected,
+            text,
+            keys,
+            generation,
+        } => {
+            let turn = registry
+                .get_pane(pane_id)
+                .await?
+                .send_observed(expected, text, keys, generation)
+                .await?;
+            Ok(ResponsePayload::ObservedTurn {
+                turn,
+                state: daedalus_proto::ObservedTurn::Pending,
+            })
+        }
+        ClientMessage::ObserveTurn { pane_id, turn } => {
+            let state = match registry.get_pane(pane_id).await {
+                Ok(pane) => pane.observed_turn(turn).await?,
+                Err(ProtoError::PaneNotFound(_)) => daedalus_proto::ObservedTurn::Replaced,
+                Err(error) => return Err(error),
+            };
+            Ok(ResponsePayload::ObservedTurn { turn, state })
         }
         ClientMessage::GuardedInput {
             pane_id,

@@ -97,6 +97,35 @@ impl SettingsDialog {
         }
     }
 
+    pub fn review_controls(&mut self, preview: crate::view_preferences::ControlsChange) {
+        if !self.open || !self.is_preferences_page() {
+            return;
+        }
+        let mut lines = vec![
+            if preview.restoring {
+                "Restore the original profile from backup?"
+            } else {
+                "Reset these controls to their defaults?"
+            }
+            .into(),
+            "Terminals and panel commands stay in place.".into(),
+        ];
+        if preview.invalid_bindings {
+            lines.push("Restoring invalid controls keeps safe defaults active.".into());
+        }
+        for (label, values) in [("Shortcut", &preview.keys), ("Layout", &preview.layouts)] {
+            for value in values {
+                let name: String = value.chars().filter(|c| !c.is_control()).take(96).collect();
+                lines.push(format!("{label} · {name}"));
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.controls_review = Some((preview, lines));
+        self.error = None;
+        self.first_row = 0;
+        self.set_focus(Control::CancelControls);
+    }
+
     pub fn begin_local_preferences(&mut self) {
         self.begin(Vec::new());
         self.local_preferences_only = true;
@@ -108,11 +137,17 @@ impl SettingsDialog {
         self.open && self.local_preferences_only
     }
 
-    pub(crate) fn is_preferences_page(&self) -> bool {
+    pub fn is_preferences_page(&self) -> bool {
         self.page == Page::Preferences
     }
 
     pub(super) fn preference_rows(&self, pages: Vec<Control>) -> Vec<Vec<Control>> {
+        if let Some((_, lines)) = &self.controls_review {
+            let mut rows = vec![vec![Control::CancelControls]];
+            rows.extend((0..lines.len()).map(|i| vec![Control::ControlsDetail(i)]));
+            rows.push(vec![Control::ConfirmControls]);
+            return rows;
+        }
         let mut rows = vec![pages];
         for trigger in [Control::PreferenceTheme, Control::PreferenceAgent] {
             rows.push(vec![trigger]);
@@ -142,6 +177,7 @@ impl SettingsDialog {
                 Control::AlertPreference(AlertControl::ClearSound),
             ]);
         }
+        rows.push(vec![Control::ResetControls, Control::RestoreControls]);
         rows.push(vec![Control::ApplyPreferenceFont]);
         rows
     }
@@ -189,6 +225,17 @@ impl SettingsDialog {
                     |path| path.display().to_string()
                 )
             ),
+            Control::ControlsDetail(index) => self.controls_review.as_ref()?.1.get(index)?.clone(),
+            Control::CancelControls => "Cancel and return to Preferences".into(),
+            Control::ConfirmControls => {
+                if self.controls_review.as_ref()?.0.restoring {
+                    "Restore keys and layouts from backup".into()
+                } else {
+                    "Back up profile and reset keys and layouts".into()
+                }
+            }
+            Control::ResetControls => "Reset keys and layouts…".into(),
+            Control::RestoreControls => "Restore backup…".into(),
             Control::ResetWorktreeParent => "Use the default folder for new worktrees".into(),
             Control::PreferenceSidebarPanel(panel) => panel.default_label().into(),
             _ => return None,
@@ -222,6 +269,22 @@ impl SettingsDialog {
                 self.set_focus(Control::PreferenceFont);
             }
             Control::ChooseWorktreeParent => return SettingsAction::ChooseWorktreeParent,
+            Control::CancelControls | Control::ConfirmControls => {
+                if let Some((preview, _)) = self.controls_review.take() {
+                    self.revision = self.revision.wrapping_add(1);
+                    self.first_row = 0;
+                    self.set_focus(if preview.restoring {
+                        Control::RestoreControls
+                    } else {
+                        Control::ResetControls
+                    });
+                    if control == Control::ConfirmControls {
+                        return SettingsAction::ApplyControls(preview);
+                    }
+                }
+            }
+            Control::ResetControls => return SettingsAction::ResetControls,
+            Control::RestoreControls => return SettingsAction::RestoreControls,
             Control::ResetWorktreeParent => return SettingsAction::ResetWorktreeParent,
             Control::PreferenceSidebarPanel(panel) => {
                 return SettingsAction::SetSidebarPanelDefault(

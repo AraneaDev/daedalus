@@ -181,6 +181,8 @@ define_actions! {
     CreateWorkspaceOnly { name: String, root_dir: PathBuf, env: HashMap<String, String> } => "workspace.create", true;
     ListClientSessions {} => "client.sessions.list", false;
     ClientRequestStatus { receipt: Receipt } => "client.request.status", false;
+    NotificationShow { event_id: String, title: String, body: String, corner: Option<String>, sound: Option<bool> } => "notification.show", true;
+    FeedbackDraft { origin: String, text: String } => "feedback.draft", true;
     PaneView { workspace_id: WorkspaceId, pane_id: PaneId, revision: u64, zoom: Option<bool> } => "pane.view", true;
     ClipboardReadText {} => "clipboard.read_text", true;
     ClipboardWriteText { text: String } => "clipboard.write_text", true;
@@ -322,6 +324,8 @@ impl ActionKind {
                 | Self::OpenUrl
                 | Self::OpenEditor
                 | Self::PaneView
+                | Self::NotificationShow
+                | Self::FeedbackDraft
         )
     }
 }

@@ -7,7 +7,10 @@
 pub(crate) mod guard;
 pub(crate) mod runner;
 
+use crate::agent_teams::launch::LaunchInput;
+use daedalus_proto::ProgramState;
 use daedalus_proto::agent_bus::{Board, Event, EventKind, Outcome, PERSON, TEAM};
+use daedalus_proto::programs::{ProgramReadiness, StopKey};
 use daedalus_proto::{AgentState, PaneId, WorkspaceId};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -17,12 +20,15 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PaneView {
     pub pane: PaneId,
+    pub generation: Uuid,
+    pub program: Option<ProgramState>,
+    pub last_output: Option<Instant>,
+    pub generic: bool,
     /// The detected agent state is Idle.
     pub idle: bool,
     pub last_input: Option<Instant>,
     pub nudges: bool,
-    /// The pane was launched as a known agent client (Claude, Codex or Agy). Nothing is ever
-    /// typed unattended into any other pane: at a shell prompt the line would run as a command.
+    /// Only known providers accept ongoing unattended nudges.
     pub client_known: bool,
 }
 
@@ -39,6 +45,7 @@ pub(crate) enum Delivery {
         name: String,
         pane: PaneId,
         text: String,
+        launch: BriefLaunch,
     },
     BriefExpired {
         workspace: WorkspaceId,
@@ -78,6 +85,9 @@ pub(crate) struct Nudges {
 
 #[derive(Default)]
 struct Agent {
+    /// Cleared on a new join, even if the same name reclaims the same pane.
+    delivering: Option<(PaneId, Uuid)>,
+    stop: Option<(PaneId, Uuid, StopKey)>,
     pending: Pending,
     brief: Option<Brief>,
     /// When a line or brief was last handed out, for the 30 second window.
@@ -113,7 +123,41 @@ struct Report {
     outcome: Outcome,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BriefLaunch {
+    pub generation: Uuid,
+    pub input: LaunchInput,
+}
+
+impl BriefLaunch {
+    fn matches(self, view: PaneView) -> bool {
+        view.generation == self.generation
+            && (view.client_known || (view.generic && self.input.readiness.is_some()))
+    }
+
+    fn ready(self, view: PaneView, since: Instant, now: Instant) -> bool {
+        if view
+            .last_input
+            .is_some_and(|t| now.saturating_duration_since(t) < QUIET)
+            || matches!(
+                view.program,
+                Some(ProgramState::Working | ProgramState::Blocked | ProgramState::Error)
+            )
+        {
+            return false;
+        }
+        match self.input.readiness {
+            None => view.idle,
+            Some(ProgramReadiness::Status) => view.program == Some(ProgramState::Idle),
+            Some(ProgramReadiness::Quiet) => {
+                now.saturating_duration_since(view.last_output.unwrap_or(since)) >= QUIET
+            }
+        }
+    }
+}
+
 struct Brief {
+    launch: BriefLaunch,
     pane: PaneId,
     text: String,
     /// When `due` first saw it; the two minutes count from there.
@@ -122,7 +166,6 @@ struct Brief {
 
 struct InFlight {
     pending: Pending,
-    brief: Option<Brief>,
     last_nudge: Option<Instant>,
     worked: bool,
 }
@@ -319,6 +362,9 @@ impl Nudges {
                         outcome: *outcome,
                     });
                 }
+                EventKind::Joined { name, .. } => {
+                    self.agent(workspace, name).delivering = None;
+                }
                 EventKind::ParticipantLeft { name } => {
                     self.agents.remove(&(workspace, name.clone()));
                 }
@@ -338,12 +384,55 @@ impl Nudges {
         name: &str,
         pane: PaneId,
         text: String,
+        launch: BriefLaunch,
     ) {
-        self.agent(workspace, name).brief = Some(Brief {
+        let agent = self.agent(workspace, name);
+        agent.stop = launch
+            .input
+            .stop_key
+            .map(|key| (pane, launch.generation, key));
+        agent.brief = Some(Brief {
+            launch,
             pane,
             text,
             since: None,
         });
+    }
+
+    pub(crate) fn delivering(
+        &self,
+        workspace: WorkspaceId,
+        name: &str,
+        pane: PaneId,
+        generation: Uuid,
+    ) -> bool {
+        self.agents
+            .get(&(workspace, name.to_owned()))
+            .is_some_and(|agent| agent.delivering == Some((pane, generation)))
+    }
+
+    fn finish_brief(
+        &mut self,
+        workspace: WorkspaceId,
+        name: &str,
+        pane: PaneId,
+        generation: Uuid,
+    ) -> bool {
+        if !self.delivering(workspace, name, pane, generation) {
+            return false;
+        }
+        self.agent(workspace, name).delivering = None;
+        true
+    }
+
+    pub(crate) fn stop_key(
+        &self,
+        workspace: WorkspaceId,
+        name: &str,
+        pane: PaneId,
+    ) -> Option<(Uuid, StopKey)> {
+        let (target, generation, key) = self.agents.get(&(workspace, name.to_owned()))?.stop?;
+        (target == pane).then_some((generation, key))
     }
 
     /// The participant read its messages, so they are no longer news.
@@ -369,9 +458,6 @@ impl Nudges {
             return;
         };
         agent.pending.restore(flight.pending);
-        if agent.brief.is_none() {
-            agent.brief = flight.brief;
-        }
         agent.last_nudge = flight.last_nudge;
         agent.worked = flight.worked;
     }
@@ -410,10 +496,11 @@ impl Nudges {
             if agent.last_nudge.is_some() && view.is_some_and(|view| !view.idle) {
                 agent.worked = true;
             }
-            // A pane not launched as an agent client gets nothing typed: any queued brief,
-            // whatever pane it names, is given up at once so the board offers it to copy,
-            // and its triggers are dropped.
-            if view.is_some_and(|view| !view.client_known) {
+            // A generic launch accepts only its own first task, never ongoing nudges.
+            if view.is_some_and(|v| !v.client_known) {
+                agent.pending = Pending::default();
+            }
+            if view.is_some_and(|v| agent.brief.as_ref().is_some_and(|b| !b.launch.matches(v))) {
                 if let Some(brief) = agent.brief.take() {
                     deliveries.push(Delivery::BriefExpired {
                         workspace,
@@ -427,22 +514,21 @@ impl Nudges {
             if let Some(brief) = &mut agent.brief {
                 let since = *brief.since.get_or_insert(now);
                 if now.saturating_duration_since(since) < BRIEF_TIMEOUT
-                    && let Some(view) =
-                        view.filter(|view| view.pane == brief.pane && quiet(view, now))
+                    && let Some(view) = view.filter(|view| {
+                        view.pane == brief.pane && brief.launch.ready(*view, since, now)
+                    })
                 {
                     let brief = agent.brief.take().expect("brief is pending");
+                    agent.delivering = Some((view.pane, brief.launch.generation));
                     deliveries.push(Delivery::Brief {
                         workspace,
                         name,
                         pane: view.pane,
-                        text: brief.text.clone(),
+                        text: brief.text,
+                        launch: brief.launch,
                     });
-                    agent.in_flight = Some(InFlight {
-                        pending: Pending::default(),
-                        brief: Some(brief),
-                        last_nudge: agent.last_nudge,
-                        worked: agent.worked,
-                    });
+                    // A first task is consumed even if the PTY only accepted part of it.
+                    agent.in_flight = None;
                     agent.last_attempt = Some(now);
                     agent.last_nudge = Some(now);
                     agent.worked = false;
@@ -456,6 +542,7 @@ impl Nudges {
                         brief: brief.text,
                     });
                 }
+                continue;
             }
             if agent.pending.is_empty() {
                 continue;
@@ -485,7 +572,6 @@ impl Nudges {
             });
             agent.in_flight = Some(InFlight {
                 pending,
-                brief: None,
                 last_nudge: agent.last_nudge,
                 worked: agent.worked,
             });
@@ -594,6 +680,10 @@ mod tests {
             last_input: None,
             nudges: true,
             client_known: true,
+            generation: Uuid::nil(),
+            generic: false,
+            last_output: None,
+            program: None,
         }
     }
 
@@ -1010,14 +1100,73 @@ mod tests {
     }
 
     #[test]
+    fn template_ready_once_waits_for_the_selected_signal_and_rejects_replacement() {
+        let mut bench = Bench::new();
+        let now = Instant::now();
+        let pane = bench.builder;
+        let generation = Uuid::new_v4();
+        let mut view = PaneView {
+            generation,
+            generic: true,
+            last_output: Some(now),
+            ..shell(pane)
+        };
+        let queue = |nudges: &mut Nudges, readiness| {
+            nudges.queue_brief(
+                bench.workspace,
+                "builder",
+                pane,
+                "task".into(),
+                BriefLaunch {
+                    generation,
+                    input: LaunchInput {
+                        readiness: Some(readiness),
+                        ..Default::default()
+                    },
+                },
+            )
+        };
+        let tick = |n: &mut Nudges, t, view| n.due(t, &views(&[("builder", view)]));
+        let n = &mut bench.nudges;
+        queue(n, ProgramReadiness::Quiet);
+        assert!(tick(n, now, view).is_empty());
+        assert!(matches!(
+            tick(n, now + QUIET, view).as_slice(),
+            [Delivery::Brief { .. }]
+        ));
+        assert!(tick(n, now + QUIET, view).is_empty());
+        queue(n, ProgramReadiness::Status);
+        assert!(tick(n, now + QUIET, view).is_empty());
+        view.program = Some(ProgramState::Idle);
+        assert!(matches!(
+            tick(n, now + QUIET, view).as_slice(),
+            [Delivery::Brief { .. }]
+        ));
+        assert!(tick(n, now + QUIET, view).is_empty());
+        queue(n, ProgramReadiness::Status);
+        view.generation = Uuid::new_v4();
+        assert!(
+            matches!(tick(n, now + QUIET, view).as_slice(), [Delivery::BriefExpired { brief, .. }] if brief == "task")
+        );
+        assert!(tick(n, now + QUIET, view).is_empty());
+    }
+
+    #[test]
     fn first_task_is_consumed_once_per_launch_and_deadline_wins_over_ready() {
         let mut bench = Bench::new();
         let workspace = bench.workspace;
         let old = bench.builder;
         let new = PaneId::new();
         let t = Instant::now();
-        let queue =
-            |n: &mut Nudges, pane| n.queue_brief(workspace, "builder", pane, "first task".into());
+        let queue = |n: &mut Nudges, pane| {
+            n.queue_brief(
+                workspace,
+                "builder",
+                pane,
+                "first task".into(),
+                BriefLaunch::default(),
+            )
+        };
         let tick = |n: &mut Nudges, now, view| n.due(now, &views(&[("builder", view)]));
         let n = &mut bench.nudges;
         queue(n, old);
@@ -1051,9 +1200,13 @@ mod tests {
         let mut bench = Bench::new();
         let workspace = bench.workspace;
         let builder = bench.builder;
-        bench
-            .nudges
-            .queue_brief(workspace, "builder", builder, "the brief".into());
+        bench.nudges.queue_brief(
+            workspace,
+            "builder",
+            builder,
+            "the brief".into(),
+            BriefLaunch::default(),
+        );
         let t0 = Instant::now();
         let typing = PaneView {
             last_input: Some(t0),
@@ -1073,13 +1226,18 @@ mod tests {
                 name: "builder".into(),
                 pane: builder,
                 text: "the brief".into(),
+                launch: BriefLaunch::default(),
             }]
         );
         assert!(due(&mut bench.nudges, t0 + secs(200), quiet(builder)).is_empty());
 
-        bench
-            .nudges
-            .queue_brief(workspace, "builder", builder, "again".into());
+        bench.nudges.queue_brief(
+            workspace,
+            "builder",
+            builder,
+            "again".into(),
+            BriefLaunch::default(),
+        );
         assert!(due(&mut bench.nudges, t0 + secs(300), busy).is_empty());
         assert!(due(&mut bench.nudges, t0 + secs(419), busy).is_empty());
         assert_eq!(
@@ -1093,9 +1251,13 @@ mod tests {
         assert!(due(&mut bench.nudges, t0 + secs(600), quiet(builder)).is_empty());
 
         // A brief for a pane the name no longer holds is never typed elsewhere.
-        bench
-            .nudges
-            .queue_brief(workspace, "builder", PaneId::new(), "elsewhere".into());
+        bench.nudges.queue_brief(
+            workspace,
+            "builder",
+            PaneId::new(),
+            "elsewhere".into(),
+            BriefLaunch::default(),
+        );
         assert!(due(&mut bench.nudges, t0 + secs(700), quiet(builder)).is_empty());
     }
 
@@ -1217,9 +1379,13 @@ mod tests {
                 ..shell(builder)
             },
         ] {
-            bench
-                .nudges
-                .queue_brief(workspace, "builder", builder, "the brief".into());
+            bench.nudges.queue_brief(
+                workspace,
+                "builder",
+                builder,
+                "the brief".into(),
+                BriefLaunch::default(),
+            );
             assert_eq!(
                 bench
                     .nudges
@@ -1293,9 +1459,13 @@ mod tests {
         let mut bench = Bench::new();
         let workspace = bench.workspace;
         let builder = bench.builder;
-        bench
-            .nudges
-            .queue_brief(workspace, "builder", PaneId::new(), "the brief".into());
+        bench.nudges.queue_brief(
+            workspace,
+            "builder",
+            PaneId::new(),
+            "the brief".into(),
+            BriefLaunch::default(),
+        );
         let t0 = Instant::now();
         assert_eq!(
             bench.nudges.due(t0, &views(&[("builder", shell(builder))])),
