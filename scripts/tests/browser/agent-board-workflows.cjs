@@ -2101,12 +2101,22 @@ test("Agent Board waits for approval refresh before offering another claim", asy
   await board.getByRole("button", { name: "Approve task", exact: true }).click();
   await board.getByText("Task approved.", { exact: true }).waitFor();
   assert(await board.locator("#board-attention-list").getByRole("button", { name: "Approve task", exact: true }).isDisabled());
+  // The terminal reply redraws the drawer. Deliver it between focus checks so neither
+  // check can resolve the old Claim button and then compare it to its replacement.
+  let releaseTail;
+  const tail = new Promise((resolve) => { releaseTail = resolve; });
+  t.after(() => releaseTail([]));
+  state.terminalTail = () => tail;
   await board.getByRole("button", { name: "Details · lead", exact: true }).click();
   const claim = board.getByRole("region", { name: "lead", exact: true })
     .getByRole("button", { name: "Claim next", exact: true });
   assert(await claim.isDisabled());
   await claim.focus();
   await page.keyboard.press("Enter");
+  assert(await claim.evaluate((button) => button === document.activeElement));
+  releaseTail(["Lead terminal output"]);
+  await board.locator("[data-terminal-tail]").getByText("Lead terminal output", { exact: true }).waitFor();
+  assert(await claim.isDisabled());
   assert(await claim.evaluate((button) => button === document.activeElement));
   assert.equal(calls.filter(({ request }) => request.action === "agent.claim").length, 0);
   releaseRefresh();

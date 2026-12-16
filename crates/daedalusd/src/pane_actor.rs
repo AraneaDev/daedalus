@@ -140,6 +140,9 @@ enum PaneCmd {
         captured: Option<Instant>,
         reply: oneshot::Sender<RecoveryUpdate>,
     },
+    ExplainDetection {
+        reply: oneshot::Sender<Option<String>>,
+    },
     GetDetectionWindow {
         reply: oneshot::Sender<Option<String>>,
     },
@@ -720,6 +723,17 @@ impl PaneHandle {
             .await
             .map_err(|_| ProtoError::PaneNotFound(self.id))?;
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
+    }
+
+    pub(crate) async fn explain_detection(&self) -> Result<String, ProtoError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::ExplainDetection { reply })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?
+            .ok_or_else(|| ProtoError::InvalidRequest("Detection requires an agent pane.".into()))
     }
 
     pub(crate) async fn detection_window(&self) -> Result<String, ProtoError> {

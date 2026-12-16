@@ -4,6 +4,38 @@ use crate::expect_ok;
 use daedalus_proto::{ClientMessage, PaneId};
 use uuid::Uuid;
 
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum Detector {
+    /// Explain an Agent pane without printing screen text.
+    Explain { pane_id: Uuid },
+    /// Re-read overrides and the verified cache.
+    Reload,
+    /// Verify and activate a signed update staged on this machine.
+    Fetch,
+}
+
+impl Detector {
+    pub(crate) async fn run(
+        self,
+        client: &mut DaemonClient,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let request = match self {
+            Self::Explain { pane_id } => ClientMessage::ExplainDetection {
+                pane_id: PaneId(pane_id),
+            },
+            Self::Reload => ClientMessage::ReloadDetectionRules,
+            Self::Fetch => ClientMessage::FetchDetectionRules,
+        };
+        let daedalus_proto::ResponsePayload::DetectorReport(report) =
+            client.request(request).await?
+        else {
+            return Err("Daemon did not return a detector report.".into());
+        };
+        println!("{report}");
+        Ok(())
+    }
+}
+
 pub(crate) async fn failure_trace(
     client: &mut DaemonClient,
     pane_id: Uuid,

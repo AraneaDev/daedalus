@@ -507,6 +507,29 @@ elif actions == ["center"]:
         return None
 
     print(*until(f"position of {label}", center))
+elif actions == ["scroll-rail"]:
+    # Offscreen workspace options have names but acquire bounds only in view.
+    first = until("first rail workspace", lambda: a11y.find(tree, "Rail workspace 01"))
+    row = until(label, lambda: a11y.find(tree, label))
+
+    def rewind():
+        if a11y.center(first, button=True):
+            return True
+        subprocess.run(["xdotool", "click", "4"], check=True)
+        return False
+
+    def reveal_row():
+        rect = a11y.extents(row)
+        if rect:
+            _, y, _, height = rect
+            # A full workspace card is 64 logical pixels at the fixture's 1.5 scale.
+            if height >= 96 and 300 <= y + height // 2 <= 600:
+                return True
+        subprocess.run(["xdotool", "click", "5"], check=True)
+        return False
+
+    until("first rail workspace in view after dragging", rewind)
+    until(f"full {label} in the middle of the rail", reveal_row)
 elif actions == ["pattern"]:
     # The label is a regular expression for text that changes, such as "active 4s ago".
     pattern = re.compile(label)
@@ -926,9 +949,10 @@ rail_y=${header##* }
 xdotool mousemove --window "$window" 369 "$((rail_y + 42))" mousedown 1 sleep .1 \
     mousemove --window "$window" 369 "$((rail_y + 54))"
 capture workspace-rail-scrollbar-partial 1440x900+0+0
-xdotool mousemove --window "$window" 369 810 sleep .1 mouseup 1
-# The release workspace's team worktrees lengthen the rail: finish the way down with the wheel.
-xdotool mousemove --window "$window" 200 600 click --repeat 20 --delay 30 5
+# Agents and activity below the workspace list can push its last row off the
+# top at maximum scroll. Start again from row 01 and advance one step at a time.
+xdotool mouseup 1 mousemove --window "$window" 200 600
+settings_control "Rail workspace 14" scroll-rail
 settings_control "Rail workspace 14" center >/dev/null
 capture workspace-rail-scrollbar 1440x900+0+0
 

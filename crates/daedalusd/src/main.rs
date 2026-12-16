@@ -19,6 +19,12 @@ struct Args {
     /// Explain prompt and recovery selection for a direct Agent command and exit.
     #[arg(long, num_args=1.., allow_hyphen_values=true)]
     explain_provider: Option<Vec<String>>,
+    /// Analyze a local terminal capture (up to 1 MiB) with --explain-provider and exit.
+    #[arg(long, requires = "explain_provider", conflicts_with = "server")]
+    explain_screen: Option<PathBuf>,
+    /// Check the local signed provider feed once per minute.
+    #[arg(long, conflicts_with = "explain_provider")]
+    poll_provider_rules: bool,
     /// Serve an isolated local namespace with a private generated credential.
     #[arg(long)]
     server: Option<String>,
@@ -126,7 +132,26 @@ async fn run(
         .init();
 
     if let Some(argv) = args.explain_provider {
-        println!("{}", daedalusd::agent_detector::explain_provider(&argv));
+        if let Some(path) = args.explain_screen {
+            use std::io::Read;
+            const MAX_SCREEN: u64 = 1024 * 1024;
+            if !path.is_file() {
+                return Err("Supply a local screen capture file.".into());
+            }
+            let mut screen = Vec::new();
+            std::fs::File::open(path)?
+                .take(MAX_SCREEN + 1)
+                .read_to_end(&mut screen)?;
+            if screen.len() as u64 > MAX_SCREEN {
+                return Err("Screen capture exceeds 1 MiB.".into());
+            }
+            println!(
+                "{}",
+                daedalusd::agent_detector::explain_screen(&argv, &screen)
+            );
+        } else {
+            println!("{}", daedalusd::agent_detector::explain_provider(&argv));
+        }
         return Ok(());
     }
 
@@ -137,7 +162,8 @@ async fn run(
     }
     #[cfg(target_os = "linux")]
     if args.live_runner.is_some() || args.live_panes.is_some() {
-        if args.web_port.is_some()
+        if args.poll_provider_rules
+            || args.web_port.is_some()
             || args.human_token.is_some()
             || args.automation_token.is_some()
             || args.events_socket.is_some()
@@ -159,6 +185,18 @@ async fn run(
         };
         managed::start(socket, args.auth_token.filter(|s| !s.is_empty()), jobs).await?;
         return Ok(());
+    }
+    if args.poll_provider_rules {
+        tokio::spawn(async {
+            loop {
+                match tokio::task::spawn_blocking(daedalusd::agent_detector::fetch_rules).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(reason)) => tracing::warn!(%reason, "Provider update rejected"),
+                    Err(_) => tracing::warn!("Provider update worker failed"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+        });
     }
     let socket = args.socket.unwrap_or_else(default_socket_path);
     let runtime_dir = args.runtime_dir.unwrap_or_else(default_runtime_dir);

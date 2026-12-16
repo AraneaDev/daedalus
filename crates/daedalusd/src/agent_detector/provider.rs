@@ -1,7 +1,7 @@
 use serde::Deserialize;
-use std::{io::Read, path::Path};
+use std::path::Path;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Provider {
     command: Vec<String>,
@@ -11,87 +11,38 @@ pub(super) struct Provider {
     #[serde(skip)]
     ignoring_line: bool,
     #[serde(skip)]
-    local_rule: Option<usize>,
+    pub(super) source: Source,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Source {
+    #[default]
+    Bundled,
+    Local(u64, usize),
+    Signed(u64, usize),
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Settings {
+pub(super) struct Settings {
     provider: Vec<Provider>,
 }
 
-impl Provider {
-    pub fn load(argv: &[String]) -> Option<Self> {
-        let path = daedalus_proto::default_config_file_path().with_file_name("providers.toml");
-        Self::resolve(&path, argv)
-    }
+pub(super) fn validate(text: &str) -> Result<(), &'static str> {
+    Settings::parse(text).map(|_| ())
+}
 
-    fn resolve(path: &Path, argv: &[String]) -> Option<Self> {
-        match Self::read(path, argv) {
-            Ok(Some(provider)) => return Some(provider),
-            Ok(None) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "ignoring invalid agent provider settings");
-            }
+impl Settings {
+    pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
+        if text.len() > super::rules::MAX_BYTES {
+            return Err("expected at most 64 KiB");
         }
-        let name = daedalus_proto::agent_launch_preset(argv.first()?)?;
-        let specific = match name {
-            "claude" => &["do you want to make this edit", "yes, allow all edits"],
-            "codex" => &[
-                "would you like to run the following command",
-                "yes, proceed (y)",
-            ],
-            "agy" => &["allow this action?", "accept these changes?"],
-            _ => return None,
-        };
-        Some(Self {
-            command: vec![name.into()],
-            prompts: super::INPUT_PROMPT_PATTERNS
-                .iter()
-                .chain(specific)
-                .map(|p| (*p).into())
-                .collect(),
-            ignore: Vec::new(),
-            ignoring_line: false,
-            local_rule: None,
-        })
-    }
-
-    pub(super) fn explanation(&self) -> String {
-        match self.local_rule {
-            Some(index) => format!(
-                "providers.toml rule {index} matched the executable and {} leading arguments",
-                self.command.len() - 1
-            ),
-            None => format!(
-                "Built-in {} prompts matched the executable",
-                self.command[0]
-            ),
+        let mut settings: Settings =
+            toml::from_str(text).map_err(|_| "invalid provider schema or syntax")?;
+        if settings.provider.is_empty() {
+            return Err("expected at least one provider");
         }
-    }
-
-    fn read(path: &Path, argv: &[String]) -> std::io::Result<Option<Self>> {
-        const MAX_BYTES: u64 = 64 * 1024;
-        let mut text = String::new();
-        std::fs::File::open(path)?
-            .take(MAX_BYTES + 1)
-            .read_to_string(&mut text)?;
-        if text.len() as u64 > MAX_BYTES {
-            return Err(std::io::Error::other("expected at most 64 KiB"));
-        }
-        Self::select(&text, argv).map_err(std::io::Error::other)
-    }
-
-    pub fn select(text: &str, argv: &[String]) -> Result<Option<Self>, &'static str> {
-        let settings: Settings =
-            toml::from_str(text).map_err(|_| "invalid providers.toml schema or syntax")?;
-        let Some((executable, args)) = argv.split_first() else {
-            return Ok(None);
-        };
-        let name = Path::new(executable).file_name().and_then(|n| n.to_str());
-        let mut selected = None;
-        for (index, mut rule) in settings.provider.into_iter().enumerate() {
+        for rule in &mut settings.provider {
             if rule.command.is_empty()
                 || rule.prompts.is_empty()
                 || rule
@@ -111,18 +62,108 @@ impl Provider {
             {
                 return Err("prompt and ignore phrases must fit the 384-byte detection window");
             }
-            if selected.is_none()
-                && name == Some(rule.command[0].as_str())
-                && args.starts_with(&rule.command[1..])
-            {
-                for pattern in rule.prompts.iter_mut().chain(&mut rule.ignore) {
-                    pattern.make_ascii_lowercase();
-                }
-                rule.local_rule = Some(index + 1);
-                selected = Some(rule);
+            for pattern in rule.prompts.iter_mut().chain(&mut rule.ignore) {
+                pattern.make_ascii_lowercase();
             }
         }
-        Ok(selected)
+        Ok(settings)
+    }
+
+    pub(super) fn select(
+        &self,
+        argv: &[String],
+        source: impl FnOnce(usize) -> Source,
+    ) -> Option<Provider> {
+        let (executable, args) = argv.split_first()?;
+        let name = Path::new(executable).file_name()?.to_str()?;
+        let (index, rule) =
+            self.provider.iter().enumerate().find(|(_, rule)| {
+                name == rule.command[0] && args.starts_with(&rule.command[1..])
+            })?;
+        let mut rule = rule.clone();
+        rule.source = source(index + 1);
+        Some(rule)
+    }
+}
+
+impl Provider {
+    #[cfg(test)]
+    pub(super) fn select(text: &str, argv: &[String]) -> Result<Option<Self>, &'static str> {
+        Ok(Settings::parse(text)?.select(argv, |i| Source::Local(1, i)))
+    }
+
+    pub(super) fn bundled(argv: &[String]) -> Option<Self> {
+        let name = daedalus_proto::agent_launch_preset(argv.first()?)?;
+        let specific = match name {
+            "claude" => &["do you want to make this edit", "yes, allow all edits"],
+            "codex" => &[
+                "would you like to run the following command",
+                "yes, proceed (y)",
+            ],
+            "agy" => &["allow this action?", "accept these changes?"],
+            _ => return None,
+        };
+        Some(Self {
+            command: vec![name.into()],
+            prompts: super::INPUT_PROMPT_PATTERNS
+                .iter()
+                .chain(specific)
+                .map(|p| (*p).into())
+                .collect(),
+            ignore: Vec::new(),
+            ignoring_line: false,
+            source: Source::Bundled,
+        })
+    }
+
+    pub(super) fn explanation(&self) -> String {
+        match self.source {
+            Source::Local(_, index) => format!(
+                "providers.toml rule {index} matched the executable and {} leading arguments",
+                self.command.len() - 1
+            ),
+            Source::Signed(version, index) => {
+                format!("Signed rule {index} (version {version}) matched the command")
+            }
+            Source::Bundled => format!(
+                "Built-in {} prompts matched the executable",
+                self.command[0]
+            ),
+        }
+    }
+
+    pub(super) fn evidence(&self) -> String {
+        let name = daedalus_proto::agent_launch_preset(&self.command[0]).unwrap_or("custom");
+        match self.source {
+            Source::Local(version, index) => {
+                format!("provider={name} source=providers.toml version={version:016x} rule={index}")
+            }
+            Source::Signed(version, index) => {
+                format!("provider={name} source=signed-cache version={version} rule={index}")
+            }
+            Source::Bundled => format!(
+                "provider={name} source=bundled version={}",
+                env!("CARGO_PKG_VERSION")
+            ),
+        }
+    }
+
+    pub(super) fn fallback(&self) -> &'static str {
+        match self.source {
+            Source::Local(..) => "none",
+            Source::Signed(..) => "no matching local rule",
+            Source::Bundled => "no matching local or signed rule",
+        }
+    }
+
+    /// Keep a long ignored line suppressed even if its marker has already
+    /// fallen outside the bounded replay window.
+    pub(super) fn inherit_filter(&mut self, previous: &Self) -> bool {
+        if self.ignore != previous.ignore {
+            return false;
+        }
+        self.ignoring_line = previous.ignoring_line;
+        true
     }
 
     /// Discard ignored lines before trimming the prompt window. Remember a
@@ -159,14 +200,23 @@ impl Provider {
         visible
     }
 
-    pub fn matches(&self, lower: &str) -> bool {
-        self.prompts.iter().any(|s| lower.contains(s))
+    pub(super) fn patterns(&self) -> impl Iterator<Item = &str> {
+        self.prompts.iter().map(String::as_str)
+    }
+
+    #[cfg(test)]
+    fn matches(&self, lower: &str) -> bool {
+        self.patterns().any(|s| lower.contains(s))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve(path: &Path, argv: &[String]) -> Option<Provider> {
+        super::super::rules::Rules::startup(path, Ok(None)).resolve(argv)
+    }
 
     #[test]
     fn local_prefix_replaces_builtin_without_exposing_arguments() {
@@ -177,7 +227,7 @@ mod tests {
             ("agy", "accept these changes?"),
             ("/bin/claude", "do you want to make this edit"),
         ] {
-            let rule = Provider::resolve(&path, &[program.into()]).unwrap();
+            let rule = resolve(&path, &[program.into()]).unwrap();
             assert!(rule.matches(prompt));
             assert!(rule.explanation().starts_with("Built-in"));
         }
@@ -187,22 +237,22 @@ mod tests {
             "[[provider]]\ncommand=['agy','private']\nprompts=['local?']",
         )
         .unwrap();
-        let rule = Provider::resolve(&path, &argv).unwrap();
+        let rule = resolve(&path, &argv).unwrap();
         assert!(rule.matches("local?"));
         assert!(!rule.matches("accept these changes?"));
         assert!(rule.explanation().contains("rule 1"));
         assert!(!rule.explanation().contains("private"));
         assert!(
-            Provider::resolve(&path, &argv[..1])
+            resolve(&path, &argv[..1])
                 .unwrap()
                 .matches("accept these changes?")
         );
         std::fs::write(&path, "broken").unwrap();
         assert!(
-            Provider::resolve(&path, &argv)
+            resolve(&path, &argv)
                 .unwrap()
                 .matches("accept these changes?")
         );
-        assert!(Provider::resolve(&path, &["custom".into()]).is_none());
+        assert!(resolve(&path, &["custom".into()]).is_none());
     }
 }
