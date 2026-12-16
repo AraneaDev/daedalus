@@ -187,12 +187,12 @@ fn blend(dst: &mut [u8], src: &[u8]) {
     let source = u32::from(src[3]) * 255;
     let background = u32::from(dst[3]) * (255 - u32::from(src[3]));
     let alpha = source + background;
-    if alpha != 0 {
+    if let Some(alpha) = std::num::NonZeroU32::new(alpha) {
         for channel in 0..3 {
             let weighted = u32::from(src[channel]) * source + u32::from(dst[channel]) * background;
-            dst[channel] = ((weighted + alpha / 2) / alpha) as u8;
+            dst[channel] = ((weighted + alpha.get() / 2) / alpha) as u8;
         }
-        dst[3] = ((alpha + 127) / 255) as u8;
+        dst[3] = ((alpha.get() + 127) / 255) as u8;
     }
 }
 
@@ -318,7 +318,12 @@ impl Image {
             if replace {
                 dest.copy_from_slice(line);
             } else {
-                for (d, s) in dest.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+                for (d, s) in dest
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(line.as_chunks::<4>().0)
+                {
                     blend(d, s);
                 }
             }
