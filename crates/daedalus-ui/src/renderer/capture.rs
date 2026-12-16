@@ -178,6 +178,7 @@ impl Readback {
             format: config.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("window readback"),
@@ -218,7 +219,7 @@ impl Readback {
         Ok(Self {
             pixels,
             buffer,
-            submission,
+            submission: submission.ok_or("GPU window capture submission failed")?,
             mapped,
         })
     }

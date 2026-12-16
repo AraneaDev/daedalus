@@ -1,0 +1,63 @@
+name: Check for a published Glyphon release
+
+on:
+  schedule:
+    - cron: '17 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: glyphon-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check for an existing proposal
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh pr list --base master --state open --limit 1000 --json headRefName,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository == false and (.headRefName | startswith("codex/glyphon-release-")))] | length')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+      - name: Resolve the published crate against the locked GPU stack
+        if: steps.existing.outputs.count == '0'
+        id: candidate
+        run: |
+          version=$(python3 scripts/glyphon_release.py)
+          if [[ -n "$version" ]]; then
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Propose the registry dependency
+        if: steps.candidate.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.candidate.outputs.version }}
+        run: |
+          branch="codex/glyphon-release-$VERSION-$GITHUB_SHA"
+          title="chore(deps): switch to published glyphon $VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          git add Cargo.toml Cargo.lock
+          git diff --cached --check
+          git commit -m "$title"
+          if [[ -n "$(git ls-remote origin "refs/heads/$branch")" ]]; then
+            git fetch origin "refs/heads/$branch"
+            git diff --exit-code HEAD FETCH_HEAD
+          else
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          gh pr create --base master --head "$branch" --title "$title" \
+            --body "Replace the temporary Glyphon Git pin with [glyphon $VERSION](https://crates.io/crates/glyphon/$VERSION). Cargo resolved a single unchanged wgpu version. Review the renderer and run the usual platform checks before merging."
