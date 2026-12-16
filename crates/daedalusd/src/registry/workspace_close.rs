@@ -447,6 +447,7 @@ impl Registry {
     /// Closes all active workspaces and their PTY panes during daemon shutdown
     /// without clearing persisted `state.json`.
     pub async fn close_all(&self) {
+        self.stop_automation().await;
         self.refresh_recovery().await;
         let ws_ids: Vec<WorkspaceId> = self.workspaces.read().await.keys().copied().collect();
         for id in ws_ids {

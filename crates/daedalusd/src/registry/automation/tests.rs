@@ -651,3 +651,97 @@ async fn saved_rules_follow_only_explicit_recovery_and_deduplicate_replay() {
     assert_eq!(disabled.rules, [rule]);
     assert!(disabled.reports.is_empty());
 }
+
+#[tokio::test]
+async fn shutdown_waits_for_exit_save_and_captures_queued_exits() {
+    use crate::persistence::StateStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = StateStore::new(dir.path().join("private/state.json"));
+    let registry = Arc::new(Registry::new_with_state_store(
+        Supervisor::with_mode(IsolationMode::PgidFallback),
+        ShellIntegration::prepare(dir.path()).unwrap(),
+        tokio::sync::broadcast::channel(16).0,
+        Some(store.clone()),
+    ));
+    registry.start_automation();
+    let id = registry
+        .create_workspace("Exits".into(), dir.path().into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    let runner = || async {
+        let pane = registry
+            .spawn_pane(
+                id,
+                PaneRole::Runner,
+                Some(vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "read line; exit 0".into(),
+                ]),
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        registry.get_pane(pane.id).await.unwrap()
+    };
+    let first = runner().await;
+    let second = runner().await;
+
+    // Block the observer between marking the first exit in memory and saving it.
+    let writer = registry.persist_lock.lock().await;
+    timeout(Duration::from_secs(5), async {
+        first.send_input(vec![13]).await.unwrap();
+        while registry
+            .terminal_records(id)
+            .await
+            .unwrap()
+            .finished
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+        second.send_input(vec![13]).await.unwrap();
+        while second.exit_status().is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let finished = registry.terminal_records(id).await.unwrap().finished;
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].pane_id, first.id());
+
+    // Poll shutdown up to the join, without relying on a delay to win the race.
+    let shutdown = registry.close_all();
+    tokio::pin!(shutdown);
+    tokio::select! {
+        biased;
+        _ = &mut shutdown => panic!("shutdown passed a blocked exit save"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(
+        registry
+            .automation_observer
+            .get()
+            .unwrap()
+            .try_lock()
+            .is_err()
+    );
+    drop(writer);
+    timeout(Duration::from_secs(5), shutdown).await.unwrap();
+
+    let state = store.load_snapshot().unwrap().unwrap();
+    assert_eq!(state.workspaces.len(), 1);
+    let workspace = &state.workspaces[0];
+    assert_eq!(workspace.id, id);
+    let finished = &workspace.recovery.records.finished;
+    assert_eq!(finished.len(), 2);
+    for pane in [first.id(), second.id()] {
+        assert!(finished.iter().any(|entry| entry.pane_id == pane));
+    }
+}

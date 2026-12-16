@@ -219,6 +219,7 @@ pub struct Registry {
     supervisor: Supervisor,
     shell_integration: ShellIntegration,
     event_tx: crate::event_broadcast::EventPublisher,
+    automation_observer: std::sync::OnceLock<Mutex<Option<automation::Observer>>>,
     state_store: Option<StateStore>,
     agent_bus: crate::agent_bus::Store,
     /// Saved team shapes and the worktrees teams left behind.
@@ -294,6 +295,7 @@ impl Registry {
             supervisor,
             shell_integration,
             event_tx: crate::event_broadcast::EventPublisher::new(event_tx),
+            automation_observer: Default::default(),
             state_store,
             agent_bus,
             team_store: crate::agent_teams::store::TeamsStore::new(teams_path),
