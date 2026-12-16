@@ -357,6 +357,8 @@ fn description(kind: ActionKind) -> &'static str {
         PickOpen => "Request approval to choose and read a local TOML file",
         PickSave => "Request approval to save TOML through the selected client",
         OpenUrl => "Request approval to open an HTTP or HTTPS URL",
+        NotificationShow => "Show a bounded custom notification on the selected viewer",
+        FeedbackDraft => "Prepare editable feedback for review on the selected viewer",
         PaneView => "Focus a live task pane in one viewer, optionally setting zoom",
         OpenEditor => "Request approval to open a regular local file in the desktop editor",
         InspectSession => "Identify the calling UI session and its attribution",
@@ -538,7 +540,7 @@ fn output(kind: ActionKind) -> Value {
             ]}),
         ),
         ClipboardReadText | ClipboardWriteText | PickOpen | PickSave | OpenUrl | OpenEditor
-        | PaneView => result("client_receipt", Uuid::shape()),
+        | PaneView | NotificationShow | FeedbackDraft => result("client_receipt", Uuid::shape()),
         WorkspaceList => rpc("Workspaces", Vec::<WorkspaceInfo>::shape()),
         RecentProjects => rpc("RecentProjects", Vec::<crate::RecentProject>::shape()),
         WorkspaceState => rpc("WorkspaceResolved", WorkspaceInfo::shape()),

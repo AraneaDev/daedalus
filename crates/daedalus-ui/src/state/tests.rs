@@ -686,6 +686,8 @@ fn external_status_updated_upserts_by_source_and_caps_at_limit() {
     state.set_workspaces(vec![ws]);
 
     let mk_status = |source: &str, level: StatusLevel, label: &str| ExternalStatus {
+        pane_id: None,
+        sequence: None,
         source: source.to_string(),
         level,
         label: label.to_string(),
@@ -738,6 +740,8 @@ fn external_status_updated_clears_matching_source_on_empty_label() {
     state.set_workspaces(vec![ws]);
 
     let mk_status = |source: &str, label: &str| ExternalStatus {
+        pane_id: None,
+        sequence: None,
         source: source.to_string(),
         level: StatusLevel::Info,
         label: label.to_string(),
@@ -1658,4 +1662,49 @@ fn automatic_titles_follow_live_agent_activity_between_membership_updates() {
     assert_eq!(state.terminal_label(pane_id).unwrap(), "Agent · frontend");
     state.apply_server_event(agent(AgentState::Idle));
     assert_eq!(title(&state), "demo");
+}
+
+#[test]
+fn status_source_sequence_keeps_panes_workspace_and_legacy_separate() {
+    let (ws, first, second, _) = make_workspace_with_three_panes();
+    let workspace_id = ws.id;
+    let mut state = AppState::new();
+    state.set_workspaces(vec![ws]);
+    let update = |pane_id, sequence, label: &str| ServerEvent::ExternalStatusUpdated {
+        workspace_id,
+        status: ExternalStatus {
+            pane_id,
+            sequence,
+            source: "ci".into(),
+            label: label.into(),
+            level: daedalus_proto::StatusLevel::Info,
+            detail: None,
+            updated_at_ms: 10,
+        },
+    };
+    for event in [
+        update(None, None, "legacy"),
+        update(None, Some(1), "workspace"),
+        update(Some(first), Some(2), "first"),
+        update(Some(second), Some(1), "second"),
+        update(Some(first), Some(1), ""),
+        update(Some(first), Some(2), "duplicate"),
+        update(Some(second), Some(1), ""),
+    ] {
+        state.apply_server_event(event);
+    }
+    let statuses = &state.active_workspace().unwrap().external_statuses;
+    assert_eq!(
+        statuses
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect::<Vec<_>>(),
+        ["legacy", "workspace", "first"]
+    );
+    assert!(
+        crate::sidebar_content::status_scope_prefix(&statuses[2])
+            .contains(&first.0.to_string()[..8])
+    );
+    state.apply_server_event(update(None, None, ""));
+    assert_eq!(state.active_workspace().unwrap().external_statuses.len(), 2);
 }

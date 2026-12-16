@@ -967,10 +967,12 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 name = "daedalus-ctl"
 version = "0.0.53"
 dependencies = [
+ "base64 0.23.1",
  "clap",
  "clap_complete",
  "daedalus-proto",
  "daedalusd",
+ "png",
  "serde",
  "serde_json",
  "shell-words",
@@ -988,10 +990,12 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1021,6 +1025,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
@@ -1039,8 +1044,10 @@ dependencies = [
  "base64 0.23.1",
  "cc",
  "daedalus-proto",
+ "flate2",
  "pkg-config",
  "png",
+ "serde_json",
  "unicode-width",
  "vte",
 ]
@@ -3979,6 +3986,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

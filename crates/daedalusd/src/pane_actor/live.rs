@@ -169,6 +169,11 @@ type SearchResults = (usize, Vec<SearchMatch>);
 type Summary = (PaneSummary, bool);
 
 bridge! {
+    Dispatch { generation:Option<Uuid>, request:Dispatch } => InputResult, InputResult;
+    Generation {} => Result<Uuid,ProtoError>, Result<Uuid,ProtoError>;
+    WaitingForPasteEcho {} => Change, Change;
+    ShellGeneration {generation:Uuid} => Change, Change;
+    ObservedTurn {turn:Uuid} => Result<ObservedTurn,ProtoError>, Result<ObservedTurn,ProtoError>;
     SendInput { data: Vec<u8> } => InputResult, InputResult;
     Paste { data: Vec<u8>, submit: bool, attended: bool } => InputResult, InputResult;
     Resize { session: Option<Uuid>, cols: u16, rows: u16 } => Change, Change;
@@ -185,7 +190,7 @@ bridge! {
     GetActivity {} => PaneActivity, Activity;
     SetAgentState { state: AgentState, require_live: bool } => StateChange, StateChange;
     VerifyStopped {} => bool, bool;
-    GuardedInput { turn: Uuid, expected: AgentState, text: String, keys: Vec<String> } => InputResult, InputResult;
+    GuardedInput { require_observed: bool, turn: Uuid, expected: AgentState, text: String, keys: Vec<String> } => InputResult, InputResult;
     AgentTurn { turn: Uuid, acknowledge: bool } => Change, Change;
     GetDetectionWindow {} => Option<String>, Option<String>;
     ExplainDetection {} => Option<String>, Option<String>;
@@ -195,14 +200,34 @@ bridge! {
 enum Frame {
     Event(ServerEvent),
     Reply(u64, Option<Response>),
-    Resync,
+    Resync { retired: Vec<PaneId> },
 }
+
+impl Frame {
+    // Lag can discard PaneExited. The supervisor retires its monitor before
+    // publishing the exit, so no additional actor RPCs are needed here.
+    fn resync(panes: &[PaneHandle]) -> Self {
+        Self::Resync {
+            retired: panes
+                .iter()
+                .filter(|pane| pane.monitor_root().is_none())
+                .map(PaneHandle::id)
+                .collect(),
+        }
+    }
+}
+
+/// Only the generation published on the public socket may mutate pane state.
+/// Hold the read guard until enqueue so old and new input share one FIFO boundary.
+pub type ActiveWorker = std::sync::Arc<tokio::sync::RwLock<Uuid>>;
 
 /// Serve one daemon. The supervisor must retain its own handle across attachments.
 pub async fn serve(
     mut stream: UnixStream,
     panes: Vec<PaneHandle>,
     mut events: broadcast::Receiver<ServerEvent>,
+    active: ActiveWorker,
+    generation: Uuid,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.split();
     let mut replies = JoinSet::new();
@@ -216,7 +241,12 @@ pub async fn serve(
                 request = &mut request, if replies.len() < IN_FLIGHT => {
                     let Some((id, target, request)) = request.map_err(io::Error::other)? else {return Ok(())};
                     let pane = panes.iter().find(|p| p.id == target).ok_or(io::ErrorKind::InvalidData)?;
-                    request.dispatch(pane, id, &mut replies).await?;
+                    let current = active.read().await;
+                    if *current != generation && !matches!(request, Request::GetSnapshot {} | Request::GetSummary {}) {
+                        replies.spawn(async move { (id, None) });
+                    } else {
+                        request.dispatch(pane, id, &mut replies).await?;
+                    }
                     break;
                 }
                 result = replies.join_next(), if !replies.is_empty() => {
@@ -226,7 +256,7 @@ pub async fn serve(
                 event = events.recv(), if subscribed => match event {
                     Ok(event) => Frame::Event(event),
                     Err(broadcast::error::RecvError::Lagged(_)) =>
-                        Frame::Resync,
+                        Frame::resync(&panes),
                     Err(broadcast::error::RecvError::Closed) => {
                         subscribed = false;
                         continue;
@@ -237,7 +267,7 @@ pub async fn serve(
                 Err(CodecError::FrameTooLarge(_)) => {
                     let fallback = match frame {
                         Frame::Reply(id, _) => Frame::Reply(id, None),
-                        Frame::Event(_) | Frame::Resync => Frame::Resync,
+                        Frame::Event(_) | Frame::Resync { .. } => Frame::resync(&panes),
                     };
                     write_frame(&mut writer, &fallback)
                         .await
@@ -333,7 +363,12 @@ async fn relay(
             .map_err(io::Error::other)?
         {
             match frame {
-                Frame::Resync => {
+                Frame::Resync { retired } => {
+                    for id in retired {
+                        if let Some(root) = roots.get(&id) {
+                            root.retire();
+                        }
+                    }
                     for &pane_id in roots.keys() {
                         events.send(ServerEvent::ResyncRequired { pane_id });
                     }
@@ -380,7 +415,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn attachments_share_one_runner_across_disconnect() {
+    async fn handoff_full_screen_attachments_share_one_runner_across_disconnect() {
         let dir = tempfile::TempDir::new().unwrap();
         let workspace = WorkspaceId::new();
         let id = PaneId::new();
@@ -416,9 +451,16 @@ mod tests {
         );
         let pid = owner.root_pid().unwrap();
         let summary = owner.summary().await.unwrap();
-        let connect = || {
+        let active = ActiveWorker::default();
+        let connect = |generation| {
             let (server, client) = UnixStream::pair().unwrap();
-            let task = tokio::spawn(serve(server, vec![owner.clone()], events.subscribe()));
+            let task = tokio::spawn(serve(
+                server,
+                vec![owner.clone()],
+                events.subscribe(),
+                active.clone(),
+                generation,
+            ));
             let (tx, rx) = broadcast::channel(16);
             (
                 attach(client, vec![(summary.clone(), pid)], tx)
@@ -429,13 +471,18 @@ mod tests {
             )
         };
         let result = timeout(Duration::from_secs(10), async {
-            let (first, _, old) = connect();
+            let (first, _, old) = connect(Uuid::nil());
             wait_for(&first, "ready").await;
             first.resize(64, 5).await.unwrap();
             first.send_input(b"before\n1\n2\n3\n4\n5\n6\nend\n".to_vec()).await.unwrap();
             wait_for(&first, "end").await;
             let original = first.snapshot().await.unwrap();
-            let (second, mut rx, new) = connect();
+            let candidate = Uuid::new_v4();
+            let (second, mut rx, new) = connect(candidate);
+            assert!(second.send_input(b"premature\n".to_vec()).await.is_err());
+            assert_eq!(second.snapshot().await.unwrap(), original);
+            *active.write().await = candidate;
+            assert!(first.send_input(b"stale\n".to_vec()).await.is_err());
             assert!(!first.close_confirmed().await);
             drop(first);
             let _ = old.await.unwrap();
@@ -458,6 +505,21 @@ mod tests {
             assert!(second.recovery(true, Some(saved)).await.unwrap().history.is_none());
             drop(second);
             let _ = new.await.unwrap();
+
+            // Queue an exit and force it out of the ring before the next
+            // bridge starts with the earlier, still-live summary.
+            let (lag, queued) = broadcast::channel(1);
+            owner.monitor_root().unwrap().retire();
+            lag.send(ServerEvent::PaneExited { pane_id: id, exit_code: Some(0) }).unwrap();
+            lag.send(ServerEvent::ResyncRequired { pane_id: id }).unwrap();
+            let (server, client) = UnixStream::pair().unwrap();
+            let bridge = tokio::spawn(serve(server, vec![owner.clone()], queued, active.clone(), candidate));
+            let (tx, mut rx) = broadcast::channel(4);
+            let proxy = attach(client, vec![(summary.clone(), pid)], tx).pop().unwrap();
+            assert!(matches!(rx.recv().await.unwrap(), ServerEvent::ResyncRequired { pane_id } if pane_id == id));
+            assert_eq!(proxy.root_pid(), None);
+            drop(proxy);
+            bridge.await.unwrap().unwrap();
         }).await;
         owner.close().await;
         result.unwrap();

@@ -2379,4 +2379,18 @@ test("Agent Board conversation offers Copy brief for an undelivered brief", asyn
   await list.getByRole("button", { name: "Copy brief", exact: true }).click();
   await board.getByText("Brief copied.", { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), brief);
+  const compose = board.locator("#board-compose-text");
+  await compose.fill("Keep my conversation draft");
+  await list.getByRole("button", { name: "Edit brief", exact: true }).click();
+  const draft = board.getByRole("textbox", { name: "Brief", exact: true });
+  assert.equal(await draft.inputValue(), brief);
+  const edited = brief + "\nCheck first.";
+  await draft.fill(edited);
+  await board.getByRole("button", { name: "Copy edited brief" }).click();
+  await board.locator("#board-operation-status").filter({ hasText: "Brief copied." }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), edited);
+  await board.locator("#board-operation-back").click();
+  assert.equal(await compose.inputValue(), "Keep my conversation draft");
+  await list.getByRole("button", { name: "Copy brief", exact: true }).click();
+  await page.waitForFunction(async (text) => await navigator.clipboard.readText() === text, brief);
 });

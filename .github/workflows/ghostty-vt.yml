@@ -3,6 +3,10 @@ name: Native Ghostty VT
 on:
   workflow_dispatch:
   push:
+    branches-ignore:
+      - 'codex/**'
+    tags:
+      - '**'
     paths:
       - 'crates/daedalus-vt/**'
       - 'crates/daedalus-proto/**'

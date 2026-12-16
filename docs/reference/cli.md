@@ -17,6 +17,24 @@ daedalus-ctl worktree create feat/billing --dir .
 daedalus-ctl status publish --source phrourion --dir . --level warn --label "3 dirty"
 ```
 
+Use `status set` and `status remove` as aliases for publish and clear. For
+sequenced updates, supply a private publisher token in
+`DAEDALUS_STATUS_SOURCE_TOKEN`. Use a separate token for each publisher.
+Choose a pane UUID with `--pane` or a workspace with `--workspace` or `--dir`.
+
+```bash
+daedalus-ctl status set --source build --pane "$PANE" --sequence 1 --ttl-ms 60000 --level warn --label "Retrying"
+daedalus-ctl status remove --source build --pane "$PANE" --sequence 2
+```
+
+The first update binds the token to that source and scope for the daemon
+session. Increase the sequence after every update, including clear and expiry.
+Optional lifetimes run from 1 to 86400000 milliseconds on the daemon clock.
+Unsequenced workspace badges remain independent. A daemon restart resets
+publisher history. The local hook accepts `scoped_status` and
+`clear_scoped_status` with a nested `publisher` containing `source_token`,
+`sequence`, optional `pane_id` and optional `ttl_ms` for publication.
+
 On Unix, this example uses `jq` and `socat` to send one NDJSON line directly to the
 default events socket. It assumes `XDG_RUNTIME_DIR` is set and the daemon uses
 `$XDG_RUNTIME_DIR/daedalus/events.sock`. If the daemon uses a different socket path,
@@ -304,7 +322,9 @@ Treat completion as a signal to review the result, never as proof of who sent it
 Typing or a new prompt interrupts a pending turn. The pane retains its last 64
 acknowledged IDs until the actor closes. A timeout ends only the wait.
 
-Only `idle` is eligible. The daemon checks the agent launch, current state and
+Use `--expect idle` to target an available agent or `--expect working`
+to target an agent that is currently working. A state mismatch rejects the
+send immediately. The daemon checks the agent launch, current state and
 draft immediately before queuing the write. It waits for ten seconds of quiet
 between sends by rejecting earlier attempts. An unfinished draft blocks
 delivery even after that interval. A standalone Enter or Ctrl+C clears the
@@ -315,6 +335,49 @@ Use up to 32 ordered `--key` flags with `home`, `end`, `left`, `right` or a fina
 `enter`. The daemon submits once, adding Enter if omitted, and selects paste
 mode from the terminal. Plain `pane send` without `--expect` sends raw input
 and bypasses these checks.
+
+### Start an agent in a shell
+
+Select a local interactive shell with a verified empty prompt. To start a program
+there and give it a temporary name, supply the pane UUID, the name and a literal
+argument list after `--`.
+
+```sh
+daedalus-ctl agent start reviewer --pane "$PANE_ID" --timeout-ms 30000 -- codex
+daedalus-ctl pane read @reviewer
+daedalus-ctl pane send @reviewer "Review the patch" --expect idle --wait-observed 120
+```
+
+This keeps the existing shell and layout. The command refuses busy editors,
+unfinished input, unrecognized prompts and unavailable foreground process checks.
+A name becomes usable after readiness and follows the pane across moves on the
+same daemon. It expires on exit or replacement. Use `--expect` when sending to
+a name. Check the original pane after a startup timeout because the program may
+still be running.
+
+`--wait-observed` bounds the send and wait in seconds. It reports whether the
+agent returned to idle after activity, became blocked, was replaced or timed
+out. A status change can reflect other work. Use `wait-turn` when you need an
+explicit acknowledgement. The client never resends input after a timeout or
+disconnect. Inspect the pane before trying again.
+
+## Label and find terminals
+
+Repeat `--label key=value` when launching a terminal. List terminals across
+workspaces or add `--workspace` to narrow the results. Every filter must match.
+
+```sh
+pane=$(daedalus-ctl pane spawn "$WORKSPACE_ID" --label team=api --label stage=review)
+daedalus-ctl pane list --label team=api --label stage=review --json
+daedalus-ctl pane label "$WORKSPACE_ID" "$pane" stage=done
+daedalus-ctl pane label "$WORKSPACE_ID" "$pane" --remove stage
+```
+
+Keys ignore ASCII case. Values match exactly. Repeating a key keeps its last
+value. Each edit checks the record revision and leaves unrelated labels in
+place. A terminal can have up to eight labels, including existing plain labels.
+Finished records retain their labels until removed or evicted. Each workspace
+retains up to 64 finished records, of which 32 can be kept.
 
 ## Read and arrange terminal panes
 
@@ -384,6 +447,29 @@ daedalus-ctl pane focus "$WORKSPACE_ID" "$PANE_ID" right --viewer "$SESSION_ID"
 daedalus-ctl pane zoom "$WORKSPACE_ID" "$PANE_ID" --viewer "$SESSION_ID"
 daedalus-ctl pane zoom "$WORKSPACE_ID" "$PANE_ID" --viewer "$SESSION_ID" --off
 ```
+
+### Notifications and feedback
+
+Choose a session advertising `notification.show` or `feedback.draft` in its
+capabilities. Use a distinct event ID per notification and reuse it on retry.
+
+```sh
+daedalus-ctl notification show --viewer "$SESSION_ID" --event-id build-42 \
+  --title "Build complete" --body "Tests passed" --corner top-right --sound false
+daedalus-ctl feedback draft --viewer "$SESSION_ID" --origin agent \
+  --text "Suggestion for the workspace picker"
+```
+
+The viewer applies its notification preferences, suppresses duplicate event IDs
+and limits bursts. Placement accepts `top-left`, `top-right`, `bottom-left` and
+`bottom-right`. System notifications use OS placement. Acceptance means the
+viewer queued the alert. It leaves the agent inbox unchanged. Event IDs and
+titles allow 128 UTF-8 bytes each and bodies allow 1024. Avoid control characters.
+
+Drafts default to `agent`. Use `--origin person` for your own text. The draft
+accepts up to 4096 UTF-8 bytes, including tabs and line feeds. Review the text
+and remove sensitive details before copying it. Opening the issue composer
+requires a separate user action. The viewer never submits an issue.
 
 ### Move an independent shell
 
@@ -507,16 +593,30 @@ does not run local editors, open URLs or approve operations on a person's behalf
 
 ## Machine files
 
-A Unix daemon owner can grant access to specific folders on that machine. Configure
+A daemon owner can grant access to specific folders on that machine. Configure
 a distinct `DAEDALUS_HUMAN_TOKEN` for the daemon and use that value as the CLI's
 `DAEDALUS_AUTH_TOKEN` or the saved SSH host's token. Use a private socket or SSH.
 Shared credentials, automation, agent panes and the web workbench cannot use this
-RPC. Named servers currently have only a shared credential.
+RPC. On a named server, provision a separate owner credential on the
+server machine and select it explicitly for each operation.
+
+```bash
+daedalus-ctl server provision-owner work
+daedalus-ctl --server work --owner machine-file build-01 read /srv/drafts/note.txt note.txt
+daedalus-ctl server rotate-owner work
+```
+
+Rotation invalidates the previous credential. Keep the instance's runtime and state directories
+outside any granted folder. Access relies on the security of the daemon's OS account. A process
+running as that account may have direct access to the credential and files. Windows requires a local
+fixed drive with persistent ACLs and canonical drive-qualified paths. Use backslashes and exact
+case. Network shares, alternate streams, short names and junctions are rejected. Pane-relative
+uploads require Linux or macOS.
 
 Create a private JSON file next to the daemon state, appending `.files.json` to
 the state filename. The default is
 `~/.local/state/daedalus/state.json.files.json` unless `XDG_STATE_HOME` or the
-state path is overridden. Use absolute paths without symlinks. The daemon user
+state path is overridden. Use absolute paths without symlinks. On Unix, the daemon user
 must own the settings directory and file. Use modes `0700` and `0600` respectively.
 Choose a unique machine ID for each daemon and keep the state directory outside
 the folders you grant.

@@ -96,6 +96,7 @@ pub struct SettingsDialog {
     pending_pane_widgets: Option<(WorkspaceId, u64)>,
     workspace_draft: workspace::WorkspaceDraft,
     pub(crate) profile_preferences: ProfilePreferences,
+    controls_review: Option<(crate::view_preferences::ControlsChange, Vec<String>)>,
     local_preferences_only: bool,
     page: Page,
     open_picker: Option<Control>,
@@ -142,6 +143,7 @@ impl SettingsDialog {
     /// (to the agent board, another workspace or a runner) that moves focus
     /// itself, so returning it to the opener there would undo that move.
     pub fn close(&mut self) {
+        self.controls_review = None;
         self.open = false;
     }
 
@@ -842,6 +844,9 @@ impl SettingsDialog {
         if c == CloseSettings {
             return self.has_header_close();
         }
+        if self.controls_review.is_some() {
+            return matches!(c, ConfirmControls | CancelControls);
+        }
         if self.is_standalone_output() {
             if c == RerunOutput {
                 return self.runner_assignment.is_some();
@@ -867,6 +872,7 @@ impl SettingsDialog {
                 PreferenceTheme | PreferenceAgent | PreferenceFont | ApplyPreferenceFont => true,
                 PreferenceSidebarPanel(_) | AlertPreference(_) => true,
                 ChooseWorktreeParent => self.profile_preferences.worktree_preview,
+                ResetControls | RestoreControls => true,
                 ResetWorktreeParent => self.profile_preferences.worktree_parent.is_some(),
                 ChoosePreferenceTheme(_) | ChoosePreferenceAgent(_) => {
                     self.picker_trigger() == c.picker()

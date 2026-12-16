@@ -130,6 +130,9 @@ record!(ExternalStatus {
     label: String,
     detail: Option<String>,
     updated_at_ms: u64,
+} optional {
+    pane_id: PaneId,
+    sequence: u64,
 });
 
 record!(CustomAction {
@@ -163,8 +166,30 @@ record!(WidgetConfig {} defaulted {
     show_warnings: Option<bool>,
 });
 
+shape!(
+    crate::programs::ProgramReadiness,
+    json!({"enum": ["status", "quiet"]})
+);
+shape!(
+    crate::programs::SubmitKey,
+    json!({"enum": ["enter", "ctrl-j"]})
+);
+shape!(
+    crate::programs::StopKey,
+    json!({"enum": ["escape", "ctrl-c"]})
+);
+struct PasteDelay;
+shape!(
+    PasteDelay,
+    json!({"type": "integer", "minimum": 0, "maximum": 5000})
+);
 record!(crate::programs::ProgramPreset {
     id: String, aliases: Vec<String>, icon: String, argv: Vec<String>,
+} optional {
+    readiness: Option<crate::programs::ProgramReadiness>,
+    submit_key: Option<crate::programs::SubmitKey>,
+    stop_key: Option<crate::programs::StopKey>,
+    paste_delay_ms: Option<PasteDelay>,
 });
 record!(crate::programs::RoleTemplate {
     role: String,
@@ -267,6 +292,19 @@ record!(LinkSpan {
     url: String,
 });
 
+record!(ImageFrame {
+    png: String,
+    duration_ms: u32,
+});
+record!(ImageAnimation {
+    frames: Vec<ImageFrame>,
+    playing: bool,
+    loops: u32,
+    current: u32,
+    revision: u64,
+} defaulted {
+    elapsed_ms: u64,
+});
 record!(InlineImage {
     id: u32,
     col: u16,
@@ -274,6 +312,12 @@ record!(InlineImage {
     rows: u16,
     row_offset: u16,
     png: String,
+} defaulted {
+    x_offset: u32,
+    y_offset: u32,
+    z: i32,
+} optional {
+    animation: Option<ImageAnimation>,
 });
 
 record!(GridRow {

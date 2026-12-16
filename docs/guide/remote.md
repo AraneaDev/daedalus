@@ -119,6 +119,46 @@ PNG previews, the daemon reads the file from the workspace on its host and sends
 the client. See [terminal links and image previews](workspaces.md#terminal-links-and-image-previews)
 for details.
 
+## Transfer and edit files over SSH
+
+Set up a distinct owner credential and [folder grants](../reference/cli.md#machine-files)
+on the Unix daemon first. These examples use the saved SSH host `build` and the machine ID
+`build-01` from its file settings. File access is independent of permission to run commands.
+
+To create a file, pipe up to 2 MiB to `write` or send a local file with `upload`.
+Both require a write grant and fail if the destination exists. Add `--parents` to an
+absolute destination command to create missing directories inside the granted folder.
+Directories are created at commit time. A failed commit may leave empty directories
+behind. The destination file is published only after the final checks succeed.
+
+```bash
+printf 'ready\n' | daedalus-ctl --host build machine-file build-01 write /srv/inbox/day/status --parents
+daedalus-ctl --host build machine-file build-01 upload report.txt /srv/inbox/report.txt
+```
+
+To send a file to a running terminal, set `pane_id` to its UUID. The daemon looks up
+the pane's current directory and checks the write grant there. This example creates
+`report.txt` in that directory. An existing file with the same name blocks the upload.
+
+```bash
+daedalus-ctl --host build machine-file build-01 upload ./results/report.txt --pane "$pane_id"
+```
+
+To edit UTF-8 text, read the file into a new local copy and use the returned SHA-256
+revision. The destination requires both read and write grants.
+
+```bash
+revision=$(daedalus-ctl --host build machine-file build-01 read /srv/drafts/note.txt note.txt)
+printf '%s\n' '[{"old":"Draft","new":"Review"},{"old":"Friday","new":"Monday"}]' |
+  daedalus-ctl --host build machine-file build-01 replace /srv/drafts/note.txt --revision "$revision" --edits -
+```
+
+Use `--edits changes.json` to read the same JSON array from a local file. Supply 1 to 128
+replacements in at most 2 MiB of JSON. Each nonempty `old` string must match exactly once
+after the preceding changes, counting overlapping matches. An empty `new` deletes the match.
+The daemon publishes the whole edit at once. If a match fails or the revision is stale,
+the file stays unchanged. Read a fresh copy and review the changes before retrying.
+
 ## Temporary machines
 
 Use `--temporary-profile` once per machine when launching the desktop. Each
@@ -153,6 +193,25 @@ its local relay processes. The entry stays available for this window. Quitting
 removes the registration and leaves saved SSH aliases and remote daemons alone.
 Normal desktop history and view preferences still apply.
 
+## Saved custom launchers
+
+In **Machines**, choose **Add custom launcher** and enter a JSON object with a
+display name and an argument array. Use the same format as a temporary profile.
+
+```json
+{"name":"Lab","argv":["socat","-","UNIX-CONNECT:/tmp/my-lab/daemon.sock"]}
+```
+
+Check the executable and every argument before saving. Saving or editing a
+launcher does not connect it. Select the saved entry and confirm the invocation
+to connect. Changing the saved definition invalidates the previous approval.
+The CLI host selector remains SSH-only.
+
+Launchers run with your account's permissions. Only save trusted programs.
+Keep credentials out of the name and argument list. The launcher checks common
+credential formats but cannot recognize every secret. Use the optional
+`token_env` field for the name of a Daedalus token variable.
+
 ## Saved machines
 
 Open **Machines** from the desktop command palette to set up a trusted host.
@@ -179,6 +238,16 @@ on the remote host and restart the service. Use the distribution package on Linu
 the `.pkg` on macOS or the `.msi` on Windows. The platform hint uses the daemon’s
 home path when available. Confirm the OS before installing. The test checks the
 advertised action protocol and accepts older peers that omit this field.
+
+### Interactive sign-in
+
+On Linux, choose **Sign in with system SSH** and review the destination.
+The system SSH client uses xterm, GNOME Terminal or Konsole. Verify the host
+key before entering a password or one-time code in that terminal. The desktop
+checks the selected daemon over a private SSH session and prepares a fresh
+installation review. Cancel the review to end the session. Installation needs
+separate confirmation. For other desktops or missing terminal programs,
+follow the manual sign-in steps above.
 
 ### Install or upgrade over SSH
 
@@ -303,6 +372,23 @@ letters, digits, hyphens and underscores. The name `default` is reserved.
 subsequent command. Stopping a server ends its running processes. Creating it
 again reuses its saved workspace state. To see startup diagnostics in the
 foreground, run `daedalusd --server blue` without any path or token overrides.
+
+The list includes running and stopped names. In **Machines**, choose
+**Named servers** for this computer or a saved SSH machine. Review the
+machine identifier, name and state path before deleting a stopped server.
+The CLI prints a preview when run without confirmation arguments.
+
+```sh
+daedalus-ctl server list --json
+daedalus-ctl server delete blue
+daedalus-ctl server delete blue --machine "$MACHINE" --confirm "$DIGEST"
+```
+
+Use the values from the reviewed preview. A restart or changed state
+invalidates them. Deletion removes the server's own saved state and
+credentials. Checkout files, machine policy and lock files remain.
+Use a direct SSH destination for maintenance. Forwarding to a different
+machine does not authorize changes on the gateway.
 
 For a saved SSH host, add `--host` to the same commands.
 

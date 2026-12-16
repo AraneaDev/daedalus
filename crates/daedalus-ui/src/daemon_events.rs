@@ -73,6 +73,9 @@ impl DaedalusApp {
             );
         }
         self.state.daemon_disconnected();
+        if let Some(renderer) = &mut self.renderer {
+            renderer.clear_inline_images();
+        }
         self.cancel_find_anchor();
         self.anchored_scrollback_supported = false;
         self.pause_layout_saves();
@@ -113,6 +116,8 @@ impl DaedalusApp {
                         && matches!(
                             prompt.request,
                             daedalus_proto::actions_v2::ActionRequest::PaneView { .. }
+                                | daedalus_proto::actions_v2::ActionRequest::NotificationShow { .. }
+                                | daedalus_proto::actions_v2::ActionRequest::FeedbackDraft { .. }
                         )
                     {
                         self.run_local_action(*prompt);

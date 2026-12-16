@@ -1,4 +1,8 @@
+use super::dispatch::{Dispatch, Foreground, Proof, Turn, rejected};
 use super::output::PaneOutput;
+use crate::agent_nudge::guard::checked_prompt;
+use daedalus_proto::{ObservedTurn, ProgramState, programs::ProgramReadiness};
+mod automation;
 use super::{
     PaneActivity, PaneCmd, ScrollbackAt, ScrollbackPage, WriteRequest,
     native_terminal_grid_dimensions, pane_is_live,
@@ -7,6 +11,7 @@ use crate::agent_detector::AgentStateDetector;
 use crate::agent_nudge::guard::{Guard, prompt_bytes};
 use crate::process::monitor_root::MonitorRoot;
 use crate::terminal_wire::bound_history;
+use automation::Launch;
 use daedalus_proto::AgentState;
 use daedalus_proto::types::PaneTabActivity;
 use daedalus_proto::{PaneRole, PaneSummary, ProtoError, single_line_paste, wrap_bracketed_paste};
@@ -42,6 +47,7 @@ pub(super) struct PaneCommands {
     monitor_root: Option<MonitorRoot>,
     verified_stopped: bool,
     guard: Guard,
+    launch: Launch,
     written: Option<Arc<AtomicBool>>,
     pub(super) last_input: Option<Instant>,
 }
@@ -53,6 +59,7 @@ impl PaneCommands {
         launch_preset: Option<String>,
         size: PtySize,
         monitor_root: Option<MonitorRoot>,
+        direct: bool,
     ) -> Self {
         Self {
             master,
@@ -60,6 +67,7 @@ impl PaneCommands {
             launch_preset,
             size,
             resize_owner: None,
+            launch: Launch::new(direct, monitor_root.as_ref()),
             monitor_root,
             verified_stopped: false,
             guard: Guard::default(),
@@ -106,12 +114,14 @@ impl PaneCommands {
         data: Vec<u8>,
         reply: oneshot::Sender<Result<(), ProtoError>>,
         track: bool,
+        proof: Option<(Proof, oneshot::Sender<()>)>,
     ) -> bool {
         let written = track.then(|| Arc::new(AtomicBool::new(false)));
         if let Err(err) = self.write_tx.try_send(WriteRequest {
             data,
             reply,
             written: written.clone(),
+            proof,
         }) {
             let (msg, request) = match err {
                 mpsc::error::TrySendError::Full(req) => ("PTY input queue full", req),
@@ -122,6 +132,108 @@ impl PaneCommands {
         }
         self.written = written;
         true
+    }
+
+    // A canonical terminal can acknowledge the entire write while silently
+    // discarding the end of the line. Reserve space for the submit key even
+    // when it will be queued separately.
+    #[cfg(unix)]
+    fn check_line_length(&self, data: &[u8]) -> Result<(), ProtoError> {
+        if self
+            .master
+            .get_termios()
+            .is_some_and(|t| t.local_flags.bits() & nix::libc::ICANON == 0)
+        {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        let capacity = 4096; // N_TTY_BUF_SIZE includes the terminating newline.
+        #[cfg(not(target_os = "linux"))]
+        let capacity = self
+            .master
+            .as_raw_fd()
+            .and_then(|fd| {
+                // SAFETY: The actor owns the open PTY master during this query.
+                let size = unsafe { nix::libc::fpathconf(fd, nix::libc::_PC_MAX_CANON) };
+                usize::try_from(size).ok().filter(|&n| n > 0)
+            })
+            .unwrap_or(255);
+        let line = data
+            .strip_suffix(b"\r")
+            .or_else(|| data.strip_suffix(b"\n"))
+            .unwrap_or(data);
+        if line.len() >= capacity {
+            return Err(ProtoError::InvalidRequest(format!(
+                "The task exceeds the terminal's canonical input limit of {} bytes. No input was sent.",
+                capacity - 1
+            )));
+        }
+        Ok(())
+    }
+
+    /// The actor commits its guard before processing output from an accepted
+    /// write. Closing the decision channel withdraws a stalled queue entry.
+    async fn queue_checked(
+        &mut self,
+        data: Vec<u8>,
+        reply: oneshot::Sender<Result<(), ProtoError>>,
+        proof: Proof,
+    ) -> bool {
+        #[cfg(unix)]
+        if let Err(error) = self.check_line_length(&data) {
+            let _ = reply.send(Err(error));
+            return false;
+        }
+        let (accepted, mut decision) = oneshot::channel();
+        if !self.queue_input(data, reply, true, Some((proof, accepted))) {
+            return false;
+        }
+        let accepted = match tokio::time::timeout(Duration::from_millis(100), &mut decision).await {
+            Ok(result) => result.is_ok(),
+            Err(_) => {
+                decision.close();
+                decision.try_recv().is_ok()
+            }
+        };
+        if !accepted {
+            self.written = None;
+        }
+        accepted
+    }
+
+    async fn queue_provider(
+        &mut self,
+        output: &mut PaneOutput,
+        data: Vec<u8>,
+        reply: oneshot::Sender<Result<(), ProtoError>>,
+    ) -> bool {
+        if output.observations.consumed
+            || output
+                .detector
+                .as_ref()
+                .is_some_and(AgentStateDetector::overridden)
+        {
+            let _ = reply.send(Err(ProtoError::InvalidRequest(
+                "A fresh agent state is required.".into(),
+            )));
+            return false;
+        }
+        let Some(root) = self.monitor_root.clone() else {
+            let _ = reply.send(Err(rejected()));
+            return false;
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let target = match self.verify_generation(output, None) {
+            Ok(target) => Some(target),
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return false;
+            }
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let target = None;
+        self.queue_checked(data, reply, Self::proof(output, root, target))
+            .await
     }
 
     fn resize(
@@ -162,10 +274,51 @@ impl PaneCommands {
         observed_exit: bool,
     ) -> Option<oneshot::Sender<bool>> {
         match command {
+            PaneCmd::Dispatch {
+                generation,
+                request,
+                reply,
+            } => match self.prepare(output, generation, &request, observed_exit) {
+                Ok((data, proof)) => {
+                    let echo = if matches!(request, Dispatch::Prompt { submit: None, .. }) {
+                        super::output::PasteEcho::expected(self.master.as_ref(), &data)
+                    } else {
+                        None
+                    };
+                    if self.queue_checked(data, reply, proof).await {
+                        output.paste_echo = echo;
+                        self.commit_dispatch(output, generation, request);
+                    }
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            },
+            PaneCmd::Generation { reply } => {
+                let _ = reply.send(Ok(self.launch.id));
+            }
+            PaneCmd::WaitingForPasteEcho { reply } => {
+                let _ = reply.send(Ok(output.paste_echo.is_some()));
+            }
+            PaneCmd::ShellGeneration { generation, reply } => {
+                let _ = reply.send(self.launch.shell_live(
+                    output,
+                    self.monitor_root.as_ref(),
+                    generation,
+                ));
+            }
+            PaneCmd::ObservedTurn { turn, reply } => {
+                let _ = reply.send(self.observed(output, turn));
+            }
             PaneCmd::SendInput { data, reply } => {
                 self.last_input = Some(Instant::now());
                 let resolves = resolves_draft(&data);
-                if self.queue_input(data, reply, resolves) {
+                if self.queue_input(data, reply, resolves, None) {
+                    output.observations.interrupt();
+                    self.launch.delayed = false;
+                    if resolves {
+                        self.launch.submitted_prompt = output.tracker.prompt_revision();
+                    }
                     self.guard.attended(resolves);
                 }
             }
@@ -177,12 +330,25 @@ impl PaneCommands {
                 let _ = reply.send(self.guard.turn(turn, acknowledge));
             }
             PaneCmd::GuardedInput {
+                require_observed,
                 turn,
                 expected,
                 text,
                 keys,
                 reply,
             } => {
+                if require_observed
+                    && !output.observations.detector_seen
+                    && !matches!(
+                        output.program_status().map(|s| s.state),
+                        Some(ProgramState::Idle | ProgramState::Done)
+                    )
+                {
+                    let _ = reply.send(Err(ProtoError::InvalidRequest(
+                        "No observed idle state for this agent.".into(),
+                    )));
+                    return None;
+                }
                 let data = self
                     .check_guard(output, observed_exit, expected)
                     .and_then(|()| {
@@ -198,7 +364,10 @@ impl PaneCommands {
                         let _ = reply.send(Err(error));
                     }
                     Ok(data) => {
-                        if self.queue_input(data, reply, true) {
+                        if self.queue_provider(output, data, reply).await {
+                            output.observations.interrupt();
+                            output.observations.consumed = true;
+                            self.launch.delayed = false;
                             self.guard.sent(turn, Instant::now());
                         }
                     }
@@ -237,7 +406,12 @@ impl PaneCommands {
                 if submit {
                     data.push(b'\r');
                 }
-                if self.queue_input(data, reply, submit) {
+                if self.queue_input(data, reply, submit, None) {
+                    output.observations.interrupt();
+                    self.launch.delayed = false;
+                    if submit {
+                        self.launch.submitted_prompt = output.tracker.prompt_revision();
+                    }
                     self.guard.attended(submit);
                 }
             }
@@ -349,7 +523,16 @@ impl PaneCommands {
             }
             PaneCmd::GetSummary { reply } => {
                 let status = output.tracker.status();
-                let agent_state = output.detector.as_ref().map(AgentStateDetector::state);
+                let agent_state = output
+                    .detector
+                    .as_ref()
+                    .filter(|detector| {
+                        !self.launch.in_shell()
+                            || (self.launch.preset.is_some()
+                                && output.observations.detector_seen
+                                && !detector.overridden())
+                    })
+                    .map(AgentStateDetector::state);
                 let tab_activity = (output.role == PaneRole::Agent).then(|| {
                     PaneTabActivity::from_terminal(status, agent_state, output.tracker.activity())
                 });
@@ -396,6 +579,9 @@ impl PaneCommands {
                     if require_live && !pane_is_live(output.tracker.status(), observed_exit) {
                         Ok(None)
                     } else if let Some(detector) = output.detector.as_mut() {
+                        output.observations.interrupt();
+                        // Expiry alone cannot restore evidence for a forced Idle.
+                        output.observations.detector_seen = false;
                         let update =
                             detector.set_override(state, Instant::now(), Duration::from_secs(30));
                         output.publish_status(update);

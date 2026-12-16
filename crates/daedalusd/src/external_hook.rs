@@ -201,6 +201,13 @@ enum HookCommand {
         token: uuid::Uuid,
         session: crate::recovery::Session,
     },
+    Scoped {
+        workspace_id: Option<WorkspaceId>,
+        root_dir: Option<PathBuf>,
+        source: String,
+        publisher: daedalus_proto::StatusPublisher,
+        content: Option<(StatusLevel, String, Option<String>)>,
+    },
     Publish {
         workspace_id: Option<WorkspaceId>,
         root_dir: Option<PathBuf>,
@@ -232,6 +239,7 @@ enum HookRejection {
     ClearMissingSource,
     AgentStateMissingState,
     InvalidSession,
+    InvalidPublisher,
     UnknownAgentState(String),
     UnknownKind(String),
 }
@@ -239,9 +247,14 @@ enum HookRejection {
 impl HookRejection {
     fn log(&self) {
         match self {
+            Self::InvalidPublisher => warn!("ignoring invalid scoped status hook"),
             Self::InvalidSession => warn!("ignoring invalid session hook"),
             Self::NonUtf8 => warn!("ignoring non-UTF-8 external status line"),
-            Self::InvalidJson(e) => warn!(error = %e, "ignoring invalid external hook JSON line"),
+            Self::InvalidJson(e) => warn!(
+                line = e.line(),
+                column = e.column(),
+                "ignoring invalid external hook JSON line"
+            ),
             Self::StatusMissingSource => warn!("ignoring status hook event missing 'source'"),
             Self::StatusMissingLabel => warn!("ignoring status hook event missing 'label'"),
             Self::ClearMissingSource => {
@@ -274,7 +287,54 @@ fn parse_hook_line(raw: &[u8]) -> Result<Option<HookCommand>, HookRejection> {
 
     let ingest: HookEventIngest = serde_json::from_str(line).map_err(HookRejection::InvalidJson)?;
 
-    let command = match ingest.kind.trim().to_ascii_lowercase().as_str() {
+    let kind = ingest.kind.trim().to_ascii_lowercase();
+    let command = match kind.as_str() {
+        "scoped_status" | "clear_scoped_status" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Scoped {
+                #[serde(rename = "kind")]
+                _kind: String,
+                workspace_id: Option<WorkspaceId>,
+                root_dir: Option<PathBuf>,
+                source: String,
+                publisher: daedalus_proto::StatusPublisher,
+                level: Option<StatusLevel>,
+                label: Option<String>,
+                detail: Option<String>,
+            }
+            let event: Scoped =
+                serde_json::from_str(line).map_err(|_| HookRejection::InvalidPublisher)?;
+            let content = if kind == "scoped_status" {
+                Some((
+                    event.level.unwrap_or(StatusLevel::Info),
+                    event.label.ok_or(HookRejection::StatusMissingLabel)?,
+                    event.detail,
+                ))
+            } else if event.level.is_some() || event.label.is_some() || event.detail.is_some() {
+                return Err(HookRejection::InvalidPublisher);
+            } else {
+                None
+            };
+            HookCommand::Scoped {
+                workspace_id: event.workspace_id,
+                root_dir: event.root_dir,
+                source: event.source,
+                publisher: event.publisher,
+                content,
+            }
+        }
+        "status" | "clear_status" | "clear"
+            if {
+                let fields: serde_json::Value =
+                    serde_json::from_str(line).map_err(HookRejection::InvalidJson)?;
+                ["publisher", "source_token", "sequence", "ttl_ms"]
+                    .iter()
+                    .any(|key| fields.get(*key).is_some())
+            } =>
+        {
+            return Err(HookRejection::InvalidPublisher);
+        }
         "status" => HookCommand::Publish {
             source: ingest.source.ok_or(HookRejection::StatusMissingSource)?,
             label: ingest.label.ok_or(HookRejection::StatusMissingLabel)?,
@@ -329,6 +389,23 @@ fn parse_hook_line(raw: &[u8]) -> Result<Option<HookCommand>, HookRejection> {
 /// Applies a validated hook event and records it as a local-hook action when it changed state.
 async fn apply(command: HookCommand, registry: &Registry) {
     let (action, outcome) = match command {
+        HookCommand::Scoped {
+            workspace_id,
+            root_dir,
+            source,
+            publisher,
+            content,
+        } => (
+            if content.is_some() {
+                ActionKind::PublishStatus
+            } else {
+                ActionKind::ClearStatus
+            },
+            registry
+                .update_scoped_status(workspace_id, root_dir, source, publisher, content)
+                .await
+                .map(|id| (id, true)),
+        ),
         HookCommand::Session {
             workspace,
             pane,
@@ -546,6 +623,30 @@ mod tests {
         }
         assert!(matches!(parse_hook_line(b" \t\r\n"), Ok(None)));
         assert!(matches!(parse_hook_line(b""), Ok(None)));
+    }
+
+    #[test]
+    fn status_source_sequence_hook_requires_explicit_scope() {
+        for line in [
+            r#"{"source":"ci","label":"ok","sequence":1}"#,
+            r#"{"kind":"clear","source":"ci","publisher":{}}"#,
+            r#"{"kind":"scoped_status","source":"ci","label":"ok"}"#,
+            r#"{"kind":"clear_scoped_status","source":"ci","publisher":{"source_token":"private","sequence":2,"typo":1}}"#,
+        ] {
+            assert!(matches!(
+                parse_hook_line(line.as_bytes()),
+                Err(HookRejection::InvalidPublisher)
+            ));
+        }
+        let event = parse_hook_line(br#"{"kind":"scoped_status","source":"ci","label":"ok","root_dir":"/w","publisher":{"source_token":"private","sequence":1}}"#).unwrap().unwrap();
+        assert!(!format!("{event:?}").contains("private"));
+        assert!(matches!(
+            event,
+            HookCommand::Scoped {
+                content: Some(_),
+                ..
+            }
+        ));
     }
 
     #[test]

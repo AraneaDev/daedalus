@@ -2361,7 +2361,10 @@ fn browser_local_action_prompt_matches_the_desktop() {
                 url: "https://example.com/path?q=1".into(),
             }),
             // Only the desktop opens an editor; the browser leaves the request to it.
-            ActionKind::OpenEditor | ActionKind::PaneView => {
+            ActionKind::OpenEditor
+            | ActionKind::PaneView
+            | ActionKind::NotificationShow
+            | ActionKind::FeedbackDraft => {
                 assert!(!presentation.contains_key(*id), "{id}")
             }
             kind => panic!("{} is not client-local", kind.id()),

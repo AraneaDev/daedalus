@@ -150,6 +150,7 @@ impl Transfer {
         if source.canonical_root_dir != record.canonical_root_dir {
             return Err(stale());
         }
+        source.check_publisher_capacity(self.handle.id(), record)?;
         let mut outgoing = source.recovery.clone();
         self.migrate(&mut outgoing, &mut record.recovery)?;
         put(state, self.source, &outgoing)?;
@@ -161,15 +162,19 @@ impl Transfer {
         workspaces: &mut HashMap<WorkspaceId, WorkspaceRecord>,
         outgoing: Recovery,
         destination: WorkspaceId,
+        events: &crate::event_broadcast::EventPublisher,
     ) {
         let pane = self.handle.id();
         let from = workspaces.get_mut(&self.source).expect("locked source");
         from.recovery = outgoing;
         if destination != self.source {
             from.pane_ids.retain(|id| *id != pane);
+            let publishers = from.take_pane_publishers(pane);
+            from.remove_pane_statuses(pane, events);
             let to = workspaces
                 .get_mut(&destination)
                 .expect("locked destination");
+            to.status_publishers.extend(publishers);
             to.pane_ids.push(pane);
             self.handle.transfer(destination, to.journal.clone());
         }
@@ -351,6 +356,7 @@ impl Transfer {
             if to.pane_ids.contains(&pane) || to.recovery.panes.iter().any(|p| p.id == pane) {
                 return Err(stale());
             }
+            from.check_publisher_capacity(pane, to)?;
             let mut incoming = to.recovery.clone();
             self.migrate(&mut outgoing, &mut incoming)?;
             if let Some(target) = target {
@@ -379,7 +385,7 @@ impl Transfer {
                     .expect("locked destination")
                     .recovery = incoming;
             }
-            self.publish(&mut workspaces, outgoing, destination);
+            self.publish(&mut workspaces, outgoing, destination, &events);
             let _ = events.send(ServerEvent::WorkspaceMembershipChanged);
             Ok(layout)
         })

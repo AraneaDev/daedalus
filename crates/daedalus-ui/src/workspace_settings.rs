@@ -242,6 +242,17 @@ impl DaedalusApp {
                     self.set_worktree_parent(Some(&path));
                 }
             }
+            SettingsAction::ResetControls | SettingsAction::RestoreControls => {
+                match self
+                    .preferences
+                    .preview_controls(matches!(action, SettingsAction::RestoreControls))
+                {
+                    Ok(preview) => self.state.settings.review_controls(preview),
+                    Err(error) => self.state.settings.show_error(error),
+                }
+                self.request_redraw();
+            }
+            SettingsAction::ApplyControls(preview) => self.change_controls(preview),
             SettingsAction::ResetWorktreeParent => self.set_worktree_parent(None),
             SettingsAction::AlertPreference(control) => {
                 self.change_alert_preference(control);

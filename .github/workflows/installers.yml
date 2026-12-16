@@ -64,7 +64,10 @@ jobs:
         run: packaging/linux.sh "$VERSION"
       - name: Build and test Arch Linux package
         if: matrix.os == 'ubuntu-24.04'
-        run: packaging/arch.sh "$VERSION"
+        # Pull the public base image without inheriting stale runner credentials.
+        run: |
+          config=$(mktemp -d "$RUNNER_TEMP/arch-docker.XXXXXXXX")
+          DOCKER_CONFIG="$config" packaging/arch.sh "$VERSION"
       - name: Build macOS package
         if: runner.os == 'macOS'
         run: packaging/macos.sh "$VERSION" "${{ matrix.pkg_arch }}"

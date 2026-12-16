@@ -133,6 +133,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     self.request_redraw();
                 }
             }
+            AppEvent::CustomAlertFailed(message) => self.custom_alert_feedback(message, true),
             AppEvent::NotificationTestFailed => self.show_toast(
                 "Desktop notifications unavailable. Check your notification settings.",
                 true,
@@ -140,8 +141,9 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             AppEvent::Connection(id, connection) => self.begin_machine_connection(id, connection),
             AppEvent::BindCommands(id, tx) => self.bind_machine_queue(id, tx),
             AppEvent::Daemon(id, event) => self.route_machine_event(id, event),
-            AppEvent::Package(ticket, host, apply, result) => {
-                self.package_finished(ticket, host, apply, result, Self::test_machine);
+            AppEvent::Servers(reply) => self.servers_finished(reply),
+            AppEvent::Package(ticket, host, apply, result, daemon) => {
+                self.package_finished(ticket, host, apply, result, daemon, Self::test_machine);
             }
             AppEvent::Monitor(id, snapshot) => {
                 self.machine_update(id, snapshot);
@@ -202,6 +204,9 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             WindowEvent::ThemeChanged(theme) => self.follow_system_theme(Some(theme)),
             WindowEvent::Occluded(hidden) => {
                 self.occluded = hidden;
+                if hidden && let Some(renderer) = &mut self.renderer {
+                    renderer.clear_inline_images();
+                }
                 self.sync_history_visit();
                 self.state.recap.focus(self.focused && !hidden);
                 if !hidden {
@@ -406,8 +411,20 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             (None, None) => None,
         };
 
+        let image_deadline = if self.occluded {
+            None
+        } else {
+            self.renderer
+                .as_mut()
+                .and_then(|renderer| renderer.image_deadline(now))
+        };
+        if image_deadline.is_some_and(|deadline| deadline <= now) {
+            self.request_redraw();
+        }
+
         if let Some(deadline) = next_deadline
             .into_iter()
+            .chain(image_deadline.filter(|deadline| *deadline > now))
             .chain(alert_deadline)
             .chain(background_deadline)
             .chain(self.updates.next_poll)
@@ -513,6 +530,7 @@ impl DaedalusApp {
                 .state
                 .active_workspace_id
                 .zip(layout.agent_board.clone());
+            self.show_upgrade_notes();
         }
     }
 }

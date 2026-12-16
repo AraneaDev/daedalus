@@ -23,6 +23,9 @@ struct Cli {
     /// Select a named daemon locally or on the saved SSH host.
     #[arg(long, global = true)]
     server: Option<String>,
+    /// Use the selected server's explicitly provisioned owner credential.
+    #[arg(long, global = true, requires = "server")]
+    owner: bool,
     /// Saved SSH host to use instead of the default socket and auth token.
     #[arg(long, global = true)]
     host: Option<String>,
@@ -40,6 +43,17 @@ struct Cli {
     auth_token: Option<String>,
     #[command(subcommand)]
     command: Commands,
+}
+
+#[cfg(test)]
+#[test]
+fn owner_file_platform_requires_explicit_server_and_role() {
+    assert!(Cli::try_parse_from(["daedalus-ctl", "--owner", "ping"]).is_err());
+    let shared = Cli::try_parse_from(["daedalus-ctl", "--server", "blue", "ping"]).unwrap();
+    assert!(!shared.owner);
+    let owner =
+        Cli::try_parse_from(["daedalus-ctl", "--server", "blue", "--owner", "ping"]).unwrap();
+    assert!(owner.owner);
 }
 
 #[cfg(test)]
@@ -111,6 +125,16 @@ enum Commands {
     Status {
         #[command(subcommand)]
         action: StatusAction,
+    },
+    /// Deliver an alert to a selected viewer.
+    Notification {
+        #[command(subcommand)]
+        action: commands::pane::Notification,
+    },
+    /// Open an editable draft for human review.
+    Feedback {
+        #[command(subcommand)]
+        action: commands::pane::Feedback,
     },
     Pane {
         #[command(subcommand)]
@@ -319,7 +343,13 @@ enum AgentStateAction {
 
 #[derive(Debug, Subcommand)]
 enum StatusAction {
+    #[command(visible_alias = "set")]
     Publish {
+        #[command(flatten)]
+        scope: commands::status::Scope,
+        /// Expire a sequenced report after this many milliseconds.
+        #[arg(long, requires = "sequence", value_parser = clap::value_parser!(u64).range(1..=86_400_000))]
+        ttl_ms: Option<u64>,
         #[arg(long, value_enum)]
         preset: Option<StatusPreset>,
         #[arg(long, required_unless_present = "preset")]
@@ -335,7 +365,10 @@ enum StatusAction {
         #[arg(long)]
         detail: Option<String>,
     },
+    #[command(visible_alias = "remove")]
     Clear {
+        #[command(flatten)]
+        scope: commands::status::Scope,
         #[arg(required_unless_present = "preset")]
         source: Option<String>,
         #[arg(long, value_enum)]
@@ -366,7 +399,28 @@ impl From<RoleArg> for PaneRole {
 
 #[derive(Debug, Subcommand)]
 enum PaneAction {
+    /// List live and finished terminals matching every label across workspaces.
+    List {
+        #[arg(long)]
+        workspace: Option<Uuid>,
+        #[arg(long = "label")]
+        labels: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set one key=value or remove a key, preserving unrelated labels.
+    Label {
+        workspace_id: Uuid,
+        pane_id: Uuid,
+        #[arg(required_unless_present = "remove", conflicts_with = "remove")]
+        assignment: Option<String>,
+        #[arg(long)]
+        remove: Option<String>,
+    },
     Spawn {
+        /// Attach key=value metadata. Repeat for multiple keys.
+        #[arg(long = "label")]
+        labels: Vec<String>,
         /// Select a built-in or project program by name or alias.
         #[arg(long, conflicts_with_all = ["command", "shell"])]
         program: Option<String>,
@@ -388,14 +442,18 @@ enum PaneAction {
         pane_id: Uuid,
     },
     Send {
-        pane_id: Uuid,
+        /// Pane UUID or @alias of a running named agent.
+        pane_id: commands::pane::Address,
         text: String,
         #[arg(long)]
         newline: bool,
         #[arg(long)]
         bracketed_paste: bool,
-        /// Submit only to an idle agent without a draft. Print the turn UUID.
-        #[arg(long, value_parser = parse_agent_state, conflicts_with_all = ["newline","bracketed_paste"])]
+        /// Wait up to this many seconds for fresh activity followed by idle.
+        #[arg(long, requires = "expect", value_parser = clap::value_parser!(u64).range(1..=86400))]
+        wait_observed: Option<u64>,
+        /// Submit only when idle or working and without a draft. Print the turn UUID.
+        #[arg(long, value_parser = commands::pane::condition, conflicts_with_all = ["newline","bracketed_paste"])]
         expect: Option<AgentState>,
         /// Ordered cursor keys before submission. Enter is implicit.
         #[arg(long = "key", requires = "expect", value_parser = ["left","right","home","end","enter"])]
@@ -426,7 +484,8 @@ enum PaneAction {
     },
     /// Print terminal text without resizing the pane.
     Read {
-        pane_id: Uuid,
+        /// Pane UUID or @alias of a running named agent.
+        pane_id: commands::pane::Address,
         /// Recent includes up to 256 history rows. Detection reads the agent's plain prompt window.
         #[arg(long, value_enum, default_value_t = commands::pane::ReadSource::Visible, conflicts_with_all = ["visible", "scrollback"])]
         source: commands::pane::ReadSource,
@@ -712,7 +771,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
     }
 
     let mut client = if let Some(name) = cli.server {
-        commands::server::connect(&name, cli.host.as_deref(), &profile).await?
+        commands::server::connect(&name, cli.host.as_deref(), &profile, cli.owner).await?
     } else {
         DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?
     };
@@ -757,6 +816,10 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         Commands::Agent(agent) => agent.run(&mut client, caller).await?,
         Commands::Worktree { action } => commands::worktree::execute(&mut client, action).await?,
         Commands::Status { action } => commands::status::execute(&mut client, action).await?,
+        Commands::Notification { action } => {
+            commands::pane::notification(&mut client, action).await?
+        }
+        Commands::Feedback { action } => commands::pane::feedback(&mut client, action).await?,
         Commands::Pane { action } => commands::pane::execute(&mut client, action).await?,
         Commands::Action { action } => commands::action::execute(&mut client, action).await?,
         Commands::AgentState { action } => {
@@ -1027,6 +1090,7 @@ mod tests {
                         workspace,
                         dir,
                         detail,
+                        ..
                     },
             } => {
                 assert!(preset.is_none());
@@ -1212,6 +1276,7 @@ mod tests {
                         preset,
                         workspace,
                         dir,
+                        ..
                     },
             } => {
                 assert_eq!(
@@ -1242,6 +1307,7 @@ mod tests {
                         preset,
                         workspace,
                         dir,
+                        ..
                     },
             } => {
                 assert_eq!(

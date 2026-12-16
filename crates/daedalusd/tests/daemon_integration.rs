@@ -751,6 +751,56 @@ async fn v2_workspace_and_terminal_actions_observe_the_same_pty() {
             call(Action::TerminalTasks { workspace_id }).await,
             ActionValue::Tasks(saved)
         );
+
+        let poll = ClientMessage::LocalClient(ClientCommand::PollInteractive);
+        send_rpc(&mut viewer, 6, poll.clone()).await;
+        for (index, request) in [
+            Action::NotificationShow {
+                event_id: "build-1".into(),
+                title: "Build".into(),
+                body: "Passed".into(),
+                corner: Some("top-right".into()),
+                sound: Some(false),
+            },
+            Action::FeedbackDraft {
+                origin: "agent".into(),
+                text: "Review this suggestion".into(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ActionValue::ClientReceipt(receipt) = call(request.clone()).await else {
+                panic!()
+            };
+            let id = 7 + index as u64 * 3;
+            let ResponsePayload::LocalClient(ClientReply::Prompt(Some(prompt))) =
+                send_rpc(&mut viewer, id, poll.clone()).await
+            else {
+                panic!()
+            };
+            assert_eq!(prompt.request, request);
+            let approval_id = prompt.approval_id;
+            send_rpc(
+                &mut viewer,
+                id + 1,
+                ClientMessage::LocalClient(ClientCommand::Begin { approval_id }),
+            )
+            .await;
+            send_rpc(
+                &mut viewer,
+                id + 2,
+                ClientMessage::LocalClient(ClientCommand::Finish {
+                    approval_id,
+                    outcome: Completion::Completed(Output::Done),
+                }),
+            )
+            .await;
+            assert_eq!(
+                call(Action::ClientRequestStatus { receipt }).await,
+                ActionValue::ClientStatus(Status::Completed(Output::Done))
+            );
+        }
     }
 
     assert!(

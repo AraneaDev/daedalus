@@ -114,6 +114,12 @@ pub(super) fn action(
     if overlay == Some(ActiveOverlay::LocalAction) {
         return local_action::action(state, request, controls);
     }
+    if overlay == Some(ActiveOverlay::ReleaseNotes) {
+        let session = state.release_notes.as_ref()?.session;
+        return (request.action == Action::Click
+            && controls.modal_ids.release_notes_close(session) == Some(request.target_node))
+        .then_some(UiAction::ReleaseNotes(None));
+    }
     if overlay == Some(ActiveOverlay::Search) {
         return search::action(state, request, controls);
     }
@@ -786,6 +792,8 @@ mod tests {
         };
         workspace.bound_ports = vec![port.clone(), port];
         workspace.external_statuses.push(ExternalStatus {
+            pane_id: None,
+            sequence: None,
             source: "ci.lint".into(),
             level: StatusLevel::Warn,
             label: "Needs review".into(),
@@ -2354,6 +2362,63 @@ mod tests {
         state.terminal_close_modal.close();
         state.terminal_close_modal.open(pane);
         workbench_tree(&state, 1280., 800., 1., &mut controls);
+        assert_eq!(super::action(&state, &request, &controls), None);
+    }
+
+    #[test]
+    fn release_notes_close_is_focused_and_rejects_stale_clicks() {
+        use daedalus_ui::{layout::overlays::confirmation_rects, state::ReleaseNotes};
+        let mut state = agent_workspace();
+        let notes = || ReleaseNotes {
+            session: uuid::Uuid::new_v4(),
+            title: "What changed".into(),
+            text: "Offline release notes".into(),
+            scroll: 0,
+            scroll_limit: 0,
+        };
+        state.release_notes = Some(notes());
+        let mut controls = TerminalControls::default();
+        let tree = workbench_tree(&state, 1280., 800., 1.5, &mut controls);
+        let (frame, [_, close]) = confirmation_rects(1280., 800., 1.5);
+        let (_, dialog) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Dialog)
+            .unwrap();
+        assert!(dialog.is_modal());
+        assert_eq!(dialog.label(), Some("What changed"));
+        assert!(
+            dialog
+                .description()
+                .unwrap()
+                .contains("Offline release notes")
+        );
+        assert_eq!(dialog.bounds(), Some(bounds(frame)));
+        assert_eq!(dialog.children(), &[tree.focus]);
+        let (_, button) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert_eq!(button.role(), Role::Button);
+        assert_eq!(button.label(), Some("Close"));
+        assert_eq!(button.bounds(), Some(bounds(close)));
+        assert!(button.supports_action(Action::Click));
+        let request = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: tree.focus,
+            data: None,
+        };
+        assert_eq!(
+            super::action(&state, &request, &controls),
+            Some(UiAction::ReleaseNotes(None))
+        );
+        state.settings.open = true;
+        assert_eq!(super::action(&state, &request, &controls), None);
+        state.settings.open = false;
+        state.release_notes = None;
+        assert_eq!(super::action(&state, &request, &controls), None);
+        state.release_notes = Some(notes());
+        assert_eq!(super::action(&state, &request, &controls), None);
+        let reopened = workbench_tree(&state, 1280., 800., 1.5, &mut controls);
+        assert_ne!(tree.focus, reopened.focus);
         assert_eq!(super::action(&state, &request, &controls), None);
     }
 

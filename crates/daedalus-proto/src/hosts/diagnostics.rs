@@ -34,6 +34,8 @@ pub enum HostDiagnostic {
         "SSH login required. Verify the host key and sign in with {0}, then refresh credentials."
     )]
     NeedsLogin(String),
+    #[error("SSH host key changed. Verify the fingerprint independently before retrying.")]
+    HostKeyChanged,
     #[error(
         "Daemon unavailable. Check forwarding and socket. Install or start daedalusd (Linux package, macOS .pkg or Windows .msi)."
     )]
@@ -54,6 +56,9 @@ pub fn login_command(uri: &str) -> Option<String> {
 
 fn ssh_error(uri: &str, error: &std::io::Error) -> HostDiagnostic {
     let detail = error.to_string().to_ascii_lowercase();
+    if detail.contains("remote host identification has changed") {
+        return HostDiagnostic::HostKeyChanged;
+    }
     if [
         "permission denied",
         "host key verification failed",
@@ -195,4 +200,21 @@ async fn probe(host: &MachineEndpoint, fresh_login: bool) -> Result<DiagnosedHos
         tasks,
         _tunnel: tunnel,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_host_key_never_suggests_retrying_credentials() {
+        let diagnostic = ssh_error(
+            "ssh://dev",
+            &std::io::Error::other(
+                "REMOTE HOST IDENTIFICATION HAS CHANGED! Host key verification failed. private diagnostic",
+            ),
+        );
+        assert!(matches!(diagnostic, HostDiagnostic::HostKeyChanged));
+        assert!(!diagnostic.to_string().contains("private diagnostic"));
+    }
 }

@@ -70,7 +70,8 @@ function openBoardOperation(view, title, label, action, build, submit, success, 
   setBoardOperationIcon(back, behavior.registration ? "close" : "chevron-left");
   confirm.disabled = false;
   confirm.hidden = false;
-  confirm.dataset.agentAction = action;
+  if (action) confirm.dataset.agentAction = action;
+  else delete confirm.dataset.agentAction;
   const status = byId("board-operation-status");
   status.removeAttribute("data-error");
   status.textContent = "";
@@ -275,6 +276,10 @@ on("board-operation-form", "submit", (event) => {
   const view = currentBoardView();
   const operation = view?.operation;
   if (!operation || view.writing) return;
+  if (operation.localSubmit) {
+    void operation.localSubmit();
+    return;
+  }
   const draft = operation.capture?.();
   void writeBoard(view, operation.action, (checked) => operation.submit(checked, draft), operation.success, operation);
 });

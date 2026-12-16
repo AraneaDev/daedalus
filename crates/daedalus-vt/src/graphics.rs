@@ -1,11 +1,11 @@
 //! Pane-local direct Kitty transfers. Consume graphics before either backend can
 //! interpret the transfer medium. No paths, shared memory or native image store.
 use crate::{SemanticEvent, VtEngine};
-use base64::prelude::*;
 use daedalus_proto::{GridRow, InlineImage};
 
 mod pixels;
-use pixels::Image;
+mod store;
+use store::Store;
 
 const MAX_COMMAND: usize = 4096 + 512 + 1;
 const MAX_TRANSFER: usize = 6 * 1024 * 1024;
@@ -22,18 +22,8 @@ pub(super) struct Graphics {
     state: State,
     command: Vec<u8>,
     transfer: Option<(Control, Vec<u8>)>,
-    images: std::collections::BTreeMap<u32, Image>,
-    placements: Vec<Placement>,
+    store: Store,
     dirty: bool,
-}
-
-struct Placement {
-    id: u32,
-    top: u64,
-    col: u16,
-    cols: u16,
-    rows: u16,
-    alternate: bool,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -53,13 +43,14 @@ impl Graphics {
         std::mem::take(&mut self.dirty)
     }
     pub fn placed(&self) -> bool {
-        !self.placements.is_empty()
+        !self.store.placements.is_empty()
     }
 
     pub fn render(&self, rows: &mut [GridRow], alternate: bool) {
         let Some(first) = rows.first() else { return };
         let start = first.abs_row;
-        for p in &self.placements {
+        let now = std::time::Instant::now();
+        for p in &self.store.placements {
             if alternate != p.alternate {
                 continue;
             }
@@ -79,7 +70,11 @@ impl Graphics {
                 cols: p.cols,
                 rows: p.rows,
                 row_offset: offset as u16,
-                png: self.images[&p.id].png.clone(),
+                png: p.view.png.clone(),
+                x_offset: p.control.x_offset,
+                y_offset: p.control.y_offset,
+                z: p.control.z,
+                animation: p.view.animation_at(now),
             });
         }
     }
@@ -135,10 +130,9 @@ impl Graphics {
                 (_, 27) => Escape,
                 (Escape, b'_') => Apc,
                 (Escape, b'c') => {
-                    *self = Self {
-                        dirty: self.placed() || self.dirty,
-                        ..Self::default()
-                    };
+                    self.dirty |= self.placed();
+                    self.transfer = None;
+                    self.store.clear();
                     Ground
                 }
                 (Escape, b'[') => Csi,
@@ -149,10 +143,11 @@ impl Graphics {
                     let top = vt
                         .current_abs_row()
                         .saturating_sub(u64::from(vt.cursor().row));
-                    self.placements.retain(|p| {
+                    self.store.placements.retain(|p| {
                         p.alternate != vt.terminal_modes().alternate_screen
-                            || p.top + u64::from(p.rows) <= top
+                            || p.top.saturating_add(u64::from(p.rows)) <= top
                     });
+                    self.store.prune();
                     self.dirty = true;
                     Ground
                 }
@@ -189,9 +184,18 @@ impl Graphics {
             {
                 return Err(TOO_BIG);
             }
+            if continuing && payload.is_empty() {
+                return Err(INVALID);
+            }
             data.extend_from_slice(payload);
             if control.more {
-                if !matches!(control.action, b't' | b'T' | b'q') || payload.is_empty() {
+                if !matches!(control.action, b't' | b'T' | b'q' | b'f')
+                    || payload.is_empty()
+                    || !payload.len().is_multiple_of(4)
+                    || !payload
+                        .iter()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+                {
                     return Err(INVALID);
                 }
                 self.transfer = Some((control, data));
@@ -213,96 +217,34 @@ impl Graphics {
     }
 
     fn apply(&mut self, c: Control, data: &[u8], vt: &dyn VtEngine) -> Result<Option<(u16, u16)>> {
-        let mut id = c.id;
-        if matches!(c.action, b'd' | b'p') && !data.is_empty() {
-            return Err(INVALID);
-        }
-        if c.action == b'd' {
-            let all = matches!(c.delete, b'a' | b'A');
-            if !all && id == 0 {
-                return Err(INVALID);
-            }
-            self.placements.retain(|p| !all && p.id != id);
-            if c.delete.is_ascii_uppercase() {
-                self.images.retain(|&key, _| !all && key != id);
-            }
-            self.dirty = true;
-            return Ok(None);
-        }
-        let image = if c.action == b'p' {
-            let image = self.images.get(&id).ok_or("ENOENT:image not found")?;
-            self.check_placement(image, None)?;
-            image
-        } else {
-            let bytes = BASE64_STANDARD.decode(data).map_err(|_| INVALID)?;
-            let image = pixels::normalize(c, &bytes)?;
-            if c.action == b'q' {
-                return Ok(None);
-            }
-            if id == 0 {
-                id = (1..=MAX_COUNT as u32 + 1)
-                    .find(|i| !self.images.contains_key(i))
-                    .ok_or(TOO_BIG)?;
-            }
-            let retained = self
-                .images
-                .iter()
-                .filter(|(i, _)| **i != id)
-                .map(|(_, i)| i.png.len())
-                .sum::<usize>();
-            if retained + image.png.len() > MAX_BYTES
-                || self.images.len() >= MAX_COUNT && !self.images.contains_key(&id)
-            {
-                return Err(TOO_BIG);
-            }
-            if c.action == b'T' {
-                self.check_placement(&image, Some(id))?;
-            }
-            let old = self.placements.len();
-            self.placements.retain(|p| p.id != id);
-            self.dirty |= old != self.placements.len();
-            self.images.insert(id, image);
-            if c.action == b't' {
-                return Ok(None);
-            }
-            &self.images[&id]
-        };
-        let (cols, rows) = image.size(c);
-        self.placements.push(Placement {
-            id,
-            top: vt.current_abs_row(),
-            col: vt.cursor().col,
-            cols,
-            rows,
-            alternate: vt.terminal_modes().alternate_screen,
-        });
-        self.dirty = true;
-        Ok((!c.still).then_some((cols, rows)))
-    }
-
-    fn check_placement(&self, image: &Image, replacing: Option<u32>) -> Result<()> {
-        let mut bytes = image.png.len() + 128;
-        let mut pixels = image.pixels();
-        let mut count = 1;
-        for p in &self.placements {
-            if Some(p.id) == replacing {
-                continue;
-            }
-            let other = &self.images[&p.id];
-            bytes += other.png.len() + 128;
-            pixels += other.pixels();
-            count += 1;
-        }
-        if count > MAX_COUNT || bytes > MAX_BYTES || pixels > MAX_PIXELS {
-            return Err(TOO_BIG);
-        }
-        Ok(())
+        // Stage changes with shared immutable images. A failed transfer,
+        // crop, dependency check or budget check leaves the old scene intact.
+        let mut next = self.store.clone();
+        let movement = next.apply(c, data, vt)?;
+        next.check_limits()?;
+        self.dirty |= self.placed() || !next.placements.is_empty();
+        self.store = next;
+        Ok(movement)
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Control {
     action: u8,
+    placement: u32,
+    parent: u32,
+    parent_placement: u32,
+    horizontal: i32,
+    vertical: i32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    x_offset: u32,
+    y_offset: u32,
+    z: i32,
+    compressed: bool,
+    size: Option<u32>,
     delete: u8,
     format: u8,
     id: u32,
@@ -344,14 +286,36 @@ impl Control {
                     .and_then(|v| v.parse::<u32>().ok())
                     .ok_or(INVALID)
             };
+            let signed = || {
+                std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .ok_or(INVALID)
+            };
             let dimension = || match number()? {
                 n @ 1..=512 => Ok(n as u16),
                 _ => Err(TOO_BIG),
             };
             match (*key, value) {
-                (b'a', [a @ (b't' | b'T' | b'p' | b'd' | b'q')]) => self.action = *a,
-                (b'd', [d @ (b'a' | b'A' | b'i' | b'I')]) => self.delete = *d,
+                (b'a', [a @ (b't' | b'T' | b'p' | b'd' | b'q' | b'f' | b'a' | b'c')]) => {
+                    self.action = *a
+                }
+                (b'd', [d @ (b'a' | b'A' | b'i' | b'I' | b'f' | b'F')]) => self.delete = *d,
                 (b't', b"d") => (),
+                (b'o', b"z") => self.compressed = true,
+                (b'S', _) => self.size = Some(number()?),
+                (b'p', _) => self.placement = number()?,
+                (b'P', _) => self.parent = number()?,
+                (b'Q', _) => self.parent_placement = number()?,
+                (b'H', _) => self.horizontal = signed()?,
+                (b'V', _) => self.vertical = signed()?,
+                (b'x', _) => self.x = number()?,
+                (b'y', _) => self.y = number()?,
+                (b'w', _) => self.w = number()?,
+                (b'h', _) => self.h = number()?,
+                (b'X', _) => self.x_offset = number()?,
+                (b'Y', _) => self.y_offset = number()?,
+                (b'z', _) => self.z = signed()?,
                 (b'i', _) => self.id = number()?,
                 (b'f', b"24" | b"32" | b"100") => self.format = number()? as u8,
                 (b's', _) => self.width = number()?,

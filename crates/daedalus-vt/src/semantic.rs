@@ -64,6 +64,10 @@ pub(crate) fn failure_output_tail<C: AsRef<str>, I: IntoIterator<Item = C>>(
 
 #[derive(Debug, Default)]
 pub struct TrackedOutcome {
+    /// Keep transitions in wire order even if a single read spans an entire turn.
+    pub program_changes: Vec<daedalus_proto::ProgramStatus>,
+    /// Offset just after the last OSC 133 command execution marker in this read.
+    pub command_output_start: Option<usize>,
     pub terminal_replies: Vec<u8>,
     pub status_changed: Vec<(PaneStatus, Option<PathBuf>)>,
     pub command_finished: Vec<(Option<String>, i32, bool)>,
@@ -79,6 +83,7 @@ pub struct CommandTracker {
     cwd_host: String,
     last_exit_code: Option<i32>,
     last_failure_trace: Option<FailureTrace>,
+    prompt_revision: u64,
     prompt_input_start: Option<(u64, u16)>,
     runner_enabled: bool,
     runner: Option<crate::runner::RunnerObserver>,
@@ -98,12 +103,29 @@ impl CommandTracker {
             cwd_host: String::new(),
             last_exit_code: None,
             last_failure_trace: None,
+            prompt_revision: 0,
             prompt_input_start: None,
             runner_enabled: false,
             runner: None,
             active_command: None,
             command_start_abs_row: None,
         }
+    }
+
+    /// An OSC 133 A/B pair and an unchanged, empty input region.
+    pub fn empty_prompt(&self) -> Option<u64> {
+        let (row, col) = self.prompt_input_start?;
+        (self.prompt_revision != 0
+            && !self.engine.terminal_modes().alternate_screen
+            && self.status == PaneStatus::Idle
+            && self.engine.current_abs_row() == row
+            && self.engine.cursor().col == col
+            && self.engine.command_text_from(row, col).is_empty())
+        .then_some(self.prompt_revision)
+    }
+
+    pub fn prompt_revision(&self) -> u64 {
+        self.prompt_revision
     }
 
     pub fn enable_runner(&mut self) {
@@ -142,9 +164,21 @@ impl CommandTracker {
                 if let Some(r) = &mut self.runner {
                     r.feed(&bytes[start..=i]);
                 }
+                let previous = self.programs.status;
                 self.programs
                     .feed(&bytes[start..=i], &mut outcome.terminal_replies);
+                if let Some(status) = self.programs.status
+                    && Some(status) != previous
+                {
+                    outcome.program_changes.push(status);
+                }
                 let events = self.engine.feed(&bytes[start..=i]);
+                if events
+                    .iter()
+                    .any(|e| matches!(e, SemanticEvent::CommandExecuted))
+                {
+                    outcome.command_output_start = Some(i + 1);
+                }
                 self.process_events(events, &mut outcome);
                 start = i + 1;
             }
@@ -180,6 +214,8 @@ impl CommandTracker {
                     outcome.status_changed.push((self.status, self.cwd.clone()));
                 }
                 SemanticEvent::PromptStart => {
+                    self.prompt_revision = self.prompt_revision.saturating_add(1);
+                    self.prompt_input_start = None;
                     self.programs.end_command();
                     if !matches!(self.status, PaneStatus::Exited { .. }) {
                         self.status = PaneStatus::Idle;
@@ -200,6 +236,7 @@ impl CommandTracker {
                     outcome.status_changed.push((self.status, self.cwd.clone()));
                 }
                 SemanticEvent::CommandFinished { exit_code } => {
+                    self.prompt_input_start = None;
                     if let Some(r) = &mut self.runner {
                         r.finish(Some(exit_code));
                     }
@@ -280,6 +317,24 @@ impl CommandTracker {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn shell_agent_alias_requires_empty_primary_prompt_and_fresh_markers() {
+        let mut tracker =
+            CommandTracker::new(PaneId::new(), crate::create_vt_engine(Default::default()));
+        tracker.feed(b"fake> \x1b]133;B\x07");
+        assert_eq!(tracker.empty_prompt(), None);
+        tracker.feed(b"\r\n\x1b]133;A\x07ready> \x1b]133;B\x07");
+        assert_eq!(tracker.empty_prompt(), Some(1));
+        tracker.feed(b"draft\x1b[5D");
+        assert_eq!(tracker.empty_prompt(), None);
+        tracker.feed(b"\r\n\x1b]133;A\x07");
+        assert_eq!(tracker.empty_prompt(), None);
+        tracker.feed(b"\x1b]133;B\x07");
+        assert_eq!(tracker.empty_prompt(), Some(2));
+        tracker.feed(b"\x1b]133;C\x07");
+        assert_eq!(tracker.empty_prompt(), None);
+    }
 
     #[test]
     fn split_terminal_activity_sequences_keep_titles_and_attention_independent() {

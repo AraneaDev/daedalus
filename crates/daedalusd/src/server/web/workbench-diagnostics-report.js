@@ -13,6 +13,8 @@ const actionLabels = {
   "setup.launch_reviewed": "Launched terminal assignments", "setup.launch_runner": "Started saved runner",
   "setup.install": "Started installer",
   "terminal.save_task_trees": "Changed task layout",
+  "notification.show": "Requested a custom notification",
+  "feedback.draft": "Prepared a feedback draft",
   "pane.view": "Changed a terminal view",
   "terminal.save_records": "Changed terminal records",
   "terminal.place_pane": "Moved a shell",

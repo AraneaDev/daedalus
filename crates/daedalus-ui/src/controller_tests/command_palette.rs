@@ -849,3 +849,40 @@ fn moving_a_project_sends_the_full_repository_order_and_stops_at_the_edges() {
         if repositories == [std::path::PathBuf::from("/src/second"), "/src/first".into()])
     );
 }
+
+#[test]
+fn release_notes_once_replays_offline_without_sending_input() {
+    use winit::keyboard::KeyCode;
+
+    let mut w = Workbench::new();
+    for _ in 0..2 {
+        w.app.handle_ui_action(UiAction::ToggleCommandPalette);
+        w.app
+            .handle_ui_action(UiAction::CommandPaletteSetQuery("what changed".into()));
+        w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+        let notes = w
+            .app
+            .state
+            .release_notes
+            .as_mut()
+            .expect("offline release notes");
+        assert!(notes.title.contains(env!("CARGO_PKG_VERSION")));
+        assert_eq!(notes.scroll, 0);
+        notes.scroll_limit = 5;
+        w.app.key_pressed(
+            KeyCode::PageDown.into(),
+            &Key::Named(NamedKey::PageDown),
+            None,
+            false,
+        );
+        assert_eq!(w.app.state.release_notes.as_ref().unwrap().scroll, 5);
+        w.app.key_pressed(
+            KeyCode::Escape.into(),
+            &Key::Named(NamedKey::Escape),
+            None,
+            false,
+        );
+        assert!(w.app.state.release_notes.is_none());
+        assert!(w.idle());
+    }
+}

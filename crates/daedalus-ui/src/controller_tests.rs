@@ -12,6 +12,8 @@ use winit::{
 
 mod close_workspace;
 mod command_palette;
+mod feedback;
+mod launchers;
 mod machine_picker;
 mod stop_workspace;
 
@@ -649,3 +651,53 @@ fn daemon_capabilities(w: &mut Workbench, project_setups: bool) {
     });
 }
 mod review;
+
+#[test]
+fn reset_controls_backup_requires_confirmation_and_leaves_the_bridge_idle() {
+    let mut w = Workbench::new();
+    let path = w.root.path().join("config.toml");
+    let original =
+        "[personalization.keys]\nzoom='i'\n[personalization.layouts.split]\nfont_size=22.0\n";
+    std::fs::write(&path, original).unwrap();
+    w.app.ui_config = UiConfig::parse(original).unwrap();
+    let before = w.app.ui_config.personalization.clone();
+    use daedalus_ui::settings::Control;
+    let ws = workspace("Live");
+    let pane = ws.panes[0].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    w.app.state.settings.begin_local_preferences();
+    let click = |app: &mut DaedalusApp, control| {
+        assert!(app.state.settings.enabled(control), "{control:?}");
+        let action = app.state.settings.activate(control);
+        app.handle_settings_action(action);
+    };
+    click(&mut w.app, Control::ResetControls);
+    assert!(
+        w.app
+            .state
+            .settings
+            .label(Control::ControlsDetail(2))
+            .contains("zoom")
+    );
+    assert!(
+        w.app
+            .state
+            .settings
+            .label(Control::ControlsDetail(3))
+            .contains("split")
+    );
+    click(&mut w.app, Control::CancelControls);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert!(!w.app.preferences.has_controls_backup());
+    click(&mut w.app, Control::ResetControls);
+    click(&mut w.app, Control::ConfirmControls);
+    assert!(w.app.preferences.has_controls_backup());
+    assert_eq!(w.app.ui_config.personalization, Default::default());
+    click(&mut w.app, Control::RestoreControls);
+    click(&mut w.app, Control::ConfirmControls);
+    assert_eq!(w.app.state.panes[&pane].summary.status, PaneStatus::Busy);
+    assert_eq!(w.app.ui_config.personalization, before);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    assert!(w.idle());
+}

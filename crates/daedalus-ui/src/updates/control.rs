@@ -7,6 +7,8 @@ pub(crate) struct Controller {
     pub(crate) next_poll: Option<Instant>,
     pub(crate) restarting: bool,
     busy: bool,
+    pub(super) notes_checked: bool,
+    pub(super) pending_notes: Option<notes::Pending>,
     ready: Option<PathBuf>,
 }
 
@@ -26,6 +28,22 @@ impl DaedalusApp {
             Check => return self.start_update_check(Request::Check),
             Download => return self.start_update_check(Request::Download),
             Restart => self.restart_client(),
+            StageDaemon => {
+                #[cfg(target_os = "linux")]
+                {
+                    if self.updates.busy {
+                        self.show_toast("Update already in progress", true);
+                        return;
+                    }
+                    self.show_toast("Checking the selected local daemon and release…", false);
+                    self.launch_update(|host| super::live::stage(&host).map(Some));
+                    return;
+                }
+                #[cfg(not(target_os = "linux"))]
+                Err(io::Error::other(
+                    "Use the platform installer and restart the daemon explicitly",
+                ))
+            }
             Daemon => {
                 #[cfg(target_os = "linux")]
                 {
@@ -46,6 +64,7 @@ impl DaedalusApp {
                 #[cfg(not(target_os = "linux"))]
                 Err(io::Error::other("Live daemon updates require Linux"))
             }
+            ReplayNotes => self.replay_release_notes().map(|()| None),
             Notes => {
                 let url = if matches!(
                     data_dir().and_then(|dir| Channel::load(&dir)),
@@ -218,6 +237,19 @@ impl DaedalusApp {
     pub(crate) fn update_finished(&mut self, result: Result<Option<Outcome>, String>) {
         self.updates.busy = false;
         match result {
+            #[cfg(target_os = "linux")]
+            Ok(Some(Outcome::ReviewDaemon(review))) => {
+                if review.generation != self.machines.generation {
+                    self.show_toast(
+                        "Active machine changed. Review the daemon update again.",
+                        true,
+                    );
+                } else if confirm(&review.message()) {
+                    self.launch_update(move |host| {
+                        review.apply(&host).map(|s| Some(Outcome::Message(s)))
+                    });
+                }
+            }
             Ok(Some(Outcome::Message(message))) => self.show_toast(message, false),
             Ok(Some(Outcome::Ready(path, version))) => {
                 self.updates.ready = Some(path);
@@ -233,3 +265,6 @@ impl DaedalusApp {
         }
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests;

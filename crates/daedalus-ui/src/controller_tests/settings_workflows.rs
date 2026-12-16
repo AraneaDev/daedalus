@@ -293,6 +293,8 @@ fn stale_painted_status_list_does_not_clear_a_replacement_row() {
         UiEvent::ServerEvent(ServerEvent::ExternalStatusUpdated {
             workspace_id,
             status: ExternalStatus {
+                pane_id: None,
+                sequence: None,
                 source: source.into(),
                 label: label.into(),
                 level: StatusLevel::Ok,

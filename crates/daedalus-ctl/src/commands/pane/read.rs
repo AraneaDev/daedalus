@@ -23,7 +23,7 @@ pub(super) async fn execute(
     format: ReadFormat,
     scrollback: Option<u16>,
     offset: usize,
-) -> Result<(), ClientError> {
+) -> Result<String, ClientError> {
     if source == ReadSource::Detection {
         if format != ReadFormat::Plain {
             return Err("Detection only supports --format plain.".into());
@@ -44,8 +44,7 @@ pub(super) async fn execute(
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        print!("{text}");
-        return Ok(());
+        return Ok(text);
     }
 
     let snap = snapshot(client, pane_id).await?;
@@ -58,11 +57,7 @@ pub(super) async fn execute(
         rows.extend(snap.rows_data);
         rows
     };
-    print!(
-        "{}",
-        render(&rows, source == ReadSource::RecentUnwrapped, format)
-    );
-    Ok(())
+    Ok(render(&rows, source == ReadSource::RecentUnwrapped, format))
 }
 
 #[derive(Default, PartialEq, Eq)]

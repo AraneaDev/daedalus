@@ -14,6 +14,7 @@ mod projects;
 mod recovery;
 mod runtime_observation;
 mod settings_actions;
+mod shell_alias;
 mod status;
 mod terminal;
 mod widget_actions;
@@ -84,6 +85,7 @@ struct WorkspaceRecord {
     bound_ports: Vec<PortMapping>,
     containers: Vec<ContainerHealth>,
     external_statuses: Vec<ExternalStatus>,
+    status_publishers: HashMap<(Option<PaneId>, String), status::PublisherState>,
     manifest: Option<WorkspaceManifest>,
     project: daedalus_proto::ProjectInfo,
 }
@@ -258,10 +260,10 @@ pub struct Registry {
     worktrees_dir: std::sync::RwLock<Option<PathBuf>>,
     workspaces: Arc<RwLock<HashMap<WorkspaceId, WorkspaceRecord>>>,
     panes: Arc<RwLock<HashMap<PaneId, PaneHandle>>>,
+    shell_aliases: Mutex<HashMap<String, shell_alias::Entry>>,
 }
 
 impl Registry {
-    #[cfg(unix)]
     pub(crate) fn state_path(&self) -> Option<&std::path::Path> {
         self.state_store.as_ref().map(StateStore::path)
     }
@@ -321,6 +323,7 @@ impl Registry {
             worktrees_dir: std::sync::RwLock::new(None),
             workspaces: Default::default(),
             panes: Arc::default(),
+            shell_aliases: Mutex::default(),
         }
     }
 
@@ -565,6 +568,7 @@ impl Registry {
             bound_ports: Vec::new(),
             containers: Vec::new(),
             external_statuses: Vec::new(),
+            status_publishers: Default::default(),
             manifest: None,
             project: Default::default(),
         };

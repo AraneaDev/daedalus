@@ -264,6 +264,8 @@ mod tests {
         ];
         for (source, level, label, detail, _) in cases {
             workspace.external_statuses.push(ExternalStatus {
+                pane_id: None,
+                sequence: None,
                 source: source.into(),
                 level,
                 label: label.into(),

@@ -19,6 +19,7 @@ mod setup_recipes;
 pub use setup_recipes::{diagnostic_executables, diagnostic_provider};
 pub mod task_tree;
 pub mod terminal_grid;
+mod terminal_labels;
 pub mod transport;
 pub mod types;
 pub mod window_capture;
@@ -35,17 +36,22 @@ pub use launch_presets::{
 pub use paste::{single_line_paste, wrap_bracketed_paste};
 pub use project::{Assignment, ProjectSetupBaseline, RecentProject, validate_assignments};
 pub use rpc::{
-    ClientMessage, PersistenceHealth, PongInfo, ProtoError, Request, ResponsePayload, ServerEvent,
-    ServerMessage, SetupInspection, WorktreeDestination, WorktreeTarget, WorktreeTargetPreview,
+    ClientMessage, ObservedTurn, PersistenceHealth, PongInfo, ProtoError, Request, ResponsePayload,
+    ServerEvent, ServerMessage, SetupInspection, StatusPublisher, WorktreeDestination,
+    WorktreeTarget, WorktreeTargetPreview,
 };
 pub use rpc::{CloseGroupMember, CloseGroupPane, CloseGroupPreview};
 pub use runtime_paths::{
-    NamedServer, default_config_file_path, default_events_socket_path, default_runtime_dir,
-    default_socket_path, default_state_file_path, strip_windows_verbatim_prefix,
+    NamedServer, NamedServerPreview, default_config_file_path, default_events_socket_path,
+    default_runtime_dir, default_socket_path, default_state_file_path,
+    strip_windows_verbatim_prefix,
 };
 pub use terminal_grid::{
     Cell, CellFlags, Color, CursorState, GridDelta, GridRow, GridSnapshot, HistoryPageBounds,
-    InlineImage, MouseTracking, SearchMatch, SearchSpan, TerminalModes,
+    ImageAnimation, ImageFrame, InlineImage, MouseTracking, SearchMatch, SearchSpan, TerminalModes,
+};
+pub use terminal_labels::{
+    edit_terminal_label, matches_terminal_labels, normalize_terminal_labels, terminal_labels,
 };
 pub use types::{
     AgentState, ContainerHealth, CustomAction, ExternalStatus, FailureTrace, GitWorkspaceStatus,

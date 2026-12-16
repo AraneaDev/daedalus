@@ -106,8 +106,48 @@ pub struct SetupInspection {
     pub guides: Option<std::collections::BTreeMap<String, String>>,
 }
 
+/// Private publisher credentials. Never include these in snapshots or events.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusPublisher {
+    pub pane_id: Option<PaneId>,
+    pub source_token: String,
+    pub sequence: u64,
+    pub ttl_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for StatusPublisher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatusPublisher")
+            .field("pane_id", &self.pane_id)
+            .field("sequence", &self.sequence)
+            .field("ttl_ms", &self.ttl_ms)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
+    StartShellAgent {
+        pane_id: PaneId,
+        alias: String,
+        argv: Vec<String>,
+        timeout_ms: u64,
+    },
+    ResolveShellAgent {
+        alias: String,
+    },
+    SendObserved {
+        pane_id: PaneId,
+        expected: AgentState,
+        text: String,
+        keys: Vec<String>,
+        generation: Option<uuid::Uuid>,
+    },
+    ObserveTurn {
+        pane_id: PaneId,
+        turn: uuid::Uuid,
+    },
     MachineFile(crate::machine_file::Request),
     ExecuteActionV2(Box<crate::actions_v2::ActionCall>),
     RegisterDesktopClient {
@@ -213,6 +253,21 @@ pub enum ClientMessage {
         root_dir: Option<PathBuf>,
         state: AgentState,
     },
+    PublishScopedStatus {
+        workspace_id: Option<WorkspaceId>,
+        root_dir: Option<PathBuf>,
+        source: String,
+        publisher: StatusPublisher,
+        level: StatusLevel,
+        label: String,
+        detail: Option<String>,
+    },
+    ClearScopedStatus {
+        workspace_id: Option<WorkspaceId>,
+        root_dir: Option<PathBuf>,
+        source: String,
+        publisher: StatusPublisher,
+    },
     PublishExternalStatus {
         workspace_id: Option<WorkspaceId>,
         root_dir: Option<PathBuf>,
@@ -225,6 +280,16 @@ pub enum ClientMessage {
         workspace_id: Option<WorkspaceId>,
         root_dir: Option<PathBuf>,
         source: String,
+    },
+    SpawnLabeledPane {
+        labels: Vec<String>,
+        workspace_id: WorkspaceId,
+        role: PaneRole,
+        command: Option<Vec<String>>,
+        shell: Option<String>,
+        cols: u16,
+        rows: u16,
+        env: HashMap<String, String>,
     },
     SpawnPane {
         workspace_id: WorkspaceId,
@@ -432,6 +497,12 @@ pub struct MachineCommand {
     pub machine: String,
     pub argv: Vec<String>,
     pub timeout_seconds: u32,
+    #[serde(default = "default_command_directory")]
+    pub directory: String,
+}
+
+fn default_command_directory() -> String {
+    "/".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -550,6 +621,14 @@ pub struct PongInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum ResponsePayload {
+    ShellAgent {
+        pane_id: PaneId,
+        generation: uuid::Uuid,
+    },
+    ObservedTurn {
+        turn: uuid::Uuid,
+        state: ObservedTurn,
+    },
     MachineFile(crate::machine_file::Reply),
     ActionV2(Box<crate::actions_v2::ActionReply>),
     LocalClient(crate::actions_v2::client_local::ClientReply),
@@ -943,4 +1022,13 @@ mod tests {
         let decoded: Assignment = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!(decoded, assignment);
     }
+}
+
+/// Output observed after a guarded write. Independent of explicit acknowledgement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObservedTurn {
+    Pending,
+    Complete,
+    Blocked,
+    Replaced,
 }

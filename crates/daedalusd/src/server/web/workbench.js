@@ -12,7 +12,7 @@ import { createWorkspaceClose } from "./workbench-workspace-close.js";
 import { createWorkspaceTools } from "./workbench-workspace-tools.js";
 import { createWorkspaceRail } from "./workbench-workspace-rail.js";
 import {
-  distinctWorkspacePath, workspaceCheckLabel, workspaceChecks, workspaceLabel, workspaceRunner, workspaceToolRows,
+  distinctWorkspacePath, statusScopePrefix, workspaceCheckLabel, workspaceChecks, workspaceLabel, workspaceRunner, workspaceToolRows,
 } from "./workbench-workspace-rail-model.js";
 import { createPickers } from "./workbench-pickers.js";
 import { createSession } from "./workbench-session.js";
@@ -279,7 +279,7 @@ function renderWorkspaceDetails(workspace) {
   ].filter(Boolean).map((text) => [text]);
   for (const text of workspaceToolRows(workspace)) rows.push([text]);
   const statuses = workspace.external_statuses ?? [];
-  const formatStatus = (status) => status.label + " · " + status.level + (status.detail ? " · " + status.detail : "");
+  const formatStatus = (status) => statusScopePrefix(status) + status.label + " · " + status.level + (status.detail ? " · " + status.detail : "");
   const grouped = new Set();
   for (const [title, checks] of workspaceChecks(workspace)) {
     const items = checks.map(([key, status]) => {

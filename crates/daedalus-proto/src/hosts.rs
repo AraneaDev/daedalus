@@ -1,4 +1,4 @@
-//! Per-profile SSH host directory shared by the desktop and command line.
+//! Per-profile machine directory shared by the desktop and command line.
 mod diagnostics;
 mod temporary;
 use crate::remote::SshTarget;
@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-pub use temporary::TemporaryProfile;
 pub(crate) use temporary::connect_temporary;
+pub use temporary::{SavedLauncher, TemporaryProfile};
 use uuid::Uuid;
 
 pub const TOKEN_ENV_PREFIX: &str = "DAEDALUS_HOST_TOKEN_";
@@ -49,10 +49,15 @@ pub struct SavedHost {
 #[serde(deny_unknown_fields)]
 pub struct HostBook {
     pub hosts: Vec<SavedHost>,
+    /// Inert until the user reviews and registers a launch in this process.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launchers: Vec<SavedLauncher>,
 }
 
 #[derive(Clone, Debug)]
 pub enum HostEdit {
+    SaveLauncher(SavedLauncher),
+    ReplaceLauncher(SavedLauncher),
     Add {
         name: String,
         endpoint: String,
@@ -165,6 +170,12 @@ impl HostBook {
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
         let mut endpoints = HashSet::new();
+        for launcher in &self.launchers {
+            launcher.validate()?;
+            if !ids.insert(launcher.id) || !names.insert(launcher.name.to_lowercase()) {
+                return Err("Duplicate machine ID or name".into());
+            }
+        }
         for host in &self.hosts {
             if host.id.is_nil() || !ids.insert(host.id) {
                 return Err("invalid or duplicate host ID".into());
@@ -235,7 +246,13 @@ impl HostBook {
                 .position(|h| h.id == id)
                 .ok_or("host no longer exists")
         };
+        let launcher_index = |id| book.launchers.iter().position(|launcher| launcher.id == id);
         match edit {
+            HostEdit::SaveLauncher(launcher) => book.launchers.push(launcher),
+            HostEdit::ReplaceLauncher(launcher) => {
+                let i = launcher_index(launcher.id).ok_or("Launcher no longer exists")?;
+                book.launchers[i] = launcher;
+            }
             HostEdit::Add {
                 name,
                 endpoint,
@@ -248,15 +265,27 @@ impl HostBook {
                 enabled: true,
             }),
             HostEdit::TokenVariable { id, token_env } => {
-                let i = index(id)?;
-                book.hosts[i].token_env = token_env;
+                if let Some(i) = launcher_index(id) {
+                    book.launchers[i].token_env = token_env;
+                } else {
+                    let i = index(id)?;
+                    book.hosts[i].token_env = token_env;
+                }
             }
             HostEdit::Rename { id, name } => {
-                let i = index(id)?;
-                book.hosts[i].name = name;
+                if let Some(i) = launcher_index(id) {
+                    book.launchers[i].name = name;
+                } else {
+                    let i = index(id)?;
+                    book.hosts[i].name = name;
+                }
             }
             HostEdit::Remove { id } => {
-                book.hosts.remove(index(id)?);
+                if let Some(i) = launcher_index(id) {
+                    book.launchers.remove(i);
+                } else {
+                    book.hosts.remove(index(id)?);
+                }
             }
             HostEdit::Enable { id, enabled } => {
                 let i = index(id)?;
@@ -277,6 +306,11 @@ impl HostBook {
 
     fn import(&mut self, config: &str) -> Result<(), String> {
         let mut names: HashSet<_> = self.hosts.iter().map(|h| h.name.to_lowercase()).collect();
+        names.extend(
+            self.launchers
+                .iter()
+                .map(|launcher| launcher.name.to_lowercase()),
+        );
         let mut endpoints = self
             .hosts
             .iter()

@@ -63,6 +63,15 @@ impl SshTarget {
             .unwrap_or_else(|| DEFAULT_REMOTE_TCP_TARGET.to_string())
     }
 
+    /// Maintenance via SSH must run on the machine serving the selected endpoint.
+    pub fn forwards_to_ssh_host(&self) -> bool {
+        let forward = self.remote_forward_spec();
+        forward.starts_with('/')
+            || forward.rsplit_once(':').is_some_and(|(address, _)| {
+                matches!(address, "127.0.0.1" | "localhost" | "[::1]" | "::1")
+            })
+    }
+
     /// Returns `user@host` if a user is set, otherwise `host`.
     pub fn display_label(&self) -> String {
         match &self.user {
@@ -185,6 +194,9 @@ fn parse_tcp_query(query: &str) -> Result<String, String> {
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
     validate_ssh_token(host_unbracketed, "remote tcp host")?;
+    if host.contains('/') {
+        return Err("invalid remote TCP host".into());
+    }
     let port = parse_port(port_str, "remote tcp")?;
     Ok(format!("{host}:{port}"))
 }

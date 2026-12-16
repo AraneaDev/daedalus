@@ -9,6 +9,7 @@ mod clipboard;
 mod daemon_events;
 mod diagnostics;
 mod dialog_actions;
+mod feedback;
 mod host_picker;
 mod host_runtime;
 mod inbox;
@@ -106,13 +107,16 @@ enum AppEvent {
     BindCommands(uuid::Uuid, tokio::sync::mpsc::UnboundedSender<UiCommand>),
     Daemon(uuid::Uuid, UiEvent),
     ActivateAlert(notifications::AlertKey),
+    CustomAlertFailed(&'static str),
     NotificationTestFailed,
     SoundPreviewFailed(uuid::Uuid, u64),
+    Servers(host_picker::servers::Reply),
     Package(
         uuid::Uuid,
         daedalus_proto::hosts::SavedHost,
         bool,
         Result<String, String>,
+        Option<Result<String, String>>,
     ),
     Monitor(uuid::Uuid, daedalus_ui::machines::HostSnapshot),
     Accessibility(accesskit_winit::Event),
@@ -174,6 +178,7 @@ impl UiEventSink for EventLoopProxySink {
 }
 
 struct DaedalusApp {
+    custom_alerts: notifications::CustomAlerts,
     notify: notifications::Delivery,
     pending_alerts: notifications::Pending<notifications::AlertKey>,
     updates: updates::Controller,
@@ -311,6 +316,7 @@ impl DaedalusApp {
         Self {
             machines,
             pending_alerts: notifications::Pending::new(),
+            custom_alerts: notifications::CustomAlerts::default(),
             notify: notifications::delivery(proxy.clone()),
             project_setups: Default::default(),
             widget_directory,
@@ -649,6 +655,7 @@ impl DaedalusApp {
             UiAction::OpenWorkspaceSharing(workspace) => self.open_workspace_sharing(workspace),
             UiAction::OpenMachines => self.open_machines(),
             UiAction::ClientUpdate(command) => self.update_command(command),
+            UiAction::ReleaseNotes(lines) => self.navigate_release_notes(lines),
             UiAction::TestDesktopNotification => self.test_notification(),
             UiAction::ReloadPersonalization => self.reload_personalization(),
             UiAction::ToggleStandardTheme => self.toggle_standard_theme(),

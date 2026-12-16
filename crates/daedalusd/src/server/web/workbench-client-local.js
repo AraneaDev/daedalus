@@ -1,3 +1,4 @@
+import { showCustomAlert } from "./workbench-inbox-alerts.js";
 import { parseWorkbenchJson } from "./workbench-json.js";
 import { byId, downloadToml, on } from "./workbench-ui.js";
 import { announce, originLabels, session as workbenchSession, sessionId, showDialog, terminalTasks } from "./workbench.js";
@@ -203,6 +204,69 @@ function showLocalPrompt(prompt) {
   showDialog("client-local-approval");
 }
 
+function validViewerText(value, limit, multiline = false) {
+  return typeof value === "string" && value.trim().length > 0 &&
+    !/[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(multiline ? value.replace(/[\n\t]/g, "") : value) &&
+    new TextEncoder().encode(value).length <= limit;
+}
+
+const feedback = byId("feedback-draft");
+const draft = byId("feedback-text");
+const feedbackStatus = byId("feedback-status");
+let draftIdentity = null;
+
+function applyViewerRequest(request) {
+  if (request.action === "pane.view") return terminalTasks.applyView(request);
+  if (request.action === "notification.show") {
+    const corner = request.corner ?? "top-right";
+    return validViewerText(request.event_id, 128) && validViewerText(request.title, 128) &&
+      validViewerText(request.body, 1024) && (request.sound == null || typeof request.sound === "boolean") &&
+      ["top-left", "top-right", "bottom-left", "bottom-right"].includes(corner) &&
+      showCustomAlert({ ...request, corner });
+  }
+  if (document.querySelector("dialog[open]") ||
+      !["person", "agent"].includes(request.origin) || !validViewerText(request.text, 4096, true)) return false;
+  byId("feedback-origin").textContent = request.origin === "agent"
+    ? "An agent prepared this draft. Check its contents carefully." : "Requester marked this draft as personal.";
+  draftIdentity = Symbol();
+  draft.readOnly = false;
+  draft.value = request.text;
+  feedbackStatus.textContent = "";
+  showDialog("feedback-draft");
+  return true;
+}
+
+on("feedback-draft", "close", () => {
+  if (feedback.open) return;
+  draftIdentity = null;
+  draft.value = "";
+});
+async function copyFeedback(event, open) {
+  if (!event.isTrusted || !feedback.open || draft.readOnly ||
+      (navigator.userActivation && !navigator.userActivation.isActive)) return;
+  if (!validViewerText(draft.value, 4096, true)) {
+    feedbackStatus.textContent = "Enter up to 4096 UTF-8 bytes without control or direction override characters.";
+    return;
+  }
+  // Clipboard permission can remain pending after Cancel or Escape, even into a later draft.
+  const identity = draftIdentity;
+  feedbackStatus.textContent = "Copying…";
+  draft.readOnly = true;
+  try {
+    await localClipboardWrite(draft.value);
+    if (!feedback.open || identity !== draftIdentity) return;
+    if (open) localOpenUrl("https://github.com/AraneaDev/daedalus/issues/new");
+    feedback.close();
+  } catch (error) {
+    if (!feedback.open || identity !== draftIdentity) return;
+    feedbackStatus.textContent = error instanceof LocalFailure ? error.message : "Could not copy. Select and copy the draft manually.";
+  } finally {
+    if (identity === draftIdentity) draft.readOnly = false;
+  }
+}
+on("feedback-copy", "click", (event) => void copyFeedback(event, false));
+on("feedback-open", "click", (event) => void copyFeedback(event, true));
+
 async function pollLocalClient(generation) {
   const session = localCredential;
   try {
@@ -212,7 +276,8 @@ async function pollLocalClient(generation) {
       });
       if (generation === localPollGeneration) {
         localCredential = reply.credential;
-        localPollCommand = reply.poll_viewer === true ? "poll_viewer" : "poll";
+        localPollCommand = reply.poll_interactive === true ? "poll_interactive"
+          : reply.poll_viewer === true ? "poll_viewer" : "poll";
       }
     } else if (!localBusy) {
       const decision = localDecision;
@@ -220,7 +285,11 @@ async function pollLocalClient(generation) {
       const reply = await localPost(localCommandPath, session, { command: localPollCommand });
       if (generation === localPollGeneration && decision === localDecision && !localBusy) {
         const prompt = reply.value;
-        if (localPollCommand !== "poll_viewer" || prompt?.request.action !== "pane.view") {
+        const action = prompt?.request.action;
+        const viewer = localPollCommand !== "poll" && action === "pane.view";
+        const interactive = localPollCommand === "poll_interactive" &&
+          ["notification.show", "feedback.draft"].includes(action);
+        if (!viewer && !interactive) {
           showLocalPrompt(prompt);
           return;
         }
@@ -228,7 +297,7 @@ async function pollLocalClient(generation) {
         await localPost(localCommandPath, session, { command: "begin", approval_id });
         const applied = generation === localPollGeneration && decision === localDecision &&
           localCredential === session && performance.now() - started < prompt.expires_in_ms &&
-          terminalTasks.applyView(prompt.request);
+          applyViewerRequest(prompt.request);
         const outcome = applied ? { state: "completed", result: { type: "done" } }
           : { state: "failed", result: "unavailable" };
         await localPost(localCommandPath, session, { command: "finish", approval_id, outcome });
@@ -319,6 +388,9 @@ localDialog.addEventListener("cancel", (event) => {
 
 window.addEventListener("pagehide", () => {
   localPageActive = false;
+  if (feedback.open) feedback.close();
+  draft.value = "";
+  byId("custom-alerts").replaceChildren();
   ++localPollGeneration;
   clearLocalPrompt();
   if (localCredential) {

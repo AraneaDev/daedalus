@@ -102,9 +102,10 @@ export function startPersonalization({ scheduleResize, setTheme }) {
 
 let audio;
 export function playAlert() {
-  if (personal.sound === "silent" || !navigator.userActivation?.hasBeenActive || !window.AudioContext) return;
+  if (personal.sound === "silent" || !navigator.userActivation?.hasBeenActive || !window.AudioContext) return false;
   try {
     audio ??= new AudioContext();
+    if (audio.state !== "running") return false;
     const tone = audio.createOscillator();
     const gain = audio.createGain();
     const now = audio.currentTime;
@@ -116,5 +117,6 @@ export function playAlert() {
     tone.connect(gain).connect(audio.destination);
     tone.start(now);
     tone.stop(now + 0.25);
-  } catch { /* The in-page alert remains available when audio is unavailable. */ }
+    return true;
+  } catch { return false; }
 }
