@@ -185,6 +185,8 @@ bridge! {
     GetActivity {} => PaneActivity, Activity;
     SetAgentState { state: AgentState, require_live: bool } => StateChange, StateChange;
     VerifyStopped {} => bool, bool;
+    GuardedInput { turn: Uuid, expected: AgentState, text: String, keys: Vec<String> } => InputResult, InputResult;
+    AgentTurn { turn: Uuid, acknowledge: bool } => Change, Change;
 }
 
 #[derive(Serialize, Deserialize)]

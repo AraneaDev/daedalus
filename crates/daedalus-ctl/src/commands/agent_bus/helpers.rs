@@ -1,7 +1,8 @@
 //! Snapshot the requested group once. Reused names never replace a member being watched.
 use super::{Caller, POLL_INTERVAL, REQUEST_TIMEOUT, Target, pane_from_env};
 use crate::client::{ClientError, DaemonClient};
-use clap::Args;
+use clap::{Args, ValueEnum};
+use daedalus_proto::agent_bus::{Reply, Request};
 use daedalus_proto::{
     ClientMessage, PaneId, ResponsePayload, WorkspaceId,
     actions_v2::{ActionCall, ActionRequest, ActionValue, HelperLink},
@@ -20,6 +21,12 @@ pub(super) struct Helpers {
     /// Wait up to this many seconds for all selected helpers to finish or exit.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
     wait: Option<u64>,
+    /// Return once any selected helper has finished or exited.
+    #[arg(long, requires = "wait")]
+    first: bool,
+    /// Limit printed rows without changing the wait condition.
+    #[arg(long, value_enum, default_value = "all")]
+    report: Report,
     /// Restrict the group to these helper pane UUIDs. Repeat to wait for several.
     #[arg(long)]
     helper: Vec<Uuid>,
@@ -73,10 +80,87 @@ fn group(
     Ok(members)
 }
 
-fn complete(links: &[HelperLink]) -> bool {
-    links
-        .iter()
-        .all(|link| matches!(link.status.as_str(), "done" | "exited"))
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Report {
+    All,
+    Completed,
+    Pending,
+    Attention,
+}
+
+impl Report {
+    fn includes(self, link: &HelperLink) -> bool {
+        match self {
+            Self::All => true,
+            Self::Completed => finished(link),
+            Self::Pending => !finished(link),
+            Self::Attention => link.status == "attention",
+        }
+    }
+}
+
+fn finished(link: &HelperLink) -> bool {
+    matches!(link.status.as_str(), "done" | "exited")
+}
+
+fn complete(links: &[HelperLink], first: bool) -> bool {
+    if first {
+        links.iter().any(finished)
+    } else {
+        links.iter().all(finished)
+    }
+}
+
+pub(super) async fn wait_for_message(
+    client: &mut DaemonClient,
+    workspace: WorkspaceId,
+    pane: PaneId,
+    seconds: u64,
+) -> Result<Reply, ClientError> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline {
+        let reply = super::request_bus_with_timeout(
+            client,
+            workspace,
+            Request::PeekInbox { pane },
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(REQUEST_TIMEOUT),
+        )
+        .await?;
+        let Reply::Inbox { messages, .. } = &reply else {
+            return Err("The daemon did not return an inbox.".into());
+        };
+        if !messages.events.is_empty() {
+            return Ok(reply);
+        }
+        sleep_until(deadline.min(Instant::now() + POLL_INTERVAL)).await;
+    }
+    Err("Timed out waiting for an incoming message.".into())
+}
+
+async fn check_parent(
+    client: &mut DaemonClient,
+    workspace: WorkspaceId,
+    parent: PaneId,
+    deadline: Instant,
+) -> Result<(), ClientError> {
+    let reply = super::request_bus_with_timeout(
+        client,
+        workspace,
+        Request::List,
+        deadline
+            .saturating_duration_since(Instant::now())
+            .min(REQUEST_TIMEOUT),
+    )
+    .await?;
+    if matches!(reply, Reply::Members { participants, .. }
+        if participants.iter().any(|member| member.pane == parent && member.online))
+    {
+        Ok(())
+    } else {
+        Err("The parent pane has left the board. Helper wait cancelled.".into())
+    }
 }
 
 impl Helpers {
@@ -115,7 +199,13 @@ impl Helpers {
         if self.wait.is_some() && ids.is_empty() {
             return Err("There are no approved helpers to wait for.".into());
         }
-        while self.wait.is_some() && !complete(&members) {
+        while self.wait.is_some() {
+            if let Some(parent) = parent {
+                check_parent(client, workspace, parent, deadline).await?;
+            }
+            if complete(&members, self.first) {
+                break;
+            }
             let next = Instant::now() + POLL_INTERVAL;
             if next >= deadline {
                 sleep_until(deadline).await;
@@ -133,10 +223,16 @@ impl Helpers {
                 &ids,
             )?;
         }
+        let timed_out = self.wait.is_some() && !complete(&members, self.first);
+        members.retain(|link| self.report.includes(link));
         if json {
             println!("{}", serde_json::to_string_pretty(&members)?);
         } else if members.is_empty() {
-            println!("No approved helpers.");
+            if matches!(self.report, Report::All) {
+                println!("No approved helpers.");
+            } else {
+                println!("No helpers match the report filter.");
+            }
         } else {
             for link in &members {
                 println!(
@@ -154,7 +250,7 @@ impl Helpers {
                 );
             }
         }
-        if self.wait.is_some() && !complete(&members) {
+        if timed_out {
             return Err("Timed out waiting for helpers. The group is still active.".into());
         }
         Ok(())
@@ -164,6 +260,31 @@ impl Helpers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_returns_every_simultaneous_completion_and_filters_only_the_report() {
+        let parent = PaneId::new();
+        let members = ["done", "attention", "exited", "running"].map(|status| HelperLink {
+            parent,
+            parent_name: "lead".into(),
+            helper: PaneId::new(),
+            name: status.into(),
+            stop_with_parent: false,
+            status: status.into(),
+        });
+        assert!(complete(&members, true));
+        assert!(!complete(&members, false));
+        let report = |mode: Report| {
+            members
+                .iter()
+                .filter(|link| mode.includes(link))
+                .map(|link| link.status.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(report(Report::Completed), ["done", "exited"]);
+        assert_eq!(report(Report::Pending), ["attention", "running"]);
+        assert_eq!(report(Report::Attention), ["attention"]);
+    }
+
     #[test]
     fn wait_never_follows_a_replacement_with_the_same_name() {
         let mut link = HelperLink {
@@ -176,11 +297,12 @@ mod tests {
         };
         let ids = [link.helper.0];
         assert!(!complete(
-            &group(vec![link.clone()], Some(link.parent), &ids).unwrap()
+            &group(vec![link.clone()], Some(link.parent), &ids).unwrap(),
+            false
         ));
         assert!(group(vec![link.clone()], Some(PaneId::new()), &ids).is_err());
         link.status = "done".into();
-        assert!(complete(std::slice::from_ref(&link)));
+        assert!(complete(std::slice::from_ref(&link), false));
         link.helper = PaneId::new();
         assert!(group(vec![link], None, &ids).is_err());
     }

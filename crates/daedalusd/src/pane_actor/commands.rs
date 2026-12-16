@@ -4,12 +4,18 @@ use super::{
     native_terminal_grid_dimensions, pane_is_live,
 };
 use crate::agent_detector::AgentStateDetector;
+use crate::agent_nudge::guard::{Guard, prompt_bytes};
 use crate::process::monitor_root::MonitorRoot;
 use crate::terminal_wire::bound_history;
+use daedalus_proto::AgentState;
 use daedalus_proto::types::PaneTabActivity;
 use daedalus_proto::{PaneRole, PaneSummary, ProtoError, single_line_paste, wrap_bracketed_paste};
 use daedalus_vt::VtEngine;
 use portable_pty::PtySize;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -35,8 +41,8 @@ pub(super) struct PaneCommands {
     resize_owner: Option<Uuid>,
     monitor_root: Option<MonitorRoot>,
     verified_stopped: bool,
-    /// An unattended nudge must never submit a failure awaiting review.
-    pending_trace: bool,
+    guard: Guard,
+    written: Option<Arc<AtomicBool>>,
     pub(super) last_input: Option<Instant>,
 }
 
@@ -56,7 +62,8 @@ impl PaneCommands {
             resize_owner: None,
             monitor_root,
             verified_stopped: false,
-            pending_trace: false,
+            guard: Guard::default(),
+            written: None,
             last_input: None,
         }
     }
@@ -67,8 +74,45 @@ impl PaneCommands {
         }
     }
 
-    fn queue_input(&self, data: Vec<u8>, reply: oneshot::Sender<Result<(), ProtoError>>) -> bool {
-        if let Err(err) = self.write_tx.try_send(WriteRequest { data, reply }) {
+    fn check_guard(
+        &self,
+        output: &PaneOutput,
+        observed_exit: bool,
+        expected: AgentState,
+    ) -> Result<(), ProtoError> {
+        if !pane_is_live(output.tracker.status(), observed_exit) {
+            return Err(ProtoError::PaneNotFound(output.pane_id));
+        }
+        if self
+            .written
+            .as_ref()
+            .is_some_and(|flag| !flag.load(Ordering::Acquire))
+        {
+            return Err(ProtoError::InvalidRequest(
+                "The last terminal write is unconfirmed.".into(),
+            ));
+        }
+        self.guard.check(
+            output.detector.as_ref().map(AgentStateDetector::state),
+            expected,
+            output.tracker.program_status().map(|p| p.state),
+            self.last_input,
+            Instant::now(),
+        )
+    }
+
+    fn queue_input(
+        &mut self,
+        data: Vec<u8>,
+        reply: oneshot::Sender<Result<(), ProtoError>>,
+        track: bool,
+    ) -> bool {
+        let written = track.then(|| Arc::new(AtomicBool::new(false)));
+        if let Err(err) = self.write_tx.try_send(WriteRequest {
+            data,
+            reply,
+            written: written.clone(),
+        }) {
             let (msg, request) = match err {
                 mpsc::error::TrySendError::Full(req) => ("PTY input queue full", req),
                 mpsc::error::TrySendError::Closed(req) => ("PTY writer closed", req),
@@ -76,6 +120,7 @@ impl PaneCommands {
             let _ = request.reply.send(Err(ProtoError::IoError(msg.into())));
             return false;
         }
+        self.written = written;
         true
     }
 
@@ -119,9 +164,44 @@ impl PaneCommands {
         match command {
             PaneCmd::SendInput { data, reply } => {
                 self.last_input = Some(Instant::now());
-                let resolves = resolves_pending_trace(&data);
-                if self.queue_input(data, reply) && resolves {
-                    self.pending_trace = false;
+                let resolves = resolves_draft(&data);
+                if self.queue_input(data, reply, resolves) {
+                    self.guard.attended(resolves);
+                }
+            }
+            PaneCmd::AgentTurn {
+                turn,
+                acknowledge,
+                reply,
+            } => {
+                let _ = reply.send(self.guard.turn(turn, acknowledge));
+            }
+            PaneCmd::GuardedInput {
+                turn,
+                expected,
+                text,
+                keys,
+                reply,
+            } => {
+                let data = self
+                    .check_guard(output, observed_exit, expected)
+                    .and_then(|()| {
+                        prompt_bytes(
+                            &text,
+                            &keys,
+                            output.tracker.engine().terminal_modes().bracketed_paste,
+                            self.launch_preset.as_deref(),
+                        )
+                    });
+                match data {
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                    Ok(data) => {
+                        if self.queue_input(data, reply, true) {
+                            self.guard.sent(turn, Instant::now());
+                        }
+                    }
                 }
             }
             PaneCmd::Paste {
@@ -134,26 +214,17 @@ impl PaneCommands {
                     let _ = reply.send(Err(ProtoError::PaneNotFound(output.pane_id)));
                     return None;
                 }
-                if !attended && submit && self.pending_trace {
-                    let _ = reply.send(Err(ProtoError::InvalidRequest(
-                        "A failure trace is awaiting review.".into(),
-                    )));
-                    return None;
-                }
-                // Recheck at dispatch, even if a nudge was selected while idle.
-                // A detector override can hide a blocked program in the UI.
-                if !attended
-                    && (output.detector.as_ref().is_some_and(|d| {
-                        d.state() == daedalus_proto::AgentState::WaitingForApproval
-                    }) || output
-                        .tracker
-                        .program_status()
-                        .is_some_and(|s| s.state == daedalus_proto::ProgramState::Blocked))
-                {
-                    let _ = reply.send(Err(ProtoError::InvalidRequest(
-                        "The Agent needs a reply.".into(),
-                    )));
-                    return None;
+                if !attended {
+                    if submit {
+                        let _ = reply.send(Err(ProtoError::InvalidRequest(
+                            "Use guarded input to submit automatically.".into(),
+                        )));
+                        return None;
+                    }
+                    if let Err(error) = self.check_guard(output, observed_exit, AgentState::Idle) {
+                        let _ = reply.send(Err(error));
+                        return None;
+                    }
                 }
                 if attended {
                     self.last_input = Some(Instant::now());
@@ -166,8 +237,8 @@ impl PaneCommands {
                 if submit {
                     data.push(b'\r');
                 }
-                if self.queue_input(data, reply) && (submit || !attended) {
-                    self.pending_trace = !submit;
+                if self.queue_input(data, reply, submit) {
+                    self.guard.attended(submit);
                 }
             }
             PaneCmd::Resize {
@@ -374,15 +445,15 @@ fn scrollback_at(
 }
 
 // A pasted newline, Ctrl+J or Alt+Enter can edit a draft without submitting it.
-fn resolves_pending_trace(data: &[u8]) -> bool {
+fn resolves_draft(data: &[u8]) -> bool {
     matches!(data, [3] | [13])
 }
 
 #[test]
 fn automation_draft_requires_standalone_enter_or_cancel() {
     for input in [b"\x1b\r".as_slice(), b"a\nb", b"\n", b"a\rb", b"a\x03"] {
-        assert!(!resolves_pending_trace(input));
+        assert!(!resolves_draft(input));
     }
-    assert!(resolves_pending_trace(b"\r"));
-    assert!(resolves_pending_trace(b"\x03"));
+    assert!(resolves_draft(b"\r"));
+    assert!(resolves_draft(b"\x03"));
 }

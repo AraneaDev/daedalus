@@ -29,11 +29,14 @@ impl LegacyMutation {
                 (ActionKind::LaunchRunner, Some(*workspace_id))
             }
             SendInput { data, .. } | Paste { data, .. } if data.is_empty() => return None,
-            ClosePane { pane_id } | SendInput { pane_id, .. } | Paste { pane_id, .. } => {
+            ClosePane { pane_id }
+            | GuardedInput { pane_id, .. }
+            | SendInput { pane_id, .. }
+            | Paste { pane_id, .. } => {
                 let action = match msg {
                     ClosePane { .. } => ActionKind::ClosePane,
                     SendInput { .. } => ActionKind::TerminalBytes,
-                    Paste { .. } => ActionKind::TerminalPaste,
+                    GuardedInput { .. } | Paste { .. } => ActionKind::TerminalPaste,
                     _ => unreachable!("matched terminal mutations"),
                 };
                 (

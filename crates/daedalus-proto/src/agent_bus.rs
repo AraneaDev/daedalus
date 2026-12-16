@@ -79,6 +79,10 @@ pub enum Request {
         to: String,
         text: String,
     },
+    /// Preview unread messages for an online participant without changing the cursor.
+    PeekInbox {
+        pane: PaneId,
+    },
     Inbox {
         name: String,
         after: u64,
@@ -132,7 +136,11 @@ impl Request {
     pub fn is_write(&self) -> bool {
         !matches!(
             self,
-            Self::List | Self::Board | Self::Inbox { .. } | Self::Timeline { .. }
+            Self::List
+                | Self::Board
+                | Self::PeekInbox { .. }
+                | Self::Inbox { .. }
+                | Self::Timeline { .. }
         )
     }
 }

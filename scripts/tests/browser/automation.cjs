@@ -2,12 +2,15 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { fixture, secondPane, spawnedPane, start, userWorkspace, poll } = require("./fixture.cjs");
 
-async function open(t) {
+async function open(t, saving = false) {
   const calls = [];
   const helper = { parent: fixture.pane, parent_name: "Lead", helper: spawnedPane, name: "Review", status: "attention", stop_with_parent: false };
-  const state = { rules: [], helpers: [helper], reports: [] };
-  const result = await start(t, userWorkspace, async (page, settings) => {
+  const state = { saving_available: saving, rules: [], helpers: [helper], reports: [] };
+  const workspace = structuredClone(userWorkspace);
+  workspace.panes[0].launch_preset = "codex";
+  const result = await start(t, workspace, async (page, settings) => {
     settings.actions = ["automation.status", "automation.rule", "automation.lifetime"];
+    if (saving) settings.actions.push("automation.saved");
     await page.route("**/api/v2/actions", (route) =>
       route.fulfill({ json: { version: 2, actions: settings.actions.map((id) => ({ id })) } }));
     await page.route("**/api/v2/actions/automation.*", async (route) => {
@@ -85,4 +88,24 @@ test("a changed daemon discards an in-flight automation reply without replaying 
   await (await reply).finished();
   assert.equal(requests.length, 2);
   assert.equal(await page.locator("#automation-summary").innerText(), "");
+});
+
+test("saved automation previews automatic submission and persists disable", async (t) => {
+  const { page, requests, errors } = await open(t, true);
+  assert.equal(requests[0].request.action, "automation.saved");
+  await page.check("#automation-save");
+  await page.getByText(/Automatically submit.*idle codex/).waitFor();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.getByRole("button", { name: "Enable rule" }).click();
+  assert.equal(requests.length, 1);
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Enable rule" }).click();
+  await page.getByText(/Saved · .*Submit to idle codex/).waitFor();
+  const rule = requests[1].request.rule;
+  assert.equal(rule.action, "submit_failure");
+  assert.deepEqual(rule.saved, { provider: "codex", condition: "idle_empty" });
+  await page.getByRole("button", { name: "Disable" }).click();
+  await page.getByRole("button", { name: "Enable", exact: true }).waitFor();
+  assert.deepEqual(requests[3].request.rule, { ...rule, enabled: false });
+  assert.deepEqual(errors, []);
 });

@@ -258,6 +258,14 @@ async fn execute_domain(
             .await?;
             Ok((value, Some(workspace_id), false))
         }
+        ActionRequest::AutomationSaved { workspace_id } => {
+            require_person(origin)?;
+            Ok((
+                ActionValue::Automation(registry.saved_automation_status(workspace_id).await?),
+                Some(workspace_id),
+                false,
+            ))
+        }
         ActionRequest::AutomationStatus { workspace_id } => Ok((
             ActionValue::Automation(registry.automation_status(workspace_id).await?),
             Some(workspace_id),
@@ -1028,6 +1036,7 @@ mod tests {
             .unwrap()
             .id;
         let requests = [
+            ActionRequest::AutomationSaved { workspace_id },
             ActionRequest::AutomationLifetime {
                 workspace_id,
                 helper: daedalus_proto::PaneId::new(),
@@ -1036,6 +1045,7 @@ mod tests {
             ActionRequest::AutomationRule {
                 workspace_id,
                 rule: daedalus_proto::actions_v2::AutomationRule {
+                    saved: None,
                     id: Uuid::new_v4(),
                     source: daedalus_proto::PaneId::new(),
                     trigger: "blocked".into(),
@@ -1102,6 +1112,7 @@ mod tests {
                 "agent.start",
                 "automation.lifetime",
                 "automation.rule",
+                "automation.saved",
                 "team.shape.delete",
                 "team.shape.save",
                 "team.start",

@@ -82,7 +82,24 @@ pub(crate) async fn execute(
             text,
             newline,
             bracketed_paste,
+            expect,
+            keys,
         } => {
+            if let Some(expected) = expect {
+                let request = ClientMessage::GuardedInput {
+                    pane_id: PaneId(pane_id),
+                    expected,
+                    text,
+                    keys,
+                };
+                return match client.request(request).await? {
+                    ResponsePayload::AgentTurn { turn, .. } => {
+                        println!("{turn}");
+                        Ok(())
+                    }
+                    other => Err(unexpected_response(other)),
+                };
+            }
             let mut bytes = if bracketed_paste {
                 wrap_bracketed_paste(text.as_bytes())
             } else {
@@ -99,6 +116,25 @@ pub(crate) async fn execute(
                     })
                     .await?,
             )?;
+        }
+        PaneAction::CompleteTurn { pane_id, turn } => {
+            check_turn(client, PaneId(pane_id), turn, true).await?;
+        }
+        PaneAction::WaitTurn {
+            pane_id,
+            turn,
+            timeout,
+        } => {
+            use tokio::time::{Duration, sleep};
+            tokio::time::timeout(Duration::from_secs(timeout), async {
+                while !check_turn(client, PaneId(pane_id), turn, false).await? {
+                    sleep(Duration::from_millis(250)).await;
+                }
+                Ok::<_, ClientError>(())
+            })
+            .await
+            .map_err(|_| format!("Timed out waiting for turn {turn}"))??;
+            println!("{turn}");
         }
         PaneAction::Resize {
             pane_id,
@@ -177,6 +213,29 @@ fn print_rows(rows: Vec<GridRow>) {
     for row in rows {
         let line: String = row.cells.iter().map(|c| c.text.as_str()).collect();
         println!("{}", line.trim_end());
+    }
+}
+
+async fn check_turn(
+    client: &mut DaemonClient,
+    pane_id: PaneId,
+    turn: Uuid,
+    acknowledge: bool,
+) -> Result<bool, ClientError> {
+    match client
+        .request(ClientMessage::AgentTurn {
+            pane_id,
+            turn,
+            acknowledge,
+        })
+        .await?
+    {
+        ResponsePayload::AgentTurn { turn: id, complete }
+            if id == turn && (complete || !acknowledge) =>
+        {
+            Ok(complete)
+        }
+        other => Err(unexpected_response(other)),
     }
 }
 

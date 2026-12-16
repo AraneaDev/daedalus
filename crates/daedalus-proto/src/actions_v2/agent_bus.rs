@@ -53,6 +53,7 @@ agent_bus_actions! {
     Finish { name, task, outcome, result } => AgentFinish,
     Cancel { from, task } => AgentCancel,
     Send { from, to, text } => AgentSend,
+    PeekInbox { pane } => AgentPeekInbox,
     Inbox { name, after } => AgentInbox,
     Timeline { after } => AgentTimeline,
     SetNudges { name, enabled } => AgentSetNudges,

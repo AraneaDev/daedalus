@@ -288,3 +288,38 @@ fn automation_lifetime_confirms_one_approved_helper_and_preserves_nested_status(
         }
     );
 }
+
+#[test]
+fn saved_rule_preview_requires_explicit_submission() {
+    let mut w = Workbench::new();
+    let mut ws = workspace("Active");
+    ws.panes[0].launch_preset = Some("codex".into());
+    let agent = ws.panes[0].id;
+    let runner = ws.panes[2].id;
+    w.app.state.set_workspaces(vec![ws]);
+    let (id, connection, session) = start(&mut w);
+    reply(
+        &mut w,
+        id,
+        connection,
+        session,
+        AutomationState {
+            saving_available: true,
+            ..Default::default()
+        },
+    );
+    choose(&mut w, "Create saved rule…");
+    choose(&mut w, "Runner failed → Submit trace");
+    choose(&mut w, &format!("#{} · Runner", runner.short()));
+    choose(&mut w, &format!("#{} · Agent", agent.short()));
+    assert!(labels(&w).join(" ").contains("Submits automatically"));
+    assert!(w.idle());
+    choose(&mut w, "Enable this rule");
+    let ActionRequest::AutomationRule { rule, .. } = request(&w).0 else {
+        panic!()
+    };
+    assert_eq!(rule.action, "submit_failure");
+    let saved = rule.saved.unwrap();
+    assert_eq!(saved.provider.as_deref(), Some("codex"));
+    assert_eq!(saved.condition, "idle_empty");
+}

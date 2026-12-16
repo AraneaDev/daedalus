@@ -338,6 +338,17 @@ pub enum ClientMessage {
         linked: bool,
         resolutions: std::collections::BTreeMap<String, ConflictChoice>,
     },
+    GuardedInput {
+        pane_id: PaneId,
+        expected: AgentState,
+        text: String,
+        keys: Vec<String>,
+    },
+    AgentTurn {
+        pane_id: PaneId,
+        turn: uuid::Uuid,
+        acknowledge: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,6 +510,10 @@ pub enum ResponsePayload {
     WidgetResult(WidgetResult),
     WidgetResults(Vec<WidgetSnapshot>),
     WidgetAction(WidgetActionResult),
+    AgentTurn {
+        turn: uuid::Uuid,
+        complete: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
