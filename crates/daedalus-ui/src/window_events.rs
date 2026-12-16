@@ -514,6 +514,7 @@ impl DaedalusApp {
                 .state
                 .active_workspace_id
                 .zip(layout.agent_board.clone());
+            self.show_upgrade_notes();
         }
     }
 }

@@ -326,6 +326,7 @@ pub struct TextRenderer {
     find_query_hit: Option<search_bar::FindQueryHit>,
     modal_glyphs: Vec<glyphon::CustomGlyph>,
     pub(super) has_modal_text: bool,
+    pub(super) release_notes_limit: Option<usize>,
     pub(super) local_prompt_scroll_limit: usize,
     pub(super) recap_drawn: bool,
     pub(super) recap_targets: Vec<(Rect, crate::recap::RecapEntry)>,
@@ -398,6 +399,7 @@ impl TextRenderer {
             find_query_hit: None,
             modal_glyphs: Vec::new(),
             has_modal_text: false,
+            release_notes_limit: None,
             local_prompt_scroll_limit: 0,
             recap_drawn: false,
             recap_targets: Vec::new(),
@@ -743,6 +745,7 @@ impl TextRenderer {
         self.modal_text_quads.clear();
         self.find_query_hit = None;
         self.modal_glyphs.clear();
+        self.release_notes_limit = None;
         self.local_prompt_scroll_limit = 0;
         let overlay = state.active_overlay();
         let modal_open = overlay.is_some();
@@ -783,6 +786,8 @@ impl TextRenderer {
                 self.build_close_terminal_items(state, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::StopWorkspace) {
                 self.build_stop_workspace_items(state, theme, screen_w, screen_h);
+            } else if let Some(notes) = &state.release_notes {
+                self.build_release_notes_items(notes, theme, screen_w, screen_h);
             } else if let Some(ref search) = state.search {
                 self.build_search_bar_items(search, state, layout, theme);
             }
@@ -854,6 +859,7 @@ impl TextRenderer {
                 &mut self.swash_cache,
                 super::workbench_icons::rasterize,
             ) {
+                self.release_notes_limit = None;
                 tracing::warn!(%err, "glyphon modal text prepare failed");
             }
         }
@@ -868,16 +874,18 @@ impl TextRenderer {
         }
     }
 
-    pub fn render_modal<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
+    pub fn render_modal<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) -> bool {
         if !self.has_modal_text {
-            return;
+            return false;
         }
         if let Err(err) = self
             .modal_renderer
             .render(&self.atlas, &self.viewport, render_pass)
         {
             tracing::warn!(%err, "glyphon modal text render failed");
+            return false;
         }
+        true
     }
 
     pub(super) fn publish_recap(&self, presented: &mut super::PresentedRecap, state: &AppState) {

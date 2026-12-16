@@ -531,6 +531,17 @@ cell_width = 0.95
 m = "recent_actions"
 ```
 
+If a shortcut or layout override makes the desktop hard to use, open **Settings**
+with the mouse. In **Preferences**, choose **Reset keys and layouts**. Check
+the shortcuts and layout names before confirming. The desktop backs up the
+local configuration and removes the keys, bindings and layout overrides shown
+above. Running terminals, panel commands and host profiles stay in place.
+
+Choose **Restore backup** to restore the original configuration. Restore
+stops if the file changed after the reset. If the original bindings were
+invalid, correct them in the file before reloading. The backup contains the
+full local profile, so keep it private.
+
 Choose an installed font family or leave the name out for the default monospace font.
 A missing font falls back to monospace. A saved Preferences size takes priority over
 the base size in the file. The `split` and `zoomed` layouts can each override

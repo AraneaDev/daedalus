@@ -254,6 +254,14 @@ impl TryFrom<Draft> for Personalization {
 }
 
 impl Personalization {
+    /// Update just the controls approved in the preview, preserving live appearance and sound.
+    pub fn apply_controls(&mut self, source: &Self) {
+        self.layouts.clone_from(&source.layouts);
+        self.extra.clone_from(&source.extra);
+        self.bindings.clone_from(&source.bindings);
+        self.swaps.clone_from(&source.swaps);
+    }
+
     /// Resolve overrides only when no dialog or text editor has claimed the key.
     pub fn shortcut(&self, key: &Key, mods: ModifiersState, is_macos: bool) -> Option<UiAction> {
         let primary = if is_macos {

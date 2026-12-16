@@ -97,7 +97,8 @@ pub(super) fn collect_overlay_quads(
         Some(ActiveOverlay::CloseTerminal) => output.close_terminal(),
         Some(ActiveOverlay::StopWorkspace) => output.stop_workspace(),
         Some(ActiveOverlay::Feedback) => output.feedback(),
-        Some(ActiveOverlay::LocalAction) => output.local_action(),
+        Some(ActiveOverlay::ReleaseNotes) => output.prompt_panel(true),
+        Some(ActiveOverlay::LocalAction) => output.prompt_panel(false),
         _ => output.inline(layout),
     }
 }

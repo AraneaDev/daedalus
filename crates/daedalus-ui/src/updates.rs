@@ -3,6 +3,7 @@ mod control;
 pub(super) use control::Controller;
 #[cfg(target_os = "linux")]
 mod live;
+mod notes;
 mod portable;
 
 use super::{AppEvent, DaedalusApp};

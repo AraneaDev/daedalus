@@ -8,6 +8,11 @@ returns to stable checks. Switching channels does not downgrade the client.
 **Open release notes** opens the stable release or the full release list
 for the preview channel.
 
+To read the notes included with the installed client, search the command palette
+for **What changed in this version**. This works offline. The first launch
+records the current version for this installation. After an upgrade, one window
+shows the bundled notes. A rollback leaves the last seen version intact.
+
 Notify and automatic modes check at launch and every six hours while
 the desktop stays open. Changing channels alone never enables polling.
 

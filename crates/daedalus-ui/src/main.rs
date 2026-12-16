@@ -653,6 +653,7 @@ impl DaedalusApp {
             UiAction::OpenWorkspaceSharing(workspace) => self.open_workspace_sharing(workspace),
             UiAction::OpenMachines => self.open_machines(),
             UiAction::ClientUpdate(command) => self.update_command(command),
+            UiAction::ReleaseNotes(lines) => self.navigate_release_notes(lines),
             UiAction::TestDesktopNotification => self.test_notification(),
             UiAction::ReloadPersonalization => self.reload_personalization(),
             UiAction::ToggleStandardTheme => self.toggle_standard_theme(),

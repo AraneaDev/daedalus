@@ -36,6 +36,16 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
         ));
         return Some((FEEDBACK, dialog));
     }
+    if overlay == Some(ActiveOverlay::ReleaseNotes) {
+        let notes = state.release_notes.as_ref()?;
+        let mut dialog = named(Role::Dialog, &notes.title);
+        dialog.set_modal();
+        dialog.set_description(format!(
+            "{}. Use Up and Down to scroll. Escape closes.",
+            notes.text
+        ));
+        return Some((NodeId(46), dialog));
+    }
     if overlay == Some(ActiveOverlay::StopWorkspace) {
         let title = state.stopping_workspace_title();
         let mut dialog = named(Role::Dialog, title.as_deref().unwrap_or("Stop workspace?"));

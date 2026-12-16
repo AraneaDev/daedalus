@@ -73,6 +73,24 @@ impl Frame {
 }
 
 #[test]
+fn release_notes_once_tracks_only_frames_with_scrollable_notes() {
+    let mut frame = Frame::new();
+    frame.state.release_notes = Some(crate::state::ReleaseNotes {
+        title: "What changed in Daedalus 1.0.0".into(),
+        text: "Offline release notes\n".repeat(40),
+        scroll: 0,
+        scroll_limit: 0,
+    });
+    let labels = frame.labels(1200., 800.);
+    assert!(labels.iter().any(|label| label == "Offline release notes"));
+    assert!(labels.iter().any(|label| label == "Close"));
+    assert!(frame.renderer.release_notes_limit.is_some_and(|n| n > 0));
+    frame.state.release_notes = None;
+    frame.labels(1200., 800.);
+    assert_eq!(frame.renderer.release_notes_limit, None);
+}
+
+#[test]
 fn short_terminal_close_keeps_failure_visible_with_a_long_session_name() {
     let mut frame = Frame::new();
     let id = frame.state.focused_pane_id().unwrap();

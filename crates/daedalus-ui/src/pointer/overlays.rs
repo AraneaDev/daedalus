@@ -46,6 +46,15 @@ fn handle_overlay_click(
                 OverlayClick::Consumed
             }
         }
+        ActiveOverlay::ReleaseNotes => {
+            let (modal, [_, close]) =
+                daedalus_ui::layout::overlays::confirmation_rects(width, height, scale);
+            if close.contains(x, y) || !modal.contains(x, y) {
+                OverlayClick::Action(UiAction::ReleaseNotes(None))
+            } else {
+                OverlayClick::Consumed
+            }
+        }
         ActiveOverlay::LocalAction => {
             let (_, [decline, approve]) =
                 daedalus_ui::layout::overlays::local_action_rects(width, height, scale);

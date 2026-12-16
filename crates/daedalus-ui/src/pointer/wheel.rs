@@ -18,6 +18,7 @@ pub(super) enum ScrollTarget {
     Recipients,
     LocalApproval,
     Feedback,
+    ReleaseNotes,
     WorkspaceRecent,
     CloseGroup,
     WorktreeCheckouts,
@@ -101,6 +102,12 @@ impl DaedalusApp {
                     draft.move_rows(&layout, steps.saturating_neg(), false);
                     self.request_redraw();
                 }
+            }
+            ActiveOverlay::ReleaseNotes => {
+                let steps = self
+                    .wheel_scroll
+                    .steps(ScrollTarget::ReleaseNotes, delta, 19. * scale);
+                self.navigate_release_notes(Some(steps.saturating_neg()));
             }
             ActiveOverlay::LocalAction => {
                 let steps =

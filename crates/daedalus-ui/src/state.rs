@@ -110,6 +110,7 @@ impl FailureRecipients {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveOverlay {
     Feedback,
+    ReleaseNotes,
     FailureRecipients,
     SetupReview,
     WorkspaceForm,
@@ -146,9 +147,18 @@ pub struct TerminalTabScope {
     zoomed: bool,
 }
 
+#[derive(Debug)]
+pub struct ReleaseNotes {
+    pub title: String,
+    pub text: String,
+    pub scroll: usize,
+    pub scroll_limit: usize,
+}
+
 /// Top-level UI application state shared between input handling, daemon bridge events, and rendering.
 #[derive(Debug)]
 pub struct AppState {
+    pub release_notes: Option<ReleaseNotes>,
     pub titles: HashMap<WorkspaceId, crate::view_preferences::DisplayTitles>,
     pub task_views: tasks::TaskViews,
     pub persistence_health: Option<daedalus_proto::PersistenceHealth>,
@@ -245,6 +255,7 @@ impl AppState {
                 self.stop_workspace_modal.target.is_some(),
                 ActiveOverlay::StopWorkspace,
             ),
+            (self.release_notes.is_some(), ActiveOverlay::ReleaseNotes),
             (self.search.is_some(), ActiveOverlay::Search),
         ]
         .into_iter()
@@ -324,6 +335,7 @@ impl AppState {
             terminal_close_modal: CloseTerminalModalState::default(),
             stop_workspace_modal: StopWorkspaceModalState::default(),
             feedback: None,
+            release_notes: None,
             local_prompt: LocalPromptView::default(),
             search: None,
             spawning_workspaces: HashSet::new(),

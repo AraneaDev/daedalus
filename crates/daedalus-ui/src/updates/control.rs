@@ -7,6 +7,8 @@ pub(crate) struct Controller {
     pub(crate) next_poll: Option<Instant>,
     pub(crate) restarting: bool,
     busy: bool,
+    pub(super) notes_checked: bool,
+    pub(super) pending_notes: Option<notes::Pending>,
     ready: Option<PathBuf>,
 }
 
@@ -46,6 +48,7 @@ impl DaedalusApp {
                 #[cfg(not(target_os = "linux"))]
                 Err(io::Error::other("Live daemon updates require Linux"))
             }
+            ReplayNotes => self.replay_release_notes().map(|()| None),
             Notes => {
                 let url = if matches!(
                     data_dir().and_then(|dir| Channel::load(&dir)),

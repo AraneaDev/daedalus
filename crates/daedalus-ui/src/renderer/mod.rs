@@ -298,6 +298,10 @@ impl GpuRenderer {
         self.text_renderer.local_prompt_scroll_limit
     }
 
+    pub fn release_notes_limit(&self) -> Option<usize> {
+        self.text_renderer.release_notes_limit
+    }
+
     pub fn render(
         &mut self,
         state: &AppState,
@@ -428,14 +432,20 @@ impl GpuRenderer {
             if total_quad_count > base_quad_count || state.has_input_overlay() {
                 self.quad_pipeline
                     .render_range(&mut render_pass, base_quad_count..total_quad_count);
-                self.text_renderer.render_modal(&mut render_pass);
+                return self.text_renderer.render_modal(&mut render_pass);
             }
+            false
         };
-        draw(&mut encoder, &view);
+        let modal_drawn = draw(&mut encoder, &view);
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
         self.capture
-            .draw_pending(&self.device, &self.queue, &self.config, draw);
+            .draw_pending(&self.device, &self.queue, &self.config, |encoder, view| {
+                draw(encoder, view);
+            });
+        if !modal_drawn {
+            self.text_renderer.release_notes_limit = None;
+        }
         self.find_query_presented = true;
         self.text_renderer
             .publish_recap(&mut self.presented_recap, state);

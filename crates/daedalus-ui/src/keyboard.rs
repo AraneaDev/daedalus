@@ -556,6 +556,7 @@ impl DaedalusApp {
                 | ActiveOverlay::CloseWorkspace
                 | ActiveOverlay::CloseTerminal
                 | ActiveOverlay::StopWorkspace
+                | ActiveOverlay::ReleaseNotes
                 | ActiveOverlay::LocalAction,
             ) => {}
             None if self.state.recap.keyboard_row.is_none()

@@ -121,6 +121,7 @@ impl AppState {
             (ClientUpdate(UpdateCommand::Restart), true),
             (ClientUpdate(UpdateCommand::Daemon), true),
             (ClientUpdate(UpdateCommand::Notes), true),
+            (ClientUpdate(UpdateCommand::ReplayNotes), true),
             (ClientUpdate(UpdateCommand::Status), true),
             (ClientUpdate(UpdateCommand::Manual), true),
             (ClientUpdate(UpdateCommand::Notify), true),

@@ -144,9 +144,9 @@ impl OverlayQuads<'_> {
         }
     }
 
-    pub(super) fn local_action(&mut self) {
+    pub(super) fn prompt_panel(&mut self, notes: bool) {
         let (modal, [decline, approve]) =
-            crate::layout::overlays::local_action_rects(self.screen.0, self.screen.1, self.s);
+            crate::layout::overlays::confirmation_rects(self.screen.0, self.screen.1, self.s);
         let metrics = close_modal_metrics(modal, self.s);
         push_modal_frame(
             self.quads,
@@ -156,14 +156,16 @@ impl OverlayQuads<'_> {
             self.border_w,
             metrics.header(modal).height,
         );
-        push_control(
-            self.quads,
-            decline,
-            self.theme.bg_header,
-            self.theme.border_unfocused,
-            self.border_w,
-            4.0 * metrics.scale,
-        );
+        if !notes {
+            push_control(
+                self.quads,
+                decline,
+                self.theme.bg_header,
+                self.theme.border_unfocused,
+                self.border_w,
+                4.0 * metrics.scale,
+            );
+        }
         self.quads.push(
             QuadInstance::new(approve, selection_background(self.theme)).rounded(
                 4.0 * metrics.scale,
@@ -171,7 +173,7 @@ impl OverlayQuads<'_> {
                 0.,
             ),
         );
-        let focused = if self.state.local_prompt.approve_focused {
+        let focused = if notes || self.state.local_prompt.approve_focused {
             approve
         } else {
             decline

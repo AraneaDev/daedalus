@@ -951,6 +951,34 @@ mod tests {
     }
 
     #[test]
+    fn reset_controls_backup_rejects_queued_accessibility_clicks() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        std::fs::write(&path, "[personalization.keys]\nleft='h'\ndown='j'\nup='k'\nright='l'\nzoom='z'\nsidebar='b'\nactions='a'\nsessions='u'\n").unwrap();
+        let prefs =
+            daedalus_ui::view_preferences::ViewPreferences::new(&path, &root.path().join("socket"));
+        let mut state = AppState::new();
+        state.settings.begin_local_preferences();
+        let reset = request(&state.settings, Control::ResetControls, Action::Click, None);
+        assert!(matches!(
+            settings_action(&mut state, &reset),
+            Some(SettingsAction::ResetControls)
+        ));
+        state
+            .settings
+            .review_controls(prefs.preview_controls(false).unwrap());
+        assert!(settings_action(&mut state, &reset).is_none());
+        let confirm = request(
+            &state.settings,
+            Control::ConfirmControls,
+            Action::Click,
+            None,
+        );
+        click(&mut state, Control::CancelControls);
+        assert!(settings_action(&mut state, &confirm).is_none());
+    }
+
+    #[test]
     fn executable_preset_exposes_current_choice_and_rejects_stale_accessibility_actions() {
         use daedalus_ui::settings::PresetExecutable;
         let mut state = AppState::new();

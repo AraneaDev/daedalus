@@ -37,6 +37,7 @@ pub enum UpdateCommand {
 
     Check,
     Notes,
+    ReplayNotes,
     Status,
     Manual,
     Notify,
@@ -54,6 +55,9 @@ impl UpdateCommand {
             Self::Daemon => "Client updates · Update local live daemon from disk",
             Self::Check => "Check for client updates",
             Self::Notes => "Client updates · Open release notes",
+            Self::ReplayNotes => {
+                "Client updates · What changed in this version (offline release notes)"
+            }
             Self::Status => "Client updates · Show current mode",
             Self::Manual => "Client updates · Manual checks only",
             Self::Notify => "Client updates · Notify only",
@@ -125,6 +129,7 @@ pub enum UiAction {
     ReloadPersonalization,
     TestDesktopNotification,
     ClientUpdate(UpdateCommand),
+    ReleaseNotes(Option<isize>),
     ToggleStandardTheme,
     SwitchWorkspaceNext,
     SwitchWorkspacePrev,
