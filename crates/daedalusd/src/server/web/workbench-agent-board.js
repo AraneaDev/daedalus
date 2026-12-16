@@ -626,6 +626,7 @@ function restoreWriteControls(view, operation, progress, showBoardProgress) {
     }
     if (view.requireCheck) taskActions.setBoardDraftControls(true);
     byId("board-operation-submit").removeAttribute("aria-disabled");
+    taskActions.syncTaskWriteControls(view);
   }
   // A send that waited for this write goes out now.
   waiting?.();
@@ -655,6 +656,7 @@ async function writeBoard(view, action, fields, success, operation = null) {
   view.writing = planAction ? "plan" : true;
   if (planAction && view.state) attentionActions.renderAttention(view, boardActions);
   submit.setAttribute("aria-disabled", "true");
+  taskActions.syncTaskWriteControls(view);
   if (showBoardProgress) {
     if (operation) status("");
     boardStatus(progress);
