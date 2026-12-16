@@ -239,6 +239,51 @@ lead       Claude · opus  online  active 4s ago   nudges on  role Lead
 builder-1  Codex · gpt-6.2-sol  online  active 12s ago  nudges on  role Builder  branch team/builder-1  auto-approve
 ```
 
+## Explain agent detection
+
+Use a local daemon connection to inspect an Agent pane. To reproduce a match
+offline, give the daemon a capture of up to 1 MiB and the original executable
+and matching arguments. Put the capture option first. The replay exits without
+starting a server or launching the command.
+
+```sh
+daedalus-ctl detector explain "$pane_id"
+daedalusd --explain-screen capture.txt --explain-provider codex
+```
+
+The report shows the provider, rule source and version, match location, state
+and fallback reason. Match ranges count UTF-8 bytes from zero in the filtered
+prompt window and exclude the upper bound. The window covers up to four lines
+and 384 bytes. Reports omit screen text and launch arguments. Replay uses only
+the capture. A live pane can also have a temporary state override or idle timer.
+
+The first matching local rule in `providers.toml` takes precedence over a signed
+cache, followed by bundled rules. Keep these files beside the daemon's
+`config.toml`. After editing local rules, run `daedalus-ctl detector reload`.
+Running agents can re-evaluate up to 2 KiB of recent output. A failed refresh
+leaves active rules in place.
+
+### Install a signed rule update
+
+A publisher can sign a provider file of up to 64 KiB with Python 3.11 or newer,
+the `cryptography` package and an offline Ed25519 PEM key. Increase the positive
+version number for each change.
+
+```sh
+python3 scripts/sign_provider_rules.py --key KEY.pem --version 1 providers.toml > providers.feed.json
+```
+
+The publisher distributes the base64 public key printed on standard error through
+a separate trusted channel. Save that value in `providers.pub` on the receiving
+machine. Place the signed envelope in `providers.feed.json` in the same folder
+and run `daedalus-ctl detector fetch`. The daemon checks the signature, version,
+size and rule schema before replacing `providers.cache.json`. It verifies this
+cache again on startup. Keep the private key on the signing machine.
+
+Start the daemon with `--poll-provider-rules` to check the staged local file
+at startup and once per minute. Polling is off by default. Both fetch and polling
+work offline. There is no network feed or upload of terminal data.
+
 ## Send a guarded prompt and wait for its turn
 
 Use a pane ID from `daedalus-ctl workspace list --json`. A guarded send prints a

@@ -1,11 +1,16 @@
 mod provider;
+mod rules;
+mod signed;
+
 use daedalus_proto::AgentState;
 use provider::Provider;
+pub use rules::{fetch_rules, reload_rules};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Explain detection without echoing launch arguments or executing the provider.
 pub fn explain_provider(argv: &[String]) -> String {
-    let prompts = Provider::load(argv).map_or_else(
+    let prompts = rules::ACTIVE.snapshot().resolve(argv).map_or_else(
         || "Generic prompts (no matching rule)".into(),
         |rule| rule.explanation(),
     );
@@ -174,14 +179,52 @@ fn recent_tail_window(tail: &str) -> &str {
     slice
 }
 
+/// Replay a saved screen through the live PTY detector without executing the command.
+pub fn explain_screen(argv: &[String], bytes: &[u8]) -> String {
+    let now = Instant::now();
+    let mut detector = AgentStateDetector::with_now(now);
+    detector.configure(argv);
+    detector.observe_output(bytes, now);
+    detector.explanation()
+}
+
+#[derive(Clone)]
+struct Binding {
+    store: Arc<rules::Store>,
+    snapshot: Arc<rules::Rules>,
+    argv: Arc<[String]>,
+}
+
+impl std::fmt::Debug for Binding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Binding")
+    }
+}
+
+fn push_bounded(tail: &mut String, chunk: &str) {
+    if chunk.len() >= MAX_TAIL_BYTES {
+        tail.clear();
+        tail.push_str(&chunk[chunk.ceil_char_boundary(chunk.len() - MAX_TAIL_BYTES)..]);
+    } else {
+        let cut = (tail.len() + chunk.len()).saturating_sub(MAX_TAIL_BYTES);
+        tail.drain(..tail.ceil_char_boundary(cut));
+        tail.push_str(chunk);
+    }
+}
+
 /// Pure, debounced state machine detecting [`AgentState`] for a `PaneRole::Agent` PTY stream.
 #[derive(Debug, Clone)]
 pub struct AgentStateDetector {
     provider: Option<Provider>,
+    binding: Option<Binding>,
+    // Retain a bounded, escape-free window to replay changed ignore rules.
+    unfiltered: String,
     state: AgentState,
     tail: String,
     /// Unterminated escape sequence from the end of the previous read.
     pending_escape: Vec<u8>,
+    pending_utf8: Vec<u8>,
+    reclassify: bool,
     last_output: Instant,
     override_state: Option<(AgentState, Instant)>,
 }
@@ -202,16 +245,109 @@ impl AgentStateDetector {
     pub fn with_now(now: Instant) -> Self {
         Self {
             provider: None,
+            binding: None,
+            unfiltered: String::new(),
             state: AgentState::Idle,
             tail: String::new(),
             pending_escape: Vec::new(),
+            pending_utf8: Vec::new(),
+            reclassify: false,
             last_output: now,
             override_state: None,
         }
     }
 
     pub(crate) fn configure(&mut self, argv: &[String]) {
-        self.provider = Provider::load(argv);
+        self.bind(argv, rules::ACTIVE.clone());
+    }
+
+    fn bind(&mut self, argv: &[String], store: Arc<rules::Store>) {
+        let snapshot = store.snapshot();
+        self.provider = snapshot.resolve(argv);
+        self.binding = Some(Binding {
+            store,
+            snapshot,
+            argv: argv.into(),
+        });
+    }
+
+    fn refresh(&mut self, now: Instant) {
+        let Some(binding) = &mut self.binding else {
+            return;
+        };
+        let snapshot = binding.store.snapshot();
+        if !Arc::ptr_eq(&snapshot, &binding.snapshot) {
+            let mut provider = snapshot.resolve(&binding.argv);
+            binding.snapshot = snapshot;
+            if self.provider.as_ref().map(|p| p.source) != provider.as_ref().map(|p| p.source) {
+                let preserved = match (&mut provider, &self.provider) {
+                    (Some(next), Some(old)) => next.inherit_filter(old),
+                    _ => false,
+                };
+                if !preserved {
+                    self.tail.clear();
+                    self.tail = match &mut provider {
+                        Some(rule) => rule.filter(&mut self.tail, self.unfiltered.clone()),
+                        None => self.unfiltered.clone(),
+                    };
+                }
+                self.provider = provider;
+                self.reclassify = true;
+            }
+        }
+        // Reloaded filters apply immediately. An explicit override postpones
+        // the resulting state transition until its TTL expires.
+        if !self.reclassify || self.override_state.is_some_and(|(_, expiry)| now < expiry) {
+            return;
+        }
+        self.reclassify = false;
+        // Output can first arrive after the reload but before override expiry.
+        if self.unfiltered.is_empty() {
+            return;
+        }
+        if self.contains_input_prompt(recent_tail_window(&self.tail)) {
+            self.state = AgentState::WaitingForApproval;
+        } else if self.state == AgentState::WaitingForApproval {
+            self.state = if now.saturating_duration_since(self.last_output) >= QUIET_IDLE_DURATION {
+                AgentState::Idle
+            } else {
+                AgentState::Thinking
+            };
+        }
+    }
+
+    /// Byte offsets refer to the filtered prompt window. Never return command
+    /// arguments, configured patterns, or terminal content.
+    pub fn explanation(&self) -> String {
+        let mut view = self.clone();
+        let now = Instant::now();
+        view.refresh(now);
+        let window = recent_tail_window(&view.tail);
+        let region = view.prompt_region(window).map_or_else(
+            || "none".into(),
+            |(start, end)| format!("tail[{start}..{end}]"),
+        );
+        let (source, fallback) = match &view.provider {
+            Some(rule) => (rule.evidence(), rule.fallback()),
+            None => (
+                format!(
+                    "provider=generic source=bundled version={}",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                "no matching provider",
+            ),
+        };
+        let reason = if view.override_state.is_some_and(|(_, expiry)| now < expiry) {
+            "explicit override"
+        } else if region == "none" {
+            "no matching prompt"
+        } else {
+            "prompt matched"
+        };
+        format!(
+            "{source} region={region} state={:?} reason={reason} fallback={fallback}",
+            view.state
+        )
     }
 
     pub(crate) fn overridden(&self) -> bool {
@@ -219,10 +355,19 @@ impl AgentStateDetector {
     }
 
     fn contains_input_prompt(&self, text: &str) -> bool {
+        self.prompt_region(text).is_some()
+    }
+
+    fn prompt_region(&self, text: &str) -> Option<(usize, usize)> {
         let lower = text.to_ascii_lowercase();
+        let locate = |pattern: &str| {
+            lower
+                .find(pattern)
+                .map(|start| (start, start + pattern.len()))
+        };
         match &self.provider {
-            Some(rule) => rule.matches(&lower),
-            None => INPUT_PROMPT_PATTERNS.iter().any(|pat| lower.contains(pat)),
+            Some(rule) => rule.patterns().find_map(locate),
+            None => INPUT_PROMPT_PATTERNS.iter().copied().find_map(locate),
         }
     }
 
@@ -240,21 +385,11 @@ impl AgentStateDetector {
         }
     }
 
-    fn push_tail(&mut self, chunk: &str) {
-        self.tail.push_str(chunk);
-        if self.tail.len() > MAX_TAIL_BYTES {
-            let mut cut = self.tail.len() - MAX_TAIL_BYTES;
-            while cut < self.tail.len() && !self.tail.is_char_boundary(cut) {
-                cut += 1;
-            }
-            self.tail.drain(..cut);
-        }
-    }
-
     /// Strips escapes from one read, joining it to an escape sequence left
     /// unterminated by the previous read and holding back one left by this read.
     fn strip_chunk(&mut self, bytes: &[u8]) -> String {
-        let mut input = std::mem::take(&mut self.pending_escape);
+        let mut input = std::mem::take(&mut self.pending_utf8);
+        input.append(&mut self.pending_escape);
         input.extend_from_slice(bytes);
         let (out, incomplete_at) = strip_escapes(&input);
         let incomplete = &input[incomplete_at..];
@@ -268,7 +403,17 @@ impl AgentStateDetector {
                 self.pending_escape.push(0x1b);
             }
         }
-        String::from_utf8_lossy(&out).into_owned()
+        // A PTY read can end inside a scalar. Defer only a potentially valid
+        // suffix (at most three bytes), replacing malformed sequences as usual.
+        let end = (out.len().saturating_sub(3)..out.len())
+            .find(|&i| {
+                out[i] >= 0xc2
+                    && std::str::from_utf8(&out[i..])
+                        .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+            })
+            .unwrap_or(out.len());
+        self.pending_utf8.extend_from_slice(&out[end..]);
+        String::from_utf8_lossy(&out[..end]).into_owned()
     }
 
     /// Expose only the provider-filtered prompt window, never pending escape data.
@@ -281,14 +426,25 @@ impl AgentStateDetector {
 
     /// Observes raw PTY output bytes at `now`, returning `Some(new_state)` only on transitions.
     pub fn observe_output(&mut self, bytes: &[u8], now: Instant) -> Option<AgentState> {
+        let before = self.state;
+        self.refresh(now);
+        self.process_output(bytes, now);
+        (before != self.state).then_some(self.state)
+    }
+
+    fn process_output(&mut self, bytes: &[u8], now: Instant) {
         let clean = self.strip_chunk(bytes);
         if clean.is_empty() {
-            return None;
+            return;
         }
 
         self.last_output = now;
 
         let clean_has_substantive = clean.chars().any(|c| !c.is_whitespace());
+        let chunk_len = clean.len();
+        if self.binding.is_some() {
+            push_bounded(&mut self.unfiltered, &clean);
+        }
         let clean = match self.provider.as_mut() {
             Some(provider) => provider.filter(&mut self.tail, clean),
             None => clean,
@@ -303,12 +459,14 @@ impl AgentStateDetector {
             && !clean_has_prompt
         {
             self.tail.clear();
+            let previous = self.unfiltered.len().saturating_sub(chunk_len);
+            self.unfiltered.drain(..previous);
         }
-        self.push_tail(&clean);
+        push_bounded(&mut self.tail, &clean);
 
         if let Some((_, expires_at)) = self.override_state {
             if now < expires_at {
-                return None;
+                return;
             }
             self.override_state = None;
         }
@@ -319,14 +477,16 @@ impl AgentStateDetector {
         } else if clean_has_active_marker || clean_has_substantive {
             AgentState::Thinking
         } else {
-            return None;
+            return;
         };
 
-        self.transition(next_state)
+        self.state = next_state;
     }
 
     /// Advances quiet-time and override expiration checks at `now`.
     pub fn observe_tick(&mut self, now: Instant) -> Option<AgentState> {
+        let before = self.state;
+        self.refresh(now);
         if let Some((_, expires_at)) = self.override_state {
             if now < expires_at {
                 return None;
@@ -337,14 +497,19 @@ impl AgentStateDetector {
         if self.state == AgentState::Thinking
             && now.saturating_duration_since(self.last_output) >= QUIET_IDLE_DURATION
         {
-            return self.transition(AgentState::Idle);
+            self.state = AgentState::Idle;
         }
-        None
+        (before != self.state).then_some(self.state)
     }
 
     /// Updates state on agent process exit (`0` -> `Idle`, non-zero -> `Error`).
     pub fn observe_exit(&mut self, exit_code: Option<i32>) -> Option<AgentState> {
         self.override_state = None;
+        self.unfiltered.clear();
+        self.tail.clear();
+        self.pending_utf8.clear();
+        self.pending_escape.clear();
+        self.reclassify = false;
         let next = match exit_code {
             Some(0) | None => AgentState::Idle,
             Some(_) => AgentState::Error,
@@ -363,6 +528,7 @@ impl AgentStateDetector {
         self.override_state = Some((state, expires_at));
         if state != AgentState::WaitingForApproval {
             self.tail.clear();
+            self.unfiltered.clear();
         }
         self.transition(state)
     }
@@ -371,6 +537,32 @@ impl AgentStateDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detector_rule_version_split_utf8_matches_saved_bytes() {
+        let bytes = "éAllow?".as_bytes();
+        let now = Instant::now();
+        let mut live = AgentStateDetector::new();
+        live.observe_output(&bytes[..1], now);
+        live.observe_output(&bytes[1..], now);
+        assert_eq!(live.explanation(), explain_screen(&[], bytes));
+        assert!(live.explanation().contains("region=tail[2..8]"));
+
+        let bytes = "🦀確認é?".as_bytes();
+        let mut saved = AgentStateDetector::new();
+        saved.provider = Provider::select(
+            "[[provider]]\ncommand=['demo']\nprompts=['確認é?']",
+            &["demo".into()],
+        )
+        .unwrap();
+        let mut live = saved.clone();
+        saved.observe_output(bytes, now);
+        for byte in bytes.chunks(1) {
+            live.observe_output(byte, now);
+        }
+        assert_eq!(live.state(), AgentState::WaitingForApproval);
+        assert_eq!(live.explanation(), saved.explanation());
+    }
 
     #[test]
     fn strips_ansi_csi_osc_and_preserves_utf8_spinners() {

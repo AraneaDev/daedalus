@@ -417,6 +417,11 @@ pub enum ClientMessage {
     ConfirmMachineCommand {
         challenge: uuid::Uuid,
     },
+    ExplainDetection {
+        pane_id: PaneId,
+    },
+    ReloadDetectionRules,
+    FetchDetectionRules,
     GetDetectionWindow {
         pane_id: PaneId,
     },
@@ -619,6 +624,7 @@ pub enum ResponsePayload {
         command: MachineCommand,
     },
     MachineCommandOutput(CommandOutput),
+    DetectorReport(String),
     DetectionWindow {
         pane_id: PaneId,
         text: String,

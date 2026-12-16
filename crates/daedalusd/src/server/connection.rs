@@ -386,6 +386,24 @@ async fn dispatch_connection_message(
             state.grant = grant;
             ResponsePayload::Ok
         }),
+        ClientMessage::ExplainDetection { pane_id } if local_worktrees => {
+            let pane = state.registry.get_pane(pane_id).await?;
+            Ok(ResponsePayload::DetectorReport(
+                pane.explain_detection().await?,
+            ))
+        }
+        ClientMessage::ReloadDetectionRules | ClientMessage::FetchDetectionRules
+            if local_worktrees =>
+        {
+            let report = tokio::task::spawn_blocking(move || match payload {
+                ClientMessage::FetchDetectionRules => crate::agent_detector::fetch_rules(),
+                _ => crate::agent_detector::reload_rules(),
+            })
+            .await
+            .map_err(|_| ProtoError::Internal("Detector update failed.".into()))?
+            .map_err(ProtoError::InvalidRequest)?;
+            Ok(ResponsePayload::DetectorReport(report))
+        }
         ClientMessage::Ping if local_worktrees || targets => {
             let mut reply = dispatch_request(
                 &state.registry,
@@ -886,6 +904,20 @@ mod tests {
             )
             .await
         ));
+        let detector_requests = || {
+            [
+                ClientMessage::ExplainDetection {
+                    pane_id: daedalus_proto::PaneId::new(),
+                },
+                ClientMessage::ReloadDetectionRules,
+                ClientMessage::FetchDetectionRules,
+            ]
+        };
+        for request in detector_requests() {
+            assert!(refused(
+                dispatch_connection_message(&mut state, request).await
+            ));
+        }
         // Its own workspace's board gets past the scope; the empty registry answers it.
         let own_board = dispatch_connection_message(
             &mut state,
@@ -909,6 +941,28 @@ mod tests {
             !refused(dispatch_connection_message(&mut state, ClientMessage::ListWorkspaces).await),
             "the daemon token lifts the scope"
         );
+        let owner = state.grant;
+        for (local, origin) in [
+            (
+                true,
+                daedalus_proto::actions::ActionOrigin::AutomationAuthenticated,
+            ),
+            (
+                false,
+                daedalus_proto::actions::ActionOrigin::HumanAuthenticated,
+            ),
+            (false, daedalus_proto::actions::ActionOrigin::DaemonRpc),
+        ] {
+            state.local_socket = local;
+            state.grant = Grant::full(origin);
+            for request in detector_requests() {
+                assert!(matches!(
+                    dispatch_connection_message(&mut state, request).await,
+                    Err(ProtoError::Unauthorized(_))
+                ));
+            }
+        }
+        state.grant = owner;
         state.local_socket = false;
         let preview = || ClientMessage::PreviewWorktreeV2 {
             repo_dir: runtime.path().into(),

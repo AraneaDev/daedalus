@@ -280,3 +280,107 @@ async fn pane_view_target_read_joins_history_and_exposes_only_plain_detector_tex
     assert_eq!(app.run(&geometry).await, before);
     app.finish().await;
 }
+
+#[tokio::test]
+async fn detector_rule_version_updates_a_running_agent() {
+    // The daemon shares a process-wide rule store. Start a fresh test process
+    // so the daemon and CLI inherit the same private configuration directory.
+    const CHILD: &str = "DAEDALUS_TEST_DETECTOR_DIR";
+    let Some(dir) = std::env::var_os(CHILD) else {
+        let dir = TempDir::new().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "detector_rule_version_updates_a_running_agent",
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .env("DAEDALUS_CONFIG", dir.path().join("config.toml"))
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        assert!(dir.path().join("providers.cache.json").is_file());
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    assert_eq!(
+        daedalus_proto::default_config_file_path(),
+        dir.join("config.toml")
+    );
+    let feed = dir.join("providers.feed.json");
+    let signed = include_str!("../../../scripts/tests/fixtures/providers.feed.json");
+    std::fs::write(&feed, signed).unwrap();
+    std::fs::write(
+        dir.join("providers.pub"),
+        include_str!("../../../scripts/tests/fixtures/providers.pub"),
+    )
+    .unwrap();
+
+    let (app, ws) = App::start().await;
+    let demo = dir.join("demo");
+    std::os::unix::fs::symlink("/bin/sh", &demo).unwrap();
+    let argv = [
+        demo.to_str().unwrap(),
+        "-c",
+        "printf 'private: Approve deployment?'; exec cat",
+        "secret-argument",
+    ];
+    let mut spawn = vec!["pane", "spawn", ws.as_str(), "--"];
+    spawn.extend(argv);
+    let pane = app.run(&spawn).await;
+    let screen = "private: Approve deployment?";
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while app.run(&["pane", "read", &pane, "--visible"]).await != screen {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("agent prompt should reach the viewport");
+
+    let explain = ["detector", "explain", &pane];
+    assert!(
+        app.run(&explain)
+            .await
+            .contains("provider=generic source=bundled")
+    );
+    assert!(app.run(&["detector", "fetch"]).await.contains("Signed 7"));
+    let active = app.run(&explain).await;
+    assert!(active.contains("source=signed-cache version=7 rule=1"));
+    assert!(active.contains("region=tail[9..28] state=WaitingForApproval"));
+    assert!(
+        !active.contains("private") && !active.contains("secret") && !active.contains("Approve")
+    );
+    let argv = argv.map(String::from);
+    assert_eq!(
+        active,
+        daedalusd::agent_detector::explain_screen(&argv, screen.as_bytes())
+    );
+
+    std::fs::write(&feed, signed.replace("deployment", "release")).unwrap();
+    let failed = app.command(&["detector", "fetch"]).output().await.unwrap();
+    assert!(!failed.status.success());
+    assert_eq!(app.run(&explain).await, active);
+
+    let local = dir.join("providers.toml");
+    std::fs::write(
+        &local,
+        "[[provider]]\ncommand=['demo','-c']\nprompts=['deployment?']",
+    )
+    .unwrap();
+    assert_eq!(app.run(&explain).await, active);
+    app.run(&["detector", "reload"]).await;
+    let updated = app.run(&explain).await;
+    assert!(updated.contains("source=providers.toml version="));
+    assert!(updated.contains("region=tail[17..28] state=WaitingForApproval"));
+    assert_eq!(
+        updated,
+        daedalusd::agent_detector::explain_screen(&argv, screen.as_bytes())
+    );
+
+    std::fs::write(local, "invalid").unwrap();
+    let failed = app.command(&["detector", "reload"]).output().await.unwrap();
+    assert!(!failed.status.success());
+    assert_eq!(app.run(&explain).await, updated);
+    app.finish().await;
+}

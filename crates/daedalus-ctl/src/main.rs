@@ -124,6 +124,11 @@ enum Commands {
         #[command(subcommand)]
         action: AgentStateAction,
     },
+    /// Inspect live agent detection and refresh local prompt rules.
+    Detector {
+        #[command(subcommand)]
+        action: commands::diagnostics::Detector,
+    },
     FailureTrace {
         pane_id: Uuid,
         #[arg(long)]
@@ -757,6 +762,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         Commands::AgentState { action } => {
             commands::status::set_agent_state(&mut client, action).await?
         }
+        Commands::Detector { action } => action.run(&mut client).await?,
         Commands::FailureTrace { pane_id, json } => {
             commands::diagnostics::failure_trace(&mut client, pane_id, json).await?
         }
