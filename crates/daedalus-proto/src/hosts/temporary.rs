@@ -124,7 +124,8 @@ fn credential_arguments(argv: &[String]) -> bool {
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-        let options: &[&str] = match basename.strip_suffix(".exe").unwrap_or(&basename) {
+        let program = basename.strip_suffix(".exe").unwrap_or(&basename);
+        let options: &[&str] = match program {
             "sshpass" | "mysql" | "mariadb" | "redis-cli" => &["-p", "-a"],
             "docker" | "podman" if argv.get(i + 1).is_some_and(|arg| arg == "login") => &["-p"],
             "curl" => &["-u", "-U", "--user", "--proxy-user"],
@@ -142,13 +143,23 @@ fn credential_arguments(argv: &[String]) -> bool {
                         } else {
                             // Short options may be grouped, including an attached value.
                             !arg.starts_with("--")
-                                && arg
-                                    .strip_prefix('-')
-                                    .is_some_and(|group| group.contains(&flag[1..]))
+                                && arg.strip_prefix('-').is_some_and(|group| {
+                                    sensitive_short_option(program, group, &flag[1..])
+                                })
                         }
                 })
             })
     })
+}
+
+fn sensitive_short_option(program: &str, group: &str, flag: &str) -> bool {
+    // These curl options consume the rest of the group as a value.
+    if program == "curl"
+        && let Some((flags, value)) = group.split_once(['o', 'A', 'X', 'd', 'H'])
+    {
+        return flags.contains(flag) || contains_credential(value);
+    }
+    group.contains(flag)
 }
 
 // Screen common credential flags, assignments, headers, URL userinfo and

@@ -193,10 +193,27 @@ async fn saved_transport_argv_runs_only_on_explicit_connection() {
 }
 
 #[test]
+fn saved_transport_argv_accepts_curl_attached_option_values() {
+    for arg in [
+        "-ooutput",
+        "-sSoOUTPUT",
+        "-Acurl",
+        "-XPUT",
+        "-dvalue",
+        "-HUnit: test",
+    ] {
+        launcher("Lab", &["curl", arg, "https://dev"]);
+    }
+}
+
+#[test]
 fn saved_transport_argv_rejects_program_specific_credential_options() {
     for argv in [
         vec!["sshpass", "-p", "example123", "ssh", "dev"],
         vec!["curl", "-su", "user:example123", "https://dev"],
+        vec!["curl", "-sHAuthorization: Basic example", "https://dev"],
+        vec!["curl", "-dpassword=example", "https://dev"],
+        vec!["curl", "-ooutput", "-sSuuser:example123", "https://dev"],
         vec!["curl", "-sUuser:example123", "https://dev"],
         vec!["/usr/bin/curl", "-u", "user:example123", "https://dev"],
         vec!["curl.exe", "--user=user:example123", "https://dev"],
