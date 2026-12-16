@@ -13,13 +13,21 @@ pub(super) struct TerminalPress {
     pane_id: PaneId,
     modes: TerminalModes,
     cell: (u16, u16),
+    button: TerminalButton,
+    modifiers: ModifiersState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TerminalButton {
+    Left = 0,
+    Right = 2,
 }
 
 #[derive(Clone, Copy)]
 enum TerminalMouseEvent {
-    Press,
-    Release,
-    Motion { pressed: bool },
+    Press(TerminalButton),
+    Release(TerminalButton),
+    Motion(Option<TerminalButton>),
     Wheel { up: bool },
 }
 
@@ -32,7 +40,7 @@ fn terminal_mouse_report(
     use TerminalMouseEvent::{Motion, Press, Release, Wheel};
     let button = match (modes.mouse, event) {
         (MouseTracking::Off, _) => return None,
-        (_, Press) => 0,
+        (_, Press(button)) => button as u8,
         (_, Wheel { up }) => {
             if up {
                 64
@@ -40,12 +48,12 @@ fn terminal_mouse_report(
                 65
             }
         }
-        (MouseTracking::Press, Release) => return None,
-        (_, Release) if modes.sgr_mouse => 0,
-        (_, Release) => 3,
-        (MouseTracking::Drag | MouseTracking::Any, Motion { pressed: true }) => 32,
-        (MouseTracking::Any, Motion { pressed: false }) => 35,
-        (_, Motion { .. }) => return None,
+        (MouseTracking::Press, Release(_)) => return None,
+        (_, Release(button)) if modes.sgr_mouse => button as u8,
+        (_, Release(_)) => 3,
+        (MouseTracking::Drag | MouseTracking::Any, Motion(Some(button))) => 32 + button as u8,
+        (MouseTracking::Any, Motion(None)) => 35,
+        (_, Motion(_)) => return None,
     };
     let modifiers = if modes.mouse == MouseTracking::Press {
         0
@@ -58,7 +66,11 @@ fn terminal_mouse_report(
     let x = u32::from(col) + 1;
     let y = u32::from(row) + 1;
     if modes.sgr_mouse {
-        let end = if matches!(event, Release) { 'm' } else { 'M' };
+        let end = if matches!(event, Release(_)) {
+            'm'
+        } else {
+            'M'
+        };
         Some(format!("\x1b[<{code};{x};{y}{end}").into_bytes())
     } else {
         Some(vec![
@@ -93,6 +105,56 @@ fn is_link_click_modifier(mods: ModifiersState) -> bool {
 }
 
 impl DaedalusApp {
+    pub(crate) fn right_click_at(&mut self, metrics: crate::ViewportMetrics) {
+        if self.pointer.awaiting_paint || self.pointer.terminal_press.is_some() {
+            return;
+        }
+        let hit = self.pointer_hit(&self.layout_for(metrics), metrics);
+        let HitTarget::PaneViewport { role, col, row } = hit.target else {
+            return;
+        };
+        if !hit.viewport_available {
+            return;
+        }
+        self.state.focus_clicked_pane(role);
+        let Some(pane) = self.state.pane_at(role) else {
+            return;
+        };
+        let pane_id = pane.summary.id;
+        let cell = (col, row);
+        if !self.modifiers.shift_key()
+            && self.state.terminal_input_notice().is_none()
+            && col < pane.summary.cols
+            && row < pane.summary.rows
+            && let Some(modes) = live_terminal_modes(pane)
+            && modes.mouse != MouseTracking::Off
+            && self.preferences.right_click_program(pane_id)
+            && let Some(data) = terminal_mouse_report(
+                modes,
+                TerminalMouseEvent::Press(TerminalButton::Right),
+                self.modifiers,
+                cell,
+            )
+        {
+            if self.send_command(UiCommand::SendInput { pane_id, data }) {
+                self.pointer.terminal_press = Some(TerminalPress {
+                    pane_id,
+                    modes,
+                    cell,
+                    button: TerminalButton::Right,
+                    modifiers: self.modifiers,
+                });
+            }
+            self.request_redraw();
+        } else {
+            self.activate_terminal_tool(daedalus_ui::layout::TerminalTool::Actions);
+        }
+    }
+
+    pub(crate) fn handle_right_mouse_up(&mut self) {
+        self.release_terminal_mouse(TerminalButton::Right);
+    }
+
     pub(super) fn handle_terminal_press(
         &mut self,
         role: PaneRole,
@@ -114,8 +176,12 @@ impl DaedalusApp {
             let cell = (col, row);
             if !self.modifiers.shift_key()
                 && let Some(modes) = live_terminal_modes(pane)
-                && let Some(data) =
-                    terminal_mouse_report(modes, TerminalMouseEvent::Press, self.modifiers, cell)
+                && let Some(data) = terminal_mouse_report(
+                    modes,
+                    TerminalMouseEvent::Press(TerminalButton::Left),
+                    self.modifiers,
+                    cell,
+                )
             {
                 self.pointer.last_click = None;
                 self.pointer.terminal_hover = None;
@@ -125,6 +191,8 @@ impl DaedalusApp {
                         pane_id,
                         modes,
                         cell,
+                        button: TerminalButton::Left,
+                        modifiers: self.modifiers,
                     });
                 }
             } else {
@@ -182,7 +250,19 @@ impl DaedalusApp {
         true
     }
 
-    pub(super) fn release_terminal_mouse(&mut self) {
+    pub(super) fn release_terminal_mouse(&mut self, button: TerminalButton) {
+        if self
+            .pointer
+            .terminal_press
+            .is_some_and(|press| press.button != button)
+        {
+            return;
+        }
+        self.finish_terminal_mouse(Some(self.modifiers));
+    }
+
+    /// A keyboard shortcut should not add its modifiers to the synthetic release.
+    pub(crate) fn finish_terminal_mouse(&mut self, modifiers: Option<ModifiersState>) {
         if let Some(press) = self.pointer.terminal_press.take()
             && let Some(pane) = self.state.panes.get(&press.pane_id)
             && !matches!(pane.summary.status, PaneStatus::Exited { .. })
@@ -191,8 +271,8 @@ impl DaedalusApp {
             && pane.terminal_modes.sgr_mouse == press.modes.sgr_mouse
             && let Some(data) = terminal_mouse_report(
                 press.modes,
-                TerminalMouseEvent::Release,
-                self.modifiers,
+                TerminalMouseEvent::Release(press.button),
+                modifiers.unwrap_or(press.modifiers),
                 press.cell,
             )
         {
@@ -224,7 +304,7 @@ impl DaedalusApp {
                 return;
             }
             press.cell = cell;
-            true
+            Some(press.button)
         } else {
             if self.pointer.terminal_hover == Some((pane_id, col, row))
                 || modes.mouse != MouseTracking::Any
@@ -233,11 +313,11 @@ impl DaedalusApp {
                 return;
             }
             self.pointer.terminal_hover = Some((pane_id, col, row));
-            false
+            None
         };
         if let Some(data) = terminal_mouse_report(
             modes,
-            TerminalMouseEvent::Motion { pressed },
+            TerminalMouseEvent::Motion(pressed),
             self.modifiers,
             cell,
         ) {
@@ -260,22 +340,29 @@ mod tests {
         let modifiers = ModifiersState::empty();
         let cell = (1, 2);
         assert_eq!(
-            terminal_mouse_report(modes, Press, modifiers, cell).as_deref(),
+            terminal_mouse_report(modes, Press(TerminalButton::Left), modifiers, cell).as_deref(),
             Some(&b"\x1b[M \"#"[..])
         );
         assert_eq!(
-            terminal_mouse_report(modes, Release, modifiers, cell).as_deref(),
+            terminal_mouse_report(modes, Release(TerminalButton::Left), modifiers, cell).as_deref(),
             Some(&b"\x1b[M#\"#"[..])
         );
-        assert!(terminal_mouse_report(modes, Motion { pressed: true }, modifiers, cell).is_none());
-        assert!(terminal_mouse_report(modes, Press, modifiers, (223, 0)).is_none());
+        assert!(
+            terminal_mouse_report(modes, Motion(Some(TerminalButton::Left)), modifiers, cell)
+                .is_none()
+        );
+        assert!(
+            terminal_mouse_report(modes, Press(TerminalButton::Left), modifiers, (223, 0))
+                .is_none()
+        );
         modes.mouse = MouseTracking::Drag;
         modes.sgr_mouse = true;
         assert_eq!(
-            terminal_mouse_report(modes, Motion { pressed: true }, modifiers, cell).as_deref(),
+            terminal_mouse_report(modes, Motion(Some(TerminalButton::Left)), modifiers, cell)
+                .as_deref(),
             Some(&b"\x1b[<32;2;3M"[..])
         );
-        assert!(terminal_mouse_report(modes, Motion { pressed: false }, modifiers, cell).is_none());
+        assert!(terminal_mouse_report(modes, Motion(None), modifiers, cell).is_none());
     }
 
     #[test]

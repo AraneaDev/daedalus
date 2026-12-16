@@ -1,5 +1,5 @@
 use crate::{agent_preset::AgentPreset, config::clamp_font_size, theme::ThemePreference};
-use daedalus_proto::WorkspaceId;
+use daedalus_proto::{PaneId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -64,6 +64,17 @@ impl ViewPreferences {
         view: &WorkspaceViewPreferences,
     ) -> Result<(), String> {
         write(&self.workspaces.join(format!("{id}.json")), view)
+    }
+
+    pub fn right_click_program(&self, pane: PaneId) -> bool {
+        read(&self.workspaces.join(format!("right-click-{pane}.json"))).unwrap_or_default()
+    }
+
+    pub fn save_right_click_program(&self, pane: PaneId, program: bool) -> Result<(), String> {
+        write(
+            &self.workspaces.join(format!("right-click-{pane}.json")),
+            &program,
+        )
     }
 
     pub fn theme(&self) -> Option<ThemePreference> {

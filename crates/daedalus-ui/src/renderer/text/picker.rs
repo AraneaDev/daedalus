@@ -26,6 +26,9 @@ fn terminal_menu_icon(action: TerminalMenuAction) -> WorkbenchIcon {
             WorkbenchIcon::Settings
         }
         TerminalMenuAction::InspectFailure => WorkbenchIcon::Warning,
+        TerminalMenuAction::RightClickProgram | TerminalMenuAction::RightClickMenu => {
+            WorkbenchIcon::TerminalActions
+        }
         TerminalMenuAction::Close => WorkbenchIcon::Close,
     }
 }

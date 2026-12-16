@@ -132,7 +132,7 @@ impl DaedalusApp {
     }
 
     pub(super) fn click_at(&mut self, metrics: ViewportMetrics) {
-        if self.pointer.awaiting_paint {
+        if self.pointer.awaiting_paint || self.pointer.terminal_press.is_some() {
             return;
         }
         self.pointer.retire_selection_gestures(&self.state);
@@ -409,7 +409,7 @@ impl DaedalusApp {
         if resized {
             self.save_workbench_layout();
         }
-        self.release_terminal_mouse();
+        self.release_terminal_mouse(terminal_mouse::TerminalButton::Left);
         if resized || selected {
             self.request_redraw();
         }

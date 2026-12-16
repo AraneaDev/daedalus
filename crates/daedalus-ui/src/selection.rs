@@ -176,7 +176,7 @@ pub(crate) fn content_end(row: &GridRow) -> usize {
 }
 
 fn continues_on(row: &GridRow, next: &GridRow) -> bool {
-    row.wraps && row.row_index.checked_add(1) == Some(next.row_index)
+    row.wraps && row.row_index.wrapping_add(1) == next.row_index
 }
 
 /// Extracts plain text covered by the displayed selection, preserving logical wraps.
@@ -310,6 +310,109 @@ pub fn select_displayed_word_at(rows: &[GridRow], index: usize, col: u16) -> Opt
         last += 1;
     }
     Some(Selection::new(anchor, head))
+}
+
+/// Map literal byte offsets and logical word/paragraph boundaries back to
+/// grapheme cells. A soft wrap contributes neither padding nor a separator.
+pub(crate) fn move_logical(
+    rows: &[GridRow],
+    head: CellPos,
+    action: crate::pane_view::CopyAction,
+    (query, backwards): &(String, bool),
+) -> Option<CellPos> {
+    use crate::pane_view::CopyAction;
+    let mut text = String::new();
+    let mut starts = Vec::with_capacity(rows.len());
+    let mut current = 0;
+    for row in rows {
+        starts.push(text.len());
+        if row.abs_row == head.abs_row {
+            current = text.len();
+        }
+        for (col, cell) in row.cells[..content_end(row)].iter().enumerate() {
+            if cell.width == 0 {
+                continue;
+            }
+            if row.abs_row == head.abs_row && col == usize::from(head.col) {
+                current = text.len();
+            }
+            text.push_str(if cell.text.is_empty() {
+                " "
+            } else {
+                &cell.text
+            });
+        }
+        if !row.wraps {
+            text.push('\n');
+        }
+    }
+
+    let target = match action {
+        CopyAction::Search(opposite) if !query.is_empty() => {
+            if opposite ^ backwards {
+                text.char_indices()
+                    .rev()
+                    .filter(|(index, _)| *index < current)
+                    .find(|(index, _)| text[*index..].starts_with(query))
+                    .map(|(index, _)| index)
+                    .or_else(|| text.rfind(query))?
+            } else {
+                let next = current + text[current..].chars().next().map_or(0, char::len_utf8);
+                text[next..]
+                    .find(query)
+                    .map(|i| next + i)
+                    .or_else(|| text.find(query))?
+            }
+        }
+        CopyAction::Word(reverse) | CopyAction::Paragraph(reverse) => {
+            let paragraph = matches!(action, CopyAction::Paragraph(_));
+            let mut last = None;
+            let mut boundary = true;
+            let mut blank = true;
+            for (offset, ch) in text.char_indices() {
+                if ch.is_whitespace() {
+                    if ch == '\n' {
+                        boundary = !paragraph || blank;
+                        blank = true;
+                    } else if !paragraph {
+                        boundary = true;
+                    }
+                    continue;
+                }
+                blank = false;
+                if !boundary {
+                    continue;
+                }
+                boundary = false;
+                if reverse && offset >= current {
+                    break;
+                }
+                if reverse || offset > current {
+                    last = Some(offset);
+                    if !reverse {
+                        break;
+                    }
+                }
+            }
+            last.unwrap_or(current)
+        }
+        _ => return None,
+    };
+    let index = starts
+        .partition_point(|start| *start <= target)
+        .checked_sub(1)?;
+    let row = &rows[index];
+    let mut offset = starts[index];
+    for (col, cell) in row.cells[..content_end(row)].iter().enumerate() {
+        if cell.width == 0 {
+            continue;
+        }
+        offset += cell.text.len().max(1);
+        if offset > target {
+            return Some(CellPos::new(col as u16, row.abs_row));
+        }
+    }
+    copy_position(rows, index, u16::MAX)
 }
 
 #[cfg(test)]

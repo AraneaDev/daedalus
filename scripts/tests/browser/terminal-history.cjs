@@ -827,3 +827,183 @@ test("an anchored Find reply cannot reveal a row after the query changes", async
   assert.equal(await output.getByText("Row 117", { exact: true }).count(), 1);
   assert.equal(await output.getByText("Needle", { exact: true }).count(), 0);
 });
+
+test("keyboard copy mode keeps a wrapped history anchor through searches, output and resize", async (t) => {
+  const { page, calls, state } = await start(t, userWorkspace, (_, state) => {
+    const wide = row("A界 ", 3, 11);
+    wide.cells[1].width = 2;
+    wide.cells[2] = { ...wide.cells[2], width: 0, text: "" };
+    state.copyHistory = [row("past", 0, 8), row("", 1, 9), row("word two", 2, 10),
+      { ...wide, wraps: true, wrap_column: 3 }];
+    state.copyRows = [row("B!", 0, 12), row("past", 1, 13), row("", 2, 14), row("tail", 3, 15)];
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("terminal-output").getByText("tail").waitFor();
+  await page.locator("#terminal-capture").focus();
+  async function press(...keys) {
+    for (const key of keys) await page.keyboard.press(key);
+  }
+  async function copied(expected) {
+    await press("Enter");
+    await page.waitForFunction(() => document.getElementById("status").textContent === "Terminal selection copied.");
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+  }
+  await press("Control+Shift+Space", "PageUp");
+  await page.getByTestId("terminal-output").getByText("past").waitFor();
+  await press("Home");
+  await copied("past\n\nword two\nA界B!");
+  state.copySnapshot = { seq: 10, cols: 40, scrollback_len: 5,
+    rows_data: [...state.copyRows.slice(1), row("new", 3, 16)] };
+  await page.evaluate(() => window.pollTerminal());
+  await press("/", "p", "a", "s", "t", "Enter");
+  await copied("!\np");
+  await press("N");
+  await copied("past\n\nword two\nA界B!");
+  await press("}", "w");
+  await copied("two\nA界B!");
+  await press("b");
+  await copied("word two\nA界B!");
+  await press("?");
+  await page.keyboard.insertText("A界B");
+  await press("Enter");
+  await copied("A界B!");
+  state.copySnapshot = { ...state.copySnapshot, seq: 11, scrollback_len: 0 };
+  await page.evaluate(() => window.pollTerminal());
+  await page.locator("#status").filter({ hasText: /no longer retained/ }).waitFor();
+  await press("x", "Enter");
+  assert(!calls.some(({ request }) => ["terminal.input", "terminal.paste", "terminal.send_bytes"].includes(request.action)));
+});
+
+test("keyboard copy mode never fetches primary history on the alternate screen", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.copySnapshot = { seq: 9, terminal_modes: { ...snapshot.terminal_modes, alternate_screen: true },
+      rows_data: ["one", "two", "three", "four"].map((text, i) => row(text, i, 20 + i)) };
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("terminal-output").getByText("four").waitFor();
+  await page.locator("#terminal-capture").focus();
+  for (const key of ["Control+Shift+Space", "PageUp", "Control+a", "Enter"]) await page.keyboard.press(key);
+  await page.waitForFunction(async () => await navigator.clipboard.readText() === "one\ntwo\nthree\nfour");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "one\ntwo\nthree\nfour");
+  assert(!calls.some(({ request }) => request.action.startsWith("terminal.scrollback")));
+});
+
+test("keyboard copy mode pins a history page and rejects a replaced generation", async (t) => {
+  const { page, state } = await start(t, userWorkspace, (_, state) => {
+    state.copyHistory = ["first", "second", "third", "fourth"].map((text, i) => row(text, i, 8 + i));
+    state.copyRows = ["one", "two", "three", "four"].map((text, i) => row(text, i, 12 + i));
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("terminal-output").getByText("four", { exact: true }).waitFor();
+  await page.locator("#terminal-capture").focus();
+  await page.keyboard.press("Shift+PageUp");
+  await page.getByTestId("terminal-output").getByText("first").waitFor();
+  for (const key of ["Control+Shift+Space", "PageDown", "End", "Enter"]) await page.keyboard.press(key);
+  await page.waitForFunction(() => document.getElementById("status").textContent === "Terminal selection copied.");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "first\nsecond\nthird\nfourth\none");
+  state.copySnapshot = { seq: 10, history_generation: 1 };
+  await page.evaluate(() => window.pollTerminal());
+  await page.locator("#status").filter({ hasText: /no longer retained/ }).waitFor();
+  await page.evaluate(() => navigator.clipboard.writeText("unchanged"));
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "unchanged");
+});
+
+test("keyboard copy mode rejects an evicted anchored page before queued copy", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.anchoredHistory = { target: 12, missing: true };
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  await page.evaluate(() => navigator.clipboard.writeText("unchanged"));
+  await page.locator("#terminal-capture").focus();
+  for (const key of ["Control+Shift+Space", "Control+a", "Enter"]) await page.keyboard.press(key);
+  await page.locator("#status").filter({ hasText: /no longer retained/ }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "unchanged");
+  assert.deepEqual(calls.find(({ request }) => request.action === "terminal.scrollback_at")?.request,
+    { action: "terminal.scrollback_at", pane_id: fixture.pane, abs_row: 12, history_generation: 0, count: 256 });
+  assert(!calls.some(({ request }) => request.action === "terminal.scrollback"));
+});
+
+async function copyAndCheck(page, expected) {
+  // Clear the previous success announcement before queuing Enter. A history
+  // response can arrive after the keystroke and before the clipboard write.
+  await page.evaluate(async () => {
+    await navigator.clipboard.writeText("before");
+    window.announce("");
+  });
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.getElementById("status").textContent === "Terminal selection copied.");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+}
+
+for (const anchored of [false, true]) {
+  test("keyboard copy mode keeps primary history across row ID gaps " + (anchored ? "with anchors" : "with offsets"), async (t) => {
+    const { page, state, calls } = await start(t, userWorkspace, (_, state) => {
+      // The alternate screen used IDs 2 and 3. Further gaps cross a page boundary.
+      state.copyHistory = [0, 1, 4, 5, 6, 9].map((id, i) => row("saved " + id, i, id));
+      state.copyRows = [12, 13].map((id, i) => row("live " + id, i, id));
+      state.copySnapshot = { seq: 9, rows: 2 };
+      if (anchored) state.anchoredHistory = { copy: true };
+    });
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.getByTestId("terminal-output").getByText("live 13").waitFor();
+    await page.locator("#terminal-capture").focus();
+    for (const key of ["Control+Shift+Space", "Control+a", "Enter"]) await page.keyboard.press(key);
+    await page.waitForFunction(() => document.getElementById("status").textContent === "Terminal selection copied.");
+    const expected = "saved 0\nsaved 1\nsaved 4\nsaved 5\nsaved 6\nsaved 9\nlive 12\nlive 13";
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+    if (!anchored) assert.deepEqual(calls.filter(({ request }) => request.action === "terminal.scrollback")
+      .map(({ request }) => request.offset_from_bottom), [1, 4]);
+    // No row is shared with the next live viewport. Verify the pinned anchor.
+    state.copyHistory.push(...state.copyRows);
+    state.copyRows = [20, 21].map((id, i) => row("new " + id, i, id));
+    state.copySnapshot = { seq: 10, rows: 2, rows_data: state.copyRows };
+    await page.evaluate(() => window.pollTerminal());
+    await poll(() => calls.filter(({ request }) => request.action.startsWith("terminal.scrollback")).length === 3);
+    await copyAndCheck(page, expected);
+    state.copySnapshot = { seq: 11, cols: 40, history_generation: 1, rows: 2,
+      rows_data: [row("resized", 0, 20), row("new", 1, 21)] };
+    await page.evaluate(() => window.pollTerminal());
+    await copyAndCheck(page, expected);
+  });
+}
+
+test("keyboard copy mode keeps pinned words and never joins uncaptured history after a reflow", async (t) => {
+  const { page, state, calls } = await start(t);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();
+  await page.locator("#terminal-capture").focus();
+  for (const key of ["Control+Shift+Space", "Home", "Space", "ArrowRight"]) await page.keyboard.press(key);
+  state.copySnapshot = { seq: 10, cols: 40, history_generation: 1,
+    rows_data: [row("new text", 0, 12), ...snapshot.rows_data.slice(1)] };
+  await page.evaluate(() => window.pollTerminal());
+  await page.keyboard.press("w");
+  await copyAndCheck(page, "Initial t");
+  await page.keyboard.press("PageUp");
+  await page.locator("#status").filter({ hasText: /unavailable after the terminal resized/ }).waitFor();
+  await copyAndCheck(page, "Initial t");
+  for (const key of ["/", "x", "Enter"]) await page.keyboard.press(key);
+  await page.locator("#status").filter({ hasText: /unavailable after the terminal resized/ }).waitFor();
+  await copyAndCheck(page, "Initial t");
+  assert(!calls.some(({ request }) => request.action.startsWith("terminal.scrollback")));
+});
+
+test("keyboard copy mode retries a displaced legacy page after a burst", async (t) => {
+  const { page, state, calls } = await start(t, userWorkspace, (_, state) => {
+    state.copyHistory = Array.from({ length: 6 }, (_, i) => row("saved " + i, i, 6 + i));
+    state.copyRows = [row("selected", 0, 12), row("last", 1, 13)];
+    state.copySnapshot = { seq: 9, rows: 2 };
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByTestId("terminal-output").getByText("last").waitFor();
+  await page.locator("#terminal-capture").focus();
+  for (const key of ["Control+Shift+Space", "Home", "Space", "End"]) await page.keyboard.press(key);
+  state.copyHistory = [...state.copyRows, ...[14, 15, 16, 17].map((id, i) => row("burst " + id, i + 2, id))];
+  state.copyRows = [row("new", 0, 18), row("newer", 1, 19)];
+  state.copySnapshot = { seq: 10, rows: 2, rows_data: state.copyRows };
+  await page.evaluate(() => window.pollTerminal());
+  await copyAndCheck(page, "selected");
+  assert.deepEqual(calls.filter(({ request }) => request.action === "terminal.scrollback")
+    .map(({ request }) => request.offset_from_bottom), [3, 6]);
+});

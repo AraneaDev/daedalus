@@ -4,6 +4,12 @@ use super::AppState;
 
 impl AppState {
     fn invalidate_history_search(&mut self, pane_id: PaneId) {
+        if self.panes[&pane_id].copy_loss().is_some() && self.focused_pane_id() == Some(pane_id) {
+            self.show_toast(
+                "The copy range was lost when the terminal buffer changed.",
+                true,
+            );
+        }
         if let Some(search) = &mut self.search
             && search.pane_id == pane_id
         {

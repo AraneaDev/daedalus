@@ -1103,6 +1103,7 @@ test("keyboard copy mode moves either edge and consumes terminal input", async (
   first.cells[1] = { ...first.cells[1], text: "👩‍💻", width: 2 };
   first.cells[2] = { ...first.cells[2], text: "", width: 0 };
   const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.copyHistory = [row("Earlier row", 0, 8), row("x", 1, 9), row("y", 2, 10), row("z", 3, 11)];
     state.copyRows = [first, row("ab", 1, 13), row("cd", 2, 14), row("tail", 3, 15)];
   });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -1115,12 +1116,12 @@ test("keyboard copy mode moves either edge and consumes terminal input", async (
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "x👩‍💻a");
   await page.keyboard.press("Control+a");
   await page.keyboard.press("Control+c");
-  await page.waitForFunction(async () => await navigator.clipboard.readText() === "x👩‍💻ab\ncd\ntail", null, { timeout: 2500 });
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "x👩‍💻ab\ncd\ntail");
+  await page.waitForFunction(() => document.getElementById("status").textContent === "Terminal selection copied.");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Earlier row\nx\ny\nz\nx👩‍💻ab\ncd\ntail");
   await page.keyboard.press("PageUp");
   await page.getByTestId("terminal-output").getByText("Earlier row").waitFor();
   await page.keyboard.press("End");
-  assert.equal(await page.evaluate(() => getSelection().toString()), "Earlier row");
+  assert.equal(await page.evaluate(() => getSelection().toString()), "Earlier row\nx\ny\nz");
   await page.keyboard.press("PageDown");
   await page.getByTestId("terminal-output").getByText("tail").waitFor();
   await page.keyboard.press("Escape");
@@ -1144,4 +1145,101 @@ test("keyboard copy mode keeps the display column when moving past wide cells", 
     await page.keyboard.press(key);
   }
   assert.equal(await page.evaluate(() => getSelection().toString()), "c");
+});
+
+test("right_click_route keeps Program local to one terminal and Shift opens Terminal actions", async (t) => {
+  let reporting = true;
+  const { page, calls } = await start(t, userWorkspace, async (page) => {
+    await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+      if (reporting) return route.continue();
+      const response = await route.fetch();
+      const body = await response.json();
+      const grid = body.result.value.snapshot;
+      if (grid) grid.terminal_modes.mouse = "Off";
+      await route.fulfill({ response, json: body });
+    });
+  });
+  const output = page.getByTestId("terminal-output");
+  const menu = page.locator("#terminal-menu");
+  const click = async (shift = false) => {
+    await output.getByText("Initial text").waitFor();
+    await output.click({ button: "right", position: { x: 2, y: 2 }, modifiers: shift ? ["Shift"] : [] });
+  };
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.send_bytes")
+    .map(({ request }) => Buffer.from(request.data).toString()).join("");
+  await click();
+  assert(await menu.isVisible());
+  await menu.getByRole("button", { name: "Send right-click to program" }).click();
+  await page.reload();
+  await click();
+  await poll(() => writes().endsWith("m"));
+  assert.equal(writes(), "\x1b[<2;1;1M\x1b[<2;1;1m");
+  assert(!await menu.isVisible());
+  await page.mouse.down({ button: "right" });
+  await page.keyboard.press("Control+Shift+Space");
+  await poll(() => writes() === "\x1b[<2;1;1M\x1b[<2;1;1m".repeat(2));
+  await page.mouse.up({ button: "right" });
+  await page.keyboard.press("Escape");
+  await click(true);
+  assert(await menu.getByRole("button", { name: "Open menu on right-click" }).isVisible());
+  await page.keyboard.press("Escape");
+  const runner = page.getByTestId("terminal-" + secondPane);
+  await page.mouse.down({ button: "right" });
+  await runner.evaluate((tab) => tab.click());
+  await page.mouse.up({ button: "right" });
+  await click();
+  assert(await menu.getByRole("button", { name: "Send right-click to program" }).isVisible());
+  await page.keyboard.press("Escape");
+  await page.getByTestId("terminal-" + fixture.pane).click();
+  reporting = false;
+  await page.reload();
+  await click();
+  await menu.getByRole("button", { name: "Open menu on right-click" }).click();
+  await click();
+  assert(await menu.isVisible());
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.equal(writes(), "\x1b[<2;1;1M\x1b[<2;1;1m".repeat(3));
+  assert(calls.filter(({ request }) => request.action === "terminal.send_bytes")
+    .every(({ request }) => request.pane_id === fixture.pane));
+});
+
+test("right_click_route releases a legacy drag at its last encodable cell", async (t) => {
+  const { page, calls } = await start(t, userWorkspace, async (page) => {
+    await page.setViewportSize({ width: 3200, height: 900 });
+    await page.route("**/api/v2/actions/terminal.updates", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const grid = body.result.value.snapshot;
+      if (grid) {
+        grid.cols = 240;
+        grid.terminal_modes = { mouse: "Drag", sgr_mouse: false };
+      }
+      await route.fulfill({ response, json: body });
+    });
+  });
+  const output = page.getByTestId("terminal-output");
+  await output.getByText("Initial text").waitFor();
+  await output.click({ button: "right", position: { x: 2, y: 2 } });
+  await page.getByRole("button", { name: "Send right-click to program" }).click();
+  const box = await output.boundingBox();
+  const cell = await page.locator("#terminal-measure").evaluate((node) => node.getBoundingClientRect().width);
+  const move = (column) => page.mouse.move(box.x + (column - 0.5) * cell, box.y + 2);
+  await move(220);
+  await page.mouse.down({ button: "right" });
+  await move(222);
+  await move(224);
+  await page.mouse.up({ button: "right" });
+  // Wait for an ordered write after the physical release.
+  await page.keyboard.press("Enter");
+  const bytes = () => calls.filter(({ request }) => request.action === "terminal.send_bytes")
+    .flatMap(({ request }) => request.data);
+  await poll(() => bytes().at(-1) === 13);
+  assert.deepEqual(bytes(), [
+    27, 91, 77, 34, 252, 33,
+    27, 91, 77, 66, 254, 33,
+    27, 91, 77, 35, 254, 33,
+    13,
+  ]);
+  assert(!await page.locator("#terminal-menu").isVisible());
 });

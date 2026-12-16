@@ -523,7 +523,15 @@ impl DaedalusApp {
                 page,
                 rows,
             } => {
-                if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+                if self
+                    .state
+                    .panes
+                    .get(&pane_id)
+                    .and_then(|pane| pane.copy_ticket())
+                    == Some(generation)
+                {
+                    self.complete_copy_page(pane_id, rows);
+                } else if let Some(pane) = self.state.panes.get_mut(&pane_id) {
                     pane.apply_scrollback(generation, total_scrollback, rows, page);
                 }
             }
@@ -533,7 +541,15 @@ impl DaedalusApp {
                 message,
             } => {
                 let visible = self.state.position_of(pane_id).is_some();
-                if let Some(pane) = self.state.panes.get_mut(&pane_id)
+                if self
+                    .state
+                    .panes
+                    .get(&pane_id)
+                    .and_then(|pane| pane.copy_ticket())
+                    == Some(generation)
+                {
+                    self.complete_copy_page(pane_id, Vec::new());
+                } else if let Some(pane) = self.state.panes.get_mut(&pane_id)
                     && pane.fail_scrollback(generation)
                     && visible
                 {
@@ -545,7 +561,16 @@ impl DaedalusApp {
                 ticket,
                 result,
             } => {
-                if self.is_workspace_activity_reply(pane_id, ticket) {
+                if let Some(pane) = self.state.panes.get(&pane_id)
+                    && pane.copy_ticket() == Some(ticket)
+                {
+                    let rows = result
+                        .ok()
+                        .filter(|page| page.history_generation == pane.history_generation())
+                        .map(|page| page.rows)
+                        .unwrap_or_default();
+                    self.complete_copy_page(pane_id, rows);
+                } else if self.is_workspace_activity_reply(pane_id, ticket) {
                     self.complete_workspace_activity_anchor(result);
                 } else {
                     self.complete_find_anchor(pane_id, ticket, result);

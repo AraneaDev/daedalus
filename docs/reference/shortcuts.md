@@ -64,11 +64,30 @@ select text. Typing and pasting stay out of the terminal until you press **Esc**
 | Key | Action |
 |-----|--------|
 | Arrows, Home, End | Move the active end by character, row, or to either end of the row. |
+| **w**, **b** | Move forward or backward by word. |
+| **{**, **}** | Move to the previous or next paragraph. |
+| **/**, **?** | Search forward or backward for literal text. Press Enter to accept or Esc to cancel the search. |
+| **n**, **N** | Repeat the search in the same or opposite direction. |
 | Space | Start a new selection at the active end. |
 | Tab | Switch which end moves. |
-| Page Up, Page Down | Browse older or newer output and start a selection on that page. |
-| Ctrl+A | Select all text on the displayed page. Other history pages are excluded. |
+| Page Up, Page Down | Extend the selection into older or newer output. |
+| Ctrl+A | Select the screen and retained scrollback. In an alternate screen, select only that screen. |
 | Enter, Ctrl+C | Copy the selection and stay in copy mode. Soft wraps stay on one line. |
 | Esc | Clear the selection and resume terminal input. |
 
 On macOS, you can also use Cmd+A and Cmd+C in copy mode.
+
+You can press Enter immediately after Ctrl+A. Copy mode waits for older pages to load
+before writing to the clipboard. If the selected rows are gone or the selection exceeds
+the 128 MiB history buffer, exit copy mode and select a smaller range. If a resize
+reflows history and changes row identities, as it can with Ghostty, restart copy mode
+to select the reflowed text.
+
+## Terminal right-clicks
+
+Right-click a terminal to open its menu. Choose **Send right-click to program** to pass
+right-clicks to a program that has enabled mouse reporting. When mouse reporting is off,
+the menu still opens.
+
+**Shift+right-click** always opens the menu. Choose **Open menu on right-click** to switch back.
+The desktop app and browser remember the choice separately for each terminal.

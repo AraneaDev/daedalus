@@ -1090,3 +1090,118 @@ fn draggable_gutters_resize_terminal_cells_without_changing_focus() {
         assert_eq!(w.app.state.focused_pane_id(), focus);
     }
 }
+
+#[test]
+fn right_click_route() {
+    use daedalus_proto::MouseTracking;
+    use daedalus_ui::state::TerminalMenuAction;
+    use daedalus_ui::view_preferences::ViewPreferences;
+    use winit::keyboard::ModifiersState;
+
+    let mut w = Workbench::new();
+    let ws = workspace("mouse");
+    let agent = ws.panes[0].id;
+    let service = ws.panes[1].id;
+    w.app
+        .handle_daemon_event(UiEvent::WorkspacesLoaded(vec![ws]));
+    w.app.state.set_zoomed(false);
+    let metrics = ViewportMetrics {
+        size: (1440, 900).into(),
+        scale_factor: 1.,
+        cell: (8., 16.),
+    };
+    let prefs = || {
+        ViewPreferences::new(
+            &w.root.path().join("profile"),
+            &w.root.path().join("socket"),
+        )
+    };
+    w.app.preferences = prefs();
+    for (role, mouse, shift, menu) in [
+        (PaneRole::Agent, MouseTracking::Off, false, true),
+        (PaneRole::Agent, MouseTracking::Button, false, true),
+        (PaneRole::Agent, MouseTracking::Button, false, false),
+        (PaneRole::Agent, MouseTracking::Button, true, true),
+        (PaneRole::Agent, MouseTracking::Off, false, true),
+        (PaneRole::Service, MouseTracking::Button, false, true),
+        (PaneRole::Agent, MouseTracking::Button, false, false),
+    ] {
+        let pane = if role == PaneRole::Agent {
+            agent
+        } else {
+            service
+        };
+        let modes = &mut w.app.state.panes.get_mut(&pane).unwrap().terminal_modes;
+        modes.mouse = mouse;
+        modes.sgr_mouse = true;
+        w.app.modifiers.set(ModifiersState::SHIFT, shift);
+        let layout = w.app.layout_for(metrics);
+        let rect = layout.pane(role).unwrap().viewport;
+        w.app.pointer.position = (rect.x + 8.5, rect.y + 1.);
+        w.app.right_click_at(metrics);
+        assert_eq!(w.app.state.focused_pane_id(), Some(pane));
+        assert_eq!(
+            w.app.state.action_palette.is_terminal_actions_picker(),
+            menu
+        );
+        if !menu {
+            w.app.state.focus_clicked_pane(PaneRole::Service);
+        }
+        w.app.handle_right_mouse_up();
+        if menu {
+            w.app.state.action_palette.close();
+            if pane == agent && mouse == MouseTracking::Button && !shift {
+                w.app.confirm_terminal_menu_action(
+                    pane,
+                    w.app.state.terminal_navigation(),
+                    TerminalMenuAction::RightClickProgram,
+                );
+                w.app.preferences = prefs();
+                let other = ViewPreferences::new(
+                    &w.root.path().join("other-profile"),
+                    &w.root.path().join("socket"),
+                );
+                assert!(!other.right_click_program(agent));
+            }
+        } else {
+            for expected in [b"\x1b[<2;2;1M", b"\x1b[<2;2;1m"] {
+                assert!(matches!(w.command(), UiCommand::SendInput { pane_id, data }
+                    if pane_id == pane && data == expected));
+            }
+        }
+        assert!(w.idle());
+    }
+
+    w.app.state.focus_clicked_pane(PaneRole::Agent);
+    let pane = w.app.state.panes.get_mut(&agent).unwrap();
+    pane.viewport_rows = vec![daedalus_proto::GridRow {
+        images: vec![],
+        row_index: 0,
+        abs_row: 0,
+        wraps: false,
+        wrap_column: None,
+        links: vec![],
+        cells: vec![daedalus_proto::Cell::default()],
+    }];
+    w.app.right_click_at(metrics);
+    w.app.modifiers = ModifiersState::CONTROL | ModifiersState::SHIFT;
+    w.app.key_pressed(
+        winit::keyboard::KeyCode::Space.into(),
+        &Key::Named(NamedKey::Space),
+        None,
+        false,
+    );
+    assert!(w.app.state.panes[&agent].in_copy_mode());
+    for expected in [b"\x1b[<2;2;1M", b"\x1b[<2;2;1m"] {
+        assert!(matches!(w.command(), UiCommand::SendInput { pane_id, data }
+            if pane_id == agent && data == expected));
+    }
+    w.app.handle_right_mouse_up();
+    assert!(w.idle());
+    w.app.confirm_terminal_menu_action(
+        agent,
+        w.app.state.terminal_navigation(),
+        TerminalMenuAction::RightClickMenu,
+    );
+    assert!(!prefs().right_click_program(agent));
+}

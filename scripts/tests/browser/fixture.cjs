@@ -571,6 +571,12 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
           rows_data: output ? [row(output, 0, 12), ...snapshot.rows_data.slice(1)] : snapshot.rows_data,
         };
         if (state.copyRows) activeSnapshot.rows_data = state.copyRows;
+        if (state.copyHistory) activeSnapshot.scrollback_len = state.copyHistory.length;
+        if (state.copySnapshot && (data.after == null || data.after < state.copySnapshot.seq)) {
+          value.snapshot = { ...activeSnapshot, ...state.copySnapshot };
+          result = { type: "terminal", value };
+          break;
+        }
         if (state.replace) value.snapshot = { ...activeSnapshot, seq: 20, rows_data: [row("Recovered snapshot", 0, 12), ...snapshot.rows_data.slice(1)] };
         else if (data.after == null && !state.snapshotFallback) value.snapshot = activeSnapshot;
         else if (state.sendDelta && data.after === snapshot.seq) value.deltas = [{ ...delta, terminal_modes: terminalModes }];
@@ -680,6 +686,15 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         ] });
         break;
       case "terminal.scrollback":
+        if (state.copyHistory) {
+          const rows = [...state.copyHistory, ...state.copyRows];
+          const end = rows.length - data.offset_from_bottom;
+          result = rpc("ScrollbackRows", {
+            pane_id: data.pane_id, total_scrollback: state.copyHistory.length,
+            rows: rows.slice(Math.max(0, end - Math.min(data.count, 4)), end),
+          });
+          break;
+        }
         if (state.historyPageWindow) {
           if (!Number.isInteger(data.offset_from_bottom)) {
             send({ error: { code: "invalid_request", message: "Scrollback offset must be an integer." } }, 400);
@@ -720,6 +735,15 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
         });
         break;
       case "terminal.scrollback_at": {
+        if (state.anchoredHistory.copy) {
+          const rows = [...state.copyHistory, ...state.copyRows];
+          const end = rows.findIndex((row) => row.abs_row === data.abs_row) + 1;
+          result = rpc("ScrollbackAt", {
+            pane_id: data.pane_id, history_generation: 0, total_scrollback: state.copyHistory.length,
+            rows: rows.slice(Math.max(0, end - 4), end), offset_from_bottom: rows.length - end,
+          });
+          break;
+        }
         const { target, missing, live, movesToHistory, page } = state.anchoredHistory;
         const found = data.abs_row === target && data.history_generation === 0 && !missing;
         if (found && live) {

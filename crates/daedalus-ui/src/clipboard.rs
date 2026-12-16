@@ -60,6 +60,11 @@ impl DaedalusApp {
     }
 
     pub(super) fn write_clipboard_text(&mut self, text: String) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(captured) = &mut self.captured_clipboard {
+            *captured = text;
+            return Ok(());
+        }
         self.ensure_clipboard()?
             .set_text(text)
             .map_err(|error| format!("Failed to copy to clipboard: {error}"))

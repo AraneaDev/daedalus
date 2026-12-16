@@ -53,6 +53,9 @@ impl PointerState {
         now: Instant,
     ) {
         if pane.in_copy_mode() {
+            if pane.copy_loss().is_some() {
+                return;
+            }
             if let Some(position) =
                 daedalus_ui::selection::copy_position(pane.displayed_rows(), usize::from(row), col)
             {

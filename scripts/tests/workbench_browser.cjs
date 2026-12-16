@@ -199,6 +199,19 @@ async function main() {
     }
     await page.getByRole("button", { name: "Agent 2", exact: true }).click();
     assert.equal(await page.locator("#pane-id").textContent(), remaining);
+    // Exercise several real scrollback pages, including the join to the live grid.
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await input.focus();
+    await page.keyboard.type("i=1; while [ $i -le 530 ]; do echo copy-row-$i; i=$((i+1)); done");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.getElementById("screen").textContent.includes("copy-row-530"));
+    await page.keyboard.press("Control+Shift+Space");
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.getElementById("status").textContent === "Terminal selection copied.");
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.deepEqual(copied.match(/copy-row-\d+/g), Array.from({ length: 530 }, (_, i) => "copy-row-" + (i + 1)));
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Terminal actions" }).click();
     const closed = rpc({ action: "terminal.close", pane_id: remaining });
     assert.equal(closed.pane_id, remaining);
