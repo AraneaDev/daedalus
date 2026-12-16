@@ -787,7 +787,9 @@ def exercise(binaries, scratch, screen):
             assert not (project / "server-started").exists()
             ui.wait_absent(project_name_field)
             assert cli("workspace", "list").stdout.count("panes=") == 1
-            ui.click_control("Launch and workspace actions")
+            # The toolbar can move while the workspace reopens.
+            ui.activate_button("Launch and workspace actions")
+            ui.wait_control("Launch or stop sessions")
             ui.activate_button("Launch or stop sessions")
             ui.wait_control("Workspace sessions")
             ui.key("Escape")
@@ -1139,7 +1141,19 @@ def exercise_agent_board(ui, cli, desktop_captures):
         )
 
     def edit(label, value):
-        ui.click_control(label, button=False)
+        def focus_field():
+            for node in ui.a11y.find_all(ui.tree, label):
+                if not ui.a11y.has_state(node, 7):  # ATSPI_STATE_EDITABLE
+                    continue
+                if ui.a11y.center(node, button=False):
+                    reply = ui.a11y.call(node, "org.a11y.atspi.Component.GrabFocus")
+                    if "boolean true" in reply:
+                        return node
+            return None
+
+        # A successful request queues focus. Wait for that field before typing.
+        field = until(f"focus request for {label}", focus_field)
+        until(f"keyboard focus on {label}", lambda: ui.a11y.focused(field))
         ui.key("Control_L", "a")
         ui.type_text(value)
         field_holds(label, value)
@@ -1453,6 +1467,7 @@ def exercise_agent_board(ui, cli, desktop_captures):
     ui.click_control(f"Lead · {lead}")
     ui.click_control("Add existing terminal")
     edit("Name", "reviewer")
+    ui.wait_control(BOARD_COPY["team_and_work_labels"]["add_to_board"])
     ui.key("Return")
     until(
         "goal draft registered the existing terminal",
