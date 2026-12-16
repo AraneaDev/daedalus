@@ -226,6 +226,8 @@ struct DaedalusApp {
     resize_requests: std::collections::HashMap<PaneId, viewport::ResizeRequest>,
     next_resize_ticket: u64,
     clipboard: Option<arboard::Clipboard>,
+    #[cfg(test)]
+    captured_clipboard: Option<String>,
 }
 
 /// Sound is delegated to the desktop and respects the user's system sound settings.
@@ -362,6 +364,8 @@ impl DaedalusApp {
             resize_requests: Default::default(),
             next_resize_ticket: 0,
             clipboard: None,
+            #[cfg(test)]
+            captured_clipboard: None,
         }
     }
 

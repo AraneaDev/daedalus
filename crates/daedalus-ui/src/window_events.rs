@@ -228,6 +228,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                 }
                 self.pointer.cancel_order_drag();
                 self.handle_left_mouse_up();
+                self.handle_right_mouse_up();
                 self.pointer.cancel_gestures();
             }
             WindowEvent::KeyboardInput {
@@ -277,6 +278,19 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     self.handle_left_mouse_down()
                 }
                 ElementState::Released => self.handle_left_mouse_up(),
+            },
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => match state {
+                ElementState::Pressed => {
+                    self.chord = Default::default();
+                    if let Some(metrics) = self.viewport_metrics() {
+                        self.right_click_at(metrics);
+                    }
+                }
+                ElementState::Released => self.handle_right_mouse_up(),
             },
             WindowEvent::MouseWheel { delta, phase, .. } => {
                 if phase == TouchPhase::Started {

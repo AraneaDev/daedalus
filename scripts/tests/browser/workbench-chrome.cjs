@@ -481,7 +481,7 @@ test("Terminal actions share toolbar shortcuts and keyboard navigation", async (
   for (const [label, icon] of [
     ["Find", "search"], ["Older output", "history"], ["Take control of size", "take-size"],
     ["Interrupt process", "interrupt"], ["Copy selection", "copy"], ["Paste clipboard text", "clipboard"],
-    ["Replace agent", "settings"], ["Close terminal", "close"],
+    ["Replace agent", "settings"], ["Send right-click to program", "terminal-actions"], ["Close terminal", "close"],
   ]) {
     const row = action(label);
     assert((await row.boundingBox()).height >= 44);

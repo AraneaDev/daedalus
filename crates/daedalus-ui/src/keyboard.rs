@@ -279,7 +279,7 @@ impl DaedalusApp {
     }
 
     fn copy_mode_key(&mut self, key: &Key, repeat: bool) -> bool {
-        use daedalus_ui::selection::{Selection, copy_position, move_copy_edge};
+        use daedalus_ui::pane_view::CopyAction;
         use winit::keyboard::NamedKey;
         if self.state.image_preview_selected()
             || self.state.agent_board.focused.is_some()
@@ -304,45 +304,141 @@ impl DaedalusApp {
                 return false;
             }
             if !repeat && !pane.displayed_rows().is_empty() {
+                let id = pane.summary.id;
+                self.finish_terminal_mouse(None);
+                let Some(pane) = self.state.panes.get_mut(&id) else {
+                    return true;
+                };
                 pane.begin_copy_mode();
                 self.invalidate_input();
                 self.show_toast("Copy mode · Arrows move · Space anchors · Tab swaps ends · Enter copies · Esc exits", false);
             }
             return true;
         }
+        if let Some(message) = pane.copy_loss()
+            && *key != Key::Named(NamedKey::Escape)
+        {
+            self.show_toast(message, true);
+            return true;
+        }
         let letter = |letter: &str| {
             shortcut && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case(letter))
         };
-        if key == &Key::Named(NamedKey::Escape) {
+        let id = pane.summary.id;
+        let action = if let Some((query, reverse)) = pane.copy_query() {
+            match key {
+                Key::Named(NamedKey::Escape | NamedKey::Enter) => {
+                    let accept = *key == Key::Named(NamedKey::Enter);
+                    let action = pane.finish_copy_query(accept);
+                    self.show_toast("Copy mode", false);
+                    if let Some(action) = action {
+                        self.run_copy_action(id, action);
+                    }
+                    return true;
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    query.pop();
+                }
+                _ if space => query.push(' '),
+                Key::Character(c) if !shortcut => query.push_str(c),
+                _ => {}
+            }
+            let prompt = format!("{}{}", if *reverse { "?" } else { "/" }, query);
+            self.show_toast(prompt, false);
+            return true;
+        } else if key == &Key::Named(NamedKey::Escape) {
             pane.leave_copy_mode();
             self.invalidate_input();
             self.show_toast("Left copy mode", false);
+            return true;
         } else if key == &Key::Named(NamedKey::Enter) || letter("c") {
             if !repeat {
                 self.copy_focused_selection();
             }
-        } else if key == &Key::Named(NamedKey::PageUp) {
-            self.handle_terminal_action(UiAction::ScrollPageUp);
-        } else if key == &Key::Named(NamedKey::PageDown) {
-            self.handle_terminal_action(UiAction::ScrollPageDown);
-        } else if let Some(mut selection) = pane.selection {
-            let rows = pane.displayed_rows();
-            if letter("a") {
-                if let Some(first) = copy_position(rows, 0, 0)
-                    && let Some(last) = copy_position(rows, rows.len() - 1, u16::MAX)
-                {
-                    selection = Selection::new(first, last);
-                }
-            } else if space {
-                selection.anchor = selection.head;
-            } else if key == &Key::Named(NamedKey::Tab) && !repeat {
-                std::mem::swap(&mut selection.anchor, &mut selection.head);
-            } else if let Key::Named(key) = key {
-                selection.head = move_copy_edge(rows, selection.head, *key);
+            return true;
+        } else if letter("a") {
+            CopyAction::All
+        } else if space {
+            CopyAction::Anchor
+        } else {
+            match key {
+                Key::Named(NamedKey::Tab) if !repeat => CopyAction::Swap,
+                Key::Named(
+                    k @ (NamedKey::ArrowUp
+                    | NamedKey::ArrowDown
+                    | NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+                    | NamedKey::Home
+                    | NamedKey::End
+                    | NamedKey::PageUp
+                    | NamedKey::PageDown),
+                ) => CopyAction::Move(*k),
+                Key::Character(c) if !shortcut => match c.as_str() {
+                    "/" | "?" => {
+                        pane.start_copy_query(c == "?");
+                        self.show_toast(c.to_string(), false);
+                        return true;
+                    }
+                    "w" | "b" => CopyAction::Word(c == "b"),
+                    "{" | "}" => CopyAction::Paragraph(c == "{"),
+                    "n" | "N" => CopyAction::Search(c == "N"),
+                    _ => return true,
+                },
+                _ => return true,
             }
-            pane.selection = Some(selection);
-        }
+        };
+        self.run_copy_action(id, action);
         true
+    }
+
+    pub(super) fn run_copy_action(
+        &mut self,
+        id: daedalus_proto::PaneId,
+        action: daedalus_ui::pane_view::CopyAction,
+    ) {
+        let Some(pane) = self.state.panes.get_mut(&id) else {
+            return;
+        };
+        match pane.copy_action(action, self.anchored_scrollback_supported) {
+            Err(message) => {
+                if pane.copy_ticket().is_none() {
+                    pane.take_queued_copy();
+                }
+                self.show_toast(message, true);
+            }
+            Ok(Some(command)) => {
+                if !self.send_command(command) {
+                    self.complete_copy_page(id, Vec::new());
+                }
+            }
+            Ok(None) => {
+                if let Some(navigation) = pane.take_queued_copy()
+                    && navigation == self.state.terminal_navigation()
+                    && self.state.focused_pane_id() == Some(id)
+                    && self.state.active_overlay().is_none()
+                {
+                    self.copy_focused_selection();
+                }
+            }
+        }
+    }
+
+    pub(super) fn complete_copy_page(
+        &mut self,
+        id: daedalus_proto::PaneId,
+        rows: Vec<daedalus_proto::GridRow>,
+    ) {
+        let Some(pane) = self.state.panes.get_mut(&id) else {
+            return;
+        };
+        match pane.accept_copy_page(rows) {
+            Ok(action) => self.run_copy_action(id, action),
+            Err(message) => {
+                pane.take_queued_copy();
+                self.show_toast(message, true);
+            }
+        }
+        self.request_redraw();
     }
 
     pub(super) fn commit_text(&mut self, text: String) {
@@ -353,6 +449,18 @@ impl DaedalusApp {
             }
         }
         if self.state.active_overlay().is_none() && self.agent_board_text(&text) {
+            return;
+        }
+        if self.state.active_overlay().is_none()
+            && let Some((query, reverse)) = self
+                .state
+                .focused_pane_id()
+                .and_then(|id| self.state.panes.get_mut(&id))
+                .and_then(|pane| pane.copy_query())
+        {
+            query.push_str(&text);
+            let prompt = format!("{}{}", if *reverse { "?" } else { "/" }, query);
+            self.show_toast(prompt, false);
             return;
         }
         match self.state.active_overlay() {

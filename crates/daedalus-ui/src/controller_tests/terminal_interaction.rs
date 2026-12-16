@@ -1432,15 +1432,15 @@ fn keyboard_copy_mode_keeps_wrapped_wide_selections_local() {
     pane.viewport_rows[0].cells[0].text = "新".into();
     assert_eq!(selected(&w.app), "界aé!");
     w.app.modifiers = ModifiersState::empty();
-    w.app.state.panes.get_mut(&id).unwrap().scrollback_len = 100;
     press(&mut w.app, KeyCode::PageUp, NamedKey::PageUp);
-    assert!(matches!(w.command(), UiCommand::RequestScrollback {pane_id, ..} if pane_id == id));
-    let pane = w.app.state.panes.get_mut(&id).unwrap();
-    pane.show_anchored_history(100, 4, vec![row(0, &[("Ω", 1)])], None);
-    assert_eq!(selected(&w.app), "Ω");
+    assert_eq!(selected(&w.app), "界");
     press(&mut w.app, KeyCode::PageDown, NamedKey::PageDown);
-    assert_eq!(selected(&w.app), "新");
-    for (seq, generation, alternate_screen) in [(1, 1, false), (2, 1, true)] {
+    assert_eq!(selected(&w.app), "界aé");
+    w.app.captured_clipboard = Some("original".into());
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    pane.summary.cols = 24;
+    pane.summary.rows = 2;
+    for (seq, generation, alternate_screen) in [(1, 1, false), (2, 1, true), (3, 1, false)] {
         let pane = w.app.state.panes.get_mut(&id).unwrap();
         pane.apply_delta(daedalus_proto::GridDelta {
             terminal_modes: daedalus_proto::TerminalModes {
@@ -1459,7 +1459,12 @@ fn keyboard_copy_mode_keeps_wrapped_wide_selections_local() {
             dirty_rows: vec![row(0, &[("Q", 1)])],
         });
         assert!(pane.in_copy_mode());
-        assert_eq!(selected(&w.app), "Q");
+        assert!(pane.selection.is_none());
+        assert!(pane.selected_text().is_err());
+        press(&mut w.app, KeyCode::ArrowRight, NamedKey::ArrowRight);
+        press(&mut w.app, KeyCode::Enter, NamedKey::Enter);
+        assert!(w.app.state.panes[&id].selection.is_none());
+        assert_eq!(w.app.captured_clipboard.as_deref(), Some("original"));
         w.app.commit_text("hidden".into());
     }
     w.app.modifiers = ModifiersState::empty();
@@ -1471,7 +1476,7 @@ fn keyboard_copy_mode_keeps_wrapped_wide_selections_local() {
 }
 
 #[test]
-fn keyboard_copy_mode_clips_to_the_local_pane_after_resize() {
+fn keyboard_copy_mode_preserves_full_range_after_resize() {
     use daedalus_proto::{Cell, GridRow};
     use daedalus_ui::selection::extract_selected_text;
     use winit::keyboard::KeyCode;
@@ -1501,7 +1506,7 @@ fn keyboard_copy_mode_clips_to_the_local_pane_after_resize() {
     pane.cursor.col = 4;
     pane.set_rendered_size(3, 2);
     pane.begin_copy_mode();
-    assert_eq!(pane.selection.unwrap().head.col, 2);
+    assert_eq!(pane.selection.unwrap().head.col, 4);
     w.app.modifiers = ModifiersState::CONTROL;
     w.app.key_pressed(
         KeyCode::KeyA.into(),
@@ -1512,11 +1517,26 @@ fn keyboard_copy_mode_clips_to_the_local_pane_after_resize() {
     let pane = w.app.state.panes.get_mut(&id).unwrap();
     assert_eq!(
         extract_selected_text(pane.displayed_rows(), &pane.selection.unwrap()),
-        "abc\nabc"
+        "abcdeabcde"
     );
     pane.set_rendered_size(2, 1);
-    assert_eq!(pane.selection.unwrap().head.abs_row, 0);
-    assert_eq!(pane.selection.unwrap().head.col, 1);
+    assert_eq!(pane.selection.unwrap().head.abs_row, 1);
+    assert_eq!(pane.selection.unwrap().head.col, 4);
+    assert_eq!(pane.selected_text().unwrap(), "abcdeabcde");
+    pane.apply_delta(daedalus_proto::GridDelta {
+        pane_id: id,
+        seq: 1,
+        cols: 2,
+        rows: 1,
+        history_generation: 1,
+        terminal_modes: Default::default(),
+        cursor: Default::default(),
+        activity: None,
+        insight: None,
+        scrollback_len: Some(0),
+        dirty_rows: vec![],
+    });
+    assert_eq!(pane.selected_text().unwrap(), "abcdeabcde");
 }
 
 #[test]
@@ -1585,4 +1605,147 @@ cell_width=0.9
     std::fs::write(&path, "").unwrap();
     w.app.read_personalization(false);
     assert_eq!(w.app.ui_config.font_family, None);
+}
+
+#[test]
+fn copy_history_range() {
+    use daedalus_proto::{Cell, GridRow};
+    use daedalus_ui::bridge::AnchoredScrollback;
+    use winit::keyboard::KeyCode;
+    let mut w = Workbench::new();
+    let ws = workspace("History");
+    let id = ws.panes[0].id;
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.anchored_scrollback_supported = true;
+    let row = |abs_row: u64, text: &str, wraps| GridRow {
+        images: vec![],
+        links: vec![],
+        abs_row,
+        row_index: (abs_row % 2) as u16,
+        wraps,
+        wrap_column: None,
+        cells: text
+            .chars()
+            .flat_map(|ch| {
+                let wide = ch == '界';
+                let cell = Cell {
+                    text: ch.to_string(),
+                    width: if wide { 2 } else { 1 },
+                    ..Default::default()
+                };
+                std::iter::once(cell).chain(wide.then(|| Cell {
+                    width: 0,
+                    ..Default::default()
+                }))
+            })
+            .collect(),
+    };
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    pane.viewport_rows = vec![row(10, "界 two", false), row(11, "end", false)];
+    pane.set_rendered_size(10, 2);
+    pane.scrollback_len = 4;
+    pane.begin_copy_mode();
+    let press =
+        |w: &mut Workbench, code: KeyCode, key| w.app.key_pressed(code.into(), &key, None, false);
+    let character = |w: &mut Workbench, c: &str| press(w, KeyCode::KeyX, Key::Character(c.into()));
+    let respond = |w: &mut Workbench, rows| {
+        let UiCommand::RequestScrollbackAt { ticket, .. } = w.command() else {
+            panic!()
+        };
+        w.app.handle_daemon_event(UiEvent::ScrollbackAt {
+            pane_id: id,
+            ticket,
+            result: Ok(AnchoredScrollback {
+                history_generation: 0,
+                total_scrollback: 5,
+                offset_from_bottom: Some(1),
+                page: None,
+                rows,
+            }),
+        });
+    };
+    press(&mut w, KeyCode::PageUp, Key::Named(NamedKey::PageUp));
+    w.app.state.panes.get_mut(&id).unwrap().viewport_rows[0] = row(12, "new", false);
+    respond(
+        &mut w,
+        vec![
+            row(8, "one", false),
+            row(9, "a", true),
+            row(10, "界 two", false),
+        ],
+    );
+    let selected = |w: &Workbench| w.app.state.panes[&id].selected_text().unwrap();
+    assert_eq!(selected(&w), "one\na界");
+    w.app
+        .state
+        .panes
+        .get_mut(&id)
+        .unwrap()
+        .set_rendered_size(3, 1);
+    character(&mut w, "?");
+    w.app.commit_text("a界".into());
+    press(&mut w, KeyCode::Enter, Key::Named(NamedKey::Enter));
+    respond(
+        &mut w,
+        vec![
+            row(6, "a界", false),
+            row(7, "", false),
+            row(8, "one", false),
+        ],
+    );
+    assert_eq!(selected(&w), "a界\n\none\na界");
+    character(&mut w, "N");
+    assert_eq!(selected(&w), "a界");
+    character(&mut w, "b");
+    assert_eq!(selected(&w), "one\na界");
+    character(&mut w, "{");
+    assert_eq!(selected(&w), "a界\n\none\na界");
+    character(&mut w, "}");
+    assert_eq!(selected(&w), "one\na界");
+    w.app.modifiers = ModifiersState::CONTROL;
+    character(&mut w, "a");
+    assert_eq!(selected(&w), "a界\n\none\na界 two\nend");
+    w.app.captured_clipboard = Some(String::new());
+    character(&mut w, "c");
+    assert_eq!(
+        w.app.captured_clipboard.as_deref(),
+        Some("a界\n\none\na界 two\nend")
+    );
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    pane.scrollback_len = 1;
+    pane.begin_copy_mode();
+    character(&mut w, "a");
+    press(&mut w, KeyCode::Enter, Key::Named(NamedKey::Enter));
+    respond(&mut w, vec![row(9, "older", false), row(12, "new", false)]);
+    assert_eq!(w.app.captured_clipboard.as_deref(), Some("older\nnew\nend"));
+    for cancel in [false, true] {
+        let pane = w.app.state.panes.get_mut(&id).unwrap();
+        pane.begin_copy_mode();
+        character(&mut w, "a");
+        character(&mut w, "c");
+        if cancel {
+            press(&mut w, KeyCode::Escape, Key::Named(NamedKey::Escape));
+        } else {
+            w.app.state.advance_terminal_navigation();
+        }
+        respond(
+            &mut w,
+            vec![row(9, "cancelled", false), row(12, "new", false)],
+        );
+        assert_eq!(w.app.captured_clipboard.as_deref(), Some("older\nnew\nend"));
+    }
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    pane.begin_copy_mode();
+    character(&mut w, "a");
+    respond(&mut w, vec![]);
+    assert!(
+        matches!(&w.app.state.toast.current,Some((message,true,_)) if message.contains("no longer available"))
+    );
+    let pane = w.app.state.panes.get_mut(&id).unwrap();
+    pane.terminal_modes.alternate_screen = true;
+    pane.viewport_rows = vec![row(30, "other", false)];
+    pane.begin_copy_mode();
+    character(&mut w, "a");
+    assert_eq!(selected(&w), "other");
+    assert!(w.idle());
 }

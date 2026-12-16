@@ -137,6 +137,8 @@ pub enum TerminalMenuAction {
     AgentPresets,
     ReplaceAgent,
     InspectFailure,
+    RightClickProgram,
+    RightClickMenu,
     Close,
 }
 
@@ -150,6 +152,8 @@ impl TerminalMenuAction {
             Self::PasteImage => "Paste PNG path…",
             Self::AgentPresets => "Agent presets",
             Self::ReplaceAgent => "Replace agent",
+            Self::RightClickProgram => "Send right-click to program",
+            Self::RightClickMenu => "Open menu on right-click",
             Self::InspectFailure => "Inspect runner failure",
             Self::Close => "Close terminal",
         }

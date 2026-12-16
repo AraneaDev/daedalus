@@ -5,7 +5,6 @@ use daedalus_ui::{
     input::{TerminalCloseAction, UiAction},
     layout::TerminalTool,
     links::{browser_link_at, detect_link_in_row, workspace_png_at},
-    selection::extract_selected_text,
     state::{ConnectionState, SessionAction, TerminalMenuAction},
 };
 use tracing::warn;
@@ -70,6 +69,14 @@ impl DaedalusApp {
                     && pane.summary.role == PaneRole::Runner
                     && pane.summary.has_failure_trace,
             ),
+            (
+                if self.preferences.right_click_program(id) {
+                    RightClickMenu
+                } else {
+                    RightClickProgram
+                },
+                true,
+            ),
             (Close, self.state.can_close_terminal(id)),
         ]
         .into_iter()
@@ -131,6 +138,17 @@ impl DaedalusApp {
                     self.show_toast("Reconnect to inspect failed runs.", true);
                 }
             }
+            RightClickProgram | RightClickMenu => {
+                let program = action == RightClickProgram;
+                if let Err(error) = self.preferences.save_right_click_program(pane, program) {
+                    self.show_toast(
+                        format!("Could not save right-click preference: {error}"),
+                        true,
+                    );
+                } else if program {
+                    self.show_toast("Shift + right-click opens Terminal actions.", false);
+                }
+            }
             Close => self.open_terminal_close(pane),
         }
     }
@@ -159,15 +177,19 @@ impl DaedalusApp {
         let Some(pane_id) = self.state.focused_pane_id() else {
             return;
         };
-        let selected_text = self.state.panes.get(&pane_id).and_then(|pane| {
-            let sel = pane.selection?;
-            let text = extract_selected_text(pane.displayed_rows(), &sel);
-            (!text.is_empty()).then_some(text)
-        });
-        let Some(text) = selected_text else {
+        let navigation = self.state.terminal_navigation();
+        let Some(pane) = self.state.panes.get_mut(&pane_id) else {
             return;
         };
-
+        if pane.queue_copy_if_loading(navigation) {
+            self.show_toast("Loading selection from history…", false);
+            return;
+        }
+        let text = match pane.selected_text() {
+            Ok(text) if !text.is_empty() => text,
+            Err(message) => return self.show_toast(message, true),
+            _ => return,
+        };
         match self.write_clipboard_text(text) {
             Ok(()) => self.show_toast("Copied selection to clipboard", false),
             Err(err) => self.show_toast(err, true),
@@ -389,6 +411,11 @@ impl DaedalusApp {
                     return;
                 };
                 let older = action == UiAction::ScrollPageUp;
+                if pane.in_copy_mode() {
+                    let page = pane.history_page_rows() as isize;
+                    self.scroll_pane(pane_id, if older { page } else { -page }, None);
+                    return;
+                }
                 if let Some(offset) = pane.history_page_target(older) {
                     self.cancel_manual_history_anchors(pane_id);
                     if let Some(pane) = self.state.panes.get_mut(&pane_id) {
@@ -406,6 +433,10 @@ impl DaedalusApp {
                 if let Some(pane_id) = self.state.focused_pane_id() {
                     self.cancel_manual_history_anchors(pane_id);
                     if let Some(pane) = self.state.panes.get_mut(&pane_id) {
+                        if pane.in_copy_mode() {
+                            self.scroll_pane(pane_id, isize::MIN, None);
+                            return;
+                        }
                         pane.reset_scroll();
                     }
                 }
