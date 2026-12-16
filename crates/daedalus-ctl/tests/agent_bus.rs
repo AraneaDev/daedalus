@@ -817,6 +817,11 @@ async fn dae_short_forms_resolve_the_workspace_and_participant_from_the_pane() {
         stdout(run(&lead, &["send", "builder", "hello"]).await.unwrap()),
         "Sent to builder."
     );
+    // Already queued messages wake the wait without acknowledging them.
+    assert_eq!(
+        stdout(run(&builder, &["inbox", "--wait", "2"]).await.unwrap()),
+        "lead: hello"
+    );
     assert_eq!(
         stdout(run(&builder, &["inbox"]).await.unwrap()),
         "lead: hello"
@@ -1249,17 +1254,25 @@ async fn helper_wait_watches_the_original_group_and_reports_unfinished_members()
         stop_with_parent: false,
         status: "running".into(),
     };
-    for wait in ["5", "1"] {
+    for (wait, mode) in [
+        ("5", "all"),
+        ("1", "timeout"),
+        ("5", "first"),
+        ("5", "cancel"),
+    ] {
         let mut group = vec![member("first"), member("second")];
-        let client = agent(
-            &listener.local_endpoint(),
-            &workspace.to_string(),
-            &["helpers", "--wait", wait, "--json"],
-        )
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+        let mut args = vec!["helpers", "--wait", wait, "--json"];
+        let parent_id = parent.0.to_string();
+        if mode == "first" {
+            args.extend(["--first", "--report", "completed"]);
+        } else if mode == "cancel" {
+            args.extend(["--parent", &parent_id]);
+        }
+        let client = agent(&listener.local_endpoint(), &workspace.to_string(), &args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         let reply = tokio::time::timeout(Duration::from_secs(12), async {
             let mut stream = listener.accept().await.unwrap();
             let cursor = EventCursor {
@@ -1268,6 +1281,25 @@ async fn helper_wait_watches_the_original_group_and_reports_unfinished_members()
             };
             let mut reads = 0;
             while let Some(call) = read_frame::<_, Request>(&mut stream).await.unwrap() {
+                if matches!(&call.payload, ClientMessage::AgentBus {
+                    workspace_id, request: daedalus_proto::agent_bus::Request::List,
+                } if *workspace_id == workspace)
+                {
+                    assert_eq!(mode, "cancel");
+                    write_frame(
+                        &mut stream,
+                        &ServerMessage::Response {
+                            id: call.id,
+                            result: Ok(ResponsePayload::AgentBus(Reply::Members {
+                                participants: Vec::new(),
+                                orchestrator: None,
+                            })),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    continue;
+                }
                 let ClientMessage::ExecuteActionV2(call_data) = call.payload else {
                     panic!()
                 };
@@ -1309,11 +1341,20 @@ async fn helper_wait_watches_the_original_group_and_reports_unfinished_members()
         .unwrap();
         assert_eq!(
             reply.status.success(),
-            wait == "5",
+            matches!(mode, "all" | "first"),
             "{}",
             String::from_utf8_lossy(&reply.stderr)
         );
+        if mode == "cancel" {
+            assert!(String::from_utf8_lossy(&reply.stderr).contains("wait cancelled"));
+            continue;
+        }
         let result: Vec<HelperLink> = serde_json::from_slice(&reply.stdout).unwrap();
+        if mode == "first" {
+            assert_eq!(result, group[..1]);
+            assert_eq!(group[1].status, "attention");
+            continue;
+        }
         assert_eq!(result, group[..2]);
         assert_eq!(
             result[1].status,

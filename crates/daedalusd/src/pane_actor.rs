@@ -102,6 +102,18 @@ fn pane_is_live(status: PaneStatus, observed_exit: bool) -> bool {
 
 #[derive(Debug)]
 enum PaneCmd {
+    GuardedInput {
+        turn: Uuid,
+        expected: AgentState,
+        text: String,
+        keys: Vec<String>,
+        reply: oneshot::Sender<Result<(), ProtoError>>,
+    },
+    AgentTurn {
+        turn: Uuid,
+        acknowledge: bool,
+        reply: oneshot::Sender<Result<bool, ProtoError>>,
+    },
     SendInput {
         data: Vec<u8>,
         reply: oneshot::Sender<Result<(), ProtoError>>,
@@ -202,6 +214,7 @@ fn read_pty_output(reader: &mut impl Read, tx: mpsc::Sender<PtyOutput>) {
 }
 
 struct WriteRequest {
+    written: Option<Arc<std::sync::atomic::AtomicBool>>,
     data: Vec<u8>,
     reply: oneshot::Sender<Result<(), ProtoError>>,
 }
@@ -209,7 +222,7 @@ struct WriteRequest {
 /// When a pane last took input from a client and last produced output.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PaneActivity {
-    /// Last input from a person or client. Daemon pastes made with `paste_unattended` do not count.
+    /// Last input from a person or client. Daemon pastes do not count.
     pub last_input: Option<Instant>,
     pub last_output: Option<Instant>,
     /// Unix milliseconds of the last output, refreshed at most every `OUTPUT_WALL_THROTTLE_MS`.
@@ -360,11 +373,19 @@ impl PaneHandle {
         let writer_handle = std::thread::Builder::new()
             .name(format!("pty-writer-{}", pane_id.short()))
             .spawn(move || {
-                while let Some(WriteRequest { data, reply }) = write_rx.blocking_recv() {
+                while let Some(WriteRequest {
+                    data,
+                    reply,
+                    written,
+                }) = write_rx.blocking_recv()
+                {
                     let res = writer
                         .write_all(&data)
                         .and_then(|_| writer.flush())
                         .map_err(|e| ProtoError::IoError(e.to_string()));
+                    if let Some(written) = written {
+                        written.store(res.is_ok(), std::sync::atomic::Ordering::Release);
+                    }
                     let _ = reply.send(res);
                 }
                 drop(writer);
@@ -544,9 +565,54 @@ impl PaneHandle {
         self.paste_input(data, true, true).await
     }
 
-    /// Pastes and submits like `paste_and_submit`, without counting as input from a client.
-    pub(crate) async fn paste_unattended(&self, data: Vec<u8>) -> Result<(), ProtoError> {
-        self.paste_input(data, true, false).await
+    pub(crate) async fn guarded_prompt(&self, text: String) -> Result<Uuid, ProtoError> {
+        self.guarded_input(AgentState::Idle, text, vec![], false)
+            .await
+    }
+
+    pub(crate) async fn guarded_input(
+        &self,
+        expected: AgentState,
+        text: String,
+        keys: Vec<String>,
+        expand_turn: bool,
+    ) -> Result<Uuid, ProtoError> {
+        let turn = Uuid::new_v4();
+        let text = if expand_turn && text.len() <= 65536 {
+            text.replace("{{turn_id}}", &turn.to_string())
+        } else {
+            text
+        };
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::GuardedInput {
+                turn,
+                expected,
+                text,
+                keys,
+                reply,
+            })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))??;
+        Ok(turn)
+    }
+
+    pub(crate) async fn agent_turn(
+        &self,
+        turn: Uuid,
+        acknowledge: bool,
+    ) -> Result<bool, ProtoError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::AgentTurn {
+                turn,
+                acknowledge,
+                reply,
+            })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?
     }
 
     async fn paste_input(

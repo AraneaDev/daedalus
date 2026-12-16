@@ -628,6 +628,9 @@ impl Registry {
                 }
                 ws.recovery.update_task_pane(old, Some(pane_id));
             }
+            if let Some(old) = &recovery {
+                ws.recovery.recover_rules(old.id, pane_id);
+            }
             let previous = old_pane_id.and_then(|old| {
                 ws.pane_ids.retain(|id| *id != old);
                 if recovery.is_none() {

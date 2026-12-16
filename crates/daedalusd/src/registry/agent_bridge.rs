@@ -271,7 +271,7 @@ impl Registry {
 }
 
 /// The agent client (`claude`, `codex`, `agy`) a pane was launched as, never `shell`.
-fn agent_client(launch_preset: Option<&str>) -> Option<&'static str> {
+pub(super) fn agent_client(launch_preset: Option<&str>) -> Option<&'static str> {
     launch_preset
         .and_then(canonical_agent_preset)
         .filter(|preset| *preset != DefaultAgent::Shell.id())

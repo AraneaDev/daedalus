@@ -27,6 +27,20 @@ async fn typed_automation_forwards_one_failure_across_reconnect_and_respects_dis
     .id;
     let other = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
     daemon.wait_for_text(agent, "READY").await;
+    // Printing READY marks the agent as active until the detector observes quiet.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !daemon
+            .state(workspace_id)
+            .await
+            .panes
+            .iter()
+            .any(|pane| pane.id == agent && pane.agent_state == Some(AgentState::Idle))
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("agent never reached idle before the failure");
     let status = || Action::AutomationStatus { workspace_id };
     for enabled in [true, false] {
         let runner = spawned(
@@ -39,6 +53,7 @@ async fn typed_automation_forwards_one_failure_across_reconnect_and_respects_dis
         )
         .id;
         let mut rule = AutomationRule {
+            saved: None,
             id: Uuid::new_v4(),
             source: runner,
             trigger: "runner_failed".into(),
@@ -121,5 +136,50 @@ async fn typed_automation_forwards_one_failure_across_reconnect_and_respects_dis
             assert_eq!(matches.len(), expected, "{query}");
         }
     }
+    daemon.finish().await;
+}
+
+#[tokio::test]
+async fn typed_saved_rules_are_hidden_from_legacy_readers() {
+    let mut daemon = TypedFixture::start().await;
+    daemon.evidence_scenario = Some("typed_saved_rules_are_hidden_from_legacy_readers");
+    let workspace_id = daemon.workspace().await;
+    let source = daemon.spawn(workspace_id, PaneRole::Runner).await.id;
+    let rule = AutomationRule {
+        id: Uuid::new_v4(),
+        source,
+        trigger: "runner_failed".into(),
+        action: "record".into(),
+        target: None,
+        enabled: true,
+        saved: Some(daedalus_proto::actions_v2::SavedScope {
+            provider: None,
+            condition: "always".into(),
+        }),
+    };
+    daemon
+        .action(Action::AutomationRule {
+            workspace_id,
+            rule: rule.clone(),
+        })
+        .await
+        .unwrap();
+    let ActionValue::Automation(legacy) = daemon
+        .action(Action::AutomationStatus { workspace_id })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(!legacy.saving_available && legacy.rules.is_empty());
+    let ActionValue::Automation(saved) = daemon
+        .action(Action::AutomationSaved { workspace_id })
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(saved.saving_available);
+    assert_eq!(saved.rules, [rule]);
     daemon.finish().await;
 }

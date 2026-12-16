@@ -1,7 +1,7 @@
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 
 const knownReads = new Set([
-  "automation.status", "recovery.list", "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
+  "automation.saved", "automation.status", "recovery.list", "workspace.list", "workspace.state", "workspace.inspect", "workspace.recent", "session.inspect",
   "client.sessions.list", "client.request.status",
   "worktree.list", "setup.inspect",
   "terminal.records",
@@ -9,7 +9,7 @@ const knownReads = new Set([
   "terminal.failure_trace", "terminal.preview_image", "files.list", "files.preview", "changes.list", "changes.diff",
   "settings.get", "widget.preview", "widget.results", "widget.template.list", "widget.template.decode", "widget.template.encode",
   "sharing.preview_import", "sharing.resolve_import", "sharing.export", "sharing.preview_creation", "sharing.repo_status",
-  "agent.list", "agent.board", "agent.inbox", "agent.timeline", "agent.plan.get", "workspace.activity", "team.worktrees", "team.shapes",
+  "agent.list", "agent.board", "agent.inbox", "agent.peek_inbox", "agent.timeline", "agent.plan.get", "workspace.activity", "team.worktrees", "team.shapes",
 ]);
 
 // Requests to the daemon. `reconcile(epoch, connection)` reads the daemon back after an

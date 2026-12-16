@@ -600,6 +600,7 @@ fn build_workspace_record(
         stopped: entry.stopped,
         relaunch_assignments: entry.relaunch_assignments.clone(),
         automation: Default::default(),
+        automation_started: std::time::Instant::now(),
         lifecycle: Default::default(),
         widget_commands: Default::default(),
         journal: Journal::default(),

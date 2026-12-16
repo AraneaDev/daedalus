@@ -15,6 +15,8 @@ pub struct Recovery {
     // Prevent late exit observations from bringing back removed or evicted rows.
     #[serde(skip)]
     pub(crate) observed_exits: std::collections::HashSet<PaneId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) rules: Vec<daedalus_proto::actions_v2::AutomationRule>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) trees: daedalus_proto::task_tree::Trees,
     #[serde(default, skip_serializing_if = "empty_tasks")]
@@ -35,11 +37,23 @@ fn empty_tasks(tasks: &daedalus_proto::actions_v2::TerminalTasks) -> bool {
 
 impl Recovery {
     pub(crate) fn empty(&self) -> bool {
-        !self.history_enabled
+        self.rules.is_empty()
+            && !self.history_enabled
             && self.trees.is_empty()
             && self.panes.is_empty()
             && empty_records(&self.records)
             && empty_tasks(&self.tasks)
+    }
+
+    pub(crate) fn recover_rules(&mut self, old: PaneId, new: PaneId) {
+        for rule in &mut self.rules {
+            if rule.source == old {
+                rule.source = new;
+            }
+            if rule.target == Some(old) {
+                rule.target = Some(new);
+            }
+        }
     }
 
     pub(crate) fn remove(&mut self, id: PaneId) {

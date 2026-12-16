@@ -369,6 +369,7 @@ fn description(kind: ActionKind) -> &'static str {
         RecoveryDiscard => "Forget a dormant terminal and its history (person only)",
         RecoveryHistory => "Enable or disable workspace history recording (person only)",
         RecoveryClear => "Clear saved terminal history for the workspace (person only)",
+        AutomationSaved => "Preview saved and live workspace rules, outcomes and helpers",
         AutomationStatus => "Read live workspace rules, outcomes and approved helpers",
         AutomationRule => "Set or disable a built-in automation rule for specific terminals",
         AutomationLifetime => "Choose whether an approved helper stops when its parent exits",
@@ -445,6 +446,7 @@ fn description(kind: ActionKind) -> &'static str {
         AgentFinish => "Report an outcome for a claimed task",
         AgentCancel => "Cancel a task",
         AgentSend => "Send a message to a participant",
+        AgentPeekInbox => "Preview unread messages for an online participant",
         AgentInbox => "Read a participant's tasks and messages",
         AgentTimeline => "Read board events from a sequence cursor",
         AgentSetNudges => "Turn idle nudges on or off for a participant",
@@ -607,7 +609,7 @@ fn output(kind: ActionKind) -> Value {
                     "description": "RGBA bytes in row order, four bytes per pixel."}
             })),
         ),
-        AutomationStatus | AutomationRule | AutomationLifetime => {
+        AutomationSaved | AutomationStatus | AutomationRule | AutomationLifetime => {
             result("automation", super::AutomationState::reply_shape())
         }
         TerminalRecords | TerminalSaveRecords => {
@@ -678,7 +680,7 @@ fn output(kind: ActionKind) -> Value {
         AgentDispatch | AgentDispatchChecked => agent_bus(ReplyShape::DispatchDecision),
         AgentApprove => agent_bus(ReplyShape::Dispatched),
         AgentClaim => agent_bus(ReplyShape::Claimed),
-        AgentInbox | AgentReadInbox => agent_bus(ReplyShape::Inbox),
+        AgentPeekInbox | AgentInbox | AgentReadInbox => agent_bus(ReplyShape::Inbox),
         AgentTimeline => agent_bus(ReplyShape::Timeline),
         AgentJoin
         | AgentLeave

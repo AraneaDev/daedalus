@@ -51,6 +51,7 @@ async fn fixture() -> (
         registry,
         id,
         AutomationRule {
+            saved: None,
             id: Uuid::new_v4(),
             source: runner.id,
             trigger: "runner_failed".into(),
@@ -114,7 +115,7 @@ async fn one_live_failure_pastes_once_and_waits_for_enter() {
     })
     .await
     .unwrap();
-    assert!(agent.paste_unattended(b"nudge".to_vec()).await.is_err());
+    assert!(agent.guarded_prompt("nudge".into()).await.is_err());
     assert!(!file.exists());
     agent.send_input(vec![13]).await.unwrap();
     timeout(Duration::from_secs(5), async {
@@ -268,7 +269,7 @@ async fn waiting_for_approval_blocks_automatic_paste() {
         .unwrap();
     let state = wait_for_report(&registry, id).await;
     assert!(state.reports[0].message.contains("needs a reply"));
-    assert!(agent.paste_unattended(b"nudge".to_vec()).await.is_err());
+    assert!(agent.guarded_prompt("nudge".into()).await.is_err());
     assert_eq!(
         agent.summary().await.unwrap().agent_state,
         Some(AgentState::WaitingForApproval)
@@ -464,12 +465,12 @@ async fn blocked_program_prevents_unattended_submission_even_with_an_idle_detect
         .unwrap()
         .unwrap();
     assert!(!view.idle);
-    assert!(agent.paste_unattended(b"nudge".to_vec()).await.is_err());
+    assert!(agent.guarded_prompt("nudge".into()).await.is_err());
     agent
         .set_agent_state_tracked(AgentState::Idle)
         .await
         .unwrap();
-    assert!(agent.paste_unattended(b"nudge".to_vec()).await.is_err());
+    assert!(agent.guarded_prompt("nudge".into()).await.is_err());
     registry.close_all().await;
 }
 
@@ -505,4 +506,148 @@ async fn overflow_warns_enabled_rules_and_survives_the_next_success() {
     let message = &registry.automation_status(id).await.unwrap().reports[0].message;
     assert!(message.contains("Recorded done") && message.contains("missed"));
     registry.close_all().await;
+}
+
+#[tokio::test]
+async fn saved_rules_follow_only_explicit_recovery_and_deduplicate_replay() {
+    use crate::persistence::StateStore;
+    use crate::registry::panes::{PaneInstallKind, PaneLaunch};
+    use daedalus_proto::actions_v2::SavedScope;
+    let dir = tempfile::tempdir().unwrap();
+    let registry = || {
+        Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            tokio::sync::broadcast::channel(16).0,
+            Some(StateStore::new(dir.path().join("private/state.json"))),
+        )
+    };
+    let first = registry();
+    let id = first
+        .create_workspace("Rules".into(), dir.path().into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    let runner = first
+        .spawn_pane(id, PaneRole::Runner, None, None, 80, 24, Default::default())
+        .await
+        .unwrap()
+        .id;
+    let agent = || {
+        let mut launch = PaneLaunch::new(
+            id,
+            PaneRole::Agent,
+            Some(vec!["/bin/cat".into()]),
+            120,
+            24,
+            PaneInstallKind::Extra,
+        );
+        launch.preset = Some("codex");
+        launch
+    };
+    let original = first.install_pane(agent()).await.unwrap().id;
+    let mut rule = AutomationRule {
+        id: Uuid::new_v4(),
+        source: runner,
+        target: Some(original),
+        action: "submit_failure".into(),
+        trigger: "runner_failed".into(),
+        enabled: true,
+        saved: Some(SavedScope {
+            provider: Some("claude".into()),
+            condition: "idle_empty".into(),
+        }),
+    };
+    assert!(first.set_automation_rule(id, rule.clone()).await.is_err());
+    rule.saved.as_mut().unwrap().provider = Some("codex".into());
+    first.set_automation_rule(id, rule.clone()).await.unwrap();
+    first.close_all().await;
+    let second = registry();
+    second.restore_persisted_workspaces().await.unwrap();
+    assert_eq!(
+        second.saved_automation_status(id).await.unwrap().rules,
+        [rule.clone()]
+    );
+    let source = second
+        .recovery_open(id, runner, false, 80, 24)
+        .await
+        .unwrap()
+        .id;
+    let trace = FailureTrace {
+        pane_id: source,
+        command: None,
+        exit_code: 17,
+        cwd: None,
+        output: "TEST_MARKER".into(),
+        captured_at_ms: 42,
+        git_branch: None,
+        git_diff_stat: None,
+        runner_assignment: None,
+    };
+    let other = second.install_pane(agent()).await.unwrap().id;
+    second
+        .run_rules(Instant::now(), source, "runner_failed", Some(&trace))
+        .await;
+    let stale = second.saved_automation_status(id).await.unwrap();
+    assert!(stale.reports[0].message.contains("unavailable"));
+    assert!(
+        second
+            .get_pane(other)
+            .await
+            .unwrap()
+            .search("TEST_MARKER".into(), true)
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
+
+    // Simulate an explicit resume using a fake client, independent of installed CLIs.
+    let mut launch = agent();
+    launch.recovery = second.workspaces.read().await[&id]
+        .recovery
+        .panes
+        .iter()
+        .find(|p| p.id == original)
+        .cloned();
+    let target = second
+        .commit_recovery_launch(launch, original)
+        .await
+        .unwrap()
+        .id;
+    let at = Instant::now();
+    second
+        .run_rules(at, source, "runner_failed", Some(&trace))
+        .await;
+    let sent = second.saved_automation_status(id).await.unwrap();
+    assert_eq!(sent.reports.len(), 1);
+    assert!(
+        sent.reports[0].message.contains("Submitted failure"),
+        "{sent:?}"
+    );
+    second
+        .run_rules(at, source, "runner_failed", Some(&trace))
+        .await;
+    second
+        .run_rules(Instant::now(), source, "runner_failed", Some(&trace))
+        .await;
+    second.run_rules(Instant::now(), target, "done", None).await;
+    assert_eq!(second.saved_automation_status(id).await.unwrap(), sent);
+    rule.source = source;
+    rule.target = Some(target);
+    rule.enabled = false;
+    second.set_automation_rule(id, rule.clone()).await.unwrap();
+    second
+        .run_rules(Instant::now(), source, "runner_failed", Some(&trace))
+        .await;
+    assert_eq!(
+        second.saved_automation_status(id).await.unwrap().reports,
+        sent.reports
+    );
+    second.close_all().await;
+    let third = registry();
+    third.restore_persisted_workspaces().await.unwrap();
+    let disabled = third.saved_automation_status(id).await.unwrap();
+    assert_eq!(disabled.rules, [rule]);
+    assert!(disabled.reports.is_empty());
 }

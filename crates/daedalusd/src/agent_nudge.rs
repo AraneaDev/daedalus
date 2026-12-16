@@ -4,6 +4,7 @@
 //! paste where, given what each participant's pane looks like right now. The tokio side lives in
 //! [`runner`].
 
+pub(crate) mod guard;
 pub(crate) mod runner;
 
 use daedalus_proto::agent_bus::{Board, Event, EventKind, Outcome, PERSON, TEAM};

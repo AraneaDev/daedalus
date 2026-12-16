@@ -213,6 +213,7 @@ define_actions! {
     RecoveryDiscard { workspace_id: WorkspaceId, pane_id: PaneId } => "recovery.discard", true;
     RecoveryHistory { workspace_id: WorkspaceId, enabled: bool } => "recovery.history", true;
     RecoveryClear { workspace_id: WorkspaceId } => "recovery.clear", true;
+    AutomationSaved { workspace_id: WorkspaceId } => "automation.saved", false;
     AutomationStatus { workspace_id: WorkspaceId } => "automation.status", false;
     AutomationRule { workspace_id: WorkspaceId, rule: AutomationRule } => "automation.rule", true;
     AutomationLifetime { workspace_id: WorkspaceId, helper: PaneId, stop_with_parent: bool } => "automation.lifetime", true;
@@ -285,6 +286,7 @@ define_actions! {
     AgentFinish { workspace_id: WorkspaceId, name: String, task: Uuid, outcome: Outcome, result: String } => "agent.finish", true;
     AgentCancel { workspace_id: WorkspaceId, from: String, task: Uuid } => "agent.cancel", true;
     AgentSend { workspace_id: WorkspaceId, from: String, to: String, text: String } => "agent.send", true;
+    AgentPeekInbox { workspace_id: WorkspaceId, pane: PaneId } => "agent.peek_inbox", false;
     AgentInbox { workspace_id: WorkspaceId, name: String, after: u64 } => "agent.inbox", false;
     AgentTimeline { workspace_id: WorkspaceId, after: u64 } => "agent.timeline", false;
     AgentSetNudges { workspace_id: WorkspaceId, name: String, enabled: bool } => "agent.set_nudges", true;
@@ -501,7 +503,16 @@ pub struct TerminalTask {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SavedScope {
+    pub provider: Option<String>,
+    pub condition: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AutomationRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<SavedScope>,
     pub id: uuid::Uuid,
     pub source: PaneId,
     pub trigger: String,
@@ -532,6 +543,8 @@ pub struct HelperLink {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationState {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saving_available: bool,
     pub rules: Vec<AutomationRule>,
     pub reports: Vec<AutomationReport>,
     pub helpers: Vec<HelperLink>,

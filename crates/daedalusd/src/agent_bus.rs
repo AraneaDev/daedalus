@@ -973,6 +973,36 @@ mod tests {
     }
 
     #[test]
+    fn peek_inbox_stops_when_the_original_pane_leaves_and_preserves_unread_messages() {
+        let store = Store::new(None);
+        let id = WorkspaceId::new();
+        let [lead, worker] = [PaneId::new(), PaneId::new()];
+        let panes = agent_panes(&[lead, worker], &[]);
+        let request = |request| store.apply_with(id, request, &panes).unwrap();
+        request(join("lead", lead, None, None));
+        request(join("worker", worker, None, None));
+        let peek = Request::PeekInbox { pane: lead };
+        assert!(!peek.is_write());
+        assert!(
+            matches!(request(peek.clone()), Reply::Inbox { messages, .. } if messages.events.is_empty())
+        );
+        request(Request::Send {
+            from: "worker".into(),
+            to: "lead".into(),
+            text: "finished".into(),
+        });
+        assert!(
+            matches!(request(peek.clone()), Reply::Inbox { messages, .. } if messages.events.len() == 1)
+        );
+        assert!(
+            store
+                .apply_with(id, peek, &agent_panes(&[worker], &[]))
+                .is_err()
+        );
+        assert_eq!(read_inbox(&store, id, &panes, "lead"), 1);
+    }
+
+    #[test]
     fn read_inbox_returns_only_unread_messages_and_advances_the_cursor() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::new(Some(directory.path().to_owned()));

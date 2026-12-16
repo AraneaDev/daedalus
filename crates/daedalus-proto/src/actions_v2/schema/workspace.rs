@@ -1,4 +1,4 @@
-use super::super::{AutomationReport, AutomationRule, AutomationState, HelperLink};
+use super::super::{AutomationReport, AutomationRule, AutomationState, HelperLink, SavedScope};
 use super::super::{RecoveryEntry, RecoveryOutcome, RecoveryState};
 use super::super::{TerminalTask, TerminalTasks};
 use super::{Shape, fields, json, object};
@@ -377,7 +377,8 @@ record!(TerminalTask {
     ratio: u16,
 });
 
-record!(AutomationRule { id: uuid::Uuid, source: PaneId, trigger: String, action: String, target: Option<PaneId>, enabled: bool, });
+record!(SavedScope { provider: Option<String>, condition: String });
+record!(AutomationRule { id: uuid::Uuid, source: PaneId, trigger: String, action: String, target: Option<PaneId>, enabled: bool, } optional { saved: Option<SavedScope> });
 
 record!(AutomationReport {
     rule: uuid::Uuid,
@@ -394,7 +395,7 @@ record!(HelperLink {
     status: String,
 });
 
-record!(AutomationState { rules: Vec<AutomationRule>, reports: Vec<AutomationReport>, helpers: Vec<HelperLink>, });
+record!(AutomationState { rules: Vec<AutomationRule>, reports: Vec<AutomationReport>, helpers: Vec<HelperLink>, } optional { saving_available: bool });
 
 record!(crate::task_tree::TaskLayout {
     tasks: TerminalTasks,

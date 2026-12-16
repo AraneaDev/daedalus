@@ -11,7 +11,7 @@ use std::collections::HashMap;
 fn cat_pane() -> (PaneHandle, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().unwrap();
     let (workspace, pane) = (WorkspaceId::new(), PaneId::new());
-    let spawned = Supervisor::with_mode(IsolationMode::PgidFallback)
+    let mut spawned = Supervisor::with_mode(IsolationMode::PgidFallback)
         .spawn_pty(
             workspace,
             pane,
@@ -28,6 +28,8 @@ fn cat_pane() -> (PaneHandle, tempfile::TempDir) {
             &HashMap::new(),
         )
         .unwrap();
+    // Discard the shell launch tag to simulate an agent using this echo fixture.
+    spawned.launch_preset = Some("codex".into());
     let (events, _) = broadcast::channel(16);
     let handle = PaneHandle::spawn(workspace, pane, PaneRole::Agent, 80, 24, spawned, events);
     (handle, dir)
@@ -43,7 +45,11 @@ async fn client_input_moves_last_input_but_an_unattended_paste_does_not() {
     let after_input = pane.activity().await.unwrap().last_input;
     assert!(after_input.is_some());
 
-    pane.paste_unattended(b"nudge".to_vec()).await.unwrap();
+    // An earlier idle view is stale by the time the prompt is dispatched.
+    pane.set_agent_state_tracked(AgentState::Idle)
+        .await
+        .unwrap();
+    assert!(pane.guarded_prompt("nudge".into()).await.is_err());
     assert_eq!(pane.activity().await.unwrap().last_input, after_input);
 
     pane.paste(b"typed".to_vec()).await.unwrap();
@@ -60,7 +66,11 @@ async fn client_input_moves_last_input_but_an_unattended_paste_does_not() {
 async fn an_unattended_paste_still_reaches_the_pane_as_output() {
     let (pane, _dir) = cat_pane();
     assert_eq!(pane.activity().await.unwrap().last_output, None);
-    pane.paste_unattended(b"nudge".to_vec()).await.unwrap();
+    let turn = pane.guarded_prompt("nudge".into()).await.unwrap();
+    assert!(!pane.agent_turn(turn, false).await.unwrap());
+    assert!(pane.agent_turn(Uuid::new_v4(), true).await.is_err());
+    assert!(pane.agent_turn(turn, true).await.unwrap());
+    assert!(pane.agent_turn(turn, false).await.unwrap());
     let mut activity = pane.activity().await.unwrap();
     for _ in 0..200 {
         if activity.last_output.is_some() {

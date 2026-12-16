@@ -86,11 +86,27 @@ remains a separate decision.
 3. Enable the rule. Run a failing test, inspect the outcome and review the pasted
    trace before pressing Enter. Disable the rule to stop future delivery.
 
-Rules belong to the running daemon and the selected workspace. They follow exact
-terminal IDs. Reconnecting a viewer does not replay a failure. Recreate the rule
-after replacing the terminal or restarting the daemon. A disabled rule remains
-visible. A pending approval still requires a person. The daemon can skip a delivery
-when the destination needs attention. Check the latest outcome before retrying.
+By default, rules last until the daemon stops. They follow exact terminals in
+this workspace. Reconnecting a viewer never replays a failure.
+
+### Save a rule across restarts
+
+Choose **Create saved rule** on desktop or **Save for explicit terminal recovery**
+in the browser. Review the event, source and destination before enabling it.
+Saved rules need a daemon with private state storage. Older clients only see
+temporary rules.
+
+**Submit trace** automatically submits the failed command, output and Git context
+to the selected agent. Use this only with trusted Runner output. The provider
+must match the preview. The daemon checks for an idle agent, empty input, no
+recent typing and no write task. An approval still requires a person.
+Use **Refresh** to check the latest result before retrying. Outcomes last until
+the daemon stops. **Disable** persists even when the target has closed.
+
+After a restart, recover the original Runner and explicitly resume the same
+Agent through terminal recovery. A new Agent with a matching name or a fresh
+shell cannot receive the submission. Rules never launch processes or replay
+old failures. Importing a layout disables saved rules.
 
 For a record without terminal input, choose **Record the event**. You can also record
 [program attention and completion](./agent-coordination.md#program-status-and-alerts).
@@ -107,12 +123,23 @@ dae request-agent --role Docs --client claude --reason "Verify the documented em
 dae inbox
 dae helpers
 dae helpers --wait 60
+dae helpers --wait 60 --first --report completed --json
+dae inbox --wait 60
 ```
 
 The wait snapshots the current group. It finishes when all selected helpers report
 done or exit. Attention still needs a response. A timeout reports the unfinished
 group and leaves it running. To wait for a subset, repeat `--helper PANE_UUID`.
-Agents can use `--json` for machine-readable status.
+Use `--first` to return as soon as any selected helper is done or has exited,
+including one already finished when the wait starts. The report includes all
+matches in that poll. Choose `--report all` (default), `completed`, `pending`
+or `attention` to filter output. Pending includes attention. Filtering leaves
+the wait condition unchanged. Use `--json` for machine-readable status.
+
+`dae inbox --wait 60` previews unread messages, including messages already queued.
+Run `dae inbox` to acknowledge them. Queued tasks alone do not end a message wait.
+Both waits accept 1 to 86400 seconds and stop when the calling parent leaves the
+board. Cancelling either command leaves the inbox cursor and helper tasks alone.
 
 Approved helpers appear under their parent in **Automation and helpers**. Attention
 and exit reports go to the parent. The default keeps helpers running after the parent

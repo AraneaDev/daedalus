@@ -106,7 +106,7 @@ async fn deliver(registry: &Registry, delivery: Delivery) {
         registry.with_nudges(|nudges| nudges.failed(workspace, &name));
         return;
     }
-    if let Err(error) = handle.paste_unattended(text.as_bytes().to_vec()).await {
+    if let Err(error) = handle.guarded_prompt(text.clone()).await {
         warn!(%workspace, %name, %error, "Could not type a nudge into an agent pane");
         if nudge {
             registry.with_nudges(|nudges| nudges.failed(workspace, &name));

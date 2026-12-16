@@ -351,6 +351,7 @@ impl Registry {
         if launch.command.is_none() {
             pane.resume = None;
         }
+        target.recovery.recover_rules(old_id, launch.pane_id);
         target
             .recovery
             .update_task_pane(old_id, Some(launch.pane_id));

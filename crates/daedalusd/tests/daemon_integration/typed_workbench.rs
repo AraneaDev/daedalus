@@ -538,6 +538,16 @@ async fn typed_agent_board_coordinates_approval_claim_and_handoff() {
     else {
         panic!("expected message receipt");
     };
+    let AgentReply::Inbox { messages, .. } = daemon
+        .agent(Action::AgentPeekInbox {
+            workspace_id,
+            pane: worker,
+        })
+        .await
+    else {
+        panic!("expected unread messages");
+    };
+    assert_eq!(messages.events.last().unwrap().sequence, sent);
     let AgentReply::Inbox {
         tasks, messages, ..
     } = daemon

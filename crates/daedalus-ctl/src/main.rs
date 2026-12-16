@@ -361,6 +361,24 @@ enum PaneAction {
         newline: bool,
         #[arg(long)]
         bracketed_paste: bool,
+        /// Submit only to an idle agent without a draft. Print the turn UUID.
+        #[arg(long, value_parser = parse_agent_state, conflicts_with_all = ["newline","bracketed_paste"])]
+        expect: Option<AgentState>,
+        /// Ordered cursor keys before submission. Enter is implicit.
+        #[arg(long = "key", requires = "expect", value_parser = ["left","right","home","end","enter"])]
+        keys: Vec<String>,
+    },
+    /// Wait for an explicit acknowledgement of this exact guarded send.
+    WaitTurn {
+        pane_id: Uuid,
+        turn: Uuid,
+        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        timeout: u64,
+    },
+    /// Acknowledge a guarded send once the requested work is complete.
+    CompleteTurn {
+        pane_id: Uuid,
+        turn: Uuid,
     },
     Resize {
         pane_id: Uuid,
@@ -702,6 +720,23 @@ mod tests {
             enum_names::cli::<RoleArg>(),
             enum_names::wire(PaneRole::ALL.map(|role| serde_json::to_value(role).unwrap()))
         );
+    }
+
+    #[test]
+    fn guarded_input_keys_require_an_expected_state() {
+        let id = Uuid::nil().to_string();
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["daedalus-ctl", "pane", "send", &id, "prompt"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["--expect", "idle", "--key", "left", "--key", "enter"]).is_ok());
+        assert!(parse(&["--key", "left"]).is_err());
+        assert!(parse(&["--expect", "idle", "--newline"]).is_err());
+        assert!(parse(&["--expect", "idle", "--key", "unknown"]).is_err());
+        assert!(parse(&["--newline"]).is_ok());
     }
 
     #[test]

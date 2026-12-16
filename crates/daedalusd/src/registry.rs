@@ -76,6 +76,7 @@ struct WorkspaceRecord {
     /// Saved assignment IDs a stopped reviewed-setup workspace relaunches on start.
     relaunch_assignments: Vec<String>,
     automation: Arc<Mutex<automation::Rules>>,
+    automation_started: std::time::Instant,
     lifecycle: std::sync::Arc<Mutex<()>>,
     widget_commands: Arc<WidgetCommands>,
     journal: Journal,
@@ -540,6 +541,7 @@ impl Registry {
             stopped: false,
             relaunch_assignments: Vec::new(),
             automation: Default::default(),
+            automation_started: std::time::Instant::now(),
             lifecycle: Default::default(),
             widget_commands: Default::default(),
             journal: Journal::default(),

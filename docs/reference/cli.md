@@ -202,6 +202,38 @@ lead       Claude · opus  online  active 4s ago   nudges on  role Lead
 builder-1  Codex · gpt-6.2-sol  online  active 12s ago  nudges on  role Builder  branch team/builder-1  auto-approve
 ```
 
+## Send a guarded prompt and wait for its turn
+
+Use a pane ID from `daedalus-ctl workspace list --json`. A guarded send prints a
+turn UUID after the terminal write succeeds. The daemon expands `{{turn_id}}`
+in the guarded prompt so the receiving agent can acknowledge that exact request.
+
+```sh
+turn=$(daedalus-ctl pane send "$PANE_ID" \
+  "Review the patch. When done run daedalus-ctl pane complete-turn $PANE_ID {{turn_id}}" \
+  --expect idle --key end --key enter) || exit 1
+daedalus-ctl pane wait-turn "$PANE_ID" "$turn" --timeout 120
+```
+
+The agent needs access to the same daemon. Completion requires an explicit
+acknowledgement. Echoed output and idle transitions never complete a wait.
+Any client with daemon access and both IDs can acknowledge the request.
+Treat completion as a signal to review the result, never as proof of who sent it.
+Typing or a new prompt interrupts a pending turn. The pane retains its last 64
+acknowledged IDs until the actor closes. A timeout ends only the wait.
+
+Only `idle` is eligible. The daemon checks the agent launch, current state and
+draft immediately before queuing the write. It waits for ten seconds of quiet
+between sends by rejecting earlier attempts. An unfinished draft blocks
+delivery even after that interval. A standalone Enter or Ctrl+C clears the
+draft once its write succeeds. Ambiguous sequences keep it protected.
+These checks cover input passing through the pane actor.
+
+Use up to 32 ordered `--key` flags with `home`, `end`, `left`, `right` or a final
+`enter`. The daemon submits once, adding Enter if omitted, and selects paste
+mode from the terminal. Plain `pane send` without `--expect` sends raw input
+and bypasses these checks.
+
 ## Read and arrange terminal panes
 
 Use the pane IDs from `daedalus-ctl workspace list --json`. A new `pane spawn`

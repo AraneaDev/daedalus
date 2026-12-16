@@ -259,6 +259,7 @@ impl PaneOutput {
             let (reply, _) = oneshot::channel();
             if let Err(error) = writer.try_send(WriteRequest {
                 data: outcome.terminal_replies,
+                written: None,
                 reply,
             }) {
                 tracing::warn!(pane_id = %self.pane_id, %error, "could not queue terminal reply");

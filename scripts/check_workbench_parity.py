@@ -19,6 +19,7 @@ FRAMED_ACTIONS = {
     "app.open_url",
     "automation.lifetime",
     "automation.rule",
+    "automation.saved",
     "automation.status",
     "changes.list",
     "changes.commit_all",

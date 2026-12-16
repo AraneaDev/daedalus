@@ -110,6 +110,20 @@ impl State {
                     .cloned()
                     .collect(),
             })),
+            Request::PeekInbox { pane } => {
+                let name = self
+                    .participants
+                    .iter()
+                    .find_map(|(name, id)| (id == pane).then_some(name))
+                    .ok_or_else(|| invalid("This pane has left the board"))?;
+                self.require_online(name, &panes.online)?;
+                let after = self.read_cursors.get(name).copied().unwrap_or(0);
+                Ok(Reply::Inbox {
+                    tasks: Vec::new(),
+                    messages: self.page(after, |event| self.addressed_to(event, name))?,
+                    unread: None,
+                })
+            }
             Request::Inbox { name, after } => self.participant(name).and_then(|_| {
                 Ok(Reply::Inbox {
                     tasks: self
@@ -355,11 +369,13 @@ impl State {
                 model,
                 reason,
             } => self.request_agent(from, role, client, model, reason),
-            Request::List | Request::Board | Request::Inbox { .. } | Request::Timeline { .. } => {
-                Err(ProtoError::Internal(
-                    "Agent bus query cannot change state".into(),
-                ))
-            }
+            Request::List
+            | Request::Board
+            | Request::PeekInbox { .. }
+            | Request::Inbox { .. }
+            | Request::Timeline { .. } => Err(ProtoError::Internal(
+                "Agent bus query cannot change state".into(),
+            )),
         }
     }
 

@@ -1,4 +1,5 @@
-//! Rules live on the workspace and are never restored with the session.
+//! Saved routes belong to the private workspace recovery snapshot.
+//! Observations and outcomes remain local to one daemon lifetime.
 use super::Registry;
 use crate::event_broadcast::Observation;
 use daedalus_proto::actions_v2::{AutomationReport, AutomationRule, AutomationState};
@@ -13,10 +14,36 @@ use tokio::sync::{Mutex, broadcast::error::RecvError};
 #[derive(Default)]
 pub(super) struct Rules(Vec<Entry>);
 
+impl Rules {
+    // Recovery is authoritative even if a caller disconnected during the atomic save.
+    fn synchronize(&mut self, saved: &[AutomationRule], since: Instant) {
+        self.0
+            .retain(|entry| entry.rule.saved.is_none() || saved.contains(&entry.rule));
+        for rule in saved {
+            if rule.saved.is_some()
+                && !self.0.iter().any(|entry| {
+                    entry.rule.id == rule.id
+                        || (entry.rule.enabled && rule.enabled && same_route(&entry.rule, rule))
+                })
+            {
+                self.0.push(Entry {
+                    rule: rule.clone(),
+                    since,
+                    observed: None,
+                    failure_ms: None,
+                    missed: 0,
+                    last: None,
+                });
+            }
+        }
+    }
+}
+
 struct Entry {
     rule: AutomationRule,
     since: Instant,
     observed: Option<Instant>,
+    failure_ms: Option<u64>,
     missed: u64,
     last: Option<AutomationReport>,
 }
@@ -60,14 +87,43 @@ impl Registry {
             .ok_or(ProtoError::WorkspaceNotFound(id))
     }
 
+    async fn synchronized_rules(
+        &self,
+        id: WorkspaceId,
+        rules: &Arc<Mutex<Rules>>,
+    ) -> Result<tokio::sync::OwnedMutexGuard<Rules>, ProtoError> {
+        let mut entries = rules.clone().lock_owned().await;
+        let workspaces = self.workspaces.read().await;
+        let ws = workspaces
+            .get(&id)
+            .ok_or(ProtoError::WorkspaceNotFound(id))?;
+        entries.synchronize(&ws.recovery.rules, ws.automation_started);
+        Ok(entries)
+    }
+
     pub(crate) async fn automation_status(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<AutomationState, ProtoError> {
+        // Legacy readers reject additional fields and only understand paste without Enter.
+        let mut state = self.saved_automation_status(id).await?;
+        state.saving_available = false;
+        state.rules.retain(|rule| rule.saved.is_none());
+        state
+            .reports
+            .retain(|report| state.rules.iter().any(|rule| rule.id == report.rule));
+        Ok(state)
+    }
+
+    pub(crate) async fn saved_automation_status(
         &self,
         id: WorkspaceId,
     ) -> Result<AutomationState, ProtoError> {
         let helpers = self.helper_links(id).await?;
         let rules = self.rules(id).await?;
-        let entries = rules.lock().await;
+        let entries = self.synchronized_rules(id, &rules).await?;
         Ok(AutomationState {
+            saving_available: self.state_store.is_some(),
             rules: entries.0.iter().map(|e| e.rule.clone()).collect(),
             reports: entries.0.iter().filter_map(Entry::outcome).collect(),
             helpers,
@@ -81,13 +137,24 @@ impl Registry {
     ) -> Result<(), ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(id).await?;
         let rules = self.rules(id).await?;
-        let mut entries = rules.lock().await;
+        let mut entries = self.synchronized_rules(id, &rules).await?;
         let existing = entries.0.iter().position(|e| e.rule.id == rule.id);
+        if existing.is_some_and(|i| {
+            entries.0[i].rule.saved != rule.saved
+                || (rule.saved.is_some() && !same_route(&entries.0[i].rule, &rule))
+        }) {
+            return Err(ProtoError::InvalidRequest(
+                "Refresh the automation preview before editing this rule.".into(),
+            ));
+        }
         // A person can still disable an existing route after a terminal closes.
         if let Some(i) = existing
             && same_route(&entries.0[i].rule, &rule)
             && (!rule.enabled || entries.0[i].rule.enabled)
         {
+            if rule.saved.is_some() {
+                self.save_rule(id, &rule).await?;
+            }
             entries.0[i].rule.enabled = rule.enabled;
             return Ok(());
         }
@@ -108,10 +175,36 @@ impl Registry {
         {
             return Err(invalid());
         }
+        if let Some(scope) = &rule.saved {
+            match (
+                rule.action.as_str(),
+                scope.condition.as_str(),
+                &scope.provider,
+            ) {
+                ("record", "always", None) => {}
+                ("submit_failure", "idle_empty", Some(_)) => {}
+                _ => return Err(invalid()),
+            }
+        }
         match (rule.action.as_str(), rule.target) {
             ("record", None) => {}
-            ("forward_failure", Some(target)) if rule.trigger == "runner_failed" => {
+            ("forward_failure" | "submit_failure", Some(target))
+                if rule.trigger == "runner_failed" =>
+            {
                 let agent = self.get_pane(target).await?;
+                if rule.action == "submit_failure" {
+                    let preset = agent.summary().await?.launch_preset;
+                    let client =
+                        super::agent_bridge::agent_client(preset.as_deref()).ok_or_else(invalid)?;
+                    if rule
+                        .saved
+                        .as_ref()
+                        .and_then(|scope| scope.provider.as_deref())
+                        != Some(client)
+                    {
+                        return Err(invalid());
+                    }
+                }
                 if agent.workspace_id() != id
                     || agent.role() != PaneRole::Agent
                     || matches!(agent.summary().await?.status, PaneStatus::Exited { .. })
@@ -131,10 +224,14 @@ impl Registry {
                 "This automation route is already enabled.".into(),
             ));
         }
+        if rule.saved.is_some() {
+            self.save_rule(id, &rule).await?;
+        }
         let mut entry = Entry {
             rule,
             since: Instant::now(),
             observed: None,
+            failure_ms: None,
             missed: 0,
             last: None,
         };
@@ -147,6 +244,29 @@ impl Registry {
         } else {
             entries.0.push(entry);
         }
+        Ok(())
+    }
+
+    async fn save_rule(&self, id: WorkspaceId, rule: &AutomationRule) -> Result<(), ProtoError> {
+        if self.state_store.is_none() {
+            return Err(ProtoError::InvalidRequest(
+                "Saving rules requires a private state file.".into(),
+            ));
+        }
+        self.edit_recovery(id, |recovery, _| {
+            if let Some(previous) = recovery.rules.iter_mut().find(|r| r.id == rule.id) {
+                *previous = rule.clone();
+            } else {
+                if recovery.rules.len() >= 128 {
+                    return Err(ProtoError::InvalidRequest(
+                        "This workspace already has 128 saved rules.".into(),
+                    ));
+                }
+                recovery.rules.push(rule.clone());
+            }
+            Ok(())
+        })
+        .await?;
         Ok(())
     }
 
@@ -258,7 +378,9 @@ impl Registry {
         {
             return;
         }
-        let mut entries = rules.lock().await;
+        let Ok(mut entries) = self.synchronized_rules(id, &rules).await else {
+            return;
+        };
         let applies = |rule: &AutomationRule| {
             rule.enabled && rule.source == source && rule.trigger == trigger
         };
@@ -281,8 +403,16 @@ impl Registry {
         };
         for entry in &mut entries.0 {
             let rule = &entry.rule;
-            if !applies(rule) || at < entry.since {
+            if !applies(rule) || at < entry.since || entry.observed.is_some_and(|seen| at <= seen) {
                 continue;
+            }
+            if rule.saved.is_some()
+                && let Some(trace) = trace
+            {
+                if entry.failure_ms == Some(trace.captured_at_ms) {
+                    continue;
+                }
+                entry.failure_ms = Some(trace.captured_at_ms);
             }
             let message = match (rule.target, trace) {
                 (None, _) => format!("Recorded {trigger}."),
@@ -292,12 +422,58 @@ impl Registry {
                 {
                     "Skipped because this Agent holds a write task.".into()
                 }
+                (Some(target), Some(trace)) if rule.saved.is_some() => {
+                    self.submit_saved_failure(id, rule, target, trace).await
+                }
                 (Some(target), Some(trace)) => self
                     .queue_failure(id, target, trace, &rules, rule.id, at)
                     .await
                     .into(),
             };
             entry.report(Some(at), message);
+        }
+    }
+
+    async fn submit_saved_failure(
+        &self,
+        id: WorkspaceId,
+        rule: &AutomationRule,
+        target: PaneId,
+        trace: &FailureTrace,
+    ) -> String {
+        const STALE: &str = "Skipped because the saved Agent or provider is unavailable.";
+        let Ok(agent) = self.get_pane(target).await else {
+            return STALE.into();
+        };
+        let Ok(summary) = agent.summary().await else {
+            return STALE.into();
+        };
+        let Some(provider) = super::agent_bridge::agent_client(summary.launch_preset.as_deref())
+        else {
+            return STALE.into();
+        };
+        if agent.workspace_id() != id
+            || agent.role() != PaneRole::Agent
+            || trace.pane_id != rule.source
+            || rule.trigger != "runner_failed"
+            || rule.action != "submit_failure"
+            || !rule.saved.as_ref().is_some_and(|scope| {
+                scope.condition == "idle_empty" && scope.provider.as_deref() == Some(provider)
+            })
+        {
+            return STALE.into();
+        }
+        let prompt = daedalus_proto::single_line_paste(trace.prompt_text().as_bytes());
+        // Bound the time the workspace lifecycle waits for a slow PTY.
+        // A timed-out write may still complete. Never retry this observation.
+        let delivery = agent.guarded_prompt(String::from_utf8_lossy(&prompt).into_owned());
+        match tokio::time::timeout(std::time::Duration::from_secs(3), delivery).await {
+            Ok(Ok(turn)) => format!("Submitted failure to {provider} · turn {turn}"),
+            Err(_) => "Submission unconfirmed. Inspect the Agent before retrying.".into(),
+            Ok(Err(_)) => {
+                "Skipped because guarded input was unavailable. Check the Agent state and draft."
+                    .into()
+            }
         }
     }
 
