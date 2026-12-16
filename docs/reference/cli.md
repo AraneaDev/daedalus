@@ -593,16 +593,30 @@ does not run local editors, open URLs or approve operations on a person's behalf
 
 ## Machine files
 
-A Unix daemon owner can grant access to specific folders on that machine. Configure
+A daemon owner can grant access to specific folders on that machine. Configure
 a distinct `DAEDALUS_HUMAN_TOKEN` for the daemon and use that value as the CLI's
 `DAEDALUS_AUTH_TOKEN` or the saved SSH host's token. Use a private socket or SSH.
 Shared credentials, automation, agent panes and the web workbench cannot use this
-RPC. Named servers currently have only a shared credential.
+RPC. On a named server, provision a separate owner credential on the
+server machine and select it explicitly for each operation.
+
+```bash
+daedalus-ctl server provision-owner work
+daedalus-ctl --server work --owner machine-file build-01 read /srv/drafts/note.txt note.txt
+daedalus-ctl server rotate-owner work
+```
+
+Rotation invalidates the previous credential. Keep the instance's runtime and state directories
+outside any granted folder. Access relies on the security of the daemon's OS account. A process
+running as that account may have direct access to the credential and files. Windows requires a local
+fixed drive with persistent ACLs and canonical drive-qualified paths. Use backslashes and exact
+case. Network shares, alternate streams, short names and junctions are rejected. Pane-relative
+uploads require Linux or macOS.
 
 Create a private JSON file next to the daemon state, appending `.files.json` to
 the state filename. The default is
 `~/.local/state/daedalus/state.json.files.json` unless `XDG_STATE_HOME` or the
-state path is overridden. Use absolute paths without symlinks. The daemon user
+state path is overridden. Use absolute paths without symlinks. On Unix, the daemon user
 must own the settings directory and file. Use modes `0700` and `0600` respectively.
 Choose a unique machine ID for each daemon and keep the state directory outside
 the folders you grant.

@@ -184,9 +184,36 @@ mod tests {
                 }
             }
         }
+        let before = blue.preview().unwrap();
+        let owner_lock = File::options()
+            .read(true)
+            .write(true)
+            .open(blue.runtime_dir().join("owner.lock"))
+            .unwrap();
+        owner_lock.try_lock().unwrap();
+        assert!(blue.provision_owner(false).is_err());
+        assert!(
+            blue.delete_stopped(&before.machine, &before.digest)
+                .is_err()
+        );
+        drop(owner_lock);
+        blue.provision_owner(false).unwrap();
+        assert!(
+            blue.delete_stopped(&before.machine, &before.digest)
+                .is_err()
+        );
+        let before_rotation = blue.preview().unwrap();
+        blue.provision_owner(true).unwrap();
+        assert!(
+            blue.delete_stopped(&before_rotation.machine, &before_rotation.digest)
+                .is_err()
+        );
+        let previous_owner = blue.owner_token().unwrap();
         let preview = blue.preview().unwrap();
         blue.delete_stopped(&preview.machine, &preview.digest)
             .unwrap();
+        assert!(!blue.runtime_dir().join("owner.token").exists());
+        assert!(blue.provision_owner(false).is_err());
         assert!(!layouts.join("1.json").exists());
         assert!(!workbench.join(format!("{id}.json")).exists());
         assert!(!bus.join(format!("{id}.json")).exists());
@@ -201,6 +228,14 @@ mod tests {
         assert_eq!(fs::read(unrelated).unwrap(), b"mine");
         assert_eq!(fs::read(checkout).unwrap(), b"mine");
         drop(other);
+        let recreated = Instance::acquire(&blue, None).unwrap();
+        blue.provision_owner(false).unwrap();
+        assert!(blue.owner_token().unwrap() != previous_owner);
+        drop(recreated);
+        let preview = blue.preview().unwrap();
+        blue.delete_stopped(&preview.machine, &preview.digest)
+            .unwrap();
+        assert!(!blue.runtime_dir().join("owner.token").exists());
         // A reboot may discard all volatile credentials and locks.
         fs::rename(blue.runtime_dir(), root.join("expired-runtime")).unwrap();
         fs::write(&state, saved.to_string()).unwrap();

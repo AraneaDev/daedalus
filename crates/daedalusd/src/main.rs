@@ -217,7 +217,11 @@ async fn run(
         args.auth_token,
     )
     .await?;
-    server.configure_action_credentials(args.human_token, args.automation_token)?;
+    if let Some(name) = args.server {
+        server.configure_named_owner(daedalus_proto::NamedServer::new(&name)?)?;
+    } else {
+        server.configure_action_credentials(args.human_token, args.automation_token)?;
+    }
     if let Some(port) = args.web_port {
         let launch_url = server.enable_web_workbench(port).await?;
         eprintln!("Web workbench: {launch_url}");

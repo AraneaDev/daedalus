@@ -23,6 +23,9 @@ struct Cli {
     /// Select a named daemon locally or on the saved SSH host.
     #[arg(long, global = true)]
     server: Option<String>,
+    /// Use the selected server's explicitly provisioned owner credential.
+    #[arg(long, global = true, requires = "server")]
+    owner: bool,
     /// Saved SSH host to use instead of the default socket and auth token.
     #[arg(long, global = true)]
     host: Option<String>,
@@ -40,6 +43,17 @@ struct Cli {
     auth_token: Option<String>,
     #[command(subcommand)]
     command: Commands,
+}
+
+#[cfg(test)]
+#[test]
+fn owner_file_platform_requires_explicit_server_and_role() {
+    assert!(Cli::try_parse_from(["daedalus-ctl", "--owner", "ping"]).is_err());
+    let shared = Cli::try_parse_from(["daedalus-ctl", "--server", "blue", "ping"]).unwrap();
+    assert!(!shared.owner);
+    let owner =
+        Cli::try_parse_from(["daedalus-ctl", "--server", "blue", "--owner", "ping"]).unwrap();
+    assert!(owner.owner);
 }
 
 #[cfg(test)]
@@ -757,7 +771,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
     }
 
     let mut client = if let Some(name) = cli.server {
-        commands::server::connect(&name, cli.host.as_deref(), &profile).await?
+        commands::server::connect(&name, cli.host.as_deref(), &profile, cli.owner).await?
     } else {
         DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?
     };

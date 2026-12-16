@@ -1,3 +1,4 @@
+mod owner;
 use super::{NamedServer, current_user_tag, default_runtime_dir};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -231,8 +232,22 @@ impl NamedServer {
         let runtime = self.runtime_dir();
         directory(&runtime)?;
         directory(self.state_file_path().parent().unwrap())?;
-        let path = runtime.join("instance.lock");
-        let file = open(&path, true, true)?;
+        Self::acquire_lock(&runtime.join("instance.lock"))
+    }
+
+    // Held from the first credential read through publication or deletion. The
+    // running daemon already holds instance.lock, so rotation needs its own lock.
+    fn acquire_owner_lock(&self) -> io::Result<(PathBuf, File)> {
+        let runtime = self.runtime_dir();
+        directory(&runtime)?;
+        self.check_runtime()?;
+        let path = runtime.join("owner.lock");
+        let file = Self::acquire_lock(&path)?;
+        Ok((path, file))
+    }
+
+    fn acquire_lock(path: &Path) -> io::Result<File> {
+        let file = open(path, true, true)?;
         file.try_lock().map_err(Error::from)?;
         if identity(&file.metadata()?)? != identity(&path.symlink_metadata()?)? {
             return Err(Error::other("named server lock changed"));
@@ -301,6 +316,7 @@ impl NamedServer {
             builder.recursive(true).create(&runtime)?;
             self.check_runtime()?;
             let file = self.acquire_instance_lock()?;
+            review.locks.push(self.acquire_owner_lock()?);
             if metadata(&runtime.join("instance"))?.is_some()
                 || metadata(&self.token_path())?.is_some()
             {
@@ -333,7 +349,7 @@ impl NamedServer {
         hash.update(runtime.as_os_str().as_encoded_bytes());
         let root = state.parent().unwrap();
         let mut paths = BTreeSet::new();
-        // Keep both lock files in place. Removing a lock inode can split ownership
+        // Keep lock files in place. Removing a lock inode can split ownership
         // between a waiting startup and a new process opening the same name.
         for (dir, lock) in [
             (runtime.as_path(), "instance.lock"),
@@ -366,9 +382,10 @@ impl NamedServer {
             hash.update(identity(&file.metadata()?)?);
             review.locks.push((path, file));
             if lock == "instance.lock" {
-                self.check_runtime()?;
+                review.locks.push(self.acquire_owner_lock()?);
                 paths.insert(runtime.join("instance"));
                 paths.insert(self.token_path());
+                paths.insert(self.owner_path());
             } else {
                 paths.insert(state.clone());
                 paths.insert(root.join("agent-teams.json"));
@@ -418,7 +435,9 @@ impl NamedServer {
             if bytes.len() as u64 > MAX_FILE_BYTES {
                 return Err(Error::other("named server file too large for safe review"));
             }
-            if path == self.token_path() || path == runtime.join("instance") {
+            if path == self.owner_path() {
+                self.validate_owner_record(&bytes)?;
+            } else if path == self.token_path() || path == runtime.join("instance") {
                 Uuid::try_parse_ascii(&bytes)
                     .map_err(|_| Error::other("invalid named server identity"))?;
             } else if path.ends_with("restore-next") {

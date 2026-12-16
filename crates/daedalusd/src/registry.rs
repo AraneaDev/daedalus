@@ -264,7 +264,6 @@ pub struct Registry {
 }
 
 impl Registry {
-    #[cfg(unix)]
     pub(crate) fn state_path(&self) -> Option<&std::path::Path> {
         self.state_store.as_ref().map(StateStore::path)
     }

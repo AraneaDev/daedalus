@@ -18,12 +18,20 @@ dots, underscores or hyphens.
 
 Set the CLI's `DAEDALUS_AUTH_TOKEN` to the human credential, or select a
 saved SSH host whose token environment variable holds that credential.
+For a [named server](reference/cli.md#machine-files), provision its owner
+credential first and pass `--server NAME --owner` before `machine-command`.
+On Windows, use an absolute local `.exe` path and pass `--directory` with
+a drive-qualified local path. Place the private policy next to the selected
+instance's state file. Disable permission inheritance on the policy and
+its directory and grant access only to the daemon account.
 
 ```sh
 daedalus-ctl machine-command --machine lab-1 --timeout-seconds 10 -- /usr/bin/uname -a
 ```
 
-Review the machine, timeout and exact arguments, then type the machine ID
+Review the machine, working directory, timeout and exact arguments. Commands
+have the machine account's access to files, including folders outside file
+grants. To approve the displayed command, type the machine ID
 at the terminal. The daemon accepts a matching confirmation once, within
 60 seconds, as the next request on that connection. It checks the policy
 again at confirmation. Failed reauthentication closes the connection.
@@ -31,7 +39,8 @@ Remove the file or set `enabled` to false to prevent
 new executions. File permissions granted through machine file access do
 not enable commands.
 
-The program runs directly from `/` with only `PATH=/usr/bin:/bin`, closed
+Use `--directory /absolute/path` before `--` to choose the working directory
+(default `/`). The program runs directly with only `PATH=/usr/bin:/bin`, closed
 input, no PTY and no saved session. Use an absolute executable and at most
 256 argument strings including the executable, totaling at most 32 KiB.
 The daemon captures the first 64 KiB of each stream separately. The CLI

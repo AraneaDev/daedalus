@@ -1,8 +1,16 @@
+#[cfg(windows)]
+use super::machine_windows::{Directory, Temporary, identity, open_content, resolve, valid};
+#[cfg(unix)]
+use std::{fs::File, os::unix::fs::MetadataExt, path::Component};
+#[cfg(unix)]
+type Directory = File;
+#[cfg(unix)]
 use crate::file_read::{open_relative, open_workspace_path};
 use daedalus_proto::{
     ProtoError,
     machine_file::{CHUNK, LIMIT, MAX_EDITS, Operation, Replacement, Reply, Request},
 };
+#[cfg(unix)]
 use nix::{
     errno::Errno,
     fcntl::{AtFlags, OFlag, openat, renameat},
@@ -12,10 +20,8 @@ use nix::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
     io::{Read, Write},
-    os::unix::fs::MetadataExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
 };
@@ -54,12 +60,13 @@ enum Access {
 // Hold the descriptor for the whole transaction so a replaced directory's
 // inode can't be recycled between begin and commit.
 struct Destination {
-    dir: File,
+    dir: Directory,
     missing: PathBuf,
 }
 
 impl Destination {
-    fn check(&self, original: &File, missing: &Path) -> Result<(), ProtoError> {
+    fn check(&self, original: &Directory, missing: &Path) -> Result<(), ProtoError> {
+        #[cfg(unix)]
         let identity = |file: &File| file.metadata().map(|m| (m.dev(), m.ino())).map_err(io);
         if self.missing != missing || identity(&self.dir)? != identity(original)? {
             return Err(denied());
@@ -67,7 +74,13 @@ impl Destination {
         Ok(())
     }
 
-    fn create_parents(&self) -> Result<File, ProtoError> {
+    #[cfg(windows)]
+    fn create_parents(&self) -> Result<Directory, ProtoError> {
+        self.dir.create_parents(&self.missing)
+    }
+
+    #[cfg(unix)]
+    fn create_parents(&self) -> Result<Directory, ProtoError> {
         let mut dir = self.dir.try_clone().map_err(io)?;
         for name in self.missing.iter() {
             // EEXIST here also means the checked path changed.
@@ -85,6 +98,7 @@ fn directory(
     access: Access,
 ) -> Result<Destination, ProtoError> {
     let grants = settings(state)?;
+    #[cfg(unix)]
     let valid = |p: &Path| {
         p.is_absolute()
             && p.components()
@@ -114,34 +128,32 @@ fn directory(
         if matches!(access, Access::Create { parents: true }) {
             // The grant itself must already exist. Only ENOENT below it
             // permits creating directories, and only after a valid commit.
-            let mut dir = open_workspace_path(root, Path::new(""), true)?;
-            let mut parts = parent
-                .strip_prefix(root)
-                .map_err(|_| denied())?
-                .components();
-            let flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_RDONLY;
-            while let Some(part) = parts.next() {
-                match openat(&dir, part.as_os_str(), flags, Mode::empty()) {
-                    Ok(fd) => dir = File::from(fd),
-                    Err(Errno::ENOENT) => {
-                        return Ok(Destination {
-                            dir,
-                            missing: Path::new(part.as_os_str()).join(parts.as_path()),
-                        });
-                    }
-                    Err(_) => return Err(denied()),
-                }
-            }
-            return Ok(Destination {
-                dir,
-                missing: PathBuf::new(),
-            });
+            let (dir, missing) = resolve(root, parent)?;
+            return Ok(Destination { dir, missing });
         }
     }
-    Ok(Destination {
-        dir: open_workspace_path(parent, Path::new(""), true)?,
-        missing: PathBuf::new(),
-    })
+    let (dir, missing) = resolve(parent, parent)?;
+    Ok(Destination { dir, missing })
+}
+
+#[cfg(unix)]
+fn resolve(root: &Path, parent: &Path) -> Result<(File, PathBuf), ProtoError> {
+    let mut dir = open_workspace_path(root, Path::new(""), true)?;
+    let mut parts = parent
+        .strip_prefix(root)
+        .map_err(|_| denied())?
+        .components();
+    let flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_RDONLY;
+    while let Some(part) = parts.next() {
+        match openat(&dir, part.as_os_str(), flags, Mode::empty()) {
+            Ok(fd) => dir = File::from(fd),
+            Err(Errno::ENOENT) => {
+                return Ok((dir, Path::new(part.as_os_str()).join(parts.as_path())));
+            }
+            Err(_) => return Err(denied()),
+        }
+    }
+    Ok((dir, PathBuf::new()))
 }
 
 fn revision(bytes: &[u8]) -> String {
@@ -153,11 +165,17 @@ fn revision(bytes: &[u8]) -> String {
     output
 }
 
-fn content(dir: &File, name: &Path) -> Result<Vec<u8>, ProtoError> {
+#[cfg(unix)]
+fn open_content(dir: &File, name: &Path) -> Result<File, ProtoError> {
     let file = open_relative(dir.try_clone().map_err(io)?, name, false)?;
     if file.metadata().map_err(io)?.nlink() != 1 {
         return Err(denied());
     }
+    Ok(file)
+}
+
+fn content(dir: &Directory, name: &Path) -> Result<Vec<u8>, ProtoError> {
+    let file = open_content(dir, name)?;
     let mut bytes = Vec::new();
     file.take((LIMIT + 1) as u64)
         .read_to_end(&mut bytes)
@@ -305,10 +323,57 @@ pub(super) fn execute(
     }
 }
 
-struct Temporary<'a>(&'a File, String);
+#[cfg(unix)]
+struct Temporary<'a> {
+    dir: &'a File,
+    name: String,
+    file: File,
+}
+#[cfg(unix)]
 impl Drop for Temporary<'_> {
     fn drop(&mut self) {
-        let _ = unlinkat(self.0, self.1.as_str(), UnlinkatFlags::NoRemoveDir);
+        let _ = unlinkat(self.dir, self.name.as_str(), UnlinkatFlags::NoRemoveDir);
+    }
+}
+
+#[cfg(unix)]
+impl<'a> Temporary<'a> {
+    fn new(dir: &'a File) -> Result<Self, ProtoError> {
+        let tmp = format!(".daedalus-{}", uuid::Uuid::new_v4());
+        let file = File::from(
+            openat(
+                dir,
+                tmp.as_str(),
+                OFlag::O_CREAT
+                    | OFlag::O_EXCL
+                    | OFlag::O_WRONLY
+                    | OFlag::O_NOFOLLOW
+                    | OFlag::O_CLOEXEC,
+                Mode::from_bits_truncate(0o600),
+            )
+            .map_err(|_| denied())?,
+        );
+        Ok(Temporary {
+            dir,
+            name: tmp,
+            file,
+        })
+    }
+
+    fn publish(self, name: &Path, replace: bool) -> Result<(), ProtoError> {
+        if replace {
+            renameat(self.dir, self.name.as_str(), self.dir, name).map_err(|_| denied())?;
+        } else {
+            linkat(
+                self.dir,
+                self.name.as_str(),
+                self.dir,
+                name,
+                AtFlags::empty(),
+            )
+            .map_err(|_| invalid("Cannot create file. Check destination and permissions."))?;
+        }
+        Ok(())
     }
 }
 
@@ -320,19 +385,9 @@ fn publish(
     let dir = upload.destination.create_parents()?;
     // Serialize the final revision check and rename across daemon connections.
     static COMMIT: Mutex<()> = Mutex::new(());
-    let tmp = format!(".daedalus-{}", uuid::Uuid::new_v4());
-    let mut file = File::from(
-        openat(
-            &dir,
-            tmp.as_str(),
-            OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_WRONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::from_bits_truncate(0o600),
-        )
-        .map_err(|_| denied())?,
-    );
-    let tmp = Temporary(&dir, tmp);
-    file.write_all(&upload.bytes).map_err(io)?;
-    file.sync_all().map_err(io)?;
+    let mut tmp = Temporary::new(&dir)?;
+    tmp.file.write_all(&upload.bytes).map_err(io)?;
+    tmp.file.sync_all().map_err(io)?;
     let written = Reply::Written {
         revision: revision(&upload.bytes),
     };
@@ -347,26 +402,24 @@ fn publish(
     if upload.deadline <= Instant::now() {
         return Err(denied());
     }
-    if let Some(expected) = &upload.expected {
-        if revision(&content(&dir, name)?) != *expected {
-            return Err(invalid("File revision changed."));
-        }
-        renameat(&dir, tmp.1.as_str(), &dir, name).map_err(|_| denied())?;
-    } else {
-        linkat(&dir, tmp.1.as_str(), &dir, name, AtFlags::empty())
-            .map_err(|_| invalid("Cannot create file. Check destination and permissions."))?;
+    if let Some(expected) = &upload.expected
+        && revision(&content(&dir, name)?) != *expected
+    {
+        return Err(invalid("File revision changed."));
     }
+    tmp.publish(name, upload.expected.is_some())?;
     Ok((written, None))
 }
 
 #[cfg(test)]
-mod tests {
+mod owner_file_platform {
+    #[cfg(windows)]
+    use super::super::machine_windows::{assert_private, protect_fixture};
     use super::*;
     use Operation::*;
-    use std::{
-        fs,
-        os::unix::fs::{PermissionsExt, symlink},
-    };
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     struct Fixture {
         _dir: tempfile::TempDir,
@@ -377,11 +430,18 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
+            #[cfg(unix)]
             let base = dir.path().canonicalize().unwrap();
+            #[cfg(windows)]
+            let base =
+                daedalus_proto::strip_windows_verbatim_prefix(dir.path().canonicalize().unwrap());
             let root = base.join("files");
             let private = base.join("settings");
             fs::create_dir(&root).unwrap();
             fs::create_dir(&private).unwrap();
+            #[cfg(windows)]
+            protect_fixture(&private);
+            #[cfg(unix)]
             fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
             let this = Self {
                 state: private.join("state"),
@@ -406,6 +466,9 @@ mod tests {
                     .to_string(),
             )
             .unwrap();
+            #[cfg(windows)]
+            protect_fixture(&self.grants);
+            #[cfg(unix)]
             fs::set_permissions(&self.grants, fs::Permissions::from_mode(0o600)).unwrap();
         }
         fn request(&self, operation: Operation) -> Request {
@@ -457,6 +520,16 @@ mod tests {
         req.machine = "other".into();
         assert!(execute(&f.state, req, None).is_err());
         assert!(execute(&f.state.with_file_name("other"), f.request(Read), None).is_err());
+        #[cfg(windows)]
+        {
+            fs::remove_file(&f.grants).unwrap();
+            fs::write(
+                &f.grants,
+                serde_json::json!({"machine":"one","read":[f.root]}).to_string(),
+            )
+            .unwrap();
+        }
+        #[cfg(unix)]
         fs::set_permissions(&f.grants, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(f.run(Read, None).is_err());
         f.grant(false, true);
@@ -471,6 +544,20 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn denies_unprotected_policy_directory() {
+        let f = Fixture::new();
+        fs::write(f.root.join("data"), "original").unwrap();
+        assert!(f.run(Read, None).is_ok());
+        let folder = f.state.parent().unwrap();
+        let other = folder.with_file_name("unprotected");
+        fs::create_dir(&other).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::rename(&f.grants, other.join(f.grants.file_name().unwrap())).unwrap();
+        assert!(execute(&other.join("state"), f.request(Read), None).is_err());
     }
 
     #[test]
@@ -529,6 +616,8 @@ mod tests {
             panic!()
         };
         assert_eq!(fs::read(&data).unwrap(), [0, 255, 42]);
+        #[cfg(windows)]
+        assert_private(&data);
         assert!(f.run(commit(), f.upload(None)).is_err());
         let p = f.upload(Some(initial));
         fs::write(&data, "updated").unwrap();
@@ -537,12 +626,15 @@ mod tests {
         f.run(commit(), f.upload(Some(revision(b"updated"))))
             .unwrap();
         assert_eq!(fs::read(&data).unwrap(), [0, 255, 42]);
+        #[cfg(windows)]
+        assert_private(&data);
         fs::write(&data, vec![0; LIMIT + 1]).unwrap();
         assert!(f.run(Read, None).is_err());
         assert_eq!(fs::read_dir(f.root).unwrap().count(), 1);
     }
 
     #[test]
+    #[cfg(unix)]
     fn rejects_symlinks_traversal_and_hard_links() {
         let f = Fixture::new();
         let target = f.root.join("data");
@@ -647,7 +739,7 @@ mod tests {
     fn granted_file_transaction_explicit_parents_only_on_valid_commit() {
         let f = Fixture::new();
         f.grant(false, true);
-        let target = f.root.join("sub/nested/data");
+        let target = f.root.join("sub").join("nested").join("data");
         let run = |op, pending| {
             let mut request = f.request(op);
             request.path = target.to_str().unwrap().into();
@@ -678,12 +770,19 @@ mod tests {
         run(Commit { length: 2 }, upload()).unwrap();
         assert!(run(Commit { length: 0 }, run(begin(), None).unwrap().1).is_err());
         assert_eq!(fs::read(&target).unwrap(), [0, 255]);
+        #[cfg(windows)]
+        {
+            assert_private(&f.root.join("sub"));
+            assert_private(target.parent().unwrap());
+            assert_private(&target);
+        }
         fs::rename(&f.root, f.root.with_file_name("previous")).unwrap();
         assert!(run(begin(), None).is_err());
         assert!(!f.root.exists());
     }
 
     #[test]
+    #[cfg(unix)]
     fn granted_file_transaction_parent_swaps() {
         let f = Fixture::new();
         let pending = f.upload(None);
@@ -703,5 +802,72 @@ mod tests {
         symlink(&old, f.root.join("alias")).unwrap();
         assert!(run(Commit { length: 0 }, pending).is_err());
         assert!(!old.join("sub").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn denies_windows_names_links_and_state_grants() {
+        let f = Fixture::new();
+        let data = f.root.join("data");
+        fs::write(&data, "original").unwrap();
+        assert!(f.run(Read, None).is_ok());
+        for path in [
+            r"\\server\share\data".into(),
+            format!(r"\\?\{}", data.display()),
+            format!(r"{}\data:stream", f.root.display()),
+            format!(r"{}\data.", f.root.display()),
+            format!(r"{}\..\settings\state", f.root.display()),
+            format!(r"{}\NUL.txt", f.root.display()),
+            format!(r"{}\DATA", f.root.display()),
+            format!(r"{}\FILES\data", f.root.parent().unwrap().display()),
+        ] {
+            let mut req = f.request(Read);
+            req.path = path.clone();
+            assert!(execute(&f.state, req, None).is_err(), "{path}");
+        }
+        let mut req = f.request(BeginCreate { parents: true });
+        req.path = format!("{}:stream", data.display());
+        assert!(execute(&f.state, req, None).is_err());
+        let link = f.root.join("link");
+        fs::hard_link(&data, &link).unwrap();
+        assert!(f.run(Read, None).is_err());
+        fs::remove_file(link).unwrap();
+        fs::hard_link(&f.grants, f.root.join("policy")).unwrap();
+        assert!(f.run(Read, None).is_err());
+        fs::remove_file(f.root.join("policy")).unwrap();
+        fs::write(
+            &f.grants,
+            serde_json::json!({"machine":"one","read":[f.root.parent()]}).to_string(),
+        )
+        .unwrap();
+        assert!(f.run(Read, None).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_junction_on_open_and_parent_creation() {
+        let f = Fixture::new();
+        let outside = f.root.with_file_name("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("data"), "private").unwrap();
+        let alias = f.root.join("junction");
+        let run = |operation, pending| {
+            let mut req = f.request(operation);
+            req.path = alias.join("data").to_str().unwrap().into();
+            execute(&f.state, req, pending)
+        };
+        let pending = run(BeginCreate { parents: true }, None).unwrap().1;
+        assert!(fs::rename(&f.root, f.root.with_file_name("old")).is_err());
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J", "junction", r"..\outside"])
+            .current_dir(&f.root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(run(Read, None).is_err());
+        assert!(run(Commit { length: 0 }, pending).is_err());
+        assert!(run(BeginCreate { parents: true }, None).is_err());
+        assert_eq!(fs::read(outside.join("data")).unwrap(), b"private");
+        fs::remove_dir(alias).unwrap();
     }
 }

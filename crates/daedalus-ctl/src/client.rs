@@ -112,6 +112,15 @@ impl DaemonClient {
         Self::connect_with_auth(socket, None).await
     }
 
+    pub(crate) async fn connect_owner(
+        server: &daedalus_proto::NamedServer,
+    ) -> Result<Self, ClientError> {
+        let token = server.owner_token()?;
+        let stream = IpcStream::connect(&server.socket_path()).await?;
+        server.check_owner_peer(&stream)?;
+        Self::authenticate(stream, ConnectionKind::Local, None, Some(&token)).await
+    }
+
     pub async fn connect_with_auth(
         socket: &Path,
         auth_token: Option<&str>,
@@ -126,6 +135,15 @@ impl DaemonClient {
             (IpcStream::connect(socket).await?, None)
         };
 
+        Self::authenticate(stream, connection_kind, tunnel, auth_token).await
+    }
+
+    async fn authenticate(
+        stream: IpcStream,
+        connection_kind: ConnectionKind,
+        tunnel: Option<SshTunnel>,
+        auth_token: Option<&str>,
+    ) -> Result<Self, ClientError> {
         let mut client = Self {
             stream,
             connection_kind,

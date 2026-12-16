@@ -24,6 +24,10 @@ pub(crate) enum Action {
     },
     /// Start a daemon, reusing any saved state for this name.
     Create { name: String },
+    /// Create a private owner credential for an existing named server.
+    ProvisionOwner { name: String },
+    /// Replace the private owner credential and invalidate current owner sessions.
+    RotateOwner { name: String },
     /// Authenticate and show the selected daemon version.
     Connect { name: String },
     /// Ask just this daemon instance to shut down gracefully.
@@ -31,6 +35,8 @@ pub(crate) enum Action {
     /// Internal SSH handoff. Never include a credential in command arguments.
     #[command(hide = true)]
     Relay { name: String },
+    #[command(hide = true)]
+    RelayOwner { name: String },
 }
 
 fn named_target(profile: &Path, alias: &str) -> Result<SshTarget, ClientError> {
@@ -53,7 +59,14 @@ fn remote_command(
     let mut cmd = std::process::Command::new("ssh");
     daedalus_proto::hosts::scrub_credentials(&mut cmd);
     cmd.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
-    if matches!(action, Action::List { .. } | Action::Delete { .. }) {
+    if matches!(
+        action,
+        Action::List { .. }
+            | Action::Delete { .. }
+            | Action::RelayOwner { .. }
+            | Action::ProvisionOwner { .. }
+            | Action::RotateOwner { .. }
+    ) {
         cmd.args([
             "-o",
             "StrictHostKeyChecking=yes",
@@ -78,6 +91,9 @@ fn remote_command(
         Action::Connect { name } => Some(("connect", name)),
         Action::Stop { name } => Some(("stop", name)),
         Action::Relay { name } => Some(("relay", name)),
+        Action::RelayOwner { name } => Some(("relay-owner", name)),
+        Action::ProvisionOwner { name } => Some(("provision-owner", name)),
+        Action::RotateOwner { name } => Some(("rotate-owner", name)),
     };
     if let Some((verb, name)) = pair {
         cmd.arg(verb).arg(NamedServer::new(name)?.name());
@@ -107,7 +123,10 @@ fn remote_command(
     Ok(cmd)
 }
 
-async fn local_client(server: &NamedServer) -> Result<DaemonClient, ClientError> {
+async fn local_client(server: &NamedServer, owner: bool) -> Result<DaemonClient, ClientError> {
+    if owner {
+        return DaemonClient::connect_owner(server).await;
+    }
     DaemonClient::connect_with_auth(&server.socket_path(), Some(&server.token()?)).await
 }
 
@@ -115,14 +134,20 @@ pub(crate) async fn connect(
     name: &str,
     host: Option<&str>,
     profile: &Path,
+    owner: bool,
 ) -> Result<DaemonClient, ClientError> {
     let server = NamedServer::new(name)?;
     timeout(Duration::from_secs(20), async {
         let Some(alias) = host else {
-            return local_client(&server).await;
+            return local_client(&server, owner).await;
         };
         let target = named_target(profile, alias)?;
-        let mut command = remote_command(&target, &Action::Relay { name: name.into() })?;
+        let action = if owner {
+            Action::RelayOwner { name: name.into() }
+        } else {
+            Action::Relay { name: name.into() }
+        };
+        let mut command = remote_command(&target, &action)?;
         let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -144,20 +169,20 @@ async fn version(client: &mut DaemonClient) -> Result<String, ClientError> {
 
 async fn ping(server: &NamedServer) -> Result<String, ClientError> {
     timeout(Duration::from_secs(3), async {
-        version(&mut local_client(server).await?).await
+        version(&mut local_client(server, false).await?).await
     })
     .await?
 }
 
 // Authenticate on the SSH host and relay the same open stream. A second SSH
 // login could land on another machine even when the alias is unchanged.
-async fn relay(server: &NamedServer) -> Result<(), ClientError> {
+async fn relay(server: &NamedServer, owner: bool) -> Result<(), ClientError> {
     use std::io::{IsTerminal, Read};
     use tokio::io::AsyncWriteExt;
     if std::io::stdin().is_terminal() || std::io::stdout().is_terminal() {
         return Err("SSH pipes required".into());
     }
-    let client = timeout(Duration::from_secs(10), local_client(server)).await??;
+    let client = timeout(Duration::from_secs(10), local_client(server, owner)).await??;
     let (mut reader, mut writer) = tokio::io::split(client.into_stream());
     // A blocked stdin read must not hold the Tokio runtime open on daemon EOF.
     let (tx, mut rx) = tokio::sync::mpsc::channel(2);
@@ -280,7 +305,7 @@ pub(crate) async fn execute(
     profile: &Path,
 ) -> Result<(), ClientError> {
     if let Some(alias) = host {
-        if matches!(action, Action::Relay { .. }) {
+        if matches!(action, Action::Relay { .. } | Action::RelayOwner { .. }) {
             return Err("local operation required".into());
         }
         let target = named_target(profile, alias)?;
@@ -338,7 +363,16 @@ pub(crate) async fn execute(
             let version = ping(&NamedServer::new(&name)?).await?;
             println!("{name} daedalusd v{version}");
         }
-        Action::Relay { name } => relay(&NamedServer::new(&name)?).await?,
+        Action::ProvisionOwner { name } => {
+            NamedServer::new(&name)?.provision_owner(false)?;
+            println!("Owner credential provisioned for {name}");
+        }
+        Action::RotateOwner { name } => {
+            NamedServer::new(&name)?.provision_owner(true)?;
+            println!("Owner credential rotated for {name}");
+        }
+        Action::Relay { name } => relay(&NamedServer::new(&name)?, false).await?,
+        Action::RelayOwner { name } => relay(&NamedServer::new(&name)?, true).await?,
     }
     Ok(())
 }
@@ -346,6 +380,49 @@ pub(crate) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn owner_file_platform_remote_uses_only_validated_names_and_fixed_verbs() {
+        let target = SshTarget::parse("ssh://user@box:2222").unwrap();
+        for (verb, action) in [
+            (
+                "provision-owner",
+                Action::ProvisionOwner {
+                    name: "blue".into(),
+                },
+            ),
+            (
+                "rotate-owner",
+                Action::RotateOwner {
+                    name: "blue".into(),
+                },
+            ),
+            (
+                "relay-owner",
+                Action::RelayOwner {
+                    name: "blue".into(),
+                },
+            ),
+        ] {
+            let cmd = remote_command(&target, &action).unwrap();
+            let args = cmd
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(args.contains(&"StrictHostKeyChecking=yes"));
+            assert!(args.ends_with(&["daedalus-ctl", "server", verb, "blue"]));
+        }
+        assert!(
+            remote_command(
+                &target,
+                &Action::RelayOwner {
+                    name: "blue; id".into()
+                }
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn stopped_server_delete_only_forwards_reviewed_shell_safe_values() {
         let target = SshTarget::parse("ssh://user@box:2222").unwrap();

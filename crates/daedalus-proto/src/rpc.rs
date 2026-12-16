@@ -497,6 +497,12 @@ pub struct MachineCommand {
     pub machine: String,
     pub argv: Vec<String>,
     pub timeout_seconds: u32,
+    #[serde(default = "default_command_directory")]
+    pub directory: String,
+}
+
+fn default_command_directory() -> String {
+    "/".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
