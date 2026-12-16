@@ -75,7 +75,10 @@ impl Routes {
             .registry
             .register_browser(registration.session_id, registration.clipboard)
         {
-            Ok(credential) => json_response(StatusCode::OK, json!({"credential": credential})),
+            Ok(credential) => json_response(
+                StatusCode::OK,
+                json!({"credential": credential, "poll_viewer": true}),
+            ),
             Err(_) => invalid_action(),
         }
     }

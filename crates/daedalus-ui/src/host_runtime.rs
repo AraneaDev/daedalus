@@ -271,12 +271,17 @@ impl DaedalusApp {
         };
         self.state.machine_rail.clear();
         inbox.machines.clear();
+        inbox.rows_before_active_machine = 0;
         inbox.stale.clear();
         for id in std::iter::once(PRIMARY)
             .chain(m.book.hosts.iter().map(|h| h.id))
             .chain(m.temporary.iter().map(TemporaryProfile::id))
-            .filter(|id| *id != m.active && m.enabled(*id))
+            .filter(|id| m.enabled(*id))
         {
+            if id == m.active {
+                inbox.rows_before_active_machine = inbox.machines.len();
+                continue;
+            }
             if m.parked.contains_key(&id) {
                 let rail = &mut self.state.machine_rail;
                 if let Some(snapshot) = m.snapshots.get(&id)

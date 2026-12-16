@@ -720,6 +720,29 @@
         <button type="button" id="task-move">Move</button>
         <button type="button" id="task-swap">Swap with focused</button>
       </div>
+      <fieldset id="task-placement" hidden>
+        <legend>Move running shell</legend>
+        <div class="controls">
+          <select id="task-place-kind" aria-label="Placement">
+            <option value="split">Split beside terminal</option>
+            <option value="new_tab">New task</option>
+            <option value="new_workspace">New workspace</option>
+          </select>
+          <select id="task-place-workspace" aria-label="Placement workspace"></select>
+          <input id="task-place-name" aria-label="Placement name" maxlength="120" hidden>
+        </div>
+        <div class="controls" id="task-place-split">
+          <select id="task-neighbor" aria-label="Neighbor terminal"></select>
+          <select id="task-direction" aria-label="Position relative to neighbor">
+            <option value="right">Right</option>
+            <option value="left">Left</option>
+            <option value="up">Above</option>
+            <option value="down">Below</option>
+          </select>
+          <label>Left or top share (%) <input id="task-share" type="number" min="15" max="85" value="50"></label>
+        </div>
+        <button type="button" id="task-place" data-agent-action="terminal.place_pane">Move shell</button>
+      </fieldset>
       <div class="controls" id="task-transfer-controls" hidden>
         <select id="task-workspace" aria-label="Destination workspace"></select>
         <button type="button" id="task-transfer" data-agent-action="terminal.move_pane">Move shell to workspace</button>

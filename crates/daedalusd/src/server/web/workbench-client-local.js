@@ -1,10 +1,12 @@
+import { parseWorkbenchJson } from "./workbench-json.js";
 import { byId, downloadToml, on } from "./workbench-ui.js";
-import { announce, originLabels, session as workbenchSession, sessionId, showDialog } from "./workbench.js";
+import { announce, originLabels, session as workbenchSession, sessionId, showDialog, terminalTasks } from "./workbench.js";
 
 const localTextLimit = 256 * 1024;
 const localCommandPath = "/api/v2/client/command";
 const localDialog = byId("client-local-approval");
 let localCredential = null;
+let localPollCommand = "poll";
 let localPrompt = null;
 let localBusy = false;
 let localPageActive = true;
@@ -155,7 +157,7 @@ async function localPost(path, credential, body) {
     signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw response.status;
-  return response.json();
+  return parseWorkbenchJson(await response.text());
 }
 
 function clearLocalPrompt() {
@@ -208,12 +210,28 @@ async function pollLocalClient(generation) {
       const reply = await localPost("/api/v2/client/register", workbenchSession.token, {
         session_id: sessionId, clipboard: Boolean(navigator.clipboard?.readText && navigator.clipboard?.writeText),
       });
-      if (generation === localPollGeneration) localCredential = reply.credential;
+      if (generation === localPollGeneration) {
+        localCredential = reply.credential;
+        localPollCommand = reply.poll_viewer === true ? "poll_viewer" : "poll";
+      }
     } else if (!localBusy) {
       const decision = localDecision;
-      const reply = await localPost(localCommandPath, session, { command: "poll" });
+      const started = performance.now();
+      const reply = await localPost(localCommandPath, session, { command: localPollCommand });
       if (generation === localPollGeneration && decision === localDecision && !localBusy) {
-        showLocalPrompt(reply.value);
+        const prompt = reply.value;
+        if (localPollCommand !== "poll_viewer" || prompt?.request.action !== "pane.view") {
+          showLocalPrompt(prompt);
+          return;
+        }
+        const { approval_id } = prompt;
+        await localPost(localCommandPath, session, { command: "begin", approval_id });
+        const applied = generation === localPollGeneration && decision === localDecision &&
+          localCredential === session && performance.now() - started < prompt.expires_in_ms &&
+          terminalTasks.applyView(prompt.request);
+        const outcome = applied ? { state: "completed", result: { type: "done" } }
+          : { state: "failed", result: "unavailable" };
+        await localPost(localCommandPath, session, { command: "finish", approval_id, outcome });
       }
     } else {
       // A native browser picker can remain open while the tab renews its lease.

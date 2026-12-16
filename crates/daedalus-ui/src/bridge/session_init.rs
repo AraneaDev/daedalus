@@ -49,6 +49,9 @@ pub(super) async fn initialize_session(
         .iter()
         .all(|id| conn.supports(id)),
     ));
+    sink.emit(UiEvent::PlacePaneCapability(
+        conn.supports("terminal.place_pane"),
+    ));
     sink.emit(UiEvent::MovePaneCapability(
         conn.supports("terminal.move_pane"),
     ));

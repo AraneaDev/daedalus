@@ -105,6 +105,8 @@ pub enum Completion {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClientCommand {
     Poll,
+    /// Advertise support for revision-checked, viewer-local navigation.
+    PollViewer,
     Begin {
         approval_id: Uuid,
     },

@@ -1194,6 +1194,7 @@ async fn client_local_http_registration_receipts_and_journal_are_isolated() {
         StatusCode::FORBIDDEN
     );
     let tab: Value = json_ok(post(register, &web.bearer, registration.to_string()).await);
+    assert_eq!(tab["poll_viewer"], true);
     let second_session = Uuid::new_v4();
     let second_tab: Value = json_ok(
         post(
@@ -2360,7 +2361,9 @@ fn browser_local_action_prompt_matches_the_desktop() {
                 url: "https://example.com/path?q=1".into(),
             }),
             // Only the desktop opens an editor; the browser leaves the request to it.
-            ActionKind::OpenEditor => assert!(!presentation.contains_key(*id), "{id}"),
+            ActionKind::OpenEditor | ActionKind::PaneView => {
+                assert!(!presentation.contains_key(*id), "{id}")
+            }
             kind => panic!("{} is not client-local", kind.id()),
         }
     }

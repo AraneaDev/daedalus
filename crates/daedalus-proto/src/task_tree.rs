@@ -62,7 +62,29 @@ pub fn from_flat(task: &TerminalTask) -> Option<SplitNode> {
     (!task.panes.is_empty()).then(|| build(&task.panes, axis, Some(task.ratio)))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PaneDestination {
+    Split {
+        workspace_id: crate::WorkspaceId,
+        revision: u64,
+        neighbor: PaneId,
+        direction: Direction,
+        /// Percentage taken by the left or top child.
+        ratio: u16,
+    },
+    NewTab {
+        workspace_id: crate::WorkspaceId,
+        revision: u64,
+        name: String,
+    },
+    NewWorkspace {
+        name: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Direction {
     Left,
     Right,
@@ -206,19 +228,43 @@ impl SplitNode {
     }
 
     pub fn split_after(&mut self, focus: PaneId, added: PaneId, axis: Axis) -> bool {
+        let direction = match axis {
+            Axis::Horizontal => Direction::Right,
+            Axis::Vertical => Direction::Down,
+        };
+        self.split_at(focus, added, direction, 50)
+    }
+
+    pub fn split_at(
+        &mut self,
+        focus: PaneId,
+        added: PaneId,
+        direction: Direction,
+        ratio: u16,
+    ) -> bool {
+        if focus == added || !(15..=85).contains(&ratio) {
+            return false;
+        }
         match self {
             Self::Leaf(id) if *id == focus => {
+                let (axis, a, b) = match direction {
+                    Direction::Left => (Axis::Horizontal, added, focus),
+                    Direction::Right => (Axis::Horizontal, focus, added),
+                    Direction::Up => (Axis::Vertical, added, focus),
+                    Direction::Down => (Axis::Vertical, focus, added),
+                };
                 *self = Self::Split {
                     axis,
-                    ratio: 50,
-                    first: Box::new(Self::Leaf(focus)),
-                    second: Box::new(Self::Leaf(added)),
+                    ratio,
+                    first: Box::new(Self::Leaf(a)),
+                    second: Box::new(Self::Leaf(b)),
                 };
                 true
             }
             Self::Leaf(_) => false,
             Self::Split { first, second, .. } => {
-                first.split_after(focus, added, axis) || second.split_after(focus, added, axis)
+                first.split_at(focus, added, direction, ratio)
+                    || second.split_at(focus, added, direction, ratio)
             }
         }
     }
@@ -228,6 +274,32 @@ impl SplitNode {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn move_live_target_direction_and_first_child_ratio() {
+        let a = PaneId::new();
+        let b = PaneId::new();
+        for (dir, axis, first, second) in [
+            (Direction::Left, Axis::Horizontal, b, a),
+            (Direction::Right, Axis::Horizontal, a, b),
+            (Direction::Up, Axis::Vertical, b, a),
+            (Direction::Down, Axis::Vertical, a, b),
+        ] {
+            let mut tree = SplitNode::Leaf(a);
+            assert!(!tree.split_at(a, b, dir, 14));
+            assert!(!tree.split_at(a, b, dir, 86));
+            assert!(tree.split_at(a, b, dir, 15));
+            assert_eq!(
+                tree,
+                SplitNode::Split {
+                    axis,
+                    ratio: 15,
+                    first: Box::new(SplitNode::Leaf(first)),
+                    second: Box::new(SplitNode::Leaf(second)),
+                }
+            );
+        }
+    }
 
     fn fixture() -> TerminalTask {
         TerminalTask {

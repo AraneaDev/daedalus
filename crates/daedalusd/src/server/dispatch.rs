@@ -376,6 +376,10 @@ async fn dispatch(
             }
             Ok(ResponsePayload::Ok)
         }
+        ClientMessage::GetDetectionWindow { pane_id } => Ok(ResponsePayload::DetectionWindow {
+            pane_id,
+            text: registry.get_pane(pane_id).await?.detection_window().await?,
+        }),
         ClientMessage::GetSnapshot { pane_id } => Ok(ResponsePayload::Snapshot(
             registry.get_pane(pane_id).await?.snapshot().await?,
         )),

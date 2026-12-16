@@ -181,6 +181,7 @@ define_actions! {
     CreateWorkspaceOnly { name: String, root_dir: PathBuf, env: HashMap<String, String> } => "workspace.create", true;
     ListClientSessions {} => "client.sessions.list", false;
     ClientRequestStatus { receipt: Receipt } => "client.request.status", false;
+    PaneView { workspace_id: WorkspaceId, pane_id: PaneId, revision: u64, zoom: Option<bool> } => "pane.view", true;
     ClipboardReadText {} => "clipboard.read_text", true;
     ClipboardWriteText { text: String } => "clipboard.write_text", true;
     PickOpen { kind: DocumentKind } => "file.pick_open", true;
@@ -217,6 +218,7 @@ define_actions! {
     AutomationStatus { workspace_id: WorkspaceId } => "automation.status", false;
     AutomationRule { workspace_id: WorkspaceId, rule: AutomationRule } => "automation.rule", true;
     AutomationLifetime { workspace_id: WorkspaceId, helper: PaneId, stop_with_parent: bool } => "automation.lifetime", true;
+    TerminalPlacePane { workspace_id: WorkspaceId, pane_id: PaneId, revision: u64, destination: crate::task_tree::PaneDestination } => "terminal.place_pane", true;
     TerminalMovePane { workspace_id: WorkspaceId, pane_id: PaneId, revision: u64, destination: WorkspaceId, destination_revision: u64 } => "terminal.move_pane", true;
     TerminalRecords { workspace_id: WorkspaceId } => "terminal.records", false;
     TerminalSaveRecords { workspace_id: WorkspaceId, revision: u64, pane_id: PaneId, labels: Option<Vec<String>>, kept: Option<bool>, remove: bool } => "terminal.save_records", true;
@@ -319,6 +321,7 @@ impl ActionKind {
                 | Self::PickSave
                 | Self::OpenUrl
                 | Self::OpenEditor
+                | Self::PaneView
         )
     }
 }
@@ -385,6 +388,7 @@ pub enum ActionValue {
     Changes(ChangeSet),
     Committed(String),
     FilePreview(FilePreview),
+    PanePlaced { workspace_id: WorkspaceId },
     TaskTrees(crate::task_tree::TaskLayout),
     Automation(AutomationState),
     Terminal(TerminalUpdate),

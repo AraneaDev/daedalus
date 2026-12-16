@@ -274,6 +274,14 @@ impl PaneCommands {
                     history,
                 });
             }
+            PaneCmd::GetDetectionWindow { reply } => {
+                let _ = reply.send(
+                    output
+                        .detector
+                        .as_ref()
+                        .map(|detector| detector.detection_window()),
+                );
+            }
             PaneCmd::GetSnapshot { reply } => {
                 let _ = reply.send(output.snapshot());
             }

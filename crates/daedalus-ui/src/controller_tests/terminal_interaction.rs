@@ -996,6 +996,184 @@ fn inbox_reviewers() -> Workbench {
 }
 
 #[test]
+fn agent_jump_order() {
+    use daedalus_ui::machines::{HostRow, HostTarget};
+    use daedalus_ui::state::inbox::AgentJump::{Index, Next, Previous};
+    use winit::keyboard::KeyCode;
+    let mut workspaces = reviewer_workspaces();
+    workspaces[1].panes[0].pinned = true;
+    let north = workspaces[0].panes[0].id;
+    let south = workspaces[1].panes[0].id;
+    let mut w = Workbench::new();
+    let mut second = Workbench::new();
+    w.app.state.set_workspaces(workspaces.clone());
+    second.app.state.set_workspaces(workspaces);
+    w.app.handle_ui_action(UiAction::OpenInbox);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("absent".into()));
+    w.app.jump_agent(Next);
+    assert_eq!(w.app.state.focused_pane_id(), Some(north));
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("Reviewer".into()));
+    for index in [0, 3] {
+        w.app.jump_agent(Index(index));
+        assert!(w.app.state.action_palette.inbox);
+    }
+    w.app.modifiers = ModifiersState::ALT | ModifiersState::SHIFT;
+    w.app.key_pressed(
+        KeyCode::Digit1.into(),
+        &Key::Character("!".into()),
+        Some("!"),
+        false,
+    );
+    assert_eq!(w.app.state.focused_pane_id(), Some(south));
+    assert_eq!(second.app.state.focused_pane_id(), Some(north));
+    w.app.jump_agent(Previous);
+    assert_eq!(w.app.state.focused_pane_id(), Some(north));
+    w.app.jump_agent(Next);
+    assert_eq!(w.app.state.focused_pane_id(), Some(south));
+    assert!(w.app.state.panes[&south].summary.pinned);
+    let state = &mut w.app.state;
+    let local = state.urgent_agents()[0].clone();
+    let remote = HostTarget {
+        machine: uuid::Uuid::new_v4(),
+        connection: uuid::Uuid::new_v4(),
+        workspace: local.workspace,
+        pane: local.pane,
+        status: Some(local.status),
+    };
+    state.inbox.machines.push(HostRow {
+        target: remote,
+        label: "Reviewer".into(),
+        search: "reviewer".into(),
+        pinned: true,
+    });
+    state.rebuild_inbox();
+    let target = state.agent_jump_target(Next).unwrap();
+    assert_eq!(
+        target.destination,
+        daedalus_ui::state::inbox::Destination::Machine(remote)
+    );
+    let mut third = state.inbox.machines[0].clone();
+    third.target.machine = uuid::Uuid::new_v4();
+    state.inbox.rows_before_active_machine = 1;
+    state.inbox.machines.push(third.clone());
+    state.rebuild_inbox();
+    assert_eq!(
+        state.agent_jump_target(Next).unwrap().destination,
+        daedalus_ui::state::inbox::Destination::Machine(third.target)
+    );
+    assert_eq!(state.agent_jump_target(Previous), Some(target.clone()));
+    state.inbox.machines.clear();
+    state.rebuild_inbox();
+    assert!(state.inbox.command(&target).is_none());
+    assert!(second.idle());
+}
+
+#[test]
+fn agent_jump_order_parked_destination_preserves_source() {
+    use daedalus_proto::actions_v2::{ActionRequest, TerminalTasks};
+    use daedalus_ui::state::inbox::AgentJump;
+    let mut w = inbox_reviewers();
+    let agents = w.app.state.urgent_agents();
+    let source = &agents[0];
+    let destination = &agents[1];
+    let workspace_id = destination.workspace;
+    w.app.handle_daemon_event(UiEvent::TasksCapability(true));
+    w.app
+        .state
+        .update_tasks(source.workspace, TerminalTasks::default());
+    w.app.handle_ui_action(UiAction::OpenInbox);
+    let unchanged = |w: &Workbench| {
+        assert_eq!(w.app.state.active_workspace_id, Some(source.workspace));
+        assert_eq!(w.app.state.focused_pane_id(), Some(source.pane));
+        assert!(w.app.state.action_palette.inbox);
+    };
+    let jump = |w: &mut Workbench, tasks| {
+        w.app.jump_agent(AgentJump::Next);
+        unchanged(w);
+        let UiCommand::TerminalTasks {
+            request,
+            navigation,
+            select,
+        } = w.command()
+        else {
+            panic!("expected destination membership check");
+        };
+        assert_eq!(*request, ActionRequest::TerminalTasks { workspace_id });
+        w.app.handle_daemon_event(UiEvent::TerminalTasks {
+            workspace_id,
+            navigation,
+            select,
+            result: Ok(tasks),
+        });
+    };
+    // A background index is not sufficient to authorize switching workspaces.
+    w.app
+        .state
+        .inbox
+        .task_index
+        .insert(workspace_id, TerminalTasks::default());
+    jump(
+        &mut w,
+        TerminalTasks {
+            revision: 1,
+            parked: vec![destination.pane],
+            ..Default::default()
+        },
+    );
+    unchanged(&w);
+    // The destination still has a live sibling. A stale row cannot select it.
+    assert!(!w.app.state.open_inbox_pane(destination));
+    unchanged(&w);
+    // Another viewer restores the agent before the next background refresh.
+    jump(
+        &mut w,
+        TerminalTasks {
+            revision: 2,
+            ..Default::default()
+        },
+    );
+    assert_eq!(w.app.state.active_workspace_id, Some(workspace_id));
+    assert_eq!(w.app.state.focused_pane_id(), Some(destination.pane));
+    assert!(!w.app.state.action_palette.inbox);
+}
+
+#[test]
+fn agent_jump_order_membership_reply_respects_newer_navigation() {
+    use daedalus_proto::actions_v2::TerminalTasks;
+    use daedalus_ui::state::inbox::AgentJump;
+    let mut w = inbox_reviewers();
+    let agents = w.app.state.urgent_agents();
+    let workspace_id = agents[1].workspace;
+    w.app.handle_daemon_event(UiEvent::TasksCapability(true));
+    w.app
+        .state
+        .update_tasks(agents[0].workspace, TerminalTasks::default());
+    for stale in [true, false] {
+        w.app.jump_agent(AgentJump::Next);
+        let UiCommand::TerminalTasks {
+            navigation, select, ..
+        } = w.command()
+        else {
+            panic!("expected destination membership check");
+        };
+        if stale {
+            w.app.state.advance_terminal_navigation();
+        }
+        w.app.handle_daemon_event(UiEvent::TerminalTasks {
+            workspace_id,
+            navigation,
+            select,
+            result: Ok(TerminalTasks::default()),
+        });
+        let expected = if stale { &agents[0] } else { &agents[1] };
+        assert_eq!(w.app.state.active_workspace_id, Some(expected.workspace));
+        assert_eq!(w.app.state.focused_pane_id(), Some(expected.pane));
+    }
+}
+
+#[test]
 fn inbox_opens_second_reviewer() {
     let mut w = inbox_reviewers();
     let target = w.app.state.urgent_agents()[1].clone();

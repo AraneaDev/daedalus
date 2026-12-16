@@ -257,6 +257,20 @@ retained history length. By default, `pane read` prints the visible rows.
 `--scrollback` requests 1–256 rows above the viewport in reading order.
 The offset skips the most recent history rows and defaults to zero.
 
+Use `--source recent` for the screen plus up to 256 rows of retained history.
+`recent-unwrapped` also joins lines split by soft wraps. Use `--source` on its own
+without `--visible` or `--scrollback`. The default format is plain text. The ANSI
+format reconstructs cell styles and excludes terminal control commands.
+
+```sh
+daedalus-ctl pane read "$PANE_ID" --source recent-unwrapped --format ansi
+daedalus-ctl pane read "$PANE_ID" --source detection
+```
+
+On an Agent pane, `detection` prints the plain text window used to recognize approval
+prompts, limited to 384 bytes and four lines. Terminal text can contain sensitive
+information. Review it before sharing.
+
 For panes in a shared task, use `left`, `right`, `up` or `down`. Focus prints
 the neighboring pane ID for the caller. Each desktop or browser viewer keeps
 its own focus. Parked and unavailable panes are skipped.
@@ -274,6 +288,37 @@ split proportions. Both edits print the new shared task revision. Pass
 `--revision` to focus, swap or divider to require a specific revision.
 If another viewer saves a change during an edit, inspect the layout again
 with `terminal.task_trees` before retrying.
+
+### Target one viewer
+
+Use `client.sessions.list` to identify a connected window or tab. Supply its session ID
+with `--viewer` to change focus or zoom there. The target must be viewing the workspace.
+The command waits for that viewer to acknowledge the change. If it disconnects, check
+the viewer and its current layout before retrying.
+
+```sh
+printf '%s\n' '{"request":{"action":"client.sessions.list"}}' | daedalus-ctl rpc run
+daedalus-ctl pane focus "$WORKSPACE_ID" "$PANE_ID" right --viewer "$SESSION_ID"
+daedalus-ctl pane zoom "$WORKSPACE_ID" "$PANE_ID" --viewer "$SESSION_ID"
+daedalus-ctl pane zoom "$WORKSPACE_ID" "$PANE_ID" --viewer "$SESSION_ID" --off
+```
+
+### Move an independent shell
+
+Choose one of these destinations. Each successful move prints the destination workspace ID.
+
+```sh
+daedalus-ctl pane move "$WORKSPACE_ID" "$PANE_ID" split "$DESTINATION" "$NEIGHBOR" right --ratio 60
+daedalus-ctl pane move "$WORKSPACE_ID" "$PANE_ID" new-tab "$DESTINATION" "Review"
+daedalus-ctl pane move "$WORKSPACE_ID" "$PANE_ID" new-workspace "Investigation"
+```
+
+A split places the shell beside a live neighbor in a task. The ratio sets the left or top
+share from 15 to 85 percent. Use `--revision` before the subcommand to check the source
+and `--destination-revision` after `split` or `new-tab` to check the destination.
+The shell keeps its process, current directory and original environment. See
+[workspace moves](../guide/workspaces.md#move-a-running-shell-to-another-workspace)
+for eligibility and recording rules.
 
 ## Typed workbench actions
 

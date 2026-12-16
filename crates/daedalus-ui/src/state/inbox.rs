@@ -104,6 +104,13 @@ impl InboxStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentJump {
+    Next,
+    Previous,
+    Index(usize),
+}
+
 pub type Receipt = (u64, Uuid);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -149,8 +156,16 @@ impl Snapshot {
     }
 }
 
+#[derive(Debug)]
+pub struct PendingAgent {
+    pub ticket: Uuid,
+    pub target: InboxPane,
+    pub palette: Option<u64>,
+}
+
 #[derive(Debug, Default)]
 pub struct Inbox {
+    pub pending_agent: Option<PendingAgent>,
     generation: u64,
     rows: Vec<Row>,
     pub machine_name: String,
@@ -160,6 +175,7 @@ pub struct Inbox {
     pub task_cursor: usize,
     pub task_refresh: Option<Instant>,
     pub machines: Vec<crate::machines::HostRow>,
+    pub rows_before_active_machine: usize,
     pub stale: Vec<(Uuid, String)>,
     alerts: alerts::Alerts,
     snapshots: HashMap<WorkspaceId, Snapshot>,
@@ -194,6 +210,7 @@ impl Inbox {
         }
         *self = Self {
             machines: std::mem::take(&mut self.machines),
+            rows_before_active_machine: self.rows_before_active_machine,
             stale: std::mem::take(&mut self.stale),
             machine_name: std::mem::take(&mut self.machine_name),
             alerts: self.alerts.disconnected(),
@@ -361,6 +378,9 @@ impl Inbox {
         {
             return row.label.clone();
         }
+        if let GlobalCommand::JumpAgent(AgentJump::Index(index)) = command {
+            return format!("Agent {index}");
+        }
         command.label().into()
     }
     pub fn heading(&self) -> &'static str {
@@ -496,8 +516,26 @@ impl AppState {
         self.read_inbox_pane(&target);
     }
 
+    pub fn inbox_needs_tasks(&self, workspace: WorkspaceId) -> bool {
+        self.task_views.supported
+            && (!self.task_membership_verified(workspace)
+                || self.task_views.shared.get(&workspace).is_none_or(|tasks| {
+                    self.searchable_tasks(workspace)
+                        .is_some_and(|index| index.revision > tasks.revision)
+                }))
+    }
+
     pub fn open_inbox_pane(&mut self, target: &InboxPane) -> bool {
-        if !self.current_inbox_pane(target) {
+        // select_workspace closes the palette and selects an available sibling.
+        // Validate the destination before making either change.
+        if !self.current_inbox_pane(target)
+            || self.inbox_needs_tasks(target.workspace)
+            || self
+                .task_views
+                .shared
+                .get(&target.workspace)
+                .is_some_and(|tasks| tasks.parked.contains(&target.pane))
+        {
             return false;
         }
         self.clear_divider_focus();
@@ -510,6 +548,42 @@ impl AppState {
         self.agent_board.visible = Some(false);
         self.image_preview.current = None;
         true
+    }
+
+    pub fn agent_jump_target(&self, jump: AgentJump) -> Option<Target> {
+        let query = if self.action_palette.inbox {
+            &self.action_palette.query
+        } else {
+            &self.inbox.query
+        }
+        .trim()
+        .to_lowercase();
+        let agents: Vec<_> = self
+            .inbox
+            .rows
+            .iter()
+            .filter(|row| row.search.contains(&query))
+            .map(|row| &row.target)
+            .filter(|target| match &target.destination {
+                Destination::Agent(_) => true,
+                Destination::Machine(remote) => remote.status.is_some(),
+                _ => false,
+            })
+            .collect();
+        let last = agents.len().checked_sub(1)?;
+        // A remote pane may have the same IDs as the focused local one.
+        let focused = self.focused_pane_id();
+        let current = agents.iter().position(|target| {
+            matches!(target.destination, Destination::Agent(_))
+                && Some(target.workspace) == self.active_workspace_id
+                && target.pane == focused
+        });
+        let index = match jump {
+            AgentJump::Next => current.map_or(0, |i| (i + 1) % agents.len()),
+            AgentJump::Previous => current.and_then(|i| i.checked_sub(1)).unwrap_or(last),
+            AgentJump::Index(index) => index.checked_sub(1)?,
+        };
+        agents.get(index).copied().cloned()
     }
 
     pub fn rebuild_inbox(&mut self) {
@@ -621,6 +695,7 @@ impl AppState {
                 }
             }
         }
+        let local_count = rows.len();
         for remote in &self.inbox.machines {
             let item = remote.target;
             let target = Target {
@@ -638,6 +713,13 @@ impl AppState {
                 pinned: remote.pinned,
             });
         }
+        // Preserve catalog order for tied agents. Always placing the active
+        // machine first would bounce Next between the first two machines.
+        let preceding = self
+            .inbox
+            .rows_before_active_machine
+            .min(self.inbox.machines.len());
+        rows[..local_count + preceding].rotate_right(preceding);
         for (machine, name) in &self.inbox.stale {
             let target = Target {
                 workspace: WorkspaceId(Uuid::nil()),
