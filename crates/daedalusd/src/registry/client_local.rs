@@ -2,7 +2,7 @@ use daedalus_proto::ProtoError;
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::client_local::{
     ClientCommand, ClientReply, ClientSession, ClientType, Completion, MAX_TEXT_BYTES, Output,
-    Prompt, Receipt, Status, valid_basename,
+    Prompt, Receipt, Status, valid_alert, valid_basename, valid_feedback,
 };
 use daedalus_proto::actions_v2::{ActionCall, ActionKind, ActionRequest, ActionValue};
 use sha2::{Digest, Sha256};
@@ -217,19 +217,31 @@ impl ClientLocal {
             state.disconnect(owner, now);
             return Ok((ClientReply::Ok, None));
         }
-        if command == ClientCommand::PollViewer
-            && !session
-                .info
-                .capabilities
-                .iter()
-                .any(|id| id == ActionKind::PaneView.id())
+        if command == ClientCommand::PollInteractive {
+            for action in [ActionKind::NotificationShow, ActionKind::FeedbackDraft] {
+                if !session.info.capabilities.iter().any(|id| id == action.id()) {
+                    session.info.capabilities.push(action.id().into());
+                }
+            }
+        }
+        if matches!(
+            command,
+            ClientCommand::PollViewer | ClientCommand::PollInteractive
+        ) && !session
+            .info
+            .capabilities
+            .iter()
+            .any(|id| id == ActionKind::PaneView.id())
         {
             session
                 .info
                 .capabilities
                 .push(ActionKind::PaneView.id().into());
         }
-        if matches!(command, ClientCommand::Poll | ClientCommand::PollViewer) {
+        if matches!(
+            command,
+            ClientCommand::Poll | ClientCommand::PollViewer | ClientCommand::PollInteractive
+        ) {
             let prompt = state
                 .requests
                 .values()
@@ -250,7 +262,10 @@ impl ClientLocal {
             ClientCommand::Begin { approval_id }
             | ClientCommand::Decline { approval_id }
             | ClientCommand::Finish { approval_id, .. } => approval_id,
-            ClientCommand::Poll | ClientCommand::PollViewer | ClientCommand::Disconnect => {
+            ClientCommand::Poll
+            | ClientCommand::PollViewer
+            | ClientCommand::PollInteractive
+            | ClientCommand::Disconnect => {
                 unreachable!()
             }
         };
@@ -352,7 +367,12 @@ impl State {
                 payload: Some(call.request),
                 status: Status::Pending,
                 deadline: now
-                    + if action == ActionKind::PaneView {
+                    + if matches!(
+                        action,
+                        ActionKind::PaneView
+                            | ActionKind::NotificationShow
+                            | ActionKind::FeedbackDraft
+                    ) {
                         VIEW_TTL
                     } else {
                         APPROVAL_TTL
@@ -381,7 +401,11 @@ impl State {
 
     fn sweep(&mut self, now: Instant) {
         self.requests.retain(|_, request| {
-            if (request.status == Status::Running && request.action != ActionKind::PaneView)
+            if (request.status == Status::Running
+                && !matches!(
+                    request.action,
+                    ActionKind::PaneView | ActionKind::NotificationShow | ActionKind::FeedbackDraft
+                ))
                 || request.deadline > now
             {
                 return true;
@@ -401,6 +425,18 @@ impl State {
 
 fn validate_input(request: &ActionRequest) -> Result<(), ProtoError> {
     match request {
+        ActionRequest::NotificationShow {
+            event_id,
+            title,
+            body,
+            corner,
+            ..
+        } if !valid_alert(event_id, title, body, corner.as_deref()) => {
+            Err(invalid("Invalid notification fields or placement."))
+        }
+        ActionRequest::FeedbackDraft { origin, text } if !valid_feedback(origin, text) => {
+            Err(invalid("Invalid feedback draft or origin."))
+        }
         ActionRequest::ClipboardWriteText { text } | ActionRequest::PickSave { text, .. }
             if text.len() > MAX_TEXT_BYTES =>
         {
@@ -447,7 +483,11 @@ fn validate_output(
         (PickOpen, Output::SelectedFile { basename, text }) => {
             valid_basename(basename) && text.len() <= MAX_TEXT_BYTES
         }
-        (ClipboardWriteText | OpenUrl | OpenEditor | PickSave | PaneView, Output::Done) => true,
+        (
+            ClipboardWriteText | OpenUrl | OpenEditor | PickSave | PaneView | FeedbackDraft
+            | NotificationShow,
+            Output::Done,
+        ) => true,
         (PickSave, Output::DownloadStarted) => client == ClientType::Browser,
         _ => false,
     };
@@ -476,6 +516,40 @@ mod tests {
             request_id: Some(Uuid::new_v4()),
             request,
         }
+    }
+
+    #[test]
+    fn interactive_viewer_rejects_malformed_and_unsupported_requests() {
+        let local = ClientLocal::default();
+        let id = Uuid::new_v4();
+        let target = local.register_desktop(id).unwrap();
+        let submit = |request| local.execute(call(id, request), ActionOrigin::HumanAuthenticated);
+        let poll = |command| {
+            local
+                .command(target.owner, ClientType::Desktop, command)
+                .unwrap()
+        };
+        let draft = |origin: &str, text: &str| ActionRequest::FeedbackDraft {
+            origin: origin.into(),
+            text: text.into(),
+        };
+        poll(ClientCommand::PollViewer);
+        assert!(submit(draft("agent", "a")).is_err());
+        poll(ClientCommand::PollInteractive);
+        assert!(submit(draft("unknown", "a")).is_err());
+        assert!(submit(draft("person", &"é".repeat(2049))).is_err());
+        assert!(submit(draft("person", "\u{202e}")).is_err());
+        assert!(
+            submit(ActionRequest::NotificationShow {
+                event_id: "id".into(),
+                title: "test".into(),
+                body: "bad\nbody".into(),
+                corner: None,
+                sound: None,
+            })
+            .is_err()
+        );
+        assert!(submit(draft("agent", "line 1\nline 2")).is_ok());
     }
 
     #[test]

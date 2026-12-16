@@ -3864,3 +3864,27 @@ fn widget_appearance_styles_footer_controls_and_preserves_status_meaning() {
     assert_eq!(row.cells[1].text, "Passed: Unavailable");
     assert_eq!(row.cells[2].bounds, action);
 }
+
+#[test]
+fn feedback_draft_review_displays_origin_destination_and_controls() {
+    use crate::state::feedback::{DESTINATION, Draft};
+    let mut frame = Frame::new();
+    frame.state.feedback = Draft::new("agent", "Check this\nSecond line");
+    for (width, height) in [(1200., 800.), (320., 192.)] {
+        let labels = frame.labels(width, height);
+        for expected in [
+            "Review feedback drafted by an agent",
+            DESTINATION,
+            "Check this",
+            "Second line",
+            "Cancel",
+            "Copy",
+            "Copy & open GitHub",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "{expected:?} missing from {labels:?}"
+            );
+        }
+    }
+}

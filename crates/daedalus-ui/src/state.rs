@@ -9,6 +9,7 @@ mod connection;
 mod daemon_updates;
 mod dialogs;
 mod failures;
+pub mod feedback;
 pub mod inbox;
 pub(crate) mod line_cursor;
 mod membership;
@@ -108,6 +109,7 @@ impl FailureRecipients {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveOverlay {
+    Feedback,
     FailureRecipients,
     SetupReview,
     WorkspaceForm,
@@ -195,6 +197,7 @@ pub struct AppState {
     pub close_modal: CloseWorkspaceModalState,
     pub terminal_close_modal: CloseTerminalModalState,
     pub stop_workspace_modal: StopWorkspaceModalState,
+    pub feedback: Option<feedback::Draft>,
     pub local_prompt: LocalPromptView,
     pub search: Option<SearchState>,
     pub spawning_workspaces: HashSet<WorkspaceId>,
@@ -222,6 +225,7 @@ impl AppState {
                 self.local_prompt.prompt.is_some(),
                 ActiveOverlay::LocalAction,
             ),
+            (self.feedback.is_some(), ActiveOverlay::Feedback),
             (
                 self.failure_recipients.is_some(),
                 ActiveOverlay::FailureRecipients,
@@ -319,6 +323,7 @@ impl AppState {
             close_modal: CloseWorkspaceModalState::default(),
             terminal_close_modal: CloseTerminalModalState::default(),
             stop_workspace_modal: StopWorkspaceModalState::default(),
+            feedback: None,
             local_prompt: LocalPromptView::default(),
             search: None,
             spawning_workspaces: HashSet::new(),

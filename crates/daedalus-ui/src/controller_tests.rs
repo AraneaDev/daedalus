@@ -12,6 +12,7 @@ use winit::{
 
 mod close_workspace;
 mod command_palette;
+mod feedback;
 mod machine_picker;
 mod stop_workspace;
 

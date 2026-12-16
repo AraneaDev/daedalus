@@ -3,6 +3,7 @@ mod chrome;
 mod file_preview;
 pub use file_preview::file_preview_rows;
 mod close_dialogs;
+mod feedback;
 /// The text of a wrapped, single-paragraph `buffer` with each space a line starts with turned
 /// into a line break, or `None` when no line starts with one.
 fn hard_wrapped_at_leading_spaces(buffer: &Buffer) -> Option<String> {
@@ -774,6 +775,8 @@ impl TextRenderer {
                     screen_w,
                     screen_h,
                 );
+            } else if overlay == Some(ActiveOverlay::Feedback) {
+                self.build_feedback_items(state, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::CloseWorkspace) {
                 self.build_close_modal_items(state, theme, screen_w, screen_h);
             } else if overlay == Some(ActiveOverlay::CloseTerminal) {

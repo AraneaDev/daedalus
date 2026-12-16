@@ -19,6 +19,14 @@ pub(super) async fn execute(
         ));
     }
     let kind = call.request.kind();
+    if !is_person(origin)
+        && (kind == ActionKind::NotificationShow
+            || matches!(&call.request, ActionRequest::FeedbackDraft { origin, .. } if origin != "agent"))
+    {
+        return Err(ProtoError::Unauthorized(
+            "A custom notification or person draft requires human authorization.".into(),
+        ));
+    }
     if kind == ActionKind::PaneView {
         require_terminal_person(origin)?;
     }
@@ -1040,6 +1048,59 @@ mod tests {
             .unwrap_err();
         assert!(revoked.to_string().contains("no longer active"));
         registry.close_pane(lead).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn interactive_viewer_limits_automation_to_declared_agent_drafts() {
+        use daedalus_proto::actions_v2::client_local::{ClientCommand, ClientType};
+        let directory = tempfile::tempdir().unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let registry = Registry::new(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(directory.path()).unwrap(),
+            events,
+        );
+        let session = Uuid::new_v4();
+        let client = registry.register_desktop(session).unwrap();
+        registry
+            .client_local_command(
+                client.owner,
+                ClientType::Desktop,
+                ClientCommand::PollInteractive,
+            )
+            .await
+            .unwrap();
+        let send = |request| {
+            execute(
+                &registry,
+                ActionCall {
+                    request_id: Some(Uuid::new_v4()),
+                    session_id: Some(session),
+                    request,
+                },
+                ActionOrigin::AutomationAuthenticated,
+            )
+        };
+        let draft = |origin: &str| ActionRequest::FeedbackDraft {
+            origin: origin.into(),
+            text: "Review".into(),
+        };
+        assert!(matches!(
+            send(draft("person")).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        assert!(matches!(
+            send(ActionRequest::NotificationShow {
+                event_id: "id".into(),
+                title: "Build".into(),
+                body: "Passed".into(),
+                corner: None,
+                sound: None,
+            })
+            .await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        assert!(send(draft("agent")).await.is_ok());
     }
 
     #[tokio::test]

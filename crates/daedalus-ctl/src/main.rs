@@ -112,6 +112,16 @@ enum Commands {
         #[command(subcommand)]
         action: StatusAction,
     },
+    /// Deliver an alert to a selected viewer.
+    Notification {
+        #[command(subcommand)]
+        action: commands::pane::Notification,
+    },
+    /// Open an editable draft for human review.
+    Feedback {
+        #[command(subcommand)]
+        action: commands::pane::Feedback,
+    },
     Pane {
         #[command(subcommand)]
         action: PaneAction,
@@ -792,6 +802,10 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         Commands::Agent(agent) => agent.run(&mut client, caller).await?,
         Commands::Worktree { action } => commands::worktree::execute(&mut client, action).await?,
         Commands::Status { action } => commands::status::execute(&mut client, action).await?,
+        Commands::Notification { action } => {
+            commands::pane::notification(&mut client, action).await?
+        }
+        Commands::Feedback { action } => commands::pane::feedback(&mut client, action).await?,
         Commands::Pane { action } => commands::pane::execute(&mut client, action).await?,
         Commands::Action { action } => commands::action::execute(&mut client, action).await?,
         Commands::AgentState { action } => {

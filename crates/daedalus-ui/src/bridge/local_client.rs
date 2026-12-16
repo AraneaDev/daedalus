@@ -21,7 +21,7 @@ impl Lane {
         endpoint: &Path,
         auth_token: Option<&str>,
         session: Uuid,
-        viewer: bool,
+        viewer: ClientCommand,
         events: mpsc::Sender<UiEvent>,
     ) -> Self {
         let (commands, receiver) = mpsc::channel(8);
@@ -51,7 +51,7 @@ async fn run(
     endpoint: PathBuf,
     auth_token: Option<String>,
     session: Uuid,
-    viewer: bool,
+    viewer: ClientCommand,
     events: mpsc::Sender<UiEvent>,
     mut commands: mpsc::Receiver<UiCommand>,
 ) {
@@ -65,7 +65,7 @@ async fn run(
                         let _ = events.send(unavailable(&command)).await;
                     }
                     approval
-                        .serve(&mut conn, &events, &mut commands, viewer)
+                        .serve(&mut conn, &events, &mut commands, viewer.clone())
                         .await
                 }
                 Err(error) => Err(error),
@@ -145,7 +145,7 @@ impl Approval {
         conn: &mut ControlConnection,
         events: &mpsc::Sender<UiEvent>,
         commands: &mut mpsc::Receiver<UiCommand>,
-        viewer: bool,
+        viewer: ClientCommand,
     ) -> Result<(), String> {
         let registration = std::sync::Arc::new(());
         let mut poll = tokio::time::interval(POLL_INTERVAL);
@@ -158,7 +158,7 @@ impl Approval {
                 }
                 _ = poll.tick(), if self.running.is_none() => {
                     let started = std::time::Instant::now();
-                    let command = if viewer { ClientCommand::PollViewer } else { ClientCommand::Poll };
+                    let command = viewer.clone();
                     let prompt = match conn
                         .call(ClientMessage::LocalClient(command))
                         .await?
@@ -170,7 +170,7 @@ impl Approval {
                         }
                         Ok(_) => return Err("Unexpected local approval poll reply.".into()),
                     };
-                    if viewer && prompt.as_ref().is_some_and(|p| matches!(p.request, daedalus_proto::actions_v2::ActionRequest::PaneView { .. })) {
+                    if viewer != ClientCommand::Poll && prompt.as_ref().is_some_and(|p| matches!(p.request, daedalus_proto::actions_v2::ActionRequest::PaneView { .. } | daedalus_proto::actions_v2::ActionRequest::NotificationShow { .. } | daedalus_proto::actions_v2::ActionRequest::FeedbackDraft { .. })) {
                         let prompt = prompt.expect("checked pane view");
                         let approval_id = prompt.approval_id;
                         // A short-lived navigation can be polled ahead of an

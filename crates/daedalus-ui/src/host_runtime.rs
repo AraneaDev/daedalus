@@ -827,6 +827,8 @@ impl DaedalusApp {
         }
         // Outstanding helpers still hold permits from this window's delivery
         // instance. Switching machines must not create another pool for them.
+        self.custom_alerts.cancel_pending();
+        std::mem::swap(&mut self.custom_alerts, &mut next.custom_alerts);
         std::mem::swap(&mut self.notify, &mut next.notify);
         // Never revive a deferred notification on returning to a parked host.
         self.pending_alerts = super::notifications::Pending::new();

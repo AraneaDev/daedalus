@@ -11,6 +11,7 @@ pub(super) fn translate(
     is_macos: bool,
 ) -> UiAction {
     match overlay {
+        ActiveOverlay::Feedback => UiAction::Ignore,
         ActiveOverlay::AgentPicker => translate_picker_key(key, mods, is_macos),
         ActiveOverlay::Worktree => translate_worktree_modal_key(key, text, mods, is_macos),
         ActiveOverlay::LocalAction => match key {

@@ -10,6 +10,8 @@ use accesskit::{Node, NodeId, Role};
 use daedalus_ui::layout::Rect;
 use daedalus_ui::state::{ActiveOverlay, AppState};
 
+const FEEDBACK: NodeId = NodeId(50);
+
 pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
     let overlay = state.active_overlay();
     if let Some(prompt) = &state.local_prompt.prompt {
@@ -22,6 +24,17 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
             prompt.approval_label()
         ));
         return Some((LOCAL_ACTION, dialog));
+    }
+    if overlay == Some(ActiveOverlay::Feedback) {
+        use daedalus_ui::state::feedback::{DESTINATION, HINT};
+        let draft = state.feedback.as_ref()?;
+        let mut dialog = named(Role::Dialog, draft.title());
+        dialog.set_modal();
+        dialog.set_description(format!(
+            "{DESTINATION}. {} Tab to choose an action. Escape cancels.",
+            draft.notice.unwrap_or(HINT)
+        ));
+        return Some((FEEDBACK, dialog));
     }
     if overlay == Some(ActiveOverlay::StopWorkspace) {
         let title = state.stopping_workspace_title();
@@ -251,6 +264,33 @@ pub(super) fn append(
     search_geometry: (Option<Rect>, Option<u16>),
 ) -> NodeId {
     let focus = match id {
+        FEEDBACK => {
+            use daedalus_ui::state::feedback::{Control, Layout};
+            let draft = state.feedback.as_ref().expect("visible draft");
+            let layout = Layout::new(width, height, scale);
+            let mut selected = id;
+            for (index, (control, rect)) in [(Control::Editor, layout.editor)]
+                .into_iter()
+                .chain(layout.buttons)
+                .enumerate()
+            {
+                let child = NodeId(FEEDBACK.0 + index as u64 + 1);
+                let mut field = if control == Control::Editor {
+                    let mut field = named(Role::MultilineTextInput, control.label());
+                    field.set_value(draft.text());
+                    field
+                } else {
+                    named(Role::Button, control.label())
+                };
+                field.set_bounds(super::bounds(rect));
+                node.push_child(child);
+                nodes.push((child, field));
+                if control == draft.focus {
+                    selected = child;
+                }
+            }
+            selected
+        }
         LOCAL_ACTION => {
             local_action::append(state, &mut node, nodes, (width, height, scale), controls)
         }

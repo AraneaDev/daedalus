@@ -59,7 +59,13 @@ impl<'a> Lanes<'a> {
                 endpoint,
                 auth_token,
                 conn.session_id,
-                conn.supports("pane.view"),
+                if conn.supports("notification.show") && conn.supports("feedback.draft") {
+                    daedalus_proto::actions_v2::client_local::ClientCommand::PollInteractive
+                } else if conn.supports("pane.view") {
+                    daedalus_proto::actions_v2::client_local::ClientCommand::PollViewer
+                } else {
+                    daedalus_proto::actions_v2::client_local::ClientCommand::Poll
+                },
                 worker_events.clone(),
             )
         });

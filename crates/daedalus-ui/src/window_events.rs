@@ -133,6 +133,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
                     self.request_redraw();
                 }
             }
+            AppEvent::CustomAlertFailed(message) => self.custom_alert_feedback(message, true),
             AppEvent::NotificationTestFailed => self.show_toast(
                 "Desktop notifications unavailable. Check your notification settings.",
                 true,

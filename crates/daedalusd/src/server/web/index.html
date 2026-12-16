@@ -387,6 +387,7 @@
     <div id="cargo-shortcuts" role="group" aria-label="Cargo shortcuts" hidden></div>
     <section id="pinned-widgets" aria-label="Pinned widgets" tabindex="-1" hidden></section>
   </footer>
+  <div id="custom-alerts" role="region" aria-label="Custom alerts" aria-live="polite"></div>
   <div id="workbench-notices">
     <div id="inbox-alerts" aria-live="polite" aria-label="Pane alerts" role="region"></div>
     <p id="status" role="status" aria-live="polite" data-testid="workbench-status"></p>
@@ -404,6 +405,7 @@
       <span>Alert me here</span>
       <label class="checkbox"><input type="checkbox" id="alert-blocked">Blocked</label>
       <label class="checkbox"><input type="checkbox" id="alert-done">Done</label>
+      <label class="checkbox"><input type="checkbox" id="alert-custom">Custom alerts</label>
     </div>
     <div id="inbox-status" role="status"></div>
     <div id="inbox-errors"></div>
@@ -1459,6 +1461,21 @@
     </header>
     <p id="journal-status" role="status"></p>
     <ol id="journal-list" role="list" aria-label="Activity history" tabindex="0"></ol>
+  </dialog>
+
+  <dialog id="feedback-draft" aria-labelledby="feedback-title">
+    <h2 id="feedback-title" class="dialog-icon" data-icon="warning">Review feedback</h2>
+    <p id="feedback-origin"></p>
+    <label for="feedback-text">Remove any sensitive details before copying</label>
+    <textarea id="feedback-text" rows="8" maxlength="4096" autocomplete="off" spellcheck="false" autofocus></textarea>
+    <p>To submit feedback, paste your text into a new issue at
+      <strong id="feedback-destination">https://github.com/AraneaDev/daedalus/issues/new</strong> and submit it there.</p>
+    <p id="feedback-status" role="status"></p>
+    <div class="controls">
+      <button type="button" data-close class="dialog-icon" data-icon="close">Cancel</button>
+      <button type="button" id="feedback-copy" class="dialog-icon" data-icon="copy">Copy</button>
+      <button type="button" id="feedback-open" class="dialog-icon" data-icon="launch">Copy and open GitHub</button>
+    </div>
   </dialog>
 
   <dialog id="client-local-approval" aria-labelledby="client-local-title" aria-describedby="client-local-requester client-local-target">

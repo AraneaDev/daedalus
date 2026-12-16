@@ -113,6 +113,8 @@ impl DaedalusApp {
                         && matches!(
                             prompt.request,
                             daedalus_proto::actions_v2::ActionRequest::PaneView { .. }
+                                | daedalus_proto::actions_v2::ActionRequest::NotificationShow { .. }
+                                | daedalus_proto::actions_v2::ActionRequest::FeedbackDraft { .. }
                         )
                     {
                         self.run_local_action(*prompt);

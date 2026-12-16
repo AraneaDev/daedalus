@@ -83,6 +83,10 @@ impl DaedalusApp {
             return;
         }
         let overlay = self.state.active_overlay();
+        if overlay == Some(ActiveOverlay::Feedback) {
+            self.feedback_key(logical_key, text, repeat);
+            return;
+        }
         if overlay.is_some() {
             self.chord = Default::default();
         }
@@ -510,6 +514,12 @@ impl DaedalusApp {
             return;
         }
         match self.state.active_overlay() {
+            Some(ActiveOverlay::Feedback) => {
+                if let Some(draft) = &mut self.state.feedback {
+                    draft.insert(&text);
+                    self.request_redraw();
+                }
+            }
             Some(ActiveOverlay::SetupReview) => {
                 self.state.setup_review.insert_text(&text);
                 self.request_redraw();

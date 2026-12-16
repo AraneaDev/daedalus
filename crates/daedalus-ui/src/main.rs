@@ -9,6 +9,7 @@ mod clipboard;
 mod daemon_events;
 mod diagnostics;
 mod dialog_actions;
+mod feedback;
 mod host_picker;
 mod host_runtime;
 mod inbox;
@@ -106,6 +107,7 @@ enum AppEvent {
     BindCommands(uuid::Uuid, tokio::sync::mpsc::UnboundedSender<UiCommand>),
     Daemon(uuid::Uuid, UiEvent),
     ActivateAlert(notifications::AlertKey),
+    CustomAlertFailed(&'static str),
     NotificationTestFailed,
     SoundPreviewFailed(uuid::Uuid, u64),
     Package(
@@ -174,6 +176,7 @@ impl UiEventSink for EventLoopProxySink {
 }
 
 struct DaedalusApp {
+    custom_alerts: notifications::CustomAlerts,
     notify: notifications::Delivery,
     pending_alerts: notifications::Pending<notifications::AlertKey>,
     updates: updates::Controller,
@@ -311,6 +314,7 @@ impl DaedalusApp {
         Self {
             machines,
             pending_alerts: notifications::Pending::new(),
+            custom_alerts: notifications::CustomAlerts::default(),
             notify: notifications::delivery(proxy.clone()),
             project_setups: Default::default(),
             widget_directory,

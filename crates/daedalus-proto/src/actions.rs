@@ -258,6 +258,8 @@ pub const ACTION_LABELS: &[(&str, &str)] = &[
     ("recovery.clear", "Cleared saved terminal history"),
     ("automation.rule", "Updated automation rule"),
     ("automation.lifetime", "Updated helper lifetime"),
+    ("notification.show", "Requested a custom notification"),
+    ("feedback.draft", "Prepared a feedback draft"),
     ("pane.view", "Changed a terminal view"),
     ("terminal.save_records", "Changed terminal records"),
     ("terminal.save_tasks", "Changed terminal tasks"),

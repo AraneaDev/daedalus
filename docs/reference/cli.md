@@ -448,6 +448,29 @@ daedalus-ctl pane zoom "$WORKSPACE_ID" "$PANE_ID" --viewer "$SESSION_ID"
 daedalus-ctl pane zoom "$WORKSPACE_ID" "$PANE_ID" --viewer "$SESSION_ID" --off
 ```
 
+### Notifications and feedback
+
+Choose a session advertising `notification.show` or `feedback.draft` in its
+capabilities. Use a distinct event ID per notification and reuse it on retry.
+
+```sh
+daedalus-ctl notification show --viewer "$SESSION_ID" --event-id build-42 \
+  --title "Build complete" --body "Tests passed" --corner top-right --sound false
+daedalus-ctl feedback draft --viewer "$SESSION_ID" --origin agent \
+  --text "Suggestion for the workspace picker"
+```
+
+The viewer applies its notification preferences, suppresses duplicate event IDs
+and limits bursts. Placement accepts `top-left`, `top-right`, `bottom-left` and
+`bottom-right`. System notifications use OS placement. Acceptance means the
+viewer queued the alert. It leaves the agent inbox unchanged. Event IDs and
+titles allow 128 UTF-8 bytes each and bodies allow 1024. Avoid control characters.
+
+Drafts default to `agent`. Use `--origin person` for your own text. The draft
+accepts up to 4096 UTF-8 bytes, including tabs and line feeds. Review the text
+and remove sensitive details before copying it. Opening the issue composer
+requires a separate user action. The viewer never submits an issue.
+
 ### Move an independent shell
 
 Choose one of these destinations. Each successful move prints the destination workspace ID.

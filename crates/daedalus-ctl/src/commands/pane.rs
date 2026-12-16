@@ -583,29 +583,121 @@ async fn view(
     revision: u64,
     zoom: Option<bool>,
 ) -> Result<(), ClientError> {
-    use daedalus_proto::actions_v2::client_local::{Output, Status};
-    use std::time::Duration;
     let request = ActionRequest::PaneView {
         workspace_id,
         pane_id,
         revision,
         zoom,
     };
+    request_viewer(client, viewer, request).await
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum Notification {
+    Show {
+        #[arg(long)]
+        viewer: Uuid,
+        #[arg(long)]
+        event_id: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        body: String,
+        #[arg(long)]
+        corner: Option<String>,
+        #[arg(long)]
+        sound: Option<bool>,
+    },
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum Feedback {
+    Draft {
+        #[arg(long)]
+        viewer: Uuid,
+        #[arg(long, default_value = "agent")]
+        origin: String,
+        #[arg(long)]
+        text: String,
+    },
+}
+
+pub(crate) async fn notification(
+    client: &mut DaemonClient,
+    Notification::Show {
+        viewer,
+        event_id,
+        title,
+        body,
+        corner,
+        sound,
+    }: Notification,
+) -> Result<(), ClientError> {
+    request_viewer(
+        client,
+        viewer,
+        ActionRequest::NotificationShow {
+            event_id,
+            title,
+            body,
+            corner,
+            sound,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn feedback(
+    client: &mut DaemonClient,
+    Feedback::Draft {
+        viewer,
+        origin,
+        text,
+    }: Feedback,
+) -> Result<(), ClientError> {
+    request_viewer(
+        client,
+        viewer,
+        ActionRequest::FeedbackDraft { origin, text },
+    )
+    .await
+}
+
+async fn request_viewer(
+    client: &mut DaemonClient,
+    viewer: Uuid,
+    request: ActionRequest,
+) -> Result<(), ClientError> {
+    use daedalus_proto::actions_v2::client_local::{Output, Status};
+    use std::time::Duration;
     let ActionValue::ClientReceipt(receipt) = session_action(client, request, Some(viewer)).await?
     else {
         return Err("Expected viewer receipt.".into());
     };
     tokio::time::timeout(Duration::from_secs(6), async {
         loop {
-            let request = ActionRequest::ClientRequestStatus { receipt: receipt.clone() };
+            let request = ActionRequest::ClientRequestStatus {
+                receipt: receipt.clone(),
+            };
             match action(client, request).await? {
                 ActionValue::ClientStatus(Status::Completed(Output::Done)) => return Ok(()),
-                ActionValue::ClientStatus(Status::Pending | Status::Running) => tokio::time::sleep(Duration::from_millis(100)).await,
-                ActionValue::ClientStatus(Status::Indeterminate) => return Err("Viewer disconnected or timed out before confirming the change.".into()),
-                _ => return Err("Viewer unavailable or stale. Refresh terminal tasks and check the active workspace.".into()),
+                ActionValue::ClientStatus(Status::Pending | Status::Running) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await
+                }
+                ActionValue::ClientStatus(Status::Indeterminate) => {
+                    return Err(
+                        "Viewer disconnected or timed out before confirming the change.".into(),
+                    );
+                }
+                _ => return Err(
+                    "Viewer unavailable or stale. Check the active workspace and viewer settings."
+                        .into(),
+                ),
             }
         }
-    }).await.map_err(|_| "Timed out waiting for the viewer to acknowledge the change.")?
+    })
+    .await
+    .map_err(|_| "Timed out waiting for the viewer to acknowledge the change.")?
 }
 
 enum Edit {
