@@ -28,6 +28,7 @@ pub(super) struct PaneLaunch {
     pub(super) cols: u16,
     pub(super) rows: u16,
     pub(super) env: HashMap<String, String>,
+    pub(super) labels: Vec<String>,
     /// The pane this launch replaces once it has started.
     pub(super) replaces: Option<PaneId>,
     pub(super) kind: PaneInstallKind,
@@ -58,6 +59,7 @@ impl PaneLaunch {
             cols,
             rows,
             env: HashMap::new(),
+            labels: Vec::new(),
             replaces: None,
             kind,
             assignment: None,
@@ -138,10 +140,38 @@ impl Registry {
         rows: u16,
         pane_env: HashMap<String, String>,
     ) -> Result<PaneSummary, ProtoError> {
+        self.spawn_labeled_pane(
+            workspace_id,
+            role,
+            command,
+            shell,
+            cols,
+            rows,
+            pane_env,
+            Vec::new(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn spawn_labeled_pane(
+        &self,
+        workspace_id: WorkspaceId,
+        role: PaneRole,
+        command: Option<Vec<String>>,
+        shell: Option<String>,
+        cols: u16,
+        rows: u16,
+        pane_env: HashMap<String, String>,
+        labels: Vec<String>,
+    ) -> Result<PaneSummary, ProtoError> {
+        let labels =
+            daedalus_proto::terminal_labels(&labels).map_err(ProtoError::InvalidRequest)?;
         let _lifecycle = self.lock_workspace_lifecycle(workspace_id).await?;
         self.install_pane(PaneLaunch {
             shell,
             env: pane_env,
+            labels,
             ..PaneLaunch::new(
                 workspace_id,
                 role,
@@ -499,6 +529,7 @@ impl Registry {
             cols,
             rows,
             env: pane_env,
+            labels,
             replaces: old_pane_id,
             kind,
             assignment,
@@ -653,6 +684,7 @@ impl Registry {
             }
             let previous = old_pane_id.and_then(|old| {
                 ws.pane_ids.retain(|id| *id != old);
+                ws.remove_pane_statuses(old, &self.event_tx);
                 if recovery.is_none() {
                     ws.recovery.remove(old);
                 }
@@ -692,6 +724,12 @@ impl Registry {
             } else {
                 ws.recovery.panes.push(saved);
                 ws.pane_ids.push(pane_id);
+            }
+            // A short-lived command may already have exited by the time we publish it.
+            if !labels.is_empty() {
+                let records = &mut ws.recovery.records;
+                records.labels.insert(pane_id.to_string(), labels);
+                records.revision = records.revision.saturating_add(1);
             }
             ws.recovery.capture_exit(&handle);
             ws.default_panes.record_install(role, kind);
@@ -758,6 +796,7 @@ impl Registry {
             .get_mut(&handle.workspace_id())
         {
             ws.pane_ids.retain(|id| *id != pane_id);
+            ws.remove_pane_statuses(pane_id, &self.event_tx);
             ws.recovery.capture_exit(&handle);
             ws.recovery.remove(pane_id);
         }

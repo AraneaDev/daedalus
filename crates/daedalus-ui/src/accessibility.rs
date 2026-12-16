@@ -786,6 +786,8 @@ mod tests {
         };
         workspace.bound_ports = vec![port.clone(), port];
         workspace.external_statuses.push(ExternalStatus {
+            pane_id: None,
+            sequence: None,
             source: "ci.lint".into(),
             level: StatusLevel::Warn,
             label: "Needs review".into(),

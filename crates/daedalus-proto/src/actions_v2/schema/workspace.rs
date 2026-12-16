@@ -130,6 +130,9 @@ record!(ExternalStatus {
     label: String,
     detail: Option<String>,
     updated_at_ms: u64,
+} optional {
+    pane_id: PaneId,
+    sequence: u64,
 });
 
 record!(CustomAction {

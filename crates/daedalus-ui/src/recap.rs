@@ -398,6 +398,8 @@ mod tests {
         assert_eq!(recap.lines(id)[0], "db_1 left inventory");
 
         let status = ExternalStatus {
+            pane_id: None,
+            sequence: None,
             source: "CI".into(),
             level: StatusLevel::Ok,
             label: "passed".into(),

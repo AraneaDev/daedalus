@@ -106,6 +106,26 @@ pub struct SetupInspection {
     pub guides: Option<std::collections::BTreeMap<String, String>>,
 }
 
+/// Private publisher credentials. Never include these in snapshots or events.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusPublisher {
+    pub pane_id: Option<PaneId>,
+    pub source_token: String,
+    pub sequence: u64,
+    pub ttl_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for StatusPublisher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StatusPublisher")
+            .field("pane_id", &self.pane_id)
+            .field("sequence", &self.sequence)
+            .field("ttl_ms", &self.ttl_ms)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
     StartShellAgent {
@@ -233,6 +253,21 @@ pub enum ClientMessage {
         root_dir: Option<PathBuf>,
         state: AgentState,
     },
+    PublishScopedStatus {
+        workspace_id: Option<WorkspaceId>,
+        root_dir: Option<PathBuf>,
+        source: String,
+        publisher: StatusPublisher,
+        level: StatusLevel,
+        label: String,
+        detail: Option<String>,
+    },
+    ClearScopedStatus {
+        workspace_id: Option<WorkspaceId>,
+        root_dir: Option<PathBuf>,
+        source: String,
+        publisher: StatusPublisher,
+    },
     PublishExternalStatus {
         workspace_id: Option<WorkspaceId>,
         root_dir: Option<PathBuf>,
@@ -245,6 +280,16 @@ pub enum ClientMessage {
         workspace_id: Option<WorkspaceId>,
         root_dir: Option<PathBuf>,
         source: String,
+    },
+    SpawnLabeledPane {
+        labels: Vec<String>,
+        workspace_id: WorkspaceId,
+        role: PaneRole,
+        command: Option<Vec<String>>,
+        shell: Option<String>,
+        cols: u16,
+        rows: u16,
+        env: HashMap<String, String>,
     },
     SpawnPane {
         workspace_id: WorkspaceId,

@@ -603,3 +603,282 @@ async fn move_live_target_checks_capacity_and_rolls_back_registration_on_io_fail
     );
     registry.close_all().await;
 }
+
+#[test]
+fn terminal_label_query_preserves_legacy_text() {
+    let mut labels = vec!["QA = ready".to_string(), "Night build".to_string()];
+    daedalus_proto::edit_terminal_label(&mut labels, "env", Some("test")).unwrap();
+    assert_eq!(labels, ["QA = ready", "Night build", "env=test"]);
+    assert!(daedalus_proto::terminal_labels(&["QA = ready".into()]).is_err());
+}
+
+#[tokio::test]
+async fn terminal_label_query_preserves_old_peer_pairs_on_unrelated_edits() {
+    use daedalus_proto::edit_terminal_label;
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, id, _) = fixture(dir.path()).await;
+    let pane = process(&reg, id, "exec /bin/cat").await;
+    let legacy = vec!["team=api".to_string(), "team=ui".to_string()];
+    // Simulate records persisted before keys had a special meaning.
+    reg.workspaces
+        .write()
+        .await
+        .get_mut(&id)
+        .unwrap()
+        .recovery
+        .records
+        .labels
+        .insert(pane.to_string(), legacy.clone());
+    let mut records = reg.terminal_records(id).await.unwrap();
+    for value in [Some("test"), None] {
+        let mut labels = records.labels[&pane.to_string()].clone();
+        edit_terminal_label(&mut labels, "env", value).unwrap();
+        records = reg
+            .save_terminal_records(id, records.revision, pane, Some(labels), None, false)
+            .await
+            .unwrap();
+        let mut expected = legacy.clone();
+        if value.is_some() {
+            expected.push("env=test".into());
+        }
+        assert_eq!(records.labels[&pane.to_string()], expected);
+    }
+    let mut labels = records.labels[&pane.to_string()].clone();
+    edit_terminal_label(&mut labels, "team", Some("ui")).unwrap();
+    assert_eq!(labels, ["team=ui"]);
+    reg.close_all().await;
+}
+
+#[tokio::test]
+async fn terminal_label_query_across_workspaces_and_restart() {
+    use daedalus_proto::{edit_terminal_label, matches_terminal_labels, terminal_labels};
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, one, two) = fixture(dir.path()).await;
+    let launch = |id, labels| {
+        reg.spawn_labeled_pane(
+            id,
+            PaneRole::Agent,
+            Some(vec!["/bin/cat".into()]),
+            None,
+            80,
+            24,
+            Default::default(),
+            labels,
+        )
+    };
+    for bad in [
+        "legacy",
+        "=empty",
+        "x=",
+        "x= a",
+        "x=a,b",
+        "x=\n",
+        "bad key=x",
+    ] {
+        assert!(launch(one, vec![bad.into()]).await.is_err());
+    }
+    assert!(
+        launch(one, (0..9).map(|i| format!("k{i}=v")).collect())
+            .await
+            .is_err()
+    );
+    assert!(reg.workspaces.read().await[&one].pane_ids.is_empty());
+    let mut matched = Vec::new();
+    let filters = terminal_labels(&["team=red".into(), "env=test".into()]).unwrap();
+    for (id, team, env) in [
+        (one, "red", "test"),
+        (one, "blue", "test"),
+        (two, "red", "prod"),
+        (two, "red", "test"),
+    ] {
+        let pane = launch(
+            id,
+            vec![
+                "team=old".into(),
+                format!("TEAM={team}"),
+                format!("env={env}"),
+            ],
+        )
+        .await
+        .unwrap();
+        let rows = reg.terminal_records(id).await.unwrap();
+        let labels = &rows.labels[&pane.id.to_string()];
+        assert_eq!(labels, &[format!("TEAM={team}"), format!("env={env}")]);
+        if matches_terminal_labels(labels, &filters) {
+            matched.push((id, pane.id));
+        }
+    }
+    assert_eq!(
+        matched.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [one, two]
+    );
+    let pane = matched[0].1;
+    let handle = reg.get_pane(pane).await.unwrap();
+    let pid = handle.monitor_root().unwrap().live_pid().unwrap();
+    let rows = reg.terminal_records(one).await.unwrap();
+    let mut labels = rows.labels[&pane.to_string()].clone();
+    labels.push("Night build".into());
+    edit_terminal_label(&mut labels, "team", Some("green")).unwrap();
+    edit_terminal_label(&mut labels, "env", None).unwrap();
+    assert_eq!(labels, ["team=green", "Night build"]);
+    labels.extend((0..6).map(|i| format!("k{i}=x")));
+    let original = labels.clone();
+    assert!(edit_terminal_label(&mut labels, "extra", Some("overflow")).is_err());
+    assert_eq!(labels, original);
+    edit_terminal_label(&mut labels, "k0", Some("changed")).unwrap();
+    let saved = reg
+        .save_terminal_records(one, rows.revision, pane, Some(labels.clone()), None, false)
+        .await
+        .unwrap();
+    for invalid in [
+        vec!["x=".into()],
+        (0..9).map(|i| format!("k{i}=v")).collect(),
+    ] {
+        assert!(
+            reg.save_terminal_records(one, saved.revision, pane, Some(invalid), None, false)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(handle.monitor_root().unwrap().live_pid(), Some(pid));
+    reg.close_all().await;
+    let restored = Registry::new_with_state_store(
+        Supervisor::with_mode(IsolationMode::PgidFallback),
+        ShellIntegration::prepare(dir.path()).unwrap(),
+        tokio::sync::broadcast::channel(64).0,
+        Some(StateStore::new(dir.path().join("private/state.json"))),
+    );
+    restored.restore_persisted_workspaces().await.unwrap();
+    assert_eq!(
+        restored.terminal_records(one).await.unwrap().labels[&pane.to_string()],
+        labels
+    );
+    restored.close_all().await;
+}
+
+#[tokio::test]
+async fn terminal_label_query_retains_kept_records_and_immediate_exit_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, id, _) = fixture(dir.path()).await;
+    let mut rows = Vec::new();
+    for index in 0..64 {
+        rows.push(daedalus_proto::actions_v2::FinishedTerminal {
+            pane_id: PaneId::new(),
+            role: PaneRole::Runner,
+            code: Some(index),
+            alias: None,
+            labels: vec![format!("job={index}")],
+            kept: index < 32,
+        });
+    }
+    let oldest_unkept = rows[32].pane_id;
+    reg.workspaces
+        .write()
+        .await
+        .get_mut(&id)
+        .unwrap()
+        .recovery
+        .records
+        .finished = rows;
+    assert!(
+        reg.save_terminal_records(id, 0, oldest_unkept, None, Some(true), false)
+            .await
+            .is_err()
+    );
+    let pane = reg
+        .spawn_labeled_pane(
+            id,
+            PaneRole::Runner,
+            Some(vec!["/bin/true".into()]),
+            None,
+            80,
+            24,
+            Default::default(),
+            vec!["job=64".into()],
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !reg
+            .terminal_records(id)
+            .await
+            .unwrap()
+            .finished
+            .iter()
+            .any(|r| r.pane_id == pane.id)
+        {
+            reg.refresh_recovery().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let records = reg.terminal_records(id).await.unwrap();
+    assert_eq!(records.finished.len(), 64);
+    assert_eq!(records.finished.iter().filter(|r| r.kept).count(), 32);
+    assert!(!records.finished.iter().any(|r| r.pane_id == oldest_unkept));
+    assert_eq!(records.finished.last().unwrap().labels, ["job=64"]);
+    reg.close_all().await;
+}
+
+#[tokio::test]
+async fn status_source_sequence_survives_live_moves() {
+    use daedalus_proto::{StatusLevel, StatusPublisher};
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, source, destination) = fixture(dir.path()).await;
+    let pane = registry
+        .new_shell(source, None, None, 80, 24)
+        .await
+        .unwrap()
+        .id;
+    let update = |source: &str, token: &str, sequence, publish: bool, ttl_ms| {
+        registry.update_scoped_status(
+            None,
+            None,
+            source.into(),
+            StatusPublisher {
+                pane_id: Some(pane),
+                source_token: token.into(),
+                sequence,
+                ttl_ms,
+            },
+            publish.then(|| (StatusLevel::Ok, "ready".into(), None)),
+        )
+    };
+    update("ci", "a", 5, true, None).await.unwrap();
+    update("ci", "a", 6, false, None).await.unwrap();
+    update("build", "b", 9, true, Some(60_000)).await.unwrap();
+    registry
+        .move_pane(source, pane, 0, destination, 0)
+        .await
+        .unwrap();
+    assert!(
+        registry
+            .workspaces
+            .read()
+            .await
+            .values()
+            .all(|ws| ws.external_statuses.is_empty())
+    );
+    assert!(update("ci", "b", 1, true, None).await.is_err());
+    assert!(update("ci", "b", 7, true, None).await.is_err());
+    assert!(update("ci", "a", 6, true, None).await.is_err());
+    assert!(update("build", "a", 10, true, None).await.is_err());
+    assert!(update("build", "b", 9, true, None).await.is_err());
+    assert_eq!(update("ci", "a", 7, true, None).await.unwrap(), destination);
+    registry
+        .move_pane(destination, pane, 1, source, 1)
+        .await
+        .unwrap();
+    assert!(update("ci", "a", 7, true, None).await.is_err());
+    assert_eq!(update("build", "b", 10, true, None).await.unwrap(), source);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        registry.workspaces.read().await[&source].external_statuses[0].sequence,
+        Some(10)
+    );
+    tokio::time::resume();
+    registry.close_all().await;
+}

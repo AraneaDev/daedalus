@@ -855,6 +855,8 @@ pub(crate) mod tests {
             ];
             ws.external_statuses = vec![
                 ExternalStatus {
+                    pane_id: None,
+                    sequence: None,
                     source: "ignored-oldest".to_string(),
                     level: StatusLevel::Info,
                     label: "old".to_string(),
@@ -862,6 +864,8 @@ pub(crate) mod tests {
                     updated_at_ms: 1,
                 },
                 ExternalStatus {
+                    pane_id: None,
+                    sequence: None,
                     source: "phrourion".to_string(),
                     level: StatusLevel::Warn,
                     label: "3 dirty".to_string(),
@@ -869,6 +873,8 @@ pub(crate) mod tests {
                     updated_at_ms: 2,
                 },
                 ExternalStatus {
+                    pane_id: None,
+                    sequence: None,
                     source: "cassandra".to_string(),
                     level: StatusLevel::Error,
                     label: "retry".to_string(),

@@ -552,3 +552,118 @@ async fn send_observed_turn_bounds_alias_lookup_before_sending() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn terminal_label_query_lists_live_shells_across_workspaces_and_edits_one_key() {
+    let (app, first) = App::start().await;
+    let second_dir = app.dir.path().join("second");
+    std::fs::create_dir(&second_dir).unwrap();
+    let second = app
+        .run(&[
+            "workspace",
+            "create",
+            "Second",
+            "--dir",
+            second_dir.to_str().unwrap(),
+        ])
+        .await;
+    let mut ids = Vec::new();
+    for workspace in [&first, &second] {
+        ids.push(
+            app.run(&[
+                "pane",
+                "spawn",
+                workspace,
+                "--label",
+                "group=old",
+                "--label",
+                "group=review",
+                "--label",
+                "step=1",
+                "--",
+                "cat",
+            ])
+            .await,
+        );
+    }
+    let list = || async {
+        let out = app
+            .run(&[
+                "pane",
+                "list",
+                "--label",
+                "group=review",
+                "--label",
+                "step=1",
+                "--json",
+            ])
+            .await;
+        serde_json::from_str::<Vec<Value>>(&out).unwrap()
+    };
+    let both = list().await;
+    assert_eq!(both.len(), 2);
+    for id in &ids {
+        assert!(
+            both.iter()
+                .any(|row| row["pane_id"] == id.as_str() && row["finished"] == false)
+        );
+    }
+    app.run(&["pane", "label", &first, &ids[0], "step=2"]).await;
+    let rows = list().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["pane_id"], ids[1]);
+    app.run(&["pane", "label", &second, &ids[1], "--remove", "step"])
+        .await;
+    assert!(list().await.is_empty());
+    let rows: Vec<Value> = serde_json::from_str(
+        &app.run(&["pane", "list", "--workspace", &second, "--json"])
+            .await,
+    )
+    .unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["pane_id"] == ids[1] && row["labels"] == json!(["group=review"]))
+    );
+    app.finish().await;
+}
+
+#[tokio::test]
+async fn terminal_label_query_omits_open_exited_pane_after_record_removal() {
+    let (app, ws) = App::start().await;
+    let pane = app
+        .run(&["pane", "spawn", &ws, "--label", "job=1", "--", "true"])
+        .await;
+    let session = Uuid::new_v4();
+    let records = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let records = app
+                .rpc(
+                    json!({"action":"terminal.records","workspace_id":ws}),
+                    session,
+                )
+                .await;
+            if records["finished"][0]["pane_id"] == pane {
+                break records;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let list = ["pane", "list", "--label", "job=1", "--json"];
+    let rows: Value = serde_json::from_str(&app.run(&list).await).unwrap();
+    assert_eq!(rows[0]["pane_id"], pane);
+    assert_eq!(rows[0]["finished"], true);
+    let saved = app
+        .rpc(
+            json!({"action":"terminal.save_records","workspace_id":ws,
+        "revision":records["revision"],"pane_id":pane,"labels":null,"kept":null,"remove":true}),
+            session,
+        )
+        .await;
+    assert_eq!(saved["finished"], json!([]));
+    assert_eq!(saved["labels"][&pane], json!(["job=1"]));
+    let rows: Value = serde_json::from_str(&app.run(&list).await).unwrap();
+    assert_eq!(rows, json!([]));
+    app.finish().await;
+}

@@ -2,7 +2,7 @@ import { workspaceTitle } from "./workbench-terminal-tasks.js";
 import { displayLabel } from "./workbench-labels.js";
 import { button, byId, element, on, reorderControls, storageGet, storageSet } from "./workbench-ui.js";
 import {
-  workspaceCheckLabel, workspaceChecks, workspaceGroups, workspacePublisherTag, workspaceRowModel, workspaceStatusLevels,
+  statusScopePrefix, workspaceCheckLabel, workspaceChecks, workspaceGroups, workspacePublisherTag, workspaceRowModel, workspaceStatusLevels,
   workspaceToolRows,
 } from "./workbench-workspace-rail-model.js";
 
@@ -22,9 +22,9 @@ function updateWorkspaceDocker(row, containers = []) {
 
 function updateWorkspacePublishers(row, workspace, isActive) {
   const statuses = workspace.external_statuses ?? [];
-  const reports = statuses.slice(-2).map(({ source, label, level }) => [source, label, level]);
+  const reports = statuses.slice(-2).map((status) => [status.source, statusScopePrefix(status) + status.label, status.level]);
   const latestDetail = statuses.findLast(({ detail }) => detail?.trim());
-  const detail = latestDetail && [latestDetail.source, latestDetail.detail.trim()];
+  const detail = latestDetail && [latestDetail.source, statusScopePrefix(latestDetail) + latestDetail.detail.trim()];
   const signature = JSON.stringify([reports, detail, Boolean(detail && isActive)]);
   if (row.dataset.publisherSignature === signature) return false;
   row.dataset.publisherSignature = signature;

@@ -781,6 +781,8 @@ mod tests {
             ..Default::default()
         });
         main.external_statuses.push(ExternalStatus {
+            pane_id: None,
+            sequence: None,
             source: "ci.build".into(),
             label: "passed".into(),
             level: StatusLevel::Ok,

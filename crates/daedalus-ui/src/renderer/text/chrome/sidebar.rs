@@ -881,6 +881,8 @@ mod tests {
         let ws = state.active_workspace_mut().unwrap();
         for label in ["old", "second", "last"] {
             ws.external_statuses.push(ExternalStatus {
+                pane_id: None,
+                sequence: None,
                 source: "ci".into(),
                 level: StatusLevel::Ok,
                 label: label.into(),

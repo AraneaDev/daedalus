@@ -106,7 +106,7 @@ impl Recap {
                 workspace_id,
                 status,
             }) if workspace(*workspace_id).is_some_and(|ws| status_is_new(ws, status)) => {
-                self.record(*workspace_id, None, || {
+                self.record(*workspace_id, status.pane_id, || {
                     if status.label.trim().is_empty() {
                         return format!("{} cleared status", short_label(&status.source));
                     }
@@ -165,7 +165,10 @@ fn container_change_label(old: &[ContainerHealth], new: &[ContainerHealth]) -> S
 fn status_is_new(ws: &Workspace<PaneId>, status: &ExternalStatus) -> bool {
     !ws.external_statuses.iter().any(|old| {
         old.source == status.source
-            && (old.updated_at_ms > status.updated_at_ms
+            && old.pane_id == status.pane_id
+            && old.sequence.is_some() == status.sequence.is_some()
+            && (old.sequence > status.sequence
+                || (old.sequence.is_none() && old.updated_at_ms > status.updated_at_ms)
                 || (old.label == status.label
                     && old.level == status.level
                     && old.detail == status.detail))

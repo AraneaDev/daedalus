@@ -319,7 +319,13 @@ enum AgentStateAction {
 
 #[derive(Debug, Subcommand)]
 enum StatusAction {
+    #[command(visible_alias = "set")]
     Publish {
+        #[command(flatten)]
+        scope: commands::status::Scope,
+        /// Expire a sequenced report after this many milliseconds.
+        #[arg(long, requires = "sequence", value_parser = clap::value_parser!(u64).range(1..=86_400_000))]
+        ttl_ms: Option<u64>,
         #[arg(long, value_enum)]
         preset: Option<StatusPreset>,
         #[arg(long, required_unless_present = "preset")]
@@ -335,7 +341,10 @@ enum StatusAction {
         #[arg(long)]
         detail: Option<String>,
     },
+    #[command(visible_alias = "remove")]
     Clear {
+        #[command(flatten)]
+        scope: commands::status::Scope,
         #[arg(required_unless_present = "preset")]
         source: Option<String>,
         #[arg(long, value_enum)]
@@ -366,7 +375,28 @@ impl From<RoleArg> for PaneRole {
 
 #[derive(Debug, Subcommand)]
 enum PaneAction {
+    /// List live and finished terminals matching every label across workspaces.
+    List {
+        #[arg(long)]
+        workspace: Option<Uuid>,
+        #[arg(long = "label")]
+        labels: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set one key=value or remove a key, preserving unrelated labels.
+    Label {
+        workspace_id: Uuid,
+        pane_id: Uuid,
+        #[arg(required_unless_present = "remove", conflicts_with = "remove")]
+        assignment: Option<String>,
+        #[arg(long)]
+        remove: Option<String>,
+    },
     Spawn {
+        /// Attach key=value metadata. Repeat for multiple keys.
+        #[arg(long = "label")]
+        labels: Vec<String>,
         /// Select a built-in or project program by name or alias.
         #[arg(long, conflicts_with_all = ["command", "shell"])]
         program: Option<String>,
@@ -1032,6 +1062,7 @@ mod tests {
                         workspace,
                         dir,
                         detail,
+                        ..
                     },
             } => {
                 assert!(preset.is_none());
@@ -1217,6 +1248,7 @@ mod tests {
                         preset,
                         workspace,
                         dir,
+                        ..
                     },
             } => {
                 assert_eq!(
@@ -1247,6 +1279,7 @@ mod tests {
                         preset,
                         workspace,
                         dir,
+                        ..
                     },
             } => {
                 assert_eq!(

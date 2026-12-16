@@ -1,5 +1,6 @@
 mod observed;
 pub(crate) use observed::{Address, condition};
+mod labels;
 mod read;
 pub(crate) use read::{ReadFormat, ReadSource};
 
@@ -22,7 +23,30 @@ pub(crate) async fn execute(
     action: PaneAction,
 ) -> Result<(), ClientError> {
     match action {
+        PaneAction::List {
+            workspace,
+            labels,
+            json,
+        } => {
+            labels::list(client, workspace.map(WorkspaceId), &labels, json).await?;
+        }
+        PaneAction::Label {
+            workspace_id,
+            pane_id,
+            assignment,
+            remove,
+        } => {
+            labels::edit(
+                client,
+                WorkspaceId(workspace_id),
+                PaneId(pane_id),
+                assignment,
+                remove,
+            )
+            .await?;
+        }
         PaneAction::Spawn {
+            labels,
             program,
             workspace_id,
             role,
@@ -56,18 +80,31 @@ pub(crate) async fn execute(
             } else {
                 Some(command)
             };
-            match client
-                .request(ClientMessage::SpawnPane {
-                    workspace_id: WorkspaceId(workspace_id),
-                    role: role.into(),
+            let workspace_id = WorkspaceId(workspace_id);
+            let role = role.into();
+            let request = if labels.is_empty() {
+                ClientMessage::SpawnPane {
+                    workspace_id,
+                    role,
                     command: cmd,
                     shell,
                     cols,
                     rows,
                     env: env_map,
-                })
-                .await?
-            {
+                }
+            } else {
+                ClientMessage::SpawnLabeledPane {
+                    workspace_id,
+                    role,
+                    command: cmd,
+                    shell,
+                    cols,
+                    rows,
+                    env: env_map,
+                    labels: daedalus_proto::terminal_labels(&labels)?,
+                }
+            };
+            match client.request(request).await? {
                 ResponsePayload::PaneSpawned(pane) => println!("{}", pane.id),
                 other => return Err(unexpected_response(other)),
             }

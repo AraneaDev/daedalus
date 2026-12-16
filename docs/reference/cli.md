@@ -17,6 +17,24 @@ daedalus-ctl worktree create feat/billing --dir .
 daedalus-ctl status publish --source phrourion --dir . --level warn --label "3 dirty"
 ```
 
+Use `status set` and `status remove` as aliases for publish and clear. For
+sequenced updates, supply a private publisher token in
+`DAEDALUS_STATUS_SOURCE_TOKEN`. Use a separate token for each publisher.
+Choose a pane UUID with `--pane` or a workspace with `--workspace` or `--dir`.
+
+```bash
+daedalus-ctl status set --source build --pane "$PANE" --sequence 1 --ttl-ms 60000 --level warn --label "Retrying"
+daedalus-ctl status remove --source build --pane "$PANE" --sequence 2
+```
+
+The first update binds the token to that source and scope for the daemon
+session. Increase the sequence after every update, including clear and expiry.
+Optional lifetimes run from 1 to 86400000 milliseconds on the daemon clock.
+Unsequenced workspace badges remain independent. A daemon restart resets
+publisher history. The local hook accepts `scoped_status` and
+`clear_scoped_status` with a nested `publisher` containing `source_token`,
+`sequence`, optional `pane_id` and optional `ttl_ms` for publication.
+
 On Unix, this example uses `jq` and `socat` to send one NDJSON line directly to the
 default events socket. It assumes `XDG_RUNTIME_DIR` is set and the daemon uses
 `$XDG_RUNTIME_DIR/daedalus/events.sock`. If the daemon uses a different socket path,
@@ -342,6 +360,24 @@ agent returned to idle after activity, became blocked, was replaced or timed
 out. A status change can reflect other work. Use `wait-turn` when you need an
 explicit acknowledgement. The client never resends input after a timeout or
 disconnect. Inspect the pane before trying again.
+
+## Label and find terminals
+
+Repeat `--label key=value` when launching a terminal. List terminals across
+workspaces or add `--workspace` to narrow the results. Every filter must match.
+
+```sh
+pane=$(daedalus-ctl pane spawn "$WORKSPACE_ID" --label team=api --label stage=review)
+daedalus-ctl pane list --label team=api --label stage=review --json
+daedalus-ctl pane label "$WORKSPACE_ID" "$pane" stage=done
+daedalus-ctl pane label "$WORKSPACE_ID" "$pane" --remove stage
+```
+
+Keys ignore ASCII case. Values match exactly. Repeating a key keeps its last
+value. Each edit checks the record revision and leaves unrelated labels in
+place. A terminal can have up to eight labels, including existing plain labels.
+Finished records retain their labels until removed or evicted. Each workspace
+retains up to 64 finished records, of which 32 can be kept.
 
 ## Read and arrange terminal panes
 

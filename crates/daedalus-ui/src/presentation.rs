@@ -60,8 +60,12 @@ pub fn format_external_source_tag(source: &str) -> String {
 }
 
 pub(crate) fn active_external_detail_preview(ws: &WorkspaceView) -> Option<String> {
-    let (source, detail) = workspace_publisher_detail(ws)?;
-    Some(format!("{} {detail}", format_external_source_tag(source)))
+    let (status, detail) = workspace_publisher_detail(ws)?;
+    Some(format!(
+        "{} {}{detail}",
+        format_external_source_tag(&status.source),
+        crate::sidebar_content::status_scope_prefix(status)
+    ))
 }
 
 pub(crate) fn workspace_branch_badge(ws: &WorkspaceView) -> Option<(String, bool)> {

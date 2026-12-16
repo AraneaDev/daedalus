@@ -223,6 +223,43 @@ async fn dispatch(
             }
             Ok(ResponsePayload::Ok)
         }
+        ClientMessage::PublishScopedStatus {
+            workspace_id,
+            root_dir,
+            source,
+            publisher,
+            level,
+            label,
+            detail,
+        } => {
+            let id = registry
+                .update_scoped_status(
+                    workspace_id,
+                    root_dir,
+                    source,
+                    publisher,
+                    Some((level, label, detail)),
+                )
+                .await?;
+            registry
+                .record_action(Some(id), ActionKind::PublishStatus, origin)
+                .await;
+            Ok(ResponsePayload::Ok)
+        }
+        ClientMessage::ClearScopedStatus {
+            workspace_id,
+            root_dir,
+            source,
+            publisher,
+        } => {
+            let id = registry
+                .update_scoped_status(workspace_id, root_dir, source, publisher, None)
+                .await?;
+            registry
+                .record_action(Some(id), ActionKind::ClearStatus, origin)
+                .await;
+            Ok(ResponsePayload::Ok)
+        }
         ClientMessage::ClearExternalStatus {
             workspace_id,
             root_dir,
@@ -276,6 +313,20 @@ async fn dispatch(
             }
             Ok(ResponsePayload::Ok)
         }
+        ClientMessage::SpawnLabeledPane {
+            labels,
+            workspace_id,
+            role,
+            command,
+            shell,
+            cols,
+            rows,
+            env,
+        } => Ok(ResponsePayload::PaneSpawned(
+            registry
+                .spawn_labeled_pane(workspace_id, role, command, shell, cols, rows, env, labels)
+                .await?,
+        )),
         ClientMessage::SpawnPane {
             workspace_id,
             role,

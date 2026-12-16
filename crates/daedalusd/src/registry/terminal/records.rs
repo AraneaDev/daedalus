@@ -145,7 +145,9 @@ impl Registry {
         self.edit_recovery(id, |recovery, live| {
             let records = &mut recovery.records;
             if records.revision != revision || revision == u64::MAX {
-                return Err(ProtoError::InvalidRequest("Terminal records changed. Refresh and retry.".into()));
+                return Err(ProtoError::InvalidRequest(
+                    "Terminal records changed. Refresh and retry.".into(),
+                ));
             }
             let index = records.finished.iter().position(|r| r.pane_id == pane);
             match (labels, kept, remove) {
@@ -153,9 +155,13 @@ impl Registry {
                     if !live.contains(&pane) && index.is_none() {
                         return Err(ProtoError::PaneNotFound(pane));
                     }
-                    if !valid_labels(&labels) {
-                        return Err(ProtoError::InvalidRequest("Use up to eight distinct labels of 1–40 characters separated by commas.".into()));
-                    }
+                    let existing = records
+                        .labels
+                        .get(&pane.to_string())
+                        .or_else(|| index.map(|i| &records.finished[i].labels))
+                        .map_or(&[][..], Vec::as_slice);
+                    let labels = daedalus_proto::normalize_terminal_labels(&labels, existing)
+                        .map_err(ProtoError::InvalidRequest)?;
                     if live.contains(&pane) {
                         if labels.is_empty() {
                             records.labels.remove(&pane.to_string());
@@ -163,24 +169,38 @@ impl Registry {
                             records.labels.insert(pane.to_string(), labels.clone());
                         }
                     }
-                    if let Some(i) = index { records.finished[i].labels = labels; }
+                    if let Some(i) = index {
+                        records.finished[i].labels = labels;
+                    }
                 }
                 (None, Some(value), false) => {
                     let i = index.ok_or(ProtoError::PaneNotFound(pane))?;
-                    if value && !records.finished[i].kept && records.finished.iter().filter(|row| row.kept).count() >= KEEP_LIMIT {
-                        return Err(ProtoError::InvalidRequest("Release a kept record first. You can keep up to 32.".into()));
+                    if value
+                        && !records.finished[i].kept
+                        && records.finished.iter().filter(|row| row.kept).count() >= KEEP_LIMIT
+                    {
+                        return Err(ProtoError::InvalidRequest(
+                            "Release a kept record first. You can keep up to 32.".into(),
+                        ));
                     }
                     records.finished[i].kept = value;
                 }
                 (None, None, true) => {
-                    records.finished.remove(index.ok_or(ProtoError::PaneNotFound(pane))?);
+                    records
+                        .finished
+                        .remove(index.ok_or(ProtoError::PaneNotFound(pane))?);
                 }
-                _ => return Err(ProtoError::InvalidRequest("Choose one terminal record edit.".into())),
+                _ => {
+                    return Err(ProtoError::InvalidRequest(
+                        "Choose one terminal record edit.".into(),
+                    ));
+                }
             }
             records.revision += 1;
             saved = records.clone();
             Ok(())
-        }).await?;
+        })
+        .await?;
         Ok(saved)
     }
 }

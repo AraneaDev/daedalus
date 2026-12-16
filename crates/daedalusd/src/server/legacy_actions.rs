@@ -18,7 +18,9 @@ impl LegacyMutation {
             CreateManualWorkspace { .. } => (ActionKind::CreateManualWorkspace, None),
             CreateWorkspace { .. } => (ActionKind::CreateWorkspaceOnly, None),
             CreateWorktreeWorkspace { .. } => (ActionKind::CreateWorktree, None),
-            SpawnPane { workspace_id, .. } => (ActionKind::SpawnPane, Some(*workspace_id)),
+            SpawnLabeledPane { workspace_id, .. } | SpawnPane { workspace_id, .. } => {
+                (ActionKind::SpawnPane, Some(*workspace_id))
+            }
             EnsureDefaultPane { workspace_id, .. } => {
                 (ActionKind::ProvisionWorkspace, Some(*workspace_id))
             }

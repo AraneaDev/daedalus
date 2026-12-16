@@ -85,6 +85,7 @@ struct WorkspaceRecord {
     bound_ports: Vec<PortMapping>,
     containers: Vec<ContainerHealth>,
     external_statuses: Vec<ExternalStatus>,
+    status_publishers: HashMap<(Option<PaneId>, String), status::PublisherState>,
     manifest: Option<WorkspaceManifest>,
     project: daedalus_proto::ProjectInfo,
 }
@@ -568,6 +569,7 @@ impl Registry {
             bound_ports: Vec::new(),
             containers: Vec::new(),
             external_statuses: Vec::new(),
+            status_publishers: Default::default(),
             manifest: None,
             project: Default::default(),
         };
