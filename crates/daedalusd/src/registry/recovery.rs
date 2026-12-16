@@ -22,10 +22,14 @@ impl Registry {
         self.edit_recovery(id, |recovery, live| {
             if live.contains(&pane)
                 && let Some(saved) = recovery.panes.iter_mut().find(|saved| saved.id == pane)
-                && saved.reporter == Some((session.provider(), token))
+                && let Some((source, expected, scope)) = saved.reporter
+                && source == session.provider()
+                && expected == token
+                && let Some(binding) = scope.bind(session)
                 && saved.resume.is_none()
             {
                 saved.resume = Some(session);
+                saved.binding = Some(binding);
                 saved.reporter = None;
             }
             Ok(())
@@ -50,7 +54,11 @@ impl Registry {
                 .iter()
                 .filter(|pane| only.is_none_or(|target| target == pane.id))
                 .filter(|pane| pane.resumed || !ws.pane_ids.contains(&pane.id))
-                .cloned()
+                .map(|pane| {
+                    let mut candidate = pane.clone();
+                    candidate.resume = pane.verified_session(id, &ws.root_dir, &ws.injected_env);
+                    candidate
+                })
                 .collect::<Vec<_>>();
             (ws.recovery.history_enabled, candidates)
         };
@@ -288,8 +296,9 @@ impl Registry {
                 saved.cwd = cwd;
                 changed = true;
             }
-            if saved.resumed && update.failed {
+            if update.failed {
                 changed |= saved.resume.take().is_some();
+                saved.binding = None;
             }
             if ws.recovery.history_enabled
                 && !saved.excluded

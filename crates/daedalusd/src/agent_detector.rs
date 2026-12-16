@@ -16,13 +16,33 @@ pub fn explain_provider(argv: &[String]) -> String {
     );
     let role = daedalus_proto::PaneRole::Agent;
     let recovery = if crate::recovery::Session::recognize(role, Some(argv)).is_some() {
-        "explicit session UUID"
+        "explicit session ID"
     } else if session_provider(role, Some(argv)).is_some() {
         "requires a SessionStart report"
     } else {
         "fresh shell only"
     };
     format!("{prompts}. Agent recovery requires confirmation. Source: {recovery}.")
+}
+
+#[test]
+fn provider_hook_roundtrip_detects_direct_commands_without_granting_session_access() {
+    for name in daedalus_proto::diagnostic_executables() {
+        for command in [
+            format!("/usr/local/bin/{name}"),
+            format!(r"C:\tools\{name}.exe"),
+        ] {
+            let argv = [command];
+            let provider = Provider::bundled(&argv).unwrap();
+            assert!(
+                provider
+                    .evidence()
+                    .starts_with(&format!("provider={name} "))
+            );
+            assert!(provider.explanation().contains("shared prompt"));
+            assert!(session_provider(daedalus_proto::PaneRole::Agent, Some(&argv)).is_none());
+        }
+    }
 }
 
 /// Only a direct agent executable gets a launch-scoped hook credential.

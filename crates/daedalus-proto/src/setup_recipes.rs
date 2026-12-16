@@ -8,6 +8,77 @@ use std::collections::BTreeMap;
 
 const INSTALLABLE: [&str; 4] = ["codex", "claude", "node", "npm"];
 
+// Additional direct executables recognized for diagnostics only. A matching
+// filename never enables installation, session reporting or recovery.
+const DIAGNOSTIC_PROVIDERS: &[(&str, &str)] = &[
+    ("pi", "https://docs.pi.dev/latest/cli"),
+    ("omp", "https://omp.sh/docs/headless"),
+    ("cursor-agent", "https://cursor.com/docs/hooks"),
+    ("grok", "https://docs.grok.com/build/features/sessions"),
+    (
+        "copilot",
+        "https://docs.github.com/en/copilot/reference/hooks-reference",
+    ),
+    ("devin", "https://docs.devin.ai/cli/reference/commands"),
+    ("droid", "https://docs.factory.com/droid-cli/cli-reference"),
+    (
+        "kimi",
+        "https://moonshotai.github.io/kimi-cli/en/guides/sessions.html",
+    ),
+    ("qoder", "https://docs.qoder.com/cli/cli-reference"),
+    (
+        "qwen",
+        "https://qwenlm.github.io/qwen-code-docs/en/users/features/headless/",
+    ),
+    ("letta", "https://docs.letta.com/platform/cli/headless"),
+    ("opencode", "https://opencode.ai/docs/cli/commands/"),
+    (
+        "kilo",
+        "https://kilo.ai/docs/code-with-ai/platforms/cli-reference",
+    ),
+    (
+        "hermes",
+        "https://hermes-agent.nousresearch.com/docs/reference/cli-commands/",
+    ),
+    ("mastracode", "https://code.mastra.ai/"),
+];
+
+/// Direct executables checked for manual setup guides.
+pub fn diagnostic_executables() -> impl Iterator<Item = &'static str> {
+    DIAGNOSTIC_PROVIDERS.iter().map(|(name, _)| *name)
+}
+
+/// Recognize a direct launch for prompt diagnostics without granting a preset.
+pub fn diagnostic_provider(program: &str) -> Option<&'static str> {
+    if let Some(name) = crate::agent_launch_preset(program) {
+        return (name != "shell").then_some(name);
+    }
+    let file = program.rsplit(['/', '\\']).next()?;
+    let name = file
+        .rsplit_once('.')
+        .filter(|(_, suffix)| {
+            suffix.eq_ignore_ascii_case("exe") || suffix.eq_ignore_ascii_case("cmd")
+        })
+        .map_or(file, |(stem, _)| stem);
+    DIAGNOSTIC_PROVIDERS
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(name))
+        .map(|(id, _)| *id)
+}
+
+#[test]
+fn diagnostic_provider_paths_do_not_grant_launch_presets() {
+    for &(id, _) in DIAGNOSTIC_PROVIDERS {
+        for program in [format!("/usr/bin/{id}"), format!(r"C:\tools\{id}.CMD")] {
+            assert_eq!(diagnostic_provider(&program), Some(id));
+            assert_eq!(crate::agent_launch_preset(&program), None);
+        }
+    }
+    assert_eq!(diagnostic_provider("pi-wrapper"), None);
+    assert_eq!(diagnostic_provider("agent"), None);
+    assert_eq!(diagnostic_provider("shell"), None);
+}
+
 const GUIDES: [(&str, &str); 12] = [
     ("codex", "https://developers.openai.com/codex/cli/"),
     ("claude", "https://code.claude.com/docs/en/setup"),
@@ -41,6 +112,7 @@ fn recipe(tool: &str, available: &[String], platform: &str) -> Option<Vec<String
 fn guide(tool: &str) -> Option<&'static str> {
     GUIDES
         .iter()
+        .chain(DIAGNOSTIC_PROVIDERS)
         .find(|(name, _)| *name == tool)
         .map(|(_, url)| *url)
 }
@@ -60,6 +132,7 @@ impl SetupInspection {
             .collect();
         let guides: BTreeMap<_, _> = GUIDES
             .iter()
+            .chain(DIAGNOSTIC_PROVIDERS)
             .filter(|(tool, _)| missing(tool))
             .map(|(tool, url)| ((*tool).to_owned(), (*url).to_owned()))
             .collect();
@@ -160,7 +233,7 @@ mod tests {
         ] {
             let old = host(available, platform);
             let new = old.clone().with_setup_recipes();
-            for (tool, _) in GUIDES {
+            for &(tool, _) in GUIDES.iter().chain(DIAGNOSTIC_PROVIDERS) {
                 if available.contains(&tool) {
                     continue;
                 }

@@ -1,5 +1,9 @@
 //! Private restart metadata. No command, environment or terminal input is serialized.
+mod identity;
+mod opencode;
 use daedalus_proto::{PaneId, PaneRole};
+pub(crate) use identity::Scope;
+use opencode::OpenCodeId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -69,14 +73,23 @@ pub(crate) struct SavedPane {
     pub cwd: PathBuf,
     pub name: String,
     pub assignment_id: Option<String>,
+    // Older daemons must not offer a session without checking its binding.
+    #[serde(
+        rename = "bound_session",
+        deserialize_with = "read_session",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub resume: Option<Session>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<identity::Binding>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub history: String,
     /// Previous daemon's read-only preview. Never sent to a PTY or saved again.
     #[serde(skip)]
     pub previous: String,
     #[serde(skip)]
-    pub reporter: Option<(&'static str, Uuid)>,
+    pub reporter: Option<(&'static str, Uuid, Scope)>,
     // Clearing or disabling recording must not recapture the same screen.
     #[serde(skip)]
     pub excluded: bool,
@@ -114,6 +127,13 @@ pub(crate) enum Session {
     Agy(Uuid),
     Claude(Uuid),
     Codex(Uuid),
+    OpenCode(OpenCodeId),
+}
+
+// Unsupported or malformed provider metadata must leave fresh shells available.
+fn read_session<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Session>, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 pub(crate) fn validated_resume(provider: &str, session: &str) -> Option<Session> {
@@ -135,6 +155,17 @@ impl Session {
             return None;
         }
         let (program, args) = argv?.split_first()?;
+        // Pure-mode sessions have no plugin reporter. Check the original
+        // executable before basename normalization since replay uses PATH.
+        if cfg!(target_os = "linux") && program == "opencode" {
+            let [mode, selector, id] = args else {
+                return None;
+            };
+            if mode != "--pure" || selector != "--session" {
+                return None;
+            }
+            return OpenCodeId::parse(id).map(Self::OpenCode);
+        }
         let program = Path::new(program).file_name()?.to_str()?;
         let program = program.strip_suffix(".exe").unwrap_or(program);
         let id = match (program, args) {
@@ -187,6 +218,7 @@ impl Session {
 
     pub(crate) fn provider(self) -> &'static str {
         match self {
+            Self::OpenCode(_) => "opencode",
             Self::Agy(_) => "agy",
             Self::Codex(_) => "codex",
             Self::Claude(_) => "claude",
@@ -195,6 +227,7 @@ impl Session {
 
     pub(crate) fn label(self) -> String {
         match self {
+            Self::OpenCode(id) => format!("OpenCode · --pure --session {}", id.as_str()),
             Self::Agy(id) => format!("Agy · {id}"),
             Self::Claude(id) => format!("Claude Code · {id}"),
             Self::Codex(id) => format!("Codex · {id}"),
@@ -203,6 +236,12 @@ impl Session {
 
     pub(crate) fn argv(self) -> Vec<String> {
         match self {
+            Self::OpenCode(id) => vec![
+                "opencode".into(),
+                "--pure".into(),
+                "--session".into(),
+                id.into(),
+            ],
             Self::Agy(id) => vec!["agy".into(), "--conversation".into(), id.to_string()],
             Self::Claude(id) => vec!["claude".into(), "--resume".into(), id.to_string()],
             Self::Codex(id) => vec!["codex".into(), "resume".into(), id.to_string()],
@@ -249,10 +288,13 @@ pub(crate) fn normalize(workspaces: &mut [crate::persistence::PersistedWorkspace
         ws.recovery.normalize_tasks();
         for pane in &mut ws.recovery.panes {
             pane.name.retain(plain);
-            if pane.role != PaneRole::Agent
+            if pane.binding.is_none()
+                || pane.resume.is_none()
+                || pane.role != PaneRole::Agent
                 || matches!(pane.resume, Some(Session::Agy(id) | Session::Claude(id) | Session::Codex(id)) if id.is_nil())
             {
                 pane.resume = None;
+                pane.binding = None;
             }
             if !ws.recovery.history_enabled {
                 pane.history.clear();

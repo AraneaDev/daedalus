@@ -126,6 +126,7 @@ pub(crate) fn inspect(
     let candidates: BTreeSet<_> = executables
         .into_iter()
         .chain(DefaultAgent::DETECTION_ORDER.map(|agent| agent.id().to_string()))
+        .chain(daedalus_proto::diagnostic_executables().map(str::to_owned))
         .chain(COMMON_TOOLS.iter().map(|s| s.to_string()))
         .chain(commands.iter().map(|(_, cmd)| cmd[0].clone()))
         .collect();
@@ -167,6 +168,20 @@ pub(crate) fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_guides_follow_host_path_without_installing() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = inspect(dir.path(), Vec::new()).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let search: Vec<_> = std::env::split_paths(&path).collect();
+        for name in daedalus_proto::diagnostic_executables() {
+            let found = available(dir.path(), name, &search);
+            assert_eq!(host.available.iter().any(|id| id == name), found);
+            assert_eq!(host.guide_url(name).is_some(), !found);
+            assert!(host.install_command(name).is_none());
+        }
+    }
 
     #[test]
     fn inspection_resolves_mixed_case_manifest_presets() {
