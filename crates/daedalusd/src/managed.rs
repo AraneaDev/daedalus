@@ -1,8 +1,8 @@
 //! Live terminals whose PTYs and screens belong to a small, stable supervisor.
 //! Daemon generations never inherit the PTY itself or replay a launch command.
 use daedalus_proto::{
-    ClientMessage, PaneId, PaneRole, PaneSummary, Request, ResponsePayload, ServerEvent,
-    ServerMessage, WorkspaceId, read_frame, transport::IpcStream, write_frame,
+    ClientMessage, GridSnapshot, PaneId, PaneRole, PaneSummary, Request, ResponsePayload,
+    ServerEvent, ServerMessage, WorkspaceId, read_frame, transport::IpcStream, write_frame,
 };
 use daedalusd::{
     pane_actor::{PaneHandle, live},
@@ -121,6 +121,26 @@ struct Keeper {
     token: Option<String>,
     panes: Vec<(PaneHandle, u32)>,
     events: broadcast::Sender<ServerEvent>,
+}
+
+fn screen_continues(mut before: GridSnapshot, mut frame: GridSnapshot) -> bool {
+    if frame.pane_id != before.pane_id {
+        return false;
+    }
+    if frame.seq != before.seq {
+        return frame.seq > before.seq;
+    }
+    // Playing images sample their clock at snapshot time without emitting output.
+    for screen in [&mut before, &mut frame] {
+        for image in screen.rows_data.iter_mut().flat_map(|row| &mut row.images) {
+            if let Some(animation) = &mut image.animation
+                && animation.playing
+            {
+                animation.elapsed_ms = 0;
+            }
+        }
+    }
+    frame == before
 }
 
 impl Keeper {
@@ -249,10 +269,7 @@ impl Keeper {
         else {
             return Err(io::Error::other("Missing live screen"));
         };
-        if frame.pane_id != before.pane_id
-            || frame.seq < before.seq
-            || (frame.seq == before.seq && frame != before)
-        {
+        if !screen_continues(before, frame) {
             return Err(io::Error::other("Live screen continuity check failed"));
         }
         Ok(())
@@ -508,6 +525,41 @@ pub async fn worker() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handoff_full_screen_ignores_only_playing_animation_time() {
+        fn animation(
+            screen: &mut GridSnapshot,
+        ) -> &mut daedalus_proto::terminal_grid::ImageAnimation {
+            screen.rows_data[0].images[0].animation.as_mut().unwrap()
+        }
+        let mut before: GridSnapshot = serde_json::from_value(serde_json::json!({
+            "pane_id": PaneId::new(), "seq": 7, "cols": 1, "rows": 1,
+            "cursor": {"col": 0, "row": 0, "visible": true},
+            "rows_data": [{"row_index": 0, "abs_row": 0, "cells": [], "images": [{
+                "id": 1, "col": 0, "cols": 1, "rows": 1, "row_offset": 0, "png": "a",
+                "animation": {
+                    "frames": [{"png": "a", "duration_ms": 50}, {"png": "b", "duration_ms": 50}],
+                    "playing": true, "loops": 0, "current": 0, "revision": 3, "elapsed_ms": 40
+                }
+            }]}]
+        }))
+        .unwrap();
+        let mut after = before.clone();
+        animation(&mut after).elapsed_ms = 60;
+        assert!(screen_continues(before.clone(), after.clone()));
+
+        let mut changed = after.clone();
+        animation(&mut changed).revision += 1;
+        assert!(!screen_continues(before.clone(), changed));
+        let mut changed = after.clone();
+        changed.rows_data[0].images.clear();
+        assert!(!screen_continues(before.clone(), changed));
+
+        animation(&mut before).playing = false;
+        animation(&mut after).playing = false;
+        assert!(!screen_continues(before, after));
+    }
 
     #[tokio::test]
     async fn handoff_full_screen_legacy_handshake_requests_restart() {

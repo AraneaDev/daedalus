@@ -413,3 +413,90 @@ async fn full_screen_session(count: usize) {
     kill(pid, Signal::SIGTERM).unwrap();
     assert!(parent.wait().await.unwrap().success());
 }
+
+#[tokio::test]
+async fn handoff_preserves_playing_graphics_while_pty_is_idle() {
+    async fn image(client: &mut IpcStream, pane_id: PaneId) -> daedalus_proto::InlineImage {
+        let ResponsePayload::Snapshot(frame) =
+            request(client, ClientMessage::GetSnapshot { pane_id }).await
+        else {
+            panic!("expected screen")
+        };
+        let mut images = frame.rows_data.into_iter().flat_map(|row| row.images);
+        let image = images.next().expect("missing animated image");
+        assert!(images.next().is_none());
+        image
+    }
+
+    timeout(Duration::from_secs(60), async {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let socket = dir.join("session/daemon.sock");
+        let log = dir.join("output");
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../daedalus-vt/tests/graphics.json")).unwrap();
+        let mut output: String = fixture["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|command| command.as_str().unwrap())
+            .collect();
+        // Keep the fixture looping even on a slow handoff.
+        output.push_str("\x1b_Ga=a,i=3,s=3,v=1\x1b\\PLAYING");
+        let mut parent = Command::new(env!("CARGO_BIN_EXE_daedalusd"))
+            .current_dir(dir)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir)
+            .env("DAEDALUS_AUTH_TOKEN", "test-session-only")
+            .arg("--socket")
+            .arg(&socket)
+            .args([
+                "--live-runner",
+                "/bin/sh",
+                "-c",
+                r#"stty -echo; read start; printf '%s' "$1"; exec sleep 90"#,
+                "sh",
+            ])
+            .arg(output)
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log).unwrap())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(parent.id().unwrap() as i32);
+        until(&log, "ready, daemon").await;
+        let mut client = connect(&socket).await;
+        let pane_id = pane(&mut client).await;
+        assert_eq!(
+            request(
+                &mut client,
+                ClientMessage::SendInput {
+                    pane_id,
+                    data: b"start\r".to_vec(),
+                }
+            )
+            .await,
+            ResponsePayload::Ok
+        );
+        screen(&mut client, pane_id, "PLAYING").await;
+        sleep(Duration::from_millis(40)).await;
+        let before = image(&mut client, pane_id).await;
+        let animation = before.animation.as_ref().unwrap();
+        assert!(animation.playing && animation.elapsed_ms > 0);
+        assert_eq!(animation.frames.len(), 2);
+
+        kill(pid, Signal::SIGUSR2).unwrap();
+        until(&log, "Live daemon ready").await;
+        let mut replacement = connect(&socket).await;
+        let mut after = image(&mut replacement, pane_id).await;
+        let resumed = after.animation.as_mut().unwrap();
+        assert!(resumed.elapsed_ms > animation.elapsed_ms);
+        resumed.elapsed_ms = animation.elapsed_ms;
+        assert_eq!(after, before);
+        kill(pid, Signal::SIGTERM).unwrap();
+        assert!(parent.wait().await.unwrap().success());
+    })
+    .await
+    .unwrap();
+}
