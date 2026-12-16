@@ -195,6 +195,17 @@ async fn handoff() {
     kill(Pid::from_raw(worker), Signal::SIGKILL).unwrap();
     until(&log, "Runner retained").await;
     kill(Pid::from_raw(job), None).unwrap();
+    // An unexpected entry must block publication. Once it is removed, a
+    // separate reload of the restored binary can republish the retained job.
+    fs::remove_file(&socket).unwrap();
+    fs::write(&socket, "occupied").unwrap();
+    kill(pid, Signal::SIGUSR2).unwrap();
+    until(&log, "Runner retained offline: Active socket changed").await;
+    assert_eq!(fs::read_to_string(&socket).unwrap(), "occupied");
+    fs::remove_file(&socket).unwrap();
+    fs::copy(program, dir.join("restored")).unwrap();
+    fs::set_permissions(dir.join("restored"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(dir.join("restored"), &executable).unwrap();
     fs::write(&log, "").unwrap();
     kill(pid, Signal::SIGUSR2).unwrap();
     until(&log, "Live daemon ready").await;
@@ -258,4 +269,147 @@ async fn handoff_preserves_independent_pty_roles_dimensions_history_and_input() 
         kill(pid,Signal::SIGTERM).unwrap();
         assert!(parent.wait().await.unwrap().success());
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn handoff_full_screen_editor_and_shell_across_batches() {
+    for count in [65, 1, 16, 17, 64] {
+        timeout(Duration::from_secs(90), full_screen_session(count))
+            .await
+            .unwrap();
+    }
+}
+
+async fn full_screen_session(count: usize) {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let socket = dir.join("session/daemon.sock");
+    let log = dir.join("output");
+    // A deterministic editor fixture enters the alternate screen and keeps
+    // an unfinished line in the PTY while the daemon changes.
+    let jobs: Vec<_> = (0..count).map(|i| {
+        let setup = if i == 0 {
+            r"printf '\033[?1049h\033[?2004h\033[?1h\033[?25l\033[7;9HEDITOR'"
+        } else {
+            // Shell builtins keep all 64 fixtures idle between input writes.
+            "i=0; while [ $i -lt 50 ]; do echo $i; i=$((i+1)); done; echo SHELL"
+        };
+        let script = format!(r#"echo $$ >> starts; stty -echo; {setup}; while read -r line; do echo "$line" >> input-{i}; echo "saved-$line"; done"#);
+        serde_json::json!({"role":if i==0 {"runner"} else {"service"}, "argv":["/bin/sh","-c",script]})
+    }).collect();
+    let mut parent = Command::new(env!("CARGO_BIN_EXE_daedalusd"))
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", dir)
+        .env("DAEDALUS_AUTH_TOKEN", "test-session-only")
+        .env("TOKIO_WORKER_THREADS", "2")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--live-panes")
+        .arg(serde_json::to_string(&jobs).unwrap())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log).unwrap())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    if count > 64 {
+        assert!(!parent.wait().await.unwrap().success());
+        assert!(fs::read_to_string(log).unwrap().contains("over capacity"));
+        assert!(!dir.join("starts").exists());
+        return;
+    }
+    let pid = Pid::from_raw(parent.id().unwrap() as i32);
+    until(&log, "ready, daemon").await;
+    let mut client = connect(&socket).await;
+    let ResponsePayload::Workspaces(workspaces) =
+        request(&mut client, ClientMessage::ListWorkspaces).await
+    else {
+        panic!()
+    };
+    assert_eq!(workspaces[0].panes.len(), count);
+    let mut frames = Vec::new();
+    for pane in &workspaces[0].panes {
+        let pane_id = pane.id;
+        let editor = pane.role == daedalus_proto::PaneRole::Runner;
+        screen(
+            &mut client,
+            pane_id,
+            if editor { "EDITOR" } else { "SHELL" },
+        )
+        .await;
+        assert_eq!(
+            request(
+                &mut client,
+                ClientMessage::SendInput {
+                    pane_id,
+                    data: b"part".to_vec()
+                }
+            )
+            .await,
+            ResponsePayload::Ok
+        );
+        let ResponsePayload::Snapshot(frame) =
+            request(&mut client, ClientMessage::GetSnapshot { pane_id }).await
+        else {
+            panic!()
+        };
+        assert_eq!(frame.terminal_modes.alternate_screen, editor);
+        if editor {
+            assert!(
+                frame.terminal_modes.bracketed_paste && frame.terminal_modes.application_cursor
+            );
+            assert!(!frame.cursor.visible);
+            assert_eq!((frame.cursor.row, frame.cursor.col), (6, 14));
+        } else {
+            assert!(frame.scrollback_len > 0);
+        }
+        frames.push(frame);
+    }
+    let starts = fs::read_to_string(dir.join("starts")).unwrap();
+    assert_eq!(starts.lines().count(), count);
+    kill(pid, Signal::SIGUSR2).unwrap();
+    until(&log, "Live daemon ready").await;
+    let mut replacement = connect(&socket).await;
+    for frame in frames {
+        let pane_id = frame.pane_id;
+        let ResponsePayload::Snapshot(mut after) =
+            request(&mut replacement, ClientMessage::GetSnapshot { pane_id }).await
+        else {
+            panic!("missing replacement screen")
+        };
+        // Runner elapsed time can emit metadata-only deltas during handoff.
+        // Compare terminal state independently of the advancing clock.
+        assert!(after.seq >= frame.seq);
+        after.seq = frame.seq;
+        if let (Some(a), Some(b)) = (&mut after.insight, &frame.insight) {
+            assert!(a.elapsed_secs >= b.elapsed_secs);
+            a.elapsed_secs = b.elapsed_secs;
+        }
+        assert!(
+            after == frame,
+            "terminal state changed during handoff for {pane_id}"
+        );
+        assert_eq!(
+            request(
+                &mut replacement,
+                ClientMessage::SendInput {
+                    pane_id,
+                    data: b"ial\rend\r".to_vec()
+                }
+            )
+            .await,
+            ResponsePayload::Ok
+        );
+        screen(&mut replacement, pane_id, "saved-end").await;
+    }
+    for i in 0..count {
+        assert_eq!(
+            fs::read_to_string(dir.join(format!("input-{i}"))).unwrap(),
+            "partial\nend\n"
+        );
+    }
+    assert_eq!(fs::read_to_string(dir.join("starts")).unwrap(), starts);
+    kill(pid, Signal::SIGTERM).unwrap();
+    assert!(parent.wait().await.unwrap().success());
 }

@@ -31,7 +31,10 @@ struct Args {
     /// Correlate a CLI launch with the instance that acquired the lock.
     #[arg(long, hide = true, requires = "server")]
     server_instance: Option<uuid::Uuid>,
-    /// Linux only. Supervise a JSON array of 1–16 objects with role and argv fields.
+    /// Report live handoff protocol and capacity as JSON and exit.
+    #[arg(long)]
+    live_capabilities: bool,
+    /// Linux only. Supervise a JSON array of 1–64 objects with role and argv fields.
     #[cfg(target_os = "linux")]
     #[arg(long, conflicts_with = "live_runner")]
     live_panes: Option<String>,
@@ -67,6 +70,12 @@ struct Args {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = Args::parse();
+    if args.live_capabilities {
+        let mut report = serde_json::to_value(daedalusd::supervisor::LiveCapabilities::probe())?;
+        report["version"] = env!("CARGO_PKG_VERSION").into();
+        println!("{report}");
+        return Ok(());
+    }
     let mut instance = None;
     if let Some(name) = &args.server {
         let server = daedalus_proto::NamedServer::new(name)?;

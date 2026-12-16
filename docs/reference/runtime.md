@@ -95,7 +95,7 @@ describes the operator steps.
 
 ## Linux live Runner upgrades
 
-A dedicated Linux session can keep up to 16 jobs and their terminal screens through a
+A dedicated Linux session can keep up to 64 jobs and their terminal screens through a
 planned replacement of the daemon serving clients. Start the job in this mode from
 its working directory. Use a private socket directory and an unused socket path.
 The example keeps the supervisor in the foreground.
@@ -105,6 +105,11 @@ session=$(mktemp -d)
 printf 'Session socket %s\n' "$session/runner.sock"
 daedalusd --socket "$session/runner.sock" --live-runner sh -c 'while true; do date; sleep 2; done'
 ```
+
+Run `daedalusd --live-capabilities` to check this build's protocol, session limit
+and transfer size. Protocol 3 negotiates batches of up to 16 terminals and
+switches input ownership once for the whole session. When either peer lacks
+support, save your work and restart explicitly.
 
 For a group of terminals, supply one JSON array with `--live-panes` instead of
 `--live-runner`. Each entry names a role (`agent`, `service` or `runner`) and a

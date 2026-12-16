@@ -34,6 +34,7 @@ pub enum UpdateCommand {
     Download,
     Restart,
     Daemon,
+    StageDaemon,
 
     Check,
     Notes,
@@ -53,6 +54,7 @@ impl UpdateCommand {
             Self::Download => "Client updates · Download portable client for next launch",
             Self::Restart => "Client updates · Restart desktop now",
             Self::Daemon => "Client updates · Update local live daemon from disk",
+            Self::StageDaemon => "Client updates · Review portable daemon update",
             Self::Check => "Check for client updates",
             Self::Notes => "Client updates · Open release notes",
             Self::ReplayNotes => {

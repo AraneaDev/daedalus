@@ -30,6 +30,46 @@ const PANE_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 #[cfg(unix)]
 const SYSTEMD_CALL_TIMEOUT: Duration = Duration::from_millis(200);
 
+/// Bounded by the number of PTY actors one supervisor will retain.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct LiveCapabilities {
+    pub protocol: u32,
+    pub max_sessions: usize,
+    pub batch_size: usize,
+}
+
+impl LiveCapabilities {
+    pub fn probe() -> Self {
+        #[cfg(target_os = "linux")]
+        if std::os::unix::net::UnixStream::pair().is_ok() {
+            return Self {
+                protocol: 3,
+                max_sessions: 64,
+                batch_size: 16,
+            };
+        }
+        Self {
+            protocol: 0,
+            max_sessions: 0,
+            batch_size: 0,
+        }
+    }
+
+    pub fn negotiate(self, peer: Self, sessions: usize) -> std::io::Result<usize> {
+        let batch = self.batch_size.min(peer.batch_size);
+        if self.protocol == 0
+            || self.protocol != peer.protocol
+            || batch == 0
+            || !(1..=self.max_sessions.min(peer.max_sessions)).contains(&sessions)
+        {
+            return Err(std::io::Error::other(
+                "Live handoff incompatible or over capacity. Explicit restart required.",
+            ));
+        }
+        Ok(batch)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsolationMode {
     SystemdScope,

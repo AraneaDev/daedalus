@@ -2,6 +2,8 @@
 mod control;
 pub(super) use control::Controller;
 #[cfg(target_os = "linux")]
+mod daemon_stage;
+#[cfg(target_os = "linux")]
 mod live;
 mod notes;
 mod portable;
@@ -104,7 +106,7 @@ impl Channel {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Request {
     Poll,
     Check,
@@ -116,7 +118,7 @@ impl Request {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Policy {
     mode: Mode,
     channel: Channel,
@@ -131,6 +133,8 @@ impl Policy {
 }
 
 pub(super) enum Outcome {
+    #[cfg(target_os = "linux")]
+    ReviewDaemon(Box<live::Review>),
     Message(String),
     Ready(PathBuf, Version),
 }
@@ -182,18 +186,22 @@ fn fetch(client: &Client, url: &str) -> io::Result<reqwest::blocking::Response> 
     Ok(response)
 }
 
+fn release_client() -> io::Result<Client> {
+    Client::builder()
+        .user_agent(concat!("daedalus-ui/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(io::Error::other)
+}
+
 fn check(
     dir: &Path,
     exe: &Path,
     policy: Policy,
     host: &daedalus_proto::hosts::MachineEndpoint,
 ) -> io::Result<Option<Outcome>> {
-    let client = Client::builder()
-        .user_agent(concat!("daedalus-ui/", env!("CARGO_PKG_VERSION")))
-        .https_only(true)
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(io::Error::other)?;
+    let client = release_client()?;
 
     check_release(
         dir,

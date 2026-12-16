@@ -8,7 +8,7 @@ use daedalusd::{
     pane_actor::{PaneHandle, live},
     server::DaemonServer,
     shell_integration::ShellLaunchSpec,
-    supervisor::Supervisor,
+    supervisor::{LiveCapabilities, Supervisor},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -30,15 +30,53 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const PROTOCOL: u32 = 2;
+#[derive(Serialize, Deserialize)]
+struct Offer {
+    limits: LiveCapabilities,
+    count: usize,
+    parent: u32,
+}
+
+async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> io::Result<T> {
+    match read_frame(stream).await {
+        Ok(Some(value)) => Ok(value),
+        Err(daedalus_proto::CodecError::Decode(_)) => Err(io::Error::other(
+            "Incompatible live handoff protocol. Explicit restart required.",
+        )),
+        Ok(None) => Err(io::Error::other(
+            "Live handoff interrupted. Incompatible peers require an explicit restart.",
+        )),
+        Err(error) => Err(io::Error::other(error)),
+    }
+}
+
+async fn receive_batches(
+    stream: &mut UnixStream,
+    count: usize,
+    batch: usize,
+) -> io::Result<Vec<(PaneSummary, u32)>> {
+    let mut panes = Vec::with_capacity(count);
+    let mut seen = std::collections::HashSet::new();
+    while panes.len() < count {
+        let (offset, chunk): (usize, Vec<(PaneSummary, u32)>) = receive(stream).await?;
+        if offset != panes.len()
+            || chunk.len() != batch.min(count - offset)
+            || chunk
+                .iter()
+                .any(|(summary, pid)| *pid == 0 || !seen.insert(summary.id))
+        {
+            return Err(io::Error::other("Invalid live pane batch"));
+        }
+        panes.extend(chunk);
+    }
+    Ok(panes)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Init {
-    protocol: u32,
-    panes: Vec<(PaneSummary, u32)>,
     cwd: PathBuf,
     socket: PathBuf,
     token: Option<String>,
-    parent: u32,
 }
 
 // An unguessable short name leaves room for Unix socket path limits.
@@ -58,6 +96,7 @@ fn owned_socket(path: &Path) -> io::Result<(u64, u64)> {
 }
 
 struct Generation {
+    id: Uuid,
     child: Child,
     relay: tokio::task::JoinHandle<io::Result<()>>,
     identity: (u64, u64),
@@ -75,6 +114,7 @@ impl Generation {
 }
 
 struct Keeper {
+    active: live::ActiveWorker,
     socket: PathBuf,
     binary: PathBuf,
     cwd: PathBuf,
@@ -92,18 +132,6 @@ impl Keeper {
         {
             return Err(io::Error::other("Replacement must be a trusted executable"));
         }
-        let mut panes = Vec::new();
-        for (pane, pid) in &self.panes {
-            panes.push((pane.summary().await.map_err(io::Error::other)?, *pid));
-        }
-        let init = Init {
-            protocol: PROTOCOL,
-            panes,
-            cwd: self.cwd.clone(),
-            socket: candidate.into(),
-            token: self.token.clone(),
-            parent: std::process::id(),
-        };
         let (endpoint, peer) = std::os::unix::net::UnixStream::pair()?;
         endpoint.set_nonblocking(true)?;
         let mut endpoint = UnixStream::from_std(endpoint)?;
@@ -112,31 +140,56 @@ impl Keeper {
             .stdin(Stdio::from(OwnedFd::from(peer)))
             .kill_on_drop(true)
             .spawn()?;
+        let offer = Offer {
+            limits: LiveCapabilities::probe(),
+            count: self.panes.len(),
+            parent: std::process::id(),
+        };
+        write_frame(&mut endpoint, &offer)
+            .await
+            .map_err(io::Error::other)?;
+        let peer = receive(&mut endpoint).await?;
+        let batch = offer.limits.negotiate(peer, offer.count)?;
+        let init = Init {
+            cwd: self.cwd.clone(),
+            socket: candidate.into(),
+            token: self.token.clone(),
+        };
         write_frame(&mut endpoint, &init)
             .await
             .map_err(io::Error::other)?;
-        let ready = read_frame::<_, u32>(&mut endpoint)
-            .await
-            .map_err(io::Error::other)?;
-        if ready != Some(PROTOCOL) {
-            return Err(io::Error::other("Incompatible live handoff protocol"));
+        // An exit after a pane's summary must reach the new monitor even if
+        // later batches are still in flight.
+        let events = self.events.subscribe();
+        for (index, chunk) in self.panes.chunks(batch).enumerate() {
+            let mut summaries = Vec::with_capacity(chunk.len());
+            for (pane, pid) in chunk {
+                summaries.push((pane.summary().await.map_err(io::Error::other)?, *pid));
+            }
+            write_frame(&mut endpoint, &(index * batch, summaries))
+                .await
+                .map_err(io::Error::other)?;
         }
+        if receive::<usize>(&mut endpoint).await? != offer.count {
+            return Err(io::Error::other("Incomplete live handoff"));
+        }
+        let id = Uuid::new_v4();
         let identity = owned_socket(candidate)?;
         let relay = tokio::spawn(live::serve(
             endpoint,
             self.panes.iter().map(|(pane, _)| pane.clone()).collect(),
-            self.events.subscribe(),
+            events,
+            self.active.clone(),
+            id,
         ));
-        let mut generation = Generation {
+        let generation = Generation {
+            id,
             child,
             relay,
             identity,
         };
         for (pane, _) in &self.panes {
             self.probe(candidate, pane).await?;
-        }
-        if generation.child.try_wait()?.is_some() || generation.relay.is_finished() {
-            return Err(io::Error::other("Replacement exited during startup"));
         }
         Ok(generation)
     }
@@ -206,25 +259,33 @@ impl Keeper {
     }
     async fn launch(&self, old: Option<&Generation>) -> io::Result<Generation> {
         let path = staging(&self.socket);
-        let result = timeout(Duration::from_secs(10), self.stage(&path))
-            .await
-            .map_err(io::Error::other)
-            .and_then(|r| r)
-            .and_then(|next| {
-                if owned_socket(&path)? != next.identity {
-                    return Err(io::Error::other("Candidate socket changed"));
-                }
-                if let Some(old) = old {
-                    if owned_socket(&self.socket)? != old.identity {
-                        return Err(io::Error::other("Active socket changed"));
-                    }
+        let result = timeout(Duration::from_secs(10), async {
+            let mut next = self.stage(&path).await?;
+            // Serialize publication with the last input enqueue of the old worker.
+            let mut active = self.active.write().await;
+            if next.child.try_wait()?.is_some() || next.relay.is_finished() {
+                return Err(io::Error::other("Replacement exited before publication"));
+            }
+            if owned_socket(&path)? != next.identity {
+                return Err(io::Error::other("Candidate socket changed"));
+            }
+            match old.map(|worker| (worker.identity, owned_socket(&self.socket))) {
+                Some((expected, Ok(actual))) if expected == actual => {
                     fs::rename(&path, &self.socket)?;
-                } else {
-                    // No replacement of any existing entry on initial start.
+                }
+                Some((_, Err(error))) if error.kind() == io::ErrorKind::NotFound => {
+                    // A later reload can republish a restored binary even when
+                    // the failed generation left no socket. Never clobber a new entry.
                     fs::hard_link(&path, &self.socket)?;
                 }
-                Ok(next)
-            });
+                None => fs::hard_link(&path, &self.socket)?,
+                _ => return Err(io::Error::other("Active socket changed")),
+            }
+            *active = next.id;
+            Ok(next)
+        })
+        .await
+        .unwrap_or_else(|e| Err(io::Error::other(e)));
         if owned_socket(&path).is_ok() {
             let _ = fs::remove_file(path);
         }
@@ -320,6 +381,8 @@ pub async fn start(socket: PathBuf, token: Option<String>, jobs: Vec<Job>) -> io
     use std::os::unix::{fs::OpenOptionsExt, net::SocketAddr};
     SocketAddr::from_pathname(&socket)?;
     SocketAddr::from_pathname(staging(&socket))?;
+    let limits = LiveCapabilities::probe();
+    limits.negotiate(limits, jobs.len())?;
     check_directory(&socket)?;
     let session_lock = fs::File::options()
         .create(true)
@@ -331,7 +394,6 @@ pub async fn start(socket: PathBuf, token: Option<String>, jobs: Vec<Job>) -> io
     session_lock.try_lock().map_err(io::Error::other)?;
     if socket.try_exists()?
         || socket.is_symlink()
-        || !(1..=16).contains(&jobs.len())
         || jobs.iter().any(|j| {
             j.argv.first().is_none_or(|s| s.is_empty())
                 || j.argv.iter().any(|arg| arg.contains('\0'))
@@ -388,6 +450,7 @@ pub async fn start(socket: PathBuf, token: Option<String>, jobs: Vec<Job>) -> io
         }
     }
     let keeper = Keeper {
+        active: Default::default(),
         socket,
         binary,
         cwd,
@@ -407,14 +470,18 @@ pub async fn worker() -> io::Result<()> {
     let socket = std::os::unix::net::UnixStream::from(inherited);
     socket.set_nonblocking(true)?;
     let mut stream = UnixStream::from_std(socket)?;
-    let init = read_frame::<_, Init>(&mut stream)
-        .await
-        .map_err(io::Error::other)?
-        .ok_or_else(|| io::Error::other("Missing handoff"))?;
-    let parent = init.parent;
-    if init.protocol != PROTOCOL || nix::unistd::getppid().as_raw() as u32 != parent {
+    let offer: Offer = receive(&mut stream).await?;
+    let parent = offer.parent;
+    if nix::unistd::getppid().as_raw() as u32 != parent {
         return Err(io::Error::other("Invalid live handoff"));
     }
+    let limits = LiveCapabilities::probe();
+    write_frame(&mut stream, &limits)
+        .await
+        .map_err(io::Error::other)?;
+    let batch = limits.negotiate(offer.limits, offer.count)?;
+    let init: Init = receive(&mut stream).await?;
+    let panes = receive_batches(&mut stream, offer.count, batch).await?;
     let runtime = check_directory(&init.socket)?.to_owned();
     let server = DaemonServer::bind_with_auth(
         init.socket,
@@ -425,15 +492,87 @@ pub async fn worker() -> io::Result<()> {
         init.token,
     )
     .await?;
-    write_frame(&mut stream, &PROTOCOL)
+    write_frame(&mut stream, &panes.len())
         .await
         .map_err(io::Error::other)?;
     let (tx, mut rx) = broadcast::channel(1024);
-    for pane in live::attach(stream, init.panes, tx) {
+    for pane in live::attach(stream, panes, tx) {
         server.attach_runner(init.cwd.clone(), pane).await?;
     }
     tokio::select! {
         result=server.serve_runner(&mut rx)=>result,
         _=async {while nix::unistd::getppid().as_raw() as u32==parent {sleep(Duration::from_secs(1)).await;}}=>Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn handoff_full_screen_legacy_handshake_requests_restart() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        write_frame(&mut client, &serde_json::json!({"protocol":2,"panes":[]}))
+            .await
+            .unwrap();
+        let error = receive::<Offer>(&mut server).await.err().unwrap();
+        assert!(error.to_string().contains("Explicit restart"));
+        write_frame(&mut client, &2u32).await.unwrap();
+        let error = receive::<LiveCapabilities>(&mut server).await.unwrap_err();
+        assert!(error.to_string().contains("Explicit restart"));
+    }
+
+    #[tokio::test]
+    async fn handoff_full_screen_negotiates_and_discards_interrupted_batches() {
+        let local = LiveCapabilities::probe();
+        for count in [1, 16, 17, 64] {
+            assert_eq!(local.negotiate(local, count).unwrap(), 16);
+        }
+        let peer = LiveCapabilities {
+            batch_size: 1,
+            max_sessions: 2,
+            ..local
+        };
+        assert_eq!(local.negotiate(peer, 2).unwrap(), 1);
+        assert!(local.negotiate(peer, 3).is_err());
+        assert!(
+            local
+                .negotiate(
+                    LiveCapabilities {
+                        protocol: 2,
+                        ..local
+                    },
+                    1
+                )
+                .is_err()
+        );
+        assert!(
+            local
+                .negotiate(
+                    LiveCapabilities {
+                        batch_size: 0,
+                        ..local
+                    },
+                    1
+                )
+                .is_err()
+        );
+        let pane: PaneSummary = serde_json::from_value(serde_json::json!({
+            "id": PaneId::new(), "workspace_id": WorkspaceId::new(),
+            "role": PaneRole::Runner, "status": daedalus_proto::PaneStatus::Idle,
+            "cols": 80, "rows": 24, "has_failure_trace": false
+        }))
+        .unwrap();
+        for second in [None, Some(0usize), Some(1usize)] {
+            let (mut client, mut server) = UnixStream::pair().unwrap();
+            let chunk = vec![(pane.clone(), 42u32)];
+            write_frame(&mut client, &(0usize, &chunk)).await.unwrap();
+            if let Some(offset) = second {
+                // Both a replayed offset and a duplicate pane in a later batch fail.
+                write_frame(&mut client, &(offset, &chunk)).await.unwrap();
+            }
+            drop(client);
+            assert!(receive_batches(&mut server, 2, 1).await.is_err());
+        }
     }
 }
