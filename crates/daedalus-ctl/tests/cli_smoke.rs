@@ -640,6 +640,8 @@ async fn cli_smoke_worktree_create_list_and_compose_down() {
     tokio::fs::create_dir_all(&repo).await.unwrap();
 
     run_git(&repo, &["init"]).await;
+    // Keep the byte-exact checkout assertion independent of the host's Git defaults.
+    run_git(&repo, &["config", "core.autocrlf", "false"]).await;
     run_git(&repo, &["config", "user.name", "Smoke Test"]).await;
     run_git(&repo, &["config", "user.email", "smoke@example.com"]).await;
     tokio::fs::write(repo.join("README.md"), b"smoke\n")
