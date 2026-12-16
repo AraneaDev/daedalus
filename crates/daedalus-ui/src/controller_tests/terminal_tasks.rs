@@ -1008,6 +1008,16 @@ fn temporary_view_replaces_exact_slot_and_returns_without_editing_membership() {
         Some(ws.panes[1].id)
     );
     assert_eq!(w.app.state.task().unwrap().id, task);
+    w.app.state.labels.tab = "Custom {workspace}".into();
+    let tabs = w
+        .app
+        .state
+        .visible_terminal_tabs(w.app.state.active_workspace().unwrap());
+    assert!(
+        tabs.iter()
+            .any(|(id, title)| *id == other && title.ends_with("Custom Shells"))
+    );
+    assert!(!tabs.iter().any(|(id, _)| *id == original));
     choose(&mut w, Return);
     assert_eq!(w.app.state.focused_pane_id(), Some(original));
     assert_eq!(w.app.state.tasks(), Some(&tasks));

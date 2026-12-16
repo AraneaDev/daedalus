@@ -421,7 +421,8 @@ impl DaedalusApp {
                 let title = url
                     .as_ref()
                     .map(|url| format!("Daedalus Workbench — {url}"));
-                window.set_title(title.as_deref().unwrap_or("Daedalus Workbench"));
+                self.displayed_title.clear();
+                window.set_title(&title.unwrap_or_else(|| self.state.window_title()));
             }
             self.pointer.hovered_url = url;
         }
