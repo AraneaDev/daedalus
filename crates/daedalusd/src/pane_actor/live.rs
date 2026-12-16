@@ -188,6 +188,7 @@ bridge! {
     GuardedInput { turn: Uuid, expected: AgentState, text: String, keys: Vec<String> } => InputResult, InputResult;
     AgentTurn { turn: Uuid, acknowledge: bool } => Change, Change;
     GetDetectionWindow {} => Option<String>, Option<String>;
+    ExplainDetection {} => Option<String>, Option<String>;
 }
 
 #[derive(Serialize, Deserialize)]

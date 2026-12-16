@@ -16,6 +16,7 @@ if [[ "$found_bash_init" != true ]]; then
     exit 1
 fi
 shellcheck "${shell_sources[@]}"
+bash scripts/tests/check-test-quality.sh
 # makepkg consumes the metadata and supplies srcdir and pkgdir.
 shellcheck -s bash -e SC2034,SC2154 packaging/arch/PKGBUILD.in
 workbench_sources=()

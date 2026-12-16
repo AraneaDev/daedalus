@@ -385,6 +385,11 @@ async fn dispatch(
             }
             Ok(ResponsePayload::Ok)
         }
+        ClientMessage::ExplainDetection { .. }
+        | ClientMessage::ReloadDetectionRules
+        | ClientMessage::FetchDetectionRules => Err(ProtoError::Unauthorized(
+            "Detection diagnostics require a local owner connection.".into(),
+        )),
         ClientMessage::GetDetectionWindow { pane_id } => Ok(ResponsePayload::DetectionWindow {
             pane_id,
             text: registry.get_pane(pane_id).await?.detection_window().await?,
