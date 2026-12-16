@@ -1012,6 +1012,7 @@ dependencies = [
  "png",
  "reqwest",
  "rfd",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "serde_json",

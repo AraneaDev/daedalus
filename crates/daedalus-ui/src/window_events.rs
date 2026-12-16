@@ -140,6 +140,9 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             AppEvent::Connection(id, connection) => self.begin_machine_connection(id, connection),
             AppEvent::BindCommands(id, tx) => self.bind_machine_queue(id, tx),
             AppEvent::Daemon(id, event) => self.route_machine_event(id, event),
+            AppEvent::Package(ticket, host, apply, result) => {
+                self.package_finished(ticket, host, apply, result, Self::test_machine);
+            }
             AppEvent::Monitor(id, snapshot) => {
                 self.machine_update(id, snapshot);
             }
@@ -299,6 +302,11 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             self.read_personalization(false);
             self.reload_machines();
         }
+        if self.updates.restarting {
+            event_loop.exit();
+            return;
+        }
+        self.poll_updates();
         self.poll_workbench();
         if self
             .state
@@ -388,6 +396,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             .into_iter()
             .chain(alert_deadline)
             .chain(background_deadline)
+            .chain(self.updates.next_poll)
             .chain(self.state.task_views.refresh_at)
             .chain(
                 self.state

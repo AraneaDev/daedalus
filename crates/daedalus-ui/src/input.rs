@@ -29,6 +29,12 @@ impl SearchControl {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateCommand {
+    Stable,
+    Preview,
+    Download,
+    Restart,
+    Daemon,
+
     Check,
     Notes,
     Status,
@@ -41,6 +47,11 @@ pub enum UpdateCommand {
 impl UpdateCommand {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Stable => "Client updates · Use stable releases",
+            Self::Preview => "Client updates · Include preview releases",
+            Self::Download => "Client updates · Download portable client for next launch",
+            Self::Restart => "Client updates · Restart desktop now",
+            Self::Daemon => "Client updates · Update local live daemon from disk",
             Self::Check => "Check for client updates",
             Self::Notes => "Client updates · Open release notes",
             Self::Status => "Client updates · Show current mode",

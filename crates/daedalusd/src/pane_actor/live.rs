@@ -193,12 +193,13 @@ bridge! {
 enum Frame {
     Event(ServerEvent),
     Reply(u64, Option<Response>),
+    Resync,
 }
 
 /// Serve one daemon. The supervisor must retain its own handle across attachments.
 pub async fn serve(
     mut stream: UnixStream,
-    pane: PaneHandle,
+    panes: Vec<PaneHandle>,
     mut events: broadcast::Receiver<ServerEvent>,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.split();
@@ -206,13 +207,14 @@ pub async fn serve(
     let mut subscribed = true;
     loop {
         // A partial frame must survive intervening output events.
-        let request = read_frame::<_, (u64, Request)>(&mut reader);
+        let request = read_frame::<_, (u64, PaneId, Request)>(&mut reader);
         tokio::pin!(request);
         loop {
             let frame = tokio::select! {
                 request = &mut request, if replies.len() < IN_FLIGHT => {
-                    let Some((id, request)) = request.map_err(io::Error::other)? else {return Ok(())};
-                    request.dispatch(&pane, id, &mut replies).await?;
+                    let Some((id, target, request)) = request.map_err(io::Error::other)? else {return Ok(())};
+                    let pane = panes.iter().find(|p| p.id == target).ok_or(io::ErrorKind::InvalidData)?;
+                    request.dispatch(pane, id, &mut replies).await?;
                     break;
                 }
                 result = replies.join_next(), if !replies.is_empty() => {
@@ -222,7 +224,7 @@ pub async fn serve(
                 event = events.recv(), if subscribed => match event {
                     Ok(event) => Frame::Event(event),
                     Err(broadcast::error::RecvError::Lagged(_)) =>
-                        Frame::Event(ServerEvent::ResyncRequired { pane_id: pane.id }),
+                        Frame::Resync,
                     Err(broadcast::error::RecvError::Closed) => {
                         subscribed = false;
                         continue;
@@ -233,9 +235,7 @@ pub async fn serve(
                 Err(CodecError::FrameTooLarge(_)) => {
                     let fallback = match frame {
                         Frame::Reply(id, _) => Frame::Reply(id, None),
-                        Frame::Event(_) => {
-                            Frame::Event(ServerEvent::ResyncRequired { pane_id: pane.id })
-                        }
+                        Frame::Event(_) | Frame::Resync => Frame::Resync,
                     };
                     write_frame(&mut writer, &fallback)
                         .await
@@ -250,40 +250,57 @@ pub async fn serve(
 /// Construct a proxy with no local process, PTY, or terminal parser.
 pub fn attach(
     stream: UnixStream,
-    summary: PaneSummary,
-    pid: u32,
+    summaries: Vec<(PaneSummary, u32)>,
     events: broadcast::Sender<ServerEvent>,
-) -> PaneHandle {
-    let (cmd_tx, cmd_rx) = mpsc::channel(128);
-    let root = MonitorRoot::new(pid);
-    if matches!(summary.status, PaneStatus::Exited { .. }) {
-        root.retire();
-    }
-    let handle = PaneHandle {
-        exit: Default::default(),
-        id: summary.id,
-        owner: PaneOwner::new(summary.workspace_id, Default::default()),
-        movable_shell: false,
-        role: summary.role,
-        monitor_root: Some(root.clone()),
-        assignment: None,
-        recovered: None,
-        cmd_tx,
-    };
-    tokio::spawn(async move {
-        if let Err(error) = relay(stream, cmd_rx, EventPublisher::new(events), &root).await {
-            tracing::warn!(%error, "lost supervised runner connection");
+) -> Vec<PaneHandle> {
+    let (forward, commands) = mpsc::channel(128);
+    let mut roots = HashMap::new();
+    let mut handles = Vec::new();
+    for (summary, pid) in summaries {
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(128);
+        let root = MonitorRoot::new(pid);
+        if matches!(summary.status, PaneStatus::Exited { .. }) {
+            root.retire();
         }
-        root.retire();
+        let handle = PaneHandle {
+            id: summary.id,
+            owner: PaneOwner::new(summary.workspace_id, Default::default()),
+            movable_shell: false,
+            exit: Default::default(),
+            role: summary.role,
+            monitor_root: Some(root.clone()),
+            assignment: None,
+            recovered: None,
+            cmd_tx,
+        };
+        let id = summary.id;
+        handles.push(handle);
+        roots.insert(id, root);
+        let send = forward.clone();
+        tokio::spawn(async move {
+            while let Some(cmd) = cmd_rx.recv().await {
+                if send.send((id, cmd)).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    tokio::spawn(async move {
+        if let Err(error) = relay(stream, commands, EventPublisher::new(events), &roots).await {
+            tracing::warn!(%error, "lost supervised terminal connection");
+        }
+        for root in roots.values() {
+            root.retire();
+        }
     });
-    handle
+    handles
 }
 
 async fn relay(
     mut stream: UnixStream,
-    mut commands: mpsc::Receiver<PaneCmd>,
+    mut commands: mpsc::Receiver<(PaneId, PaneCmd)>,
     events: EventPublisher,
-    root: &MonitorRoot,
+    roots: &HashMap<PaneId, MonitorRoot>,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.split();
     // Keep draining events even while a large input frame fills the send buffer.
@@ -292,14 +309,14 @@ async fn relay(
     let pending = Mutex::new(HashMap::new());
     let send = async {
         let mut next = 0u64;
-        while let Some(cmd) = commands.recv().await {
+        while let Some((pane, cmd)) = commands.recv().await {
             let Some((request, reply)) = split(cmd) else {
                 continue;
             };
             next = next.wrapping_add(1);
             let slot = slots.acquire().await.map_err(io::Error::other)?;
             pending.lock().unwrap().insert(next, (reply, slot));
-            match write_frame(&mut writer, &(next, request)).await {
+            match write_frame(&mut writer, &(next, pane, request)).await {
                 Err(CodecError::FrameTooLarge(_)) => {
                     pending.lock().unwrap().remove(&next);
                 }
@@ -314,8 +331,15 @@ async fn relay(
             .map_err(io::Error::other)?
         {
             match frame {
+                Frame::Resync => {
+                    for &pane_id in roots.keys() {
+                        events.send(ServerEvent::ResyncRequired { pane_id });
+                    }
+                }
                 Frame::Event(event) => {
-                    if matches!(event, ServerEvent::PaneExited { .. }) {
+                    if let ServerEvent::PaneExited { pane_id, .. } = &event
+                        && let Some(root) = roots.get(pane_id)
+                    {
                         root.retire();
                     }
                     events.send(event);
@@ -392,9 +416,15 @@ mod tests {
         let summary = owner.summary().await.unwrap();
         let connect = || {
             let (server, client) = UnixStream::pair().unwrap();
-            let task = tokio::spawn(serve(server, owner.clone(), events.subscribe()));
+            let task = tokio::spawn(serve(server, vec![owner.clone()], events.subscribe()));
             let (tx, rx) = broadcast::channel(16);
-            (attach(client, summary.clone(), pid, tx), rx, task)
+            (
+                attach(client, vec![(summary.clone(), pid)], tx)
+                    .pop()
+                    .unwrap(),
+                rx,
+                task,
+            )
         };
         let result = timeout(Duration::from_secs(10), async {
             let (first, _, old) = connect();

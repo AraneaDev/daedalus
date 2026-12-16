@@ -174,17 +174,25 @@ publish_release() {
     version=${tag#v}
     local packages=(
         "daedalus-$tag-x86_64-unknown-linux-gnu.tar.gz"
+        "daedalus-$tag-aarch64-unknown-linux-gnu.tar.gz"
         "daedalus-$tag-aarch64-apple-darwin.tar.gz"
         "daedalus-$tag-x86_64-pc-windows-msvc.zip"
         "daedalus-$version-amd64.deb"
+        "daedalus-$version-arm64.deb"
         "daedalus-$version-1-x86_64.pkg.tar.zst"
         "daedalus-$version-arm64.pkg"
         "daedalus-$version-x86_64.pkg"
         "daedalus-$version-x64.msi"
         "daedalus-ui-$version-linux-x86_64"
+        "daedalus-ui-$version-linux-x86_64.api"
+        "daedalus-ui-$version-linux-arm64"
+        "daedalus-ui-$version-linux-arm64.api"
         "daedalus-ui-$version-macos-arm64"
+        "daedalus-ui-$version-macos-arm64.api"
         "daedalus-ui-$version-macos-x86_64"
+        "daedalus-ui-$version-macos-x86_64.api"
         "daedalus-ui-$version-windows-x86_64.exe"
+        "daedalus-ui-$version-windows-x86_64.exe.api"
     )
     expected=$(printf '%s\n' "${packages[@]}" | jq -Rsc 'split("\n")[:-1] | map(., . + ".sha256")')
     missing=$(jq -r --argjson expected "$expected" '

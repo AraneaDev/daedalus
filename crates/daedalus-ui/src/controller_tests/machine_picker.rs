@@ -203,3 +203,77 @@ fn temporary_profiles_open_only_by_choice_and_never_edit_the_ssh_catalog() {
     assert!(!w.app.machine_rows().iter().any(|r| r.temporary));
     assert_eq!(before, std::fs::read(path).unwrap());
 }
+
+#[test]
+fn ssh_package_requires_review_and_refreshes_only_the_verified_machine() {
+    let mut w = Workbench::new();
+    let app = &mut w.app;
+    let key = "DAEDALUS_HOST_TOKEN_BUILD";
+    for name in ["build", "other"] {
+        app.edit_machine(HostEdit::Add {
+            name: name.into(),
+            endpoint: format!("ssh://{name}"),
+            token_env: Some(key.into()),
+        })
+        .unwrap();
+    }
+    let id = app.machine_rows()[1].id;
+    assert!(app.machines.package_host(id).unwrap_err().contains(key));
+    app.machines.tokens.insert(key.into(), "fixture".into());
+    let host = app.machines.package_host(id).unwrap();
+    let ticket = Uuid::new_v4();
+    let package = format!("absent amd64 {}", "a".repeat(64));
+    let unexpected = |_: &mut DaedalusApp, _: Uuid| -> Result<(), String> {
+        panic!("unconfirmed or failed operation refreshed a host")
+    };
+    app.package_finished(ticket, host.clone(), false, Ok(package.clone()), unexpected);
+    assert!(app.state.action_palette.machine_picker.is_none());
+    app.open_machines();
+    app.state
+        .action_palette
+        .machine_picker
+        .as_mut()
+        .unwrap()
+        .choices = vec![SessionAction::Machine {
+        choice: MachineChoice::CancelProbe(ticket),
+        label: "Cancel".into(),
+    }];
+    app.package_finished(ticket, host.clone(), false, Ok(package), unexpected);
+    let picker = app.state.action_palette.machine_picker.as_ref().unwrap();
+    assert!(matches!(
+        picker.choices[0],
+        SessionAction::Machine {
+            choice: MachineChoice::Refresh,
+            ..
+        }
+    ));
+    assert!(
+        matches!(picker.choices.last(),Some(SessionAction::Machine{choice:MachineChoice::ApplyPackage(h,_),..}) if h==&host)
+    );
+    app.confirm_machine(0);
+    assert!(!app.machines.package_busy);
+    app.package_finished(
+        ticket,
+        host.clone(),
+        true,
+        Err("failed upgrade".into()),
+        unexpected,
+    );
+    let mut probes = vec![];
+    app.package_finished(
+        ticket,
+        host.clone(),
+        true,
+        Ok("installed".into()),
+        |_, id| {
+            probes.push(id);
+            Ok(())
+        },
+    );
+    assert_eq!(probes, vec![host.id]);
+    app.edit_machine(HostEdit::Enable { id, enabled: false })
+        .unwrap();
+    app.package_finished(ticket, host, true, Ok("installed".into()), unexpected);
+    assert!(app.machine_rows()[0].active);
+    assert!(w.idle());
+}

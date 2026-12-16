@@ -180,6 +180,30 @@ the `.pkg` on macOS or the `.msi` on Windows. The platform hint uses the daemonâ
 home path when available. Confirm the OS before installing. The test checks the
 advertised action protocol and accepts older peers that omit this field.
 
+### Install or upgrade over SSH
+
+In **Machines**, choose **Review SSH install or upgrade** on an enabled saved
+host. The read-only check needs a trusted SSH host key, noninteractive login,
+Bash, curl, sudo, apt and Debian package tools on amd64 or arm64. The host
+fetches the SHA-256 file from the GitHub release matching this desktop version.
+The review shows the endpoint, architecture, version change and digest in two
+lines. Compare both lines against a trusted checksum before proceeding. The
+release checksum alone cannot authenticate a compromised release.
+
+**Cancel** is selected first. Esc also dismisses the review. Only the final
+**Install** or **Upgrade** row authorizes a system-wide package change and
+required dependencies via noninteractive sudo. The installer checks the
+reviewed package state again, verifies the download against the reviewed
+digest, and checks package name, architecture and version before invoking apt.
+There is no password prompt or downgrade. If the operation times out, check
+the remote package state before retrying.
+
+After verifying the installed version, the desktop tests only the chosen
+connection again. The package affects all users of that host. Existing
+daemons keep running and may report an older version until you arrange a
+restart. On a new machine, start and configure the daemon as described above,
+then choose **Test connection**. No desktop restart is needed for a fresh test.
+
 ## Working on several machines
 
 Select a connected machine in **Machines** to open its live session. Open another

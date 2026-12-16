@@ -25,6 +25,10 @@ struct Args {
     /// Correlate a CLI launch with the instance that acquired the lock.
     #[arg(long, hide = true, requires = "server")]
     server_instance: Option<uuid::Uuid>,
+    /// Linux only. Supervise a JSON array of 1–16 objects with role and argv fields.
+    #[cfg(target_os = "linux")]
+    #[arg(long, conflicts_with = "live_runner")]
+    live_panes: Option<String>,
     /// Linux only. Keep a single Runner alive across daemon upgrades in a private socket directory.
     #[cfg(target_os = "linux")]
     #[arg(long, num_args=1.., trailing_var_arg=false, allow_hyphen_values=true)]
@@ -61,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(name) = &args.server {
         let server = daedalus_proto::NamedServer::new(name)?;
         #[cfg(target_os = "linux")]
-        if args.live_worker || args.live_runner.is_some() {
+        if args.live_worker || args.live_runner.is_some() || args.live_panes.is_some() {
             return Err("named servers cannot use Live Runner".into());
         }
         if args.socket.is_some()
@@ -132,7 +136,7 @@ async fn run(
         return Ok(());
     }
     #[cfg(target_os = "linux")]
-    if let Some(argv) = args.live_runner {
+    if args.live_runner.is_some() || args.live_panes.is_some() {
         if args.web_port.is_some()
             || args.human_token.is_some()
             || args.automation_token.is_some()
@@ -145,7 +149,15 @@ async fn run(
         let socket = args
             .socket
             .ok_or("Specify a private --socket for this Runner")?;
-        managed::start(socket, args.auth_token.filter(|s| !s.is_empty()), argv).await?;
+        let jobs = if let Some(argv) = args.live_runner {
+            vec![managed::Job {
+                role: daedalus_proto::PaneRole::Runner,
+                argv,
+            }]
+        } else {
+            serde_json::from_str(args.live_panes.as_deref().unwrap_or_default())?
+        };
+        managed::start(socket, args.auth_token.filter(|s| !s.is_empty()), jobs).await?;
         return Ok(());
     }
     let socket = args.socket.unwrap_or_else(default_socket_path);

@@ -209,3 +209,53 @@ async fn handoff() {
     assert!(parent.wait().await.unwrap().success());
     assert!(!socket.exists());
 }
+
+#[tokio::test]
+async fn handoff_preserves_independent_pty_roles_dimensions_history_and_input() {
+    timeout(Duration::from_secs(60), async {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let socket = dir.join("session/daemon.sock");
+        let log = dir.join("output");
+        let jobs = ["service", "runner", "agent"].map(|role| serde_json::json!({
+            "role": role,
+            "argv": ["/bin/sh", "-c", format!("echo $$ > {role}; seq 1 50; echo READY-$$; read line; echo {role}-$$-$line; exec sleep 90")]
+        }));
+        let mut parent=Command::new(env!("CARGO_BIN_EXE_daedalusd")).current_dir(dir)
+            .env_clear().env("PATH","/usr/bin:/bin").env("HOME",dir)
+            .env("DAEDALUS_AUTH_TOKEN","test-session-only")
+            .arg("--socket").arg(&socket).arg("--live-panes").arg(serde_json::to_string(&jobs).unwrap())
+            .stdout(Stdio::null()).stderr(fs::File::create(&log).unwrap()).kill_on_drop(true).spawn().unwrap();
+        let pid = Pid::from_raw(parent.id().unwrap() as i32);
+        until(&log,"ready, daemon").await;
+        let mut client = connect(&socket).await;
+        let ResponsePayload::Workspaces(workspaces) = request(&mut client,ClientMessage::ListWorkspaces).await else {panic!()};
+        assert_eq!(workspaces.len(),1);
+        assert_eq!(workspaces[0].panes.len(),3);
+        let mut jobs = Vec::new();
+        for (index,pane) in workspaces[0].panes.iter().enumerate() {
+            let role = pane.role.label().to_lowercase();
+            let id = pane.id;
+            let cols = 90 + index as u16;
+            screen(&mut client,id,"READY-").await;
+            let job = fs::read_to_string(dir.join(&role)).unwrap().trim().to_owned();
+            request(&mut client,ClientMessage::ResizePane {pane_id:id,cols,rows:18}).await;
+            let history = ClientMessage::GetScrollback { pane_id:id, offset_from_bottom: 18, count: 10 };
+            let before = request(&mut client,history.clone()).await;
+            assert!(matches!(&before,ResponsePayload::ScrollbackRows{rows,..} if !rows.is_empty()));
+            jobs.push((id,role,job,cols,history,before));
+        }
+        kill(pid,Signal::SIGUSR2).unwrap();
+        until(&log,"Live daemon ready").await;
+        let mut client=connect(&socket).await;
+        for (id,role,job,cols,history,before) in jobs {
+            assert_eq!(request(&mut client,history).await,before);
+            let ResponsePayload::Snapshot(frame) = request(&mut client,ClientMessage::GetSnapshot{pane_id:id}).await else {panic!()};
+            assert_eq!((frame.cols,frame.rows),(cols,18));
+            request(&mut client,ClientMessage::SendInput{pane_id:id,data:format!("hello-{cols}\r").into_bytes()}).await;
+            screen(&mut client,id,&format!("{role}-{job}-hello-{cols}")).await;
+        }
+        kill(pid,Signal::SIGTERM).unwrap();
+        assert!(parent.wait().await.unwrap().success());
+    }).await.unwrap();
+}

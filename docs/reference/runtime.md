@@ -95,7 +95,7 @@ describes the operator steps.
 
 ## Linux live Runner upgrades
 
-A dedicated Linux Runner can keep one long job and its terminal screen through a
+A dedicated Linux session can keep up to 16 jobs and their terminal screens through a
 planned replacement of the daemon serving clients. Start the job in this mode from
 its working directory. Use a private socket directory and an unused socket path.
 The example keeps the supervisor in the foreground.
@@ -105,6 +105,22 @@ session=$(mktemp -d)
 printf 'Session socket %s\n' "$session/runner.sock"
 daedalusd --socket "$session/runner.sock" --live-runner sh -c 'while true; do date; sleep 2; done'
 ```
+
+For a group of terminals, supply one JSON array with `--live-panes` instead of
+`--live-runner`. Each entry names a role (`agent`, `service` or `runner`) and a
+command with its arguments. All jobs start in the current directory. For example,
+run the following in a fresh session.
+
+```sh
+session=$(mktemp -d)
+daedalusd --socket "$session/live.sock" --live-panes '[
+  {"role":"service","argv":["sh","-c","while true; do date; sleep 2; done"]},
+  {"role":"runner","argv":["sh"]}
+]'
+```
+
+Handoff of full-screen terminal applications is experimental. Verify each screen
+after reconnecting. A failed launch closes jobs already started for this group.
 
 From another shell, run `daedalus-ui --no-auto-spawn --socket PATH` using the printed
 socket. The process prints its supervisor PID and the replaceable daemon PID. The
@@ -119,14 +135,14 @@ role credentials, the external status hook or browser access.
 2. Send `kill -USR2 SUPERVISOR_PID` to the **live Runner supervisor** only. Sending
    this signal to an ordinary daemon can terminate it.
 3. Watch for `Live daemon ready`. The replacement must authenticate when configured
-   and return a current screen on a private staging socket. Only then does the
+   and return every current screen on a private staging socket. Only then does the
    supervisor switch the public socket and retire the old daemon. The desktop
    reconnects. A command in flight can have an unknown outcome. Check its output
    before repeating it.
 4. If the candidate fails startup or verification, the old daemon stays connected.
    Correct the installation before retrying. If the active daemon crashes, the
-   supervisor retains the job offline. Send SIGUSR2 again to restore access.
-   To finish the session and its job,
+   supervisor retains the jobs offline. Send SIGUSR2 again to restore access.
+   To finish the session and its jobs,
    stop the supervisor with Ctrl+C.
 
 This mode requires a compatible build on both sides. A supervisor or machine crash
