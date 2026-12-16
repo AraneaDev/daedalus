@@ -2,13 +2,26 @@ use clap::ValueEnum;
 use daedalus_proto::actions::DefaultAgent;
 
 /// First-class Agent pane CLI presets selectable via `--agent` or the in-app picker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AgentPreset {
     #[default]
     Agy,
     Claude,
     Codex,
     Shell,
+}
+
+impl ValueEnum for AgentPreset {
+    fn value_variants<'a>() -> &'a [Self] {
+        &Self::ALL
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(
+            clap::builder::PossibleValue::new(self.short_name())
+                .aliases(self.default_agent().aliases().iter().copied()),
+        )
+    }
 }
 
 impl AgentPreset {
@@ -43,10 +56,10 @@ impl AgentPreset {
 
     pub const fn label(&self) -> &'static str {
         match self {
-            Self::Agy => "agy — Antigravity CLI",
-            Self::Claude => "claude — Claude Code",
-            Self::Codex => "codex — OpenAI Codex CLI",
-            Self::Shell => "shell — Interactive Shell",
+            Self::Agy => "A · agy — Antigravity CLI",
+            Self::Claude => "C · claude — Claude Code",
+            Self::Codex => "X · codex — OpenAI Codex CLI",
+            Self::Shell => "> · shell — Interactive Shell",
         }
     }
 
@@ -59,10 +72,7 @@ impl AgentPreset {
     }
 
     pub fn command(&self) -> Option<Vec<String>> {
-        match self {
-            Self::Shell => None,
-            _ => Some(vec![self.short_name().to_string()]),
-        }
+        self.default_agent().argv()
     }
 
     pub fn from_cli_name(name: &str) -> Option<Self> {
@@ -99,4 +109,12 @@ fn presets_follow_the_default_agent_list() {
     );
     assert_eq!(AgentPreset::Agy.command(), Some(vec!["agy".to_string()]));
     assert_eq!(AgentPreset::Shell.command(), None);
+    for preset in AgentPreset::ALL {
+        let agent = preset.default_agent();
+        assert!(preset.label().starts_with(agent.icon()));
+        for alias in agent.aliases() {
+            assert_eq!(AgentPreset::from_str(alias, true), Ok(preset));
+            assert_eq!(AgentPreset::from_executable(alias), None);
+        }
+    }
 }

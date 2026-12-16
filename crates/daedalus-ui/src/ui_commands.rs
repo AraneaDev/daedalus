@@ -32,5 +32,6 @@ pub struct TerminalLaunchOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentReplacement {
     Preset(AgentPreset),
+    Program(Assignment),
     Saved(Assignment),
 }

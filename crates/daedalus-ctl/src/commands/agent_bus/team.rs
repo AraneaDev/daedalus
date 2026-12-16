@@ -120,7 +120,7 @@ pub(super) enum TeamAction {
 pub(super) fn parse_client(value: &str) -> Result<AgentClient, String> {
     AgentClient::ALL
         .into_iter()
-        .find(|client| client.id() == value)
+        .find(|client| Some(client.id()) == daedalus_proto::canonical_agent_preset(value))
         .ok_or_else(|| format!("\"{value}\" is not a client. Use claude, codex or agy."))
 }
 

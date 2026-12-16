@@ -1,3 +1,4 @@
+use daedalus_proto::programs::{ProgramPreset, RoleTemplate, program_argv};
 use daedalus_proto::{CustomAction, PaneRole, SidebarWidget, StatusProvider, WorkspaceManifest};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,10 @@ pub struct LoadedManifest {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawManifest {
+    #[serde(default)]
+    programs: Vec<ProgramPreset>,
+    #[serde(default)]
+    role_templates: Vec<RoleTemplate>,
     #[serde(default)]
     agent: Option<RawAgentSection>,
     #[serde(default)]
@@ -209,10 +214,61 @@ fn normalize_extensions(
     (providers, widgets)
 }
 
+fn validate_catalogue(programs: &[ProgramPreset], roles: &[RoleTemplate]) -> Result<(), String> {
+    let mut names = HashSet::new();
+    for program in programs {
+        for name in std::iter::once(&program.id).chain(&program.aliases) {
+            if !valid_identifier(name)
+                || daedalus_proto::canonical_agent_preset(name).is_some()
+                || !names.insert(name.to_ascii_lowercase())
+            {
+                return Err(format!("Invalid or duplicate program name {name}"));
+            }
+        }
+        if program.icon.trim().is_empty()
+            || program.icon.chars().count() > 4
+            || program.icon.chars().any(char::is_control)
+            || program.argv.first().is_none_or(|s| s.trim().is_empty())
+            || program.argv.iter().any(|arg| arg.contains('\0'))
+        {
+            return Err(format!("Invalid icon or argv for {}", program.id));
+        }
+    }
+    let mut keys = HashSet::new();
+    for role in roles {
+        let valid_text = |text: &str| {
+            !text.trim().is_empty() && text.len() <= 4096 && !text.chars().any(char::is_control)
+        };
+        if RoleTemplate::builtin(&role.role).is_some()
+            || !valid_identifier(&role.role)
+            || role.role.len() > 23
+            || !keys.insert(role.role.to_ascii_lowercase())
+            || !valid_text(&role.instructions)
+            || !valid_text(&role.task)
+            || program_argv(programs, &role.program)
+                .and_then(|argv| daedalus_proto::agent_launch_preset(&argv[0]))
+                .is_none_or(|id| id == "shell")
+        {
+            return Err(format!("Invalid or duplicate role template {}", role.role));
+        }
+    }
+    Ok(())
+}
+
 /// Parses `.daedalus.toml` contents into a [`LoadedManifest`].
 pub fn parse_project_manifest(contents: &str) -> Result<LoadedManifest, toml::de::Error> {
     let raw: RawManifest = toml::from_str(contents)?;
+    validate_catalogue(&raw.programs, &raw.role_templates)
+        .map_err(<toml::de::Error as serde::de::Error>::custom)?;
     let agent = raw.agent.unwrap_or_default();
+    let preset = normalize_preset(agent.preset);
+    let command = normalize_command(agent.command).or_else(|| {
+        let name = preset.as_deref()?;
+        raw.programs
+            .iter()
+            .find(|p| p.matches(name))
+            .map(|p| p.argv.clone())
+    });
     let service = raw.service.unwrap_or_default();
     let runner = raw.runner.unwrap_or_default();
     let ports = raw.ports.unwrap_or_default();
@@ -222,8 +278,10 @@ pub fn parse_project_manifest(contents: &str) -> Result<LoadedManifest, toml::de
 
     Ok(LoadedManifest {
         workspace_manifest: WorkspaceManifest {
-            agent_preset: normalize_preset(agent.preset),
-            agent_command: normalize_command(agent.command),
+            programs: raw.programs,
+            role_templates: raw.role_templates,
+            agent_preset: preset,
+            agent_command: command,
             service_widget: parse_widget(service.widget, PaneRole::Service),
             runner_widget: parse_widget(runner.widget, PaneRole::Runner),
             service_command: normalize_command(service.command),
@@ -267,6 +325,38 @@ pub fn load_project_manifest(root_dir: &Path) -> Option<LoadedManifest> {
             None
         }
     }
+}
+
+#[test]
+fn catalogue_resolves_aliases_without_splitting_arguments_or_shadowing_names() {
+    let source = r#"
+[agent]
+preset = "Local"
+[[programs]]
+id = "review"
+aliases = ["local"]
+icon = "R"
+argv = ["codex", "--profile", "two words", "", "$HOME"]
+[[role_templates]]
+role = "inspect"
+program = "local"
+instructions = "Read the tests."
+task = "Report gaps."
+"#;
+    let manifest = parse_project_manifest(source).unwrap().workspace_manifest;
+    assert_eq!(
+        manifest.agent_command.unwrap(),
+        ["codex", "--profile", "two words", "", "$HOME"]
+    );
+    for collision in ["REVIEW", "Codex", "ANTIGRAVITY", "LOCAL"] {
+        assert!(
+            parse_project_manifest(
+                &source.replace("[\"local\"]", &format!("[\"local\", \"{collision}\"]"))
+            )
+            .is_err()
+        );
+    }
+    assert!(parse_project_manifest(&source.replace("codex", "sh")).is_err());
 }
 
 #[cfg(test)]

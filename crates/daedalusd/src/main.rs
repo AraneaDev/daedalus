@@ -15,6 +15,9 @@ use tracing_subscriber::EnvFilter;
     about = "Daedalus persistent headless runtime daemon"
 )]
 struct Args {
+    /// Explain prompt and recovery selection for a direct Agent command and exit.
+    #[arg(long, num_args=1.., allow_hyphen_values=true)]
+    explain_provider: Option<Vec<String>>,
     /// Linux only. Keep a single Runner alive across daemon upgrades in a private socket directory.
     #[cfg(target_os = "linux")]
     #[arg(long, num_args=1.., trailing_var_arg=false, allow_hyphen_values=true)]
@@ -75,6 +78,11 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
+
+    if let Some(argv) = args.explain_provider {
+        println!("{}", daedalusd::agent_detector::explain_provider(&argv));
+        return Ok(());
+    }
 
     #[cfg(target_os = "linux")]
     if args.live_worker {
