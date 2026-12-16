@@ -19,7 +19,7 @@ bitflags = { version = "2", features = ["serde"] }
 bollard = "0.22"
 bytemuck = { version = "1", features = ["derive"] }
 clap = { version = "4", features = ["derive", "env"] }
-glyphon = "0.12"
+glyphon = { git = "https://github.com/grovesNL/glyphon", rev = "8c1c2abdac42b08a4d835022809cd0be13d7fe06" }
 nix = { version = "0.32", features = ["signal", "process", "user"] }
 noyalib = { version = "0.0.64", default-features = false, features = ["std", "compat-serde-yaml"] }
 portable-pty = "0.9"
@@ -34,7 +34,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 vte = { version = "0.15", default-features = false }
-wgpu = "31"
+wgpu = "31.0.1"
 winit = "0.30"
 
 [workspace.lints.rust]
