@@ -65,6 +65,20 @@ async fn client_input_moves_last_input_but_an_unattended_paste_does_not() {
 #[tokio::test]
 async fn an_unattended_paste_still_reaches_the_pane_as_output() {
     let (pane, _dir) = cat_pane();
+    // A silent cat gives no output to signal that exec has finished.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let root = pane.monitor_root().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !dispatch::Foreground::current(&root)
+                .is_some_and(|p| Some(p.pid) == root.live_pid() && p.matches_program("/bin/cat"))
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("cat did not become the foreground program");
+    }
     assert_eq!(pane.activity().await.unwrap().last_output, None);
     assert!(
         pane.guarded_input(AgentState::Idle, "task".into(), vec![], true)
