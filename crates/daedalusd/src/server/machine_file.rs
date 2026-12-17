@@ -1,3 +1,6 @@
+mod pane_upload;
+pub(super) use pane_upload::execute_for_connection;
+
 #[cfg(windows)]
 use super::machine_windows::{Directory, Temporary, identity, open_content, resolve, valid};
 #[cfg(unix)]
@@ -190,7 +193,7 @@ fn content(dir: &Directory, name: &Path) -> Result<Vec<u8>, ProtoError> {
 // requests, timeout and failed chunks all discard the pending bytes.
 pub(super) struct Upload {
     pub(super) deadline: Instant,
-    pub(super) pane: Option<daedalus_proto::PaneId>,
+    pane: Option<daedalus_proto::PaneId>,
     destination: Destination,
     machine: String,
     path: PathBuf,
@@ -237,7 +240,7 @@ fn write_access(expected: Option<&str>, parents: bool) -> Access {
     }
 }
 
-pub(super) fn execute(
+fn execute(
     state: &Path,
     request: Request,
     pending: Option<Upload>,

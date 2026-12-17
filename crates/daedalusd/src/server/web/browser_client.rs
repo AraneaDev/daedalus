@@ -2,7 +2,7 @@
 //! token, then client-local commands authenticated by the issued browser key.
 
 use super::{MAX_V2_ACTION_BYTES, Routes, error, invalid_action, json_response};
-use crate::server::constant_time_eq;
+use crate::credential_bytes::constant_time_eq;
 use daedalus_proto::ProtoError;
 use daedalus_proto::actions_v2::client_local::{ClientCommand, ClientType};
 use http_body_util::{BodyExt, Full, Limited};
