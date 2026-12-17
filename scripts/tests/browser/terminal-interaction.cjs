@@ -672,6 +672,27 @@ test("a held write cannot delay another pane's input or interrupt", async (t) =>
     [[fixture.pane, "a"], [secondPane, "b"], [secondPane, [3]]]);
 });
 
+test("Send with Enter preserves rejected drafts and counts Unicode characters", async (t) => {
+  const { page, calls } = await start(t);
+  await page.getByRole("button", { name: "Terminal actions" }).click();
+  const input = page.getByTestId("terminal-input");
+  const writes = () => calls.filter(({ request }) => request.action === "terminal.input");
+  for (const [draft, error] of [["x".repeat(4097), "4096 characters"], ["one\ntwo", "one line"]]) {
+    await input.fill("");
+    await page.keyboard.insertText(draft);
+    await input.press("Enter");
+    await page.locator("#terminal-input-status").filter({ hasText: error }).waitFor();
+    assert.equal(await input.inputValue(), draft);
+    assert.equal(writes().length, 0);
+  }
+  const exact = "😀".repeat(4096);
+  await input.fill("");
+  await page.keyboard.insertText(exact);
+  await input.press("Enter");
+  await input.waitFor({ state: "hidden" });
+  assert.deepEqual(writes().map(({ request }) => [request.text, request.submit]), [[exact, true]]);
+});
+
 test("Send with Enter follows queued interactive terminal input", async (t) => {
   const { page, calls } = await start(t);
   await page.getByTestId("terminal-output").getByText("Initial text", { exact: false }).waitFor();

@@ -335,7 +335,7 @@
               <form id="board-compose" novalidate>
                 <p id="board-compose-error" role="status" data-error hidden></p>
                 <div class="board-compose-row">
-                  <input id="board-compose-text" type="text" maxlength="4096" autocomplete="off">
+                  <input id="board-compose-text" type="text" autocomplete="off">
                   <button id="board-compose-send" class="primary dialog-icon" data-icon="forward" type="submit"
                     data-agent-action="agent.send"></button>
                 </div>
@@ -479,7 +479,7 @@
     <p>This stages all listed files, including untracked files and deletions. It also includes unstaged edits to partially staged files. Nothing will be pushed.</p>
     <ul id="commit-paths" aria-label="Included paths" tabindex="0"></ul>
     <label for="commit-message">Commit message</label>
-    <textarea id="commit-message" rows="3" maxlength="4096" autofocus></textarea>
+    <textarea id="commit-message" rows="3" autofocus></textarea>
     <p id="commit-feedback" role="status"></p>
     <div class="dialog-actions">
       <button type="button" data-close>Cancel</button>
@@ -867,7 +867,7 @@
     <form id="terminal-input-form" data-agent-action="terminal.input">
       <label for="terminal-input">Terminal input</label>
       <div class="controls">
-        <input id="terminal-input" type="text" maxlength="4096" autocomplete="off" spellcheck="false" data-testid="terminal-input">
+        <textarea id="terminal-input" rows="1" wrap="off" autocomplete="off" spellcheck="false" data-testid="terminal-input"></textarea>
         <button type="submit" class="dialog-icon" data-icon="forward" data-testid="send-terminal-input">Send with Enter</button>
       </div>
       <p id="terminal-input-status" role="status"></p>
@@ -1470,7 +1470,7 @@
     <h2 id="feedback-title" class="dialog-icon" data-icon="warning">Review feedback</h2>
     <p id="feedback-origin"></p>
     <label for="feedback-text">Remove any sensitive details before copying</label>
-    <textarea id="feedback-text" rows="8" maxlength="4096" autocomplete="off" spellcheck="false" autofocus></textarea>
+    <textarea id="feedback-text" rows="8" autocomplete="off" spellcheck="false" autofocus></textarea>
     <p>To submit feedback, paste your text into a new issue at
       <strong id="feedback-destination">https://github.com/AraneaDev/daedalus/issues/new</strong> and submit it there.</p>
     <p id="feedback-status" role="status"></p>

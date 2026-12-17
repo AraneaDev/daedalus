@@ -160,7 +160,7 @@ fn ignores_inherited_repository_environment() {
     )
     .unwrap();
     assert!(added.status.success(), "{}", added.stderr);
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "worktree::git_command::ignores_inherited_repository_environment",
@@ -169,10 +169,12 @@ fn ignores_inherited_repository_environment() {
         .env("GIT_DIR", repo.join(".git"))
         .env("GIT_WORK_TREE", &repo)
         .env("GIT_INDEX_FILE", root.path().join("missing-index"))
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
-    assert!(checkout.join("checked").exists());
+    assert!(
+        output.status.success() && checkout.join("checked").exists(),
+        "{output:?}"
+    );
 }
 
 #[cfg(all(test, unix))]

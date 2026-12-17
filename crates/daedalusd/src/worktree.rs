@@ -1092,8 +1092,73 @@ detached\0";
     }
 
     #[cfg(unix)]
+    fn assert_lossy_git_paths_rejected(repo: &Path, base: &Path) {
+        let error = create_worktree(repo, "topic", true, base).unwrap_err();
+        assert_eq!(
+            error,
+            "Git returned a source checkout path with invalid UTF-8."
+        );
+        assert_eq!(
+            discover_worktrees(repo).unwrap_err(),
+            "Git worktree list contains invalid UTF-8. Cannot identify checkouts safely."
+        );
+        assert!(!base.exists());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn worktree_rejects_lossy_git_paths_before_selecting_a_sibling() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const ROOT: &str = "DAEDALUS_TEST_LOSSY_ROOT";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            assert_lossy_git_paths_rejected(&root.join("repo"), &root.join("worktrees"));
+            std::fs::write(root.join("checked"), []).unwrap();
+            return;
+        }
+
+        // macOS rejects invalid UTF-8 filenames. Emit the bytes at the Git boundary
+        // and keep the replacement-character sibling on disk.
+        let root = TempDir::new().unwrap();
+        let sibling = init_temp_repo(root.path(), "repo\u{fffd}");
+        init_temp_repo(root.path(), "repo");
+        let wrapper = root.path().join("git");
+        std::fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+repo=$2
+shift 2
+case "$*" in
+    "rev-parse --show-toplevel") printf '%s\377\n' "$repo" ;;
+    "worktree list --porcelain -z") printf 'worktree %s\377\000branch refs/heads/main\000\000' "$repo" ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worktree::tests::worktree_rejects_lossy_git_paths_before_selecting_a_sibling",
+            ])
+            .env("PATH", root.path())
+            .env(ROOT, root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && root.path().join("checked").exists(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(discover_worktrees(&sibling).unwrap().len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worktree_rejects_lossy_git_paths_on_disk() {
         use std::os::unix::ffi::OsStrExt;
 
         let root = TempDir::new().unwrap();
@@ -1101,15 +1166,7 @@ detached\0";
         let repo = init_temp_repo(root.path(), "repo");
         let invalid = root.path().join(OsStr::from_bytes(b"repo\xff"));
         std::fs::rename(repo, &invalid).unwrap();
-        let base = root.path().join("worktrees");
-        let error = create_worktree(&invalid, "topic", true, &base).unwrap_err();
-        assert!(error.contains("invalid UTF-8"), "{error}");
-        assert!(
-            discover_worktrees(&invalid)
-                .unwrap_err()
-                .contains("invalid UTF-8")
-        );
-        assert!(!base.exists());
+        assert_lossy_git_paths_rejected(&invalid, &root.path().join("worktrees"));
         assert_eq!(discover_worktrees(&sibling).unwrap().len(), 1);
     }
 

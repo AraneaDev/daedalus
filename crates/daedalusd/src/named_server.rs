@@ -69,7 +69,7 @@ mod tests {
         for name in ["runtime", "state"] {
             fs::create_dir(root.join(name)).unwrap();
         }
-        let status = Command::new(std::env::current_exe().unwrap())
+        let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "named_server::tests::isolated_lifecycle",
@@ -78,10 +78,12 @@ mod tests {
             .env("XDG_RUNTIME_DIR", root.join("runtime"))
             .env("XDG_STATE_HOME", root.join("state"))
             .env("DAEDALUS_TEST_LIFECYCLE", &root)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
-        assert!(root.join("done").exists());
+        assert!(
+            output.status.success() && root.join("done").exists(),
+            "{output:?}"
+        );
     }
 
     #[test]

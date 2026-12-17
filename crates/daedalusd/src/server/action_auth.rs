@@ -387,16 +387,19 @@ fn owner_file_platform_named_rotation() {
         #[cfg(not(unix))]
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let status = Command::new(std::env::current_exe().unwrap())
+        let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "server::action_auth::owner_file_platform_named_rotation",
             ])
             .env("XDG_RUNTIME_DIR", &root)
             .env("DAEDALUS_TEST_NAMED_OWNER", &root)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success() && root.join("done").exists());
+        assert!(
+            output.status.success() && root.join("done").exists(),
+            "{output:?}"
+        );
         return;
     }
     let root = std::path::PathBuf::from(std::env::var_os("DAEDALUS_TEST_NAMED_OWNER").unwrap());

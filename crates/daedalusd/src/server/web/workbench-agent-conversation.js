@@ -557,6 +557,10 @@ function queueBehindWrite(view, send) {
   return true;
 }
 
+function messageError(text) {
+  return new TextEncoder().encode(text).length > 4096 ? "Use a message of at most 4096 UTF-8 bytes." : "";
+}
+
 // Sends what the box holds: to the agent it names first, or to the whole team, from the
 // person. One message at a time: a second Enter or click while one is on its way sends nothing.
 function sendConversation(view) {
@@ -577,12 +581,11 @@ function sendConversation(view) {
   // A second press while this message is on its way sends nothing.
   if (state.sending || state.queued) return;
   const { to, text } = address;
-  if (to !== TEAM && !member(view, to)) {
-    state.error = unknownAgent(to);
+  state.error = to !== TEAM && !member(view, to) ? unknownAgent(to) : messageError(text);
+  if (state.error) {
     renderCompose(view);
     return;
   }
-  state.error = "";
   renderCompose(view);
   sendToAgent(view, to, text, () => {
     // A sent message leaves the box empty, unless the person already wrote something else.
@@ -683,5 +686,5 @@ on("refresh-timeline", "click", () => void readTimeline(currentBoardView(), { ex
 
 export {
   closeResultDetails, describeAgentEvent, openResultDetails, readTimeline, renderConversation, renderResultDetails,
-  editBrief, replyTo, sendToAgent, showResults,
+  editBrief, messageError, replyTo, sendToAgent, showResults,
 };

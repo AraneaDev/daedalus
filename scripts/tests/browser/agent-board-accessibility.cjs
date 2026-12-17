@@ -459,6 +459,37 @@ async function openComposeBoard(t) {
   return { ...started, board, message, send, error: board.locator("#board-compose-error") };
 }
 
+test("Agent Board counts UTF-8 bytes after the recipient and preserves oversized drafts", async (t) => {
+  const { page, calls, board, message, error } = await openComposeBoard(t);
+  const sends = () => calls.filter(({ request }) => request.action === "agent.send");
+  const oversized = "@lead " + "é".repeat(2048) + "!";
+  await message.focus();
+  await page.keyboard.insertText(oversized);
+  await message.press("Enter");
+  await error.filter({ hasText: "4096 UTF-8 bytes" }).waitFor();
+  assert.equal(await message.inputValue(), oversized);
+  assert.equal(sends().length, 0);
+  const exact = "x".repeat(4096);
+  await message.fill("");
+  await page.keyboard.insertText("@lead " + exact);
+  await message.press("Enter");
+  await board.getByText("Message sent to lead.", { exact: true }).waitFor();
+  assert.deepEqual(sends().map(({ request }) => [request.to, request.text]), [["lead", exact]]);
+});
+
+test("Agent Board thread keeps the entire oversized message", async (t) => {
+  const { page, calls, board } = await openComposeBoard(t);
+  await board.getByRole("button", { name: "Details · lead", exact: true }).click();
+  const field = board.locator("#board-thread-text");
+  const draft = "x".repeat(4097);
+  await field.focus();
+  await page.keyboard.insertText(draft);
+  await field.press("Enter");
+  assert.match(await field.evaluate((node) => node.validationMessage), /4096 UTF-8 bytes/);
+  assert.equal(await field.inputValue(), draft);
+  assert(!calls.some(({ request }) => request.action === "agent.send"));
+});
+
 test("Agent Board compose refusals announce late and clear when the draft changes", async (t) => {
   const { page, message, send, error } = await openComposeBoard(t);
   // Item 31: the live region is shown empty first and filled a frame later, so it is announced.

@@ -460,11 +460,27 @@ impl Grid {
     }
 
     pub fn move_up(&mut self, n: u16) {
-        self.move_cursor(self.cursor().col, self.cursor_row.saturating_sub(n));
+        let top = if self.cursor_row >= self.scroll_top {
+            self.scroll_top
+        } else {
+            0
+        };
+        self.move_cursor(
+            self.cursor().col,
+            self.cursor_row.saturating_sub(n).max(top),
+        );
     }
 
     pub fn move_down(&mut self, n: u16) {
-        self.move_cursor(self.cursor().col, self.cursor_row.saturating_add(n));
+        let bottom = if self.cursor_row <= self.scroll_bottom {
+            self.scroll_bottom
+        } else {
+            self.rows - 1
+        };
+        self.move_cursor(
+            self.cursor().col,
+            self.cursor_row.saturating_add(n).min(bottom),
+        );
     }
 
     pub fn move_forward(&mut self, n: u16) {

@@ -246,6 +246,12 @@ test("Commit review is bound to the focused pane and clears after success", asyn
   await page.locator("#commit-all").waitFor({ state: "hidden" });
   await page.click("#commit-review");
   assert.equal(await page.inputValue("#commit-message"), "");
+  const oversized = "x".repeat(4097);
+  await page.focus("#commit-message");
+  await page.keyboard.insertText(oversized);
+  assert.equal(await page.inputValue("#commit-message"), oversized);
+  assert(await page.isDisabled("#commit-confirm"));
+  assert.match(await page.textContent("#commit-feedback"), /4096 bytes/);
   await page.fill("#commit-message", "reviewed");
   await page.click("#commit-confirm");
   await page.getByText(/Committed aaaaaaaaaaaa/).waitFor();
