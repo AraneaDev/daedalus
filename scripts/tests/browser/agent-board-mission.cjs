@@ -575,17 +575,20 @@ test("Agent Board work columns split standalone and goal tasks by stage with age
         outcome: null, result: null, started_at_ms: minutesAgo(2) }],
     });
     const notes = task("notes", "builder", "Write release notes", "waiting_on_prerequisites");
-    notes.spec.dependencies = ["review"];
+    const patch = task("patch", "builder", "Prepare patch", "done");
+    notes.spec.dependencies = ["patch", "review"];
+    const publish = task("publish", "lead", "Publish release", "waiting_on_prerequisites");
+    publish.spec.dependencies = ["review", "patch"];
     state.plans.lead = "lead";
     state.plans.active = {
       id: "60800000-0000-4000-8000-000000000002", lead: "lead", team: ["builder", "reviewer"], goal: "Ship it",
       status: "running", revision: 1, approval: null, feedback: null, cancellation_reason: null,
-      tasks: [review, notes, task("tag", "lead", "Tag the release", "waiting_for_writer")],
+      tasks: [patch, review, notes, publish, task("tag", "lead", "Tag the release", "waiting_for_writer")],
     };
   });
   await work.getByText("Review the patch", { exact: true }).waitFor();
   const headings = work.locator("[data-work-column] h4");
-  assert.deepEqual(await headings.allTextContents(), [columns[0] + " · 3", columns[1] + " · 2", columns[2] + " · 0"]);
+  assert.deepEqual(await headings.allTextContents(), [columns[0] + " · 4", columns[1] + " · 2", columns[2] + " · 0"]);
   // Side by side at a desktop width, sharing the work equally.
   const boxes = await headings.evaluateAll((nodes) => nodes.map((node) => node.parentElement.getBoundingClientRect())
     .map(({ x, y, width }) => ({ x, y, width })));
@@ -594,13 +597,15 @@ test("Agent Board work columns split standalone and goal tasks by stage with age
   assert(Math.abs(boxes[0].width - boxes[2].width) < 1);
   const column = (text) => work.getByText(text, { exact: true }).first()
     .evaluate((node) => node.closest("[data-work-column]").dataset.workColumn);
-  for (const text of ["Collect evidence", "builder · 5m", "Write release notes", "after task 1", "Tag the release", "waits for a writer"]) {
+  for (const text of ["Collect evidence", "builder · 5m", "Write release notes", "Publish release", "Tag the release", "waits for a writer"]) {
     assert.equal(await column(text), "queued", text);
   }
+  assert.deepEqual(await work.locator(".board-work-note").allTextContents(),
+    ["after task 2", "after task 2", "waits for a writer"]);
   for (const text of ["Write the patch", "builder · 14m", "› cargo build", "Review the patch", "reviewer · 2m"]) {
     assert.equal(await column(text), "in_progress", text);
   }
-  assert.equal(await work.locator("[data-work-column] [data-pill]").filter({ hasText: /^Goal$/ }).count(), 3);
+  assert.equal(await work.locator("[data-work-column] [data-pill]").filter({ hasText: /^Goal$/ }).count(), 4);
   await work.getByText(copyFixture.column_empty.find(({ column }) => column === "done").text, { exact: true }).waitFor();
   // A title wraps to a second line in a narrow column instead of being cut short.
   const title = work.getByRole("button", { name: "Write release notes", exact: true });
