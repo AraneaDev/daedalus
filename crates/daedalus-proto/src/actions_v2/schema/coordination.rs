@@ -13,6 +13,10 @@ record!(Participant {
     pane: PaneId,
     online: bool
 } optional {
+    client: Option<String>,
+    model: Option<String>,
+    nudges: bool,
+    last_output_at: Option<u64>,
     role: Option<String>,
     auto_approve: bool,
     branch: Option<String>,
@@ -59,9 +63,15 @@ shape!(Event, {
         event("task_finished", json!({"name": String::shape(), "task": Uuid::shape(), "outcome": Outcome::shape(), "result": String::shape()})),
         event("task_cancelled", json!({"by": String::shape(), "task": Uuid::shape(), "to": String::shape()})),
         event("message", json!({"from": String::shape(), "to": String::shape(), "text": String::shape()})),
+        event("plan_task_ready", json!({"plan": Uuid::shape(), "task_id": String::shape(), "assignee": String::shape()})),
+        event("plan_sent_back", json!({"plan": Uuid::shape(), "lead": String::shape()})),
+        event("plan_task_reported", json!({"plan": Uuid::shape(), "task_id": String::shape(),
+            "assignee": String::shape(), "lead": String::shape(), "outcome": Outcome::shape()})),
+        event("brief_undelivered", json!({"name": String::shape(), "brief": String::shape()})),
         event("agent_requested", json!({"request": AgentRequest::shape()})),
         event("agent_request_started", json!({"request": Uuid::shape(), "name": String::shape()})),
-        event("agent_request_declined", json!({"request": Uuid::shape(), "role": String::shape()}))
+        event("agent_request_declined", json!({"request": Uuid::shape(), "role": String::shape()})),
+        event("unknown", json!({}))
     ]})
 });
 
@@ -123,13 +133,20 @@ pub(super) fn reply(kind: ReplyShape) -> Value {
         ]}),
         Dispatched => dispatched(),
         Claimed => tagged("claimed", json!({"task": Option::<Task>::shape()})),
-        Inbox => tagged(
-            "inbox",
-            json!({
-                "tasks": Vec::<Task>::shape(), "messages": EventPage::shape()
-            }),
-        ),
+        Inbox => {
+            let mut schema = tagged(
+                "inbox",
+                json!({"tasks": Vec::<Task>::shape(), "messages": EventPage::shape()}),
+            );
+            schema["properties"]["unread"] = u64::shape();
+            schema
+        }
         Timeline => tagged("timeline", json!({"page": EventPage::shape()})),
-        Updated => tagged("updated", json!({"sequence": u64::shape()})),
+        Updated => {
+            let mut schema = tagged("updated", json!({"sequence": u64::shape()}));
+            schema["properties"]["joined_as"] = String::shape();
+            schema["properties"]["brief"] = String::shape();
+            schema
+        }
     }
 }

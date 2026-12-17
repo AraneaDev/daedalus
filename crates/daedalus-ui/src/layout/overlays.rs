@@ -498,6 +498,7 @@ mod tests {
         use daedalus_proto::agent_team::WorktreeStatus;
         let kept = |n: usize| WorktreeStatus {
             registration_id: None,
+            agent_pane: None,
             created_at_ms: 0,
             path: format!("/w/a{n}").into(),
             branch: format!("team/a{n}"),
@@ -537,6 +538,7 @@ mod tests {
         use daedalus_proto::agent_team::WorktreeStatus;
         let status = |n: usize, uncommitted: u32| WorktreeStatus {
             registration_id: None,
+            agent_pane: None,
             created_at_ms: 0,
             path: format!("/w/a{n}").into(),
             branch: format!("team/a{n}"),

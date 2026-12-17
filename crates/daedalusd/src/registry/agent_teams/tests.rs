@@ -1421,6 +1421,27 @@ async fn removing_a_worktree_of_an_agent_on_the_board_needs_close_agent() {
     let status = &listed(&fixture).await[0];
     assert!(status.agent_on_board);
     assert_eq!(status.error, None);
+    let board = fixture.board().await;
+    let builder = board
+        .participants
+        .iter()
+        .find(|p| p.name == "builder")
+        .unwrap();
+    assert_eq!(status.agent_pane, Some(builder.pane));
+    let mut stale = agent_team::ReviewedWorktree::from(status);
+    stale.agent_pane = Some(daedalus_proto::PaneId::new());
+    let panes = fixture.agent_panes().await;
+    let stale_close = Removal {
+        close_agent: true,
+        reviewed_worktree: Some(stale),
+        ..PLAIN
+    };
+    assert_eq!(
+        remove(&fixture, &path, stale_close).await,
+        refused("The agent's terminal changed. Review it again before removing it.")
+    );
+    assert_eq!(fixture.agent_panes().await, panes);
+    assert!(path.exists());
     assert_eq!(
         remove(&fixture, &path, PLAIN).await,
         refused("builder is still on the board. Confirm closing its terminal first.")
@@ -1453,6 +1474,7 @@ async fn removing_a_worktree_of_an_agent_on_the_board_needs_close_agent() {
 
     let close = Removal {
         close_agent: true,
+        reviewed_worktree: Some(status.into()),
         ..PLAIN
     };
     assert_eq!(

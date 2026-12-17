@@ -145,8 +145,9 @@ const visibleText = (text) => text.replace(HIDDEN_CHARACTERS, "");
 // The uncommitted changes the removal confirmation names before "and N more".
 const NAMED_CHANGES = 5;
 
-function reviewedWorktree({ path, branch, base_branch, agent, created_at_ms = 0, registration_id }) {
-  return { path, branch, base_branch, agent, created_at_ms, ...(registration_id ? { registration_id } : {}) };
+function reviewedWorktree({ path, branch, base_branch, agent, created_at_ms = 0, registration_id, agent_pane }) {
+  return { path, branch, base_branch, agent, created_at_ms, ...(registration_id ? { registration_id } : {}),
+    ...(agent_pane ? { agent_pane } : {}) };
 }
 
 // Clean: nothing uncommitted, nothing ahead and read without an error. `merged` alone says nothing.

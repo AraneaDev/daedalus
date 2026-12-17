@@ -144,6 +144,9 @@ pub struct ReviewedWorktree {
     pub branch: String,
     pub base_branch: String,
     pub agent: String,
+    /// A manual removal may close only this terminal when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_pane: Option<crate::PaneId>,
 }
 
 impl From<&WorktreeStatus> for ReviewedWorktree {
@@ -155,6 +158,7 @@ impl From<&WorktreeStatus> for ReviewedWorktree {
             branch: status.branch.clone(),
             base_branch: status.base_branch.clone(),
             agent: status.agent.clone(),
+            agent_pane: status.agent_pane,
         }
     }
 }
@@ -171,6 +175,8 @@ pub struct WorktreeStatus {
     pub base_branch: String,
     pub agent: String,
     pub agent_on_board: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_pane: Option<crate::PaneId>,
     pub uncommitted: u32,
     /// Every changed path, uncapped, so a removal can compare the full set.
     pub changes: Vec<String>,

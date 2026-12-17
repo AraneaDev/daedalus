@@ -4,13 +4,79 @@ use super::{ComposeEnvironment, Registry, WorkspaceRecord, canonicalize};
 use crate::isolation;
 use crate::journal::Journal;
 use crate::manifest;
-use crate::persistence::PersistedWorkspace;
+use crate::persistence::{PersistedWorkspace, RegisteredWorktree};
 use crate::worktree;
 use daedalus_proto::{
     GitWorkspaceStatus, GitWorktreeInfo, ProtoError, WorkspaceId, WorkspaceInfo, WorkspaceManifest,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+
+// Git removes its private directory on unregister, but a later worktree can
+// reuse even that directory name. Share a marker across registrations of the
+// same checkout. A missing marker never authorizes removal on restore.
+impl RegisteredWorktree {
+    fn git_dir(root: &Path) -> Option<PathBuf> {
+        let out = worktree::run_git_with_timeout(
+            root,
+            &["rev-parse".as_ref(), "--absolute-git-dir".as_ref()],
+        )
+        .ok()?;
+        if !out.status.success() || out.stdout_was_lossy {
+            return None;
+        }
+        let dir = Path::new(out.stdout.strip_suffix('\n')?);
+        canonicalize(dir).ok()
+    }
+
+    fn read_id(path: &Path) -> Option<uuid::Uuid> {
+        use std::io::Read;
+        if !path.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut file = crate::file_read::open_regular_file(path).ok()?;
+        let mut bytes = [0; 16];
+        if file.metadata().ok()?.len() != 16 {
+            return None;
+        }
+        file.read_exact(&mut bytes).ok()?;
+        Some(uuid::Uuid::from_bytes(bytes))
+    }
+
+    fn register(root: &Path) -> Option<Self> {
+        use std::io::Write;
+        let git_dir = Self::git_dir(root)?;
+        let marker = git_dir.join("daedalus-worktree-id");
+        let id = match std::fs::File::create_new(&marker) {
+            Ok(mut file) => {
+                let id = uuid::Uuid::new_v4();
+                file.write_all(id.as_bytes()).ok()?;
+                id
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Self::read_id(&marker)?
+            }
+            Err(_) => return None,
+        };
+        Some(Self { git_dir, id })
+    }
+
+    pub(super) fn verify(expected: Option<&Self>, root: &Path) -> Result<(), ProtoError> {
+        let Some(expected) = expected else {
+            return Err(ProtoError::InvalidRequest(
+                "No recorded Git worktree identity. Close without removing the worktree and reopen it to register the current checkout.".into(),
+            ));
+        };
+        if Self::git_dir(root).as_ref() != Some(&expected.git_dir)
+            || Self::read_id(&expected.git_dir.join("daedalus-worktree-id")) != Some(expected.id)
+        {
+            return Err(ProtoError::InvalidRequest(
+                "Git worktree identity changed since registration. Close without removing the worktree.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
 
 impl Registry {
     pub fn set_worktrees_dir(&self, dir: PathBuf) {
@@ -143,6 +209,7 @@ impl Registry {
             name,
             root_dir,
             registered_checkout_root: None,
+            registered_worktree: None,
             awaiting_checkout_target: false,
             slot_index,
             manual_launch,
@@ -190,7 +257,7 @@ impl Registry {
                 .or_insert_with(|| project.clone());
         }
         let expected_checkout = entry.awaiting_registered_checkout().map(Path::to_path_buf);
-        let prepared = tokio::task::spawn_blocking(move || {
+        let (prepared, registered_worktree) = tokio::task::spawn_blocking(move || {
             let check_checkout = |current: Option<&Path>| {
                 if expected_checkout
                     .as_deref()
@@ -219,7 +286,17 @@ impl Registry {
             )
             .map_err(|error| ProtoError::IoError(error.to_string()))?;
             check_checkout(prepared.canonical_root_dir.as_deref())?;
-            Ok::<_, ProtoError>(prepared)
+            let registered_worktree = if new_registration
+                && prepared.git_status.as_ref().is_some_and(|s| s.is_worktree)
+            {
+                prepared
+                    .canonical_root_dir
+                    .as_deref()
+                    .and_then(RegisteredWorktree::register)
+            } else {
+                None
+            };
+            Ok::<_, ProtoError>((prepared, registered_worktree))
         })
         .await
         .map_err(|error| {
@@ -243,6 +320,7 @@ impl Registry {
             prepared,
             saved_compose_project,
             registered_checkout_root,
+            registered_worktree.or_else(|| entry.registered_worktree.clone()),
         ))
     }
 
@@ -600,6 +678,7 @@ fn build_workspace_record(
     prepared: PreparedWorkspaceComponents,
     saved_compose_project: Option<String>,
     registered_checkout_root: Option<PathBuf>,
+    registered_worktree: Option<RegisteredWorktree>,
 ) -> WorkspaceRecord {
     let isolation::PreparedWorkspaceIsolation {
         plan,
@@ -629,6 +708,7 @@ fn build_workspace_record(
             daedalus_proto::strip_windows_verbatim_prefix(entry.root_dir.clone())
         }),
         registered_checkout_root,
+        registered_worktree,
         slot_index: plan.slot_index,
         port_offset: plan.port_offset,
         compose_project_identity,

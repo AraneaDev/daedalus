@@ -29,6 +29,7 @@ fn status(agent: &str, on_board: bool, changes: &[&str], ahead: u32) -> Worktree
         base_branch: "master".into(),
         agent: agent.into(),
         agent_on_board: on_board,
+        agent_pane: None,
         uncommitted: changes.len() as u32,
         changes: changes.iter().map(|path| path.to_string()).collect(),
         ahead,
@@ -626,7 +627,18 @@ fn removing_a_dirty_worktree_names_its_changes_and_sends_them_as_confirmed() {
 #[test]
 fn removing_the_worktree_of_an_agent_on_the_board_says_its_terminal_closes() {
     let path = PathBuf::from("/w/builder-1");
-    let (mut w, id) = board_with_worktrees(vec![status("builder-1", true, &[], 2)]);
+    let mut row = status("builder-1", true, &[], 2);
+    row.agent_pane = Some(daedalus_proto::PaneId::new());
+    let (mut w, id) = board_with_worktrees(vec![row.clone()]);
+    let board = w.app.state.agent_board.snapshot.clone().unwrap();
+    w.app
+        .activate_agent_board(Action::Worktree(WorktreeAction::Remove(path.clone())));
+    assert!(w.app.state.agent_board.worktree_removal.is_some());
+    row.agent_pane = Some(daedalus_proto::PaneId::new());
+    refresh(&mut w, id, board);
+    answer_worktrees(&mut w, id, vec![row.clone()]);
+    assert_eq!(w.app.state.agent_board.worktree_removal, None);
+    no_team_command(&w);
     w.app
         .activate_agent_board(Action::Worktree(WorktreeAction::Remove(path.clone())));
     assert!(
@@ -651,7 +663,7 @@ fn removing_the_worktree_of_an_agent_on_the_board_says_its_terminal_closes() {
         sent,
         ActionRequest::TeamWorktreeRemove {
             workspace_id: id,
-            reviewed_worktree: Some((&status("builder-1", true, &[], 2)).into()),
+            reviewed_worktree: Some((&row).into()),
             path,
             confirmed_changes: Vec::new(),
             close_agent: true,

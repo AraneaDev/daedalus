@@ -83,7 +83,7 @@ All successful replies include an event cursor.
 | `team.shapes` | Read | None | `AgentTeam` |
 | `team.start` | Write | `agents`, `cols`, `extra_agents`, `goal` (optional), `name`, `rows`, `workspace_id` | `AgentTeam` |
 | `team.stop` | Write | `workspace_id` | `AgentTeam` |
-| `team.worktree.remove` | Write | `close_agent`, `confirm_unmerged`, `confirmed_changes`, `delete_branch`, `path`, `reviewed_worktree`, `workspace_id` | `AgentTeam` |
+| `team.worktree.remove` | Write | `close_agent`, `confirm_unmerged`, `confirmed_changes`, `delete_branch`, `path`, `reviewed_worktree` (optional), `workspace_id` | `AgentTeam` |
 | `team.worktree.remove_clean` | Write | `workspace_id` | `AgentTeam` |
 | `team.worktrees` | Read | `workspace_id` | `AgentTeam` |
 | `terminal.close` | Write | `pane_id` | `Ok` |

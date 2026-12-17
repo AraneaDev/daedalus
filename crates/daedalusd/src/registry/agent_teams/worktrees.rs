@@ -13,7 +13,7 @@ use daedalus_proto::agent_team::{
     KeptWorktree, Reply, ReviewedWorktree, TeamShape, WorktreeStatus, builtin_shapes,
 };
 use daedalus_proto::board_copy::ANOTHER_WORKSPACE_USES_IT;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use tokio::sync::OwnedMutexGuard;
 
@@ -27,7 +27,7 @@ impl Registry {
         let root = self.team_workspace(id).await?.canonical_root;
         // Reading also prunes missing records. A new registration may reuse the same path.
         let _worktrees = self.worktree_lock(&root).await;
-        let on_board = self.board_names(id).await?;
+        let on_board = self.board_panes(id).await?;
         let worktrees = self
             .read_worktrees(&root, &on_board)
             .await?
@@ -61,14 +61,11 @@ impl Registry {
                 path.display()
             )));
         };
-        if removal.reviewed_worktree.as_ref().is_some_and(|review| {
-            review.registration_id != record.registration_id
-                || review.created_at_ms != record.created_at_ms
-                || review.path != record.path
-                || review.branch != record.branch
-                || review.base_branch != record.base_branch
-                || review.agent != record.agent
-        }) {
+        if removal
+            .reviewed_worktree
+            .as_ref()
+            .is_some_and(|review| !matches_registration(review, &record))
+        {
             return Err(invalid(
                 "The worktree changed. Review it again before removing it.",
             ));
@@ -93,10 +90,22 @@ impl Registry {
                 "{agent} is still on the board. Confirm closing its terminal first."
             )));
         }
-        self.check_removal(&root, &record, member.is_some(), &removal)
+        let agent_pane = member.map(|member| member.pane);
+        if removal.close_agent
+            && let Some(reviewed) = removal
+                .reviewed_worktree
+                .as_ref()
+                .and_then(|review| review.agent_pane)
+            && agent_pane != Some(reviewed)
+        {
+            return Err(invalid(
+                "The agent's terminal changed. Review it again before removing it.",
+            ));
+        }
+        self.check_removal(&root, &record, agent_pane, &removal)
             .await?;
         let (registration, checkout) = self
-            .guard_team_checkout(&record.path, member.map(|member| member.pane))
+            .guard_team_checkout(&record.path, agent_pane)
             .await
             .map_err(invalid)?;
         if let Some(member) = member {
@@ -149,7 +158,7 @@ impl Registry {
 
         // Even with no terminal to close, registration may have blocked while files
         // or a detached HEAD changed. Only this read may authorize a forced removal.
-        let (checked, tip) = self.check_removal(&root, &record, false, &removal).await?;
+        let (checked, tip) = self.check_removal(&root, &record, None, &removal).await?;
         let force = !checked.changes.is_empty();
         let (target, repo) = (record.clone(), root.clone());
         let removed = tokio::task::spawn_blocking(move || {
@@ -192,7 +201,7 @@ impl Registry {
         // No agent on this folder starts in any workspace while the boards are read and the
         // worktrees removed.
         let _worktrees = self.worktree_lock(&root).await;
-        let on_board = self.board_names(id).await?;
+        let on_board = self.board_panes(id).await?;
         self.remove_clean(id, &root, &on_board, None).await
     }
 
@@ -262,7 +271,7 @@ impl Registry {
             // The board went with the workspace, so no agent of it holds a worktree any more.
             let _worktrees = self.worktree_lock(&root).await;
             match self
-                .remove_clean(id, &root, &HashSet::new(), reviewed)
+                .remove_clean(id, &root, &HashMap::new(), reviewed)
                 .await
             {
                 Ok(Reply::Removed { kept, .. }) => {
@@ -338,7 +347,7 @@ impl Registry {
         &self,
         id: WorkspaceId,
         root: &Path,
-        on_board: &HashSet<String>,
+        on_board: &HashMap<String, PaneId>,
         reviewed: Option<&[ReviewedWorktree]>,
     ) -> Result<Reply, ProtoError> {
         let elsewhere = self.board_names_elsewhere(id, root).await?;
@@ -346,7 +355,12 @@ impl Registry {
         let mut kept = Vec::new();
         for (record, listed) in self.read_worktrees(root, on_board).await? {
             // An omitted review preserves explicit folder-wide cleanup. An empty review removes nothing.
-            if reviewed.is_some_and(|items| !items.contains(&ReviewedWorktree::from(&listed))) {
+            // The board is gone after workspace close. Only the registration survives.
+            if reviewed.is_some_and(|items| {
+                !items
+                    .iter()
+                    .any(|review| matches_registration(review, &record))
+            }) {
                 continue;
             }
             let agent = &record.agent;
@@ -368,7 +382,7 @@ impl Registry {
                             let _registration = registration;
                             // Git permits removal of a clean detached HEAD, even when
                             // it gained a commit after the folder-wide scan.
-                            let (current, _) = status(&repo, &target, false)?.ok_or_else(|| {
+                            let (current, _) = status(&repo, &target, None)?.ok_or_else(|| {
                                 format!("{} is gone already.", target.path.display())
                             })?;
                             if let Some(reason) = keep_changes(&current) {
@@ -402,7 +416,7 @@ impl Registry {
     async fn read_worktrees(
         &self,
         root: &Path,
-        on_board: &HashSet<String>,
+        on_board: &HashMap<String, PaneId>,
     ) -> Result<Vec<(TeamWorktree, WorktreeStatus)>, ProtoError> {
         let records = self.team_store.worktrees(root);
         let repo = root.to_owned();
@@ -411,7 +425,7 @@ impl Registry {
             records
                 .into_iter()
                 .map(|record| {
-                    let here = on_board.contains(&record.agent);
+                    let here = on_board.get(&record.agent).copied();
                     let status = status(&repo, &record, here);
                     (record, here, status)
                 })
@@ -439,13 +453,13 @@ impl Registry {
         &self,
         root: &Path,
         record: &TeamWorktree,
-        on_board: bool,
+        agent_pane: Option<PaneId>,
         removal: &Removal,
     ) -> Result<(WorktreeStatus, String), ProtoError> {
         let agent = &record.agent;
         let read = record.clone();
         let repo = root.to_owned();
-        let status = tokio::task::spawn_blocking(move || status(&repo, &read, on_board))
+        let status = tokio::task::spawn_blocking(move || status(&repo, &read, agent_pane))
             .await
             .map_err(|error| ProtoError::Internal(error.to_string()))?
             .map_err(|error| {
@@ -496,13 +510,13 @@ impl Registry {
         Ok((status, tip))
     }
 
-    async fn board_names(&self, id: WorkspaceId) -> Result<HashSet<String>, ProtoError> {
+    async fn board_panes(&self, id: WorkspaceId) -> Result<HashMap<String, PaneId>, ProtoError> {
         Ok(self
             .agent_board(id)
             .await?
             .participants
             .into_iter()
-            .map(|member| member.name)
+            .map(|member| (member.name, member.pane))
             .collect())
     }
 
@@ -522,8 +536,8 @@ impl Registry {
             .collect();
         let mut names = HashSet::new();
         for other in others {
-            match self.board_names(other).await {
-                Ok(board) => names.extend(board),
+            match self.board_panes(other).await {
+                Ok(board) => names.extend(board.into_keys()),
                 // A workspace that closed meanwhile holds nothing any more.
                 Err(ProtoError::WorkspaceNotFound(_)) => {}
                 Err(error) => return Err(error),
@@ -537,6 +551,15 @@ impl Registry {
             tracing::warn!(path = %path.display(), %error, "Could not forget a team worktree");
         }
     }
+}
+
+fn matches_registration(review: &ReviewedWorktree, record: &TeamWorktree) -> bool {
+    review.registration_id == record.registration_id
+        && review.created_at_ms == record.created_at_ms
+        && review.path == record.path
+        && review.branch == record.branch
+        && review.base_branch == record.base_branch
+        && review.agent == record.agent
 }
 
 fn keep_changes(status: &WorktreeStatus) -> Option<String> {
@@ -599,7 +622,7 @@ fn unconfirmed_changes(agent: &str, changes: &[String], confirmed: &[String]) ->
 }
 
 /// A listed worktree git could not read: its error, and counts that claim nothing.
-fn unreadable(record: &TeamWorktree, on_board: bool, error: String) -> WorktreeStatus {
+fn unreadable(record: &TeamWorktree, agent_pane: Option<PaneId>, error: String) -> WorktreeStatus {
     WorktreeStatus {
         registration_id: record.registration_id,
         created_at_ms: record.created_at_ms,
@@ -607,7 +630,8 @@ fn unreadable(record: &TeamWorktree, on_board: bool, error: String) -> WorktreeS
         branch: record.branch.clone(),
         base_branch: record.base_branch.clone(),
         agent: record.agent.clone(),
-        agent_on_board: on_board,
+        agent_on_board: agent_pane.is_some(),
+        agent_pane,
         uncommitted: 0,
         changes: Vec::new(),
         ahead: 0,

@@ -35,11 +35,11 @@ record!(crate::agent_team::ReviewedWorktree {
     branch: String,
     base_branch: String,
     agent: String
-} optional { registration_id: Option<Uuid> });
+} optional { registration_id: Option<Uuid>, agent_pane: Option<crate::PaneId> });
 record!(WorktreeStatus {
     path: std::path::PathBuf, branch: String, base_branch: String, agent: String,
     agent_on_board: bool, uncommitted: u32, changes: Vec<String>, ahead: u32, merged: bool
-} defaulted { created_at_ms: u64 } optional { registration_id: Option<Uuid>, error: Option<String> });
+} defaulted { created_at_ms: u64 } optional { registration_id: Option<Uuid>, agent_pane: Option<crate::PaneId>, error: Option<String> });
 record!(AgentOutcome { spec: AgentSpec } optional { error: Option<String>, pane: Option<crate::PaneId> });
 record!(StopOutcome { name: String } optional { kept_on_board: Option<String> });
 record!(KeptWorktree {

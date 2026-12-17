@@ -29,16 +29,10 @@ fn resolve(
     if branch == "HEAD" || !git(&["check-ref-format", &reference])?.status.success() {
         return Err(format!("Invalid branch name '{branch}'."));
     }
-    let exists = git(&["show-ref", "--verify", "--quiet", &reference])?;
-    if !matches!(exists.status.code(), Some(0 | 1)) {
-        return Err(format!(
-            "Cannot inspect branch '{branch}': {}",
-            exists.stderr.trim()
-        ));
-    }
+    let exists = super::local_branch_exists(&target.repo_root, branch)?;
     let base = match request.intent {
         BranchIntent::Create => {
-            if exists.status.success() {
+            if exists {
                 return Err(format!(
                     "Branch '{branch}' already exists. Choose the existing branch."
                 ));
@@ -46,7 +40,7 @@ fn resolve(
             request.base.as_deref().unwrap_or("HEAD")
         }
         BranchIntent::Existing => {
-            if !exists.status.success() {
+            if !exists {
                 return Err(format!("Local branch '{branch}' does not exist."));
             }
             if discover_worktrees(&target.repo_root)?
@@ -114,10 +108,7 @@ pub(crate) fn create_reviewed(
         Some(&commit),
     )?;
     // A hook or concurrent Git operation may have changed the checkout. Preserve its files.
-    if created.info.head != commit
-        || created.info.branch.as_deref() != Some(branch)
-        || created.canonical_target != preview.path
-    {
+    if created.info.head != commit || created.canonical_target != preview.path {
         return Err(format!(
             "Checkout changed during creation. Inspect {} with git worktree list before retrying.",
             created.info.path.display()

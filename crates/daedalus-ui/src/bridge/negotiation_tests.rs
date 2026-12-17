@@ -1392,6 +1392,7 @@ async fn close_workspace_never_retries_reviewed_cleanup_as_folder_wide() {
         }
         let review = vec![daedalus_proto::agent_team::ReviewedWorktree {
             registration_id: None,
+            agent_pane: None,
             path: "/w".into(),
             branch: "team/builder".into(),
             base_branch: "main".into(),

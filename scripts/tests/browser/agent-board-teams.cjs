@@ -854,7 +854,7 @@ const shownFailure = (detail) => "Could not read the worktrees. " + detail;
 
 test("Agent Board lists team worktrees and names uncommitted changes before removing one", async (t) => {
   const dirty = worktree("builder-1", {
-    agent_on_board: true, uncommitted: 2, changes: ["src/a.rs", "notes.md"], ahead: 1, merged: false,
+    agent_on_board: true, agent_pane: fixture.pane, uncommitted: 2, changes: ["src/a.rs", "notes.md"], ahead: 1, merged: false,
   });
   const clean = worktree("reviewer");
   const { board, page, calls, state } = await openBoard(t, (state) => {
@@ -905,6 +905,11 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   await confirm.waitFor({ state: "detached" });
   await remove.click();
   assert.equal(await deleteBranch.isChecked(), false);
+  // A participant can resume in another pane without a new registration.
+  state.teamWorktrees = [{ ...dirty, registration_id, agent_pane: secondPane }, clean];
+  await refreshBoard(page);
+  await confirm.waitFor({ state: "detached" });
+  await remove.click();
   await deleteBranch.check();
   const unmerged = confirm.getByRole("checkbox", { name: "team/builder-1 is not merged into master. Delete it anyway?",
     exact: true });
@@ -920,7 +925,7 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   assert.deepEqual(sent, {
     action: "team.worktree.remove", workspace_id: fixture.workspace, path: dirty.path,
     reviewed_worktree: { path: dirty.path, branch: dirty.branch, base_branch: dirty.base_branch,
-      agent: dirty.agent, created_at_ms: 0, registration_id },
+      agent: dirty.agent, created_at_ms: 0, registration_id, agent_pane: secondPane },
     confirmed_changes: dirty.changes, close_agent: true, delete_branch: true, confirm_unmerged: true,
   });
   // The list is read again; with every worktree clean, the section closes.

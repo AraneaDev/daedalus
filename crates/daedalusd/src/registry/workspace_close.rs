@@ -2,6 +2,7 @@ use super::persistence::WorkspaceChange;
 use super::{Registry, canonicalize};
 use crate::agent_teams::worktrees::unbranched_commits;
 use crate::isolation;
+use crate::persistence::RegisteredWorktree;
 use crate::worktree::{self, WorktreeError};
 use daedalus_proto::{ProtoError, WorkspaceId};
 use std::collections::HashMap;
@@ -59,6 +60,7 @@ type CloseGuards = (
 /// What a close must tear down, read under the workspace lock before any side effect.
 struct CloseTarget {
     cleanup_root: PathBuf,
+    registered_worktree: Option<RegisteredWorktree>,
     project: Option<(String, HashMap<String, String>)>,
     /// `Keep` when the checkout was already removed by an earlier attempt.
     worktree: WorktreeRemoval,
@@ -204,7 +206,7 @@ impl Registry {
         compose_down: bool,
         worktree: WorktreeRemoval,
     ) -> Result<CloseTarget, ProtoError> {
-        let (root_dir, registered_root, project, worktree) = {
+        let (root_dir, registered_root, registered_worktree, project, worktree) = {
             let workspaces = self.workspaces.read().await;
             let ws = workspaces
                 .get(&workspace_id)
@@ -219,6 +221,7 @@ impl Registry {
             (
                 ws.root_dir.clone(),
                 ws.registered_checkout_root.clone(),
+                ws.registered_worktree.clone(),
                 project,
                 if ws.worktree_removed {
                     WorktreeRemoval::Keep
@@ -237,6 +240,7 @@ impl Registry {
                 workspace_id,
                 root_dir,
                 registered_root,
+                registered_worktree.clone(),
                 force_worktree_removal,
             )
             .await?
@@ -245,6 +249,7 @@ impl Registry {
         };
         Ok(CloseTarget {
             cleanup_root,
+            registered_worktree,
             project,
             worktree,
         })
@@ -304,6 +309,7 @@ impl Registry {
     ) -> Result<CloseGuards, ProtoError> {
         let CloseTarget {
             cleanup_root,
+            registered_worktree,
             project,
             worktree,
         } = target;
@@ -327,6 +333,7 @@ impl Registry {
                 if worktree != WorktreeRemoval::Keep {
                     // Pane shutdown or Compose teardown may have changed HEAD since preflight.
                     ensure_commits_saved(&cleanup_root)?;
+                    RegisteredWorktree::verify(registered_worktree.as_ref(), &cleanup_root)?;
                     (commands.remove_worktree)(&cleanup_root, worktree == WorktreeRemoval::Force)
                         .map_err(map_worktree_error)?;
                     if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
@@ -401,6 +408,7 @@ impl Registry {
         id: WorkspaceId,
         root_dir: PathBuf,
         registered_root: Option<PathBuf>,
+        registered_worktree: Option<RegisteredWorktree>,
         force_worktree_removal: Option<bool>,
     ) -> Result<PathBuf, ProtoError> {
         let advice = if force_worktree_removal.is_some() {
@@ -454,6 +462,7 @@ impl Registry {
                     )));
                 }
                 worktree::validate_worktree_removal(&target, force).map_err(map_worktree_error)?;
+                RegisteredWorktree::verify(registered_worktree.as_ref(), &target)?;
                 ensure_commits_saved(&target)?;
             }
             Ok(target)

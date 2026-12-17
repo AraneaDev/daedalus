@@ -4,6 +4,7 @@
 
 use super::store::TeamWorktree;
 use crate::worktree::{CreatedWorktree, discover_worktrees, run_git_with_timeout};
+use daedalus_proto::PaneId;
 use daedalus_proto::agent_team::{BRANCH_PREFIX, WorktreeStatus};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -205,7 +206,7 @@ pub(crate) fn remove_team_worktree(
 pub(crate) fn status(
     root: &Path,
     record: &TeamWorktree,
-    on_board: bool,
+    agent_pane: Option<PaneId>,
 ) -> Result<Option<(WorktreeStatus, String)>, String> {
     let path = &record.path;
     if !is_listed(root, record)? {
@@ -254,7 +255,8 @@ pub(crate) fn status(
             branch: record.branch.clone(),
             base_branch: record.base_branch.clone(),
             agent: record.agent.clone(),
-            agent_on_board: on_board,
+            agent_on_board: agent_pane.is_some(),
+            agent_pane,
             uncommitted: u32::try_from(changes.len()).unwrap_or(u32::MAX),
             changes,
             ahead,
@@ -390,7 +392,7 @@ mod tests {
             create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
         assert_eq!(base, "main\u{a0}");
         assert!(
-            status(&repo, &record(&created, &base, id), true)
+            status(&repo, &record(&created, &base, id), Some(PaneId::new()))
                 .unwrap()
                 .is_some()
         );
@@ -509,7 +511,9 @@ mod tests {
         let record = record(&created, &base, id);
         let wt = &record.path;
 
-        let (clean, _) = status(&repo, &record, true).unwrap().unwrap();
+        let (clean, _) = status(&repo, &record, Some(PaneId::new()))
+            .unwrap()
+            .unwrap();
         assert_eq!((clean.uncommitted, clean.ahead, clean.merged), (0, 0, true));
         assert!(clean.agent_on_board);
 
@@ -517,7 +521,7 @@ mod tests {
         std::fs::write(wt.join("b.txt"), "changed\n").unwrap();
         std::fs::create_dir(wt.join("new")).unwrap();
         std::fs::write(wt.join("new/c.txt"), "c\n").unwrap();
-        let (dirty, _) = status(&repo, &record, false).unwrap().unwrap();
+        let (dirty, _) = status(&repo, &record, None).unwrap().unwrap();
         assert_eq!(dirty.uncommitted, 3);
         let mut changes = dirty.changes.clone();
         changes.sort();
@@ -530,7 +534,7 @@ mod tests {
 
         git(wt, &["add", "."]);
         git(wt, &["commit", "-m", "work"]);
-        let (committed, _) = status(&repo, &record, false).unwrap().unwrap();
+        let (committed, _) = status(&repo, &record, None).unwrap().unwrap();
         assert_eq!(
             (committed.uncommitted, committed.ahead, committed.merged),
             (0, 1, false)
@@ -540,7 +544,7 @@ mod tests {
             &repo,
             &["worktree", "remove", "--force", wt.to_str().unwrap()],
         );
-        assert_eq!(status(&repo, &record, false).unwrap(), None);
+        assert_eq!(status(&repo, &record, None).unwrap(), None);
     }
 
     #[cfg(unix)]
@@ -553,7 +557,7 @@ mod tests {
         let mut record = record(&created, &base, id);
         record.path = temp.path().join("loop");
         std::os::unix::fs::symlink("loop", &record.path).unwrap();
-        assert!(status(&repo, &record, false).is_err());
+        assert!(status(&repo, &record, None).is_err());
     }
 
     #[cfg(target_os = "linux")]
@@ -568,11 +572,11 @@ mod tests {
         let record = record(&created, &base, id);
         std::fs::write(record.path.join("valid-\u{fffd}"), "first").unwrap();
         assert_eq!(
-            status(&repo, &record, false).unwrap().unwrap().0.changes,
+            status(&repo, &record, None).unwrap().unwrap().0.changes,
             ["valid-\u{fffd}"]
         );
         std::fs::write(record.path.join(OsStr::from_bytes(b"valid-\xff")), "second").unwrap();
-        assert!(status(&repo, &record, false).unwrap_err().contains("UTF-8"));
+        assert!(status(&repo, &record, None).unwrap_err().contains("UTF-8"));
     }
 
     #[test]
@@ -585,7 +589,9 @@ mod tests {
         for index in 0..30 {
             std::fs::write(record.path.join(format!("f{index}.txt")), "x\n").unwrap();
         }
-        let (status, _) = status(&repo, &record, true).unwrap().unwrap();
+        let (status, _) = status(&repo, &record, Some(PaneId::new()))
+            .unwrap()
+            .unwrap();
         assert_eq!((status.uncommitted, status.changes.len()), (30, 30));
     }
 
@@ -600,11 +606,11 @@ mod tests {
         let record = record(&created, &base, id);
         git(&repo, &["tag", &record.branch]);
         git(&record.path, &["commit", "--allow-empty", "-m", "work"]);
-        let (work, tip) = status(&repo, &record, false).unwrap().unwrap();
+        let (work, tip) = status(&repo, &record, None).unwrap().unwrap();
         assert_eq!((work.ahead, work.merged), (1, false));
         assert_eq!(tip, git(&record.path, &["rev-parse", "HEAD"]));
         git(&repo, &["merge", "--ff-only", &tip]);
-        let (merged, _) = status(&repo, &record, false).unwrap().unwrap();
+        let (merged, _) = status(&repo, &record, None).unwrap().unwrap();
         assert_eq!((merged.ahead, merged.merged), (0, true));
     }
 
@@ -615,7 +621,7 @@ mod tests {
         let (created, base, id) =
             create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
         let record = record(&created, &base, id);
-        let (_, tip) = status(&repo, &record, false).unwrap().unwrap();
+        let (_, tip) = status(&repo, &record, None).unwrap().unwrap();
         assert!(delete_branch(&repo, &record.branch, &tip).is_err());
         remove_team_worktree(&repo, &record, false).unwrap();
         git(&repo, &["commit", "--allow-empty", "-m", "new work"]);
@@ -666,11 +672,11 @@ mod tests {
         let record = record(&created, &base, id);
         let path = record.path.to_str().unwrap();
         git(&record.path, &["checkout", "-b", "other"]);
-        assert!(status(&repo, &record, false).is_err());
+        assert!(status(&repo, &record, None).is_err());
         assert!(remove_team_worktree(&repo, &record, true).is_err());
         git(&repo, &["worktree", "remove", path]);
         git(&repo, &["worktree", "add", path, &record.branch]);
-        assert!(status(&repo, &record, false).is_err());
+        assert!(status(&repo, &record, None).is_err());
         assert!(remove_team_worktree(&repo, &record, true).is_err());
         assert!(record.path.exists());
     }
@@ -694,7 +700,7 @@ mod tests {
                 record.path.to_str().unwrap(),
             ],
         );
-        assert!(status(&original, &record, false).is_err());
+        assert!(status(&original, &record, None).is_err());
         record.registration_id = None;
         assert!(remove_team_worktree(&original, &record, true).is_err());
         assert!(record.path.exists());

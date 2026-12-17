@@ -90,6 +90,7 @@ pub(super) enum TeamAction {
     Worktrees,
     /// Remove one team worktree.
     RemoveWorktree {
+        /// For SSH or TCP, copy the exact path from agent team worktrees.
         path: PathBuf,
         /// Remove it although it has uncommitted changes. They are listed first.
         #[arg(long)]
@@ -455,15 +456,10 @@ pub(super) async fn run(
             delete_branch,
             confirm_unmerged,
         } => {
-            // The daemon matches its own records exactly, so send the path it listed rather
-            // than the one typed, which may be relative or end in a slash.
-            let status = worktrees(client, workspace_id)
-                .await?
-                .into_iter()
-                .find(|status| same_path(&status.path, &path))
-                .ok_or(
-                    "This workspace has no team worktree at that path. Run: agent team worktrees",
-                )?;
+            let listed = worktrees(client, workspace_id).await?;
+            let status = select_worktree(listed, &path, client.shares_local_filesystem()).ok_or(
+                "This workspace has no team worktree at that path. Run: agent team worktrees",
+            )?;
             let reviewed_worktree = Some((&status).into());
             let confirmed_changes = if confirm_changes {
                 if let Some(notice) = changes_notice(&status.changes) {
@@ -530,16 +526,37 @@ pub(super) async fn run(
     }
 }
 
-/// Whether a listed worktree path and a typed one name the same folder. The typed one may be
-/// relative, end in a slash, or no longer exist on disk.
-fn same_path(listed: &Path, typed: &Path) -> bool {
-    let typed_absolute = std::path::absolute(typed).ok();
-    listed == typed
-        || typed_absolute.as_deref() == Some(listed)
-        || matches!(
-            (listed.canonicalize(), typed.canonicalize()),
-            (Ok(listed), Ok(typed)) if listed == typed
-        )
+/// Compare daemon paths verbatim before considering local aliases. Even Path equality
+/// interprets separators according to the client's OS, which may differ from the daemon's.
+fn select_worktree(
+    mut listed: Vec<WorktreeStatus>,
+    typed: &Path,
+    local: bool,
+) -> Option<WorktreeStatus> {
+    if let Some(index) = listed
+        .iter()
+        .position(|status| status.path.as_os_str() == typed.as_os_str())
+    {
+        return Some(listed.swap_remove(index));
+    }
+    if !local {
+        return None;
+    }
+
+    let absolute = std::path::absolute(typed).ok();
+    let index = listed
+        .iter()
+        .position(|status| status.path == typed || Some(&status.path) == absolute.as_ref())
+        .or_else(|| {
+            let canonical = typed.canonicalize().ok()?;
+            listed.iter().position(|status| {
+                status
+                    .path
+                    .canonicalize()
+                    .is_ok_and(|path| path == canonical)
+            })
+        })?;
+    Some(listed.swap_remove(index))
 }
 
 /// Asks the person for another agent, as the participant on this pane.
@@ -665,6 +682,7 @@ mod tests {
             base_branch: "main".into(),
             agent: "x".into(),
             agent_on_board: false,
+            agent_pane: None,
             uncommitted: 0,
             changes: Vec::new(),
             ahead: 0,
@@ -771,17 +789,56 @@ mod tests {
         );
     }
 
+    fn checkout(path: &Path) -> WorktreeStatus {
+        WorktreeStatus {
+            path: path.into(),
+            ..held("team/x")
+        }
+    }
+
     #[test]
-    fn a_typed_worktree_path_matches_its_listed_path() {
+    fn only_local_worktrees_use_the_client_working_directory() {
         let here = std::env::current_dir().unwrap();
-        let listed = here.join("src");
-        assert!(same_path(&listed, Path::new("src")));
-        assert!(same_path(&listed, Path::new("src/")));
-        assert!(same_path(&listed, Path::new("./src/../src")));
-        // A worktree folder that is already gone still matches the path that was typed.
-        let gone = here.join("no-such-worktree");
-        assert!(same_path(&gone, Path::new("no-such-worktree/")));
-        assert!(!same_path(&listed, Path::new("tests")));
+        let listed = checkout(&here.join("src"));
+        for typed in ["src", "src/", "./src/../src"] {
+            assert!(select_worktree(vec![listed.clone()], Path::new(typed), true).is_some());
+            assert!(select_worktree(vec![listed.clone()], Path::new(typed), false).is_none());
+        }
+        let gone = checkout(&here.join("no-such-worktree"));
+        assert!(select_worktree(vec![gone], Path::new("no-such-worktree/"), true).is_some());
+        assert!(select_worktree(vec![listed], Path::new("tests"), true).is_none());
+    }
+
+    #[test]
+    fn remote_paths_keep_the_daemons_separator_rules() {
+        for (listed, other) in [
+            (r"/work/a\b", "/work/a/b"),
+            (r"C:\work\a", "C:/work/a"),
+            ("/work/a", "/work/./a"),
+        ] {
+            let entry = checkout(Path::new(listed));
+            assert!(select_worktree(vec![entry.clone()], Path::new(other), false).is_none());
+            assert!(select_worktree(vec![entry], Path::new(listed), false).is_some());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_local_symlink_cannot_override_an_exact_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("a");
+        let target = dir.path().join("b");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        for local in [true, false] {
+            let entries = vec![checkout(&alias), checkout(&target)];
+            assert_eq!(
+                select_worktree(entries, &target, local).unwrap().path,
+                target
+            );
+        }
+        assert!(select_worktree(vec![checkout(&alias)], &target, false).is_none());
+        assert!(select_worktree(vec![checkout(&alias)], &target, true).is_some());
     }
 
     #[test]
