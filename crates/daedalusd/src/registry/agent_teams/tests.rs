@@ -1054,31 +1054,17 @@ async fn listed(fixture: &Fixture) -> Vec<agent_team::WorktreeStatus> {
     }
 }
 
-struct Removal<'a> {
-    confirmed: &'a [&'a str],
-    close_agent: bool,
-    delete_branch: bool,
-    confirm_unmerged: bool,
-}
-
-const PLAIN: Removal<'static> = Removal {
-    confirmed: &[],
+const PLAIN: Removal = Removal {
+    confirmed_changes: Vec::new(),
     close_agent: false,
     delete_branch: false,
     confirm_unmerged: false,
 };
 
-async fn remove(fixture: &Fixture, path: &Path, removal: Removal<'_>) -> Result<Reply, ProtoError> {
+async fn remove(fixture: &Fixture, path: &Path, removal: Removal) -> Result<Reply, ProtoError> {
     fixture
         .registry
-        .team_worktree_remove(
-            fixture.workspace,
-            path.to_path_buf(),
-            removal.confirmed.iter().map(|c| (*c).to_owned()).collect(),
-            removal.close_agent,
-            removal.delete_branch,
-            removal.confirm_unmerged,
-        )
+        .team_worktree_remove(fixture.workspace, path.to_path_buf(), removal)
         .await
 }
 
@@ -1108,7 +1094,7 @@ async fn removal_refuses_changes_the_confirmation_did_not_name() {
     // The person confirmed a.txt; b.txt appeared after that.
     std::fs::write(path.join("b.txt"), "b").unwrap();
     let only_a = Removal {
-        confirmed: &["a.txt"],
+        confirmed_changes: vec!["a.txt".into()],
         ..PLAIN
     };
     assert_eq!(
@@ -1124,7 +1110,9 @@ async fn removal_refuses_changes_the_confirmation_did_not_name() {
         std::fs::write(path.join(format!("{name}.txt")), name).unwrap();
     }
     let all_but_g = Removal {
-        confirmed: &["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"],
+        confirmed_changes: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]
+            .map(String::from)
+            .into(),
         ..PLAIN
     };
     assert_eq!(
@@ -1136,9 +1124,11 @@ async fn removal_refuses_changes_the_confirmation_did_not_name() {
     assert!(path.exists());
 
     let everything = Removal {
-        confirmed: &[
+        confirmed_changes: [
             "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt",
-        ],
+        ]
+        .map(String::from)
+        .into(),
         ..PLAIN
     };
     assert_eq!(
@@ -1312,6 +1302,7 @@ async fn commits_on_a_detached_head_are_removed_only_after_confirmation() {
         Ok(removed_only(&builder))
     );
     assert!(!builder.exists());
+    assert!(fixture.team_branches().contains("team/builder"));
 
     // Commits on the branch stay with the kept branch, so they need no confirmation.
     let scout = worktree_of(&fixture, "scout");

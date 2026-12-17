@@ -27,6 +27,7 @@ mod workspace_group;
 mod workspace_power;
 mod workspace_registration;
 
+pub(crate) use self::agent_teams::Removal as TeamWorktreeRemoval;
 pub use self::workspace_close::WorktreeRemoval;
 
 use self::panes::DefaultPanes;

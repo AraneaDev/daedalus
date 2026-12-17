@@ -847,6 +847,7 @@ fn now_ms() -> u64 {
 }
 
 mod worktrees;
+pub(crate) use worktrees::Removal;
 
 #[cfg(all(test, unix))]
 mod tests;

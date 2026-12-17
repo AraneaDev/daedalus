@@ -1,5 +1,5 @@
 mod review;
-use crate::registry::{Registry, WorktreeRemoval};
+use crate::registry::{Registry, TeamWorktreeRemoval, WorktreeRemoval};
 use daedalus_proto::actions::ActionOrigin;
 use daedalus_proto::actions_v2::{
     ActionCall, ActionKind, ActionReply, ActionRequest, ActionValue, BoardSummary,
@@ -690,10 +690,12 @@ async fn execute_domain(
                 .team_worktree_remove(
                     workspace_id,
                     path,
-                    confirmed_changes,
-                    close_agent,
-                    delete_branch,
-                    confirm_unmerged,
+                    TeamWorktreeRemoval {
+                        confirmed_changes,
+                        close_agent,
+                        delete_branch,
+                        confirm_unmerged,
+                    },
                 )
                 .await?;
             Ok(team_reply(reply, workspace_id))

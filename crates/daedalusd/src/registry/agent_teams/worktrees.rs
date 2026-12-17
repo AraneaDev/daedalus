@@ -40,10 +40,7 @@ impl Registry {
         &self,
         id: WorkspaceId,
         path: PathBuf,
-        confirmed_changes: Vec<String>,
-        close_agent: bool,
-        delete_branch: bool,
-        confirm_unmerged: bool,
+        removal: Removal,
     ) -> Result<Reply, ProtoError> {
         let _team = self.team_lock(id).await;
         let root = self.team_workspace(id).await?.canonical_root;
@@ -75,16 +72,11 @@ impl Registry {
             .participants
             .iter()
             .find(|member| member.name == agent);
-        if member.is_some() && !close_agent {
+        if member.is_some() && !removal.close_agent {
             return Err(invalid(format!(
                 "{agent} is still on the board. Confirm closing its terminal first."
             )));
         }
-        let removal = Removal {
-            confirmed: &confirmed_changes,
-            delete_branch,
-            confirm_unmerged,
-        };
         let mut checked = self
             .check_removal(&root, &record, member.is_some(), &removal)
             .await?;
@@ -121,7 +113,7 @@ impl Registry {
             remove_worktree(&target, force).map_err(|error| Failed::Worktree(error.to_string()))?;
             // The merge was checked above against the recorded base, which need not be the
             // branch the folder has checked out now, so git's own `-d` check does not apply.
-            if delete_branch {
+            if removal.delete_branch {
                 delete_team_branch(&repo, &branch, true).map_err(Failed::Branch)?;
             }
             Ok(())
@@ -339,7 +331,7 @@ impl Registry {
         root: &Path,
         record: &TeamWorktree,
         on_board: bool,
-        removal: &Removal<'_>,
+        removal: &Removal,
     ) -> Result<WorktreeStatus, ProtoError> {
         let agent = &record.agent;
         let read = record.clone();
@@ -357,7 +349,9 @@ impl Registry {
                 "The worktree for {agent} is gone already. It was taken off the list."
             )));
         };
-        if let Some(refusal) = unconfirmed_changes(agent, &status.changes, removal.confirmed) {
+        if let Some(refusal) =
+            unconfirmed_changes(agent, &status.changes, &removal.confirmed_changes)
+        {
             return Err(invalid(refusal));
         }
         // Commits on a detached HEAD that no branch has are lost with the worktree. Ones a
@@ -443,10 +437,11 @@ enum Failed {
 }
 
 /// What the person confirmed for one removal.
-struct Removal<'a> {
-    confirmed: &'a [String],
-    delete_branch: bool,
-    confirm_unmerged: bool,
+pub(crate) struct Removal {
+    pub(crate) confirmed_changes: Vec<String>,
+    pub(crate) close_agent: bool,
+    pub(crate) delete_branch: bool,
+    pub(crate) confirm_unmerged: bool,
 }
 
 /// The refusal for changes the confirmation did not name, or `None` when it named them all.
