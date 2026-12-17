@@ -6,7 +6,6 @@ use std::time::Instant;
 
 #[derive(Clone)]
 pub(super) struct Image {
-    pub anonymous: bool,
     started: Option<Instant>,
     pub animation: Option<daedalus_proto::ImageAnimation>,
     pub png: String,
@@ -107,7 +106,6 @@ fn encode(width: u32, height: u32, rgba: &[u8]) -> Result<Image> {
     writer.finish().map_err(|_| INVALID)?;
     Ok(Image {
         animation: None,
-        anonymous: false,
         started: None,
         width,
         height,
@@ -291,7 +289,6 @@ impl Image {
                 height: self.height,
                 png: a.frames[src].png.clone(),
                 animation: None,
-                anonymous: false,
                 started: None,
             };
             let view = image.crop(Control {

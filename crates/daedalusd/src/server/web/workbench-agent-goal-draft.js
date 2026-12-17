@@ -145,7 +145,6 @@ function openGoalRegistration(view, draft, reopenDraft) {
     requiredSelect(fields, "goal-terminal", "Agent terminal", [], "");
     const name = textInput();
     name.required = true;
-    name.maxLength = 64;
     labeledInput(fields, "Name", "goal-participant", name);
   }, () => registrationFields(view, submitted = valueOf("goal-participant").trim(), valueOf("goal-terminal")),
   (_, selected) => {

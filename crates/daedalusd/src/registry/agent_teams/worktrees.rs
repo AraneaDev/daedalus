@@ -178,7 +178,7 @@ impl Registry {
                 "The worktree for {agent} was not removed: {error}"
             )));
         }
-        self.forget(&root, &record.path);
+        self.forget(&root, &record.path).await;
         if let Err(Failed::Branch(error)) = removed {
             return Err(invalid(format!(
                 "The worktree for {agent} was removed. {error}"
@@ -212,13 +212,13 @@ impl Registry {
         }
     }
 
-    pub(crate) fn team_shape_save(&self, shape: TeamShape) -> Result<Reply, ProtoError> {
-        self.team_store.save_shape(shape)?;
+    pub(crate) async fn team_shape_save(&self, shape: TeamShape) -> Result<Reply, ProtoError> {
+        self.team_store.save_shape(shape).await?;
         Ok(self.team_shapes())
     }
 
-    pub(crate) fn team_shape_delete(&self, name: &str) -> Result<Reply, ProtoError> {
-        self.team_store.delete_shape(name)?;
+    pub(crate) async fn team_shape_delete(&self, name: &str) -> Result<Reply, ProtoError> {
+        self.team_store.delete_shape(name).await?;
         Ok(self.team_shapes())
     }
 
@@ -404,7 +404,7 @@ impl Registry {
                     reason,
                 }),
                 None => {
-                    self.forget(root, &record.path);
+                    self.forget(root, &record.path).await;
                     removed.push(record.path);
                 }
             }
@@ -437,7 +437,7 @@ impl Registry {
         for (record, here, status) in read {
             match status {
                 Ok(Some((status, _))) => listed.push((record, status)),
-                Ok(None) => self.forget(root, &record.path),
+                Ok(None) => self.forget(root, &record.path).await,
                 Err(error) => {
                     let status = unreadable(&record, here, error);
                     listed.push((record, status));
@@ -468,7 +468,7 @@ impl Registry {
                 ))
             })?;
         let Some((status, tip)) = status else {
-            self.forget(root, &record.path);
+            self.forget(root, &record.path).await;
             return Err(invalid(format!(
                 "The worktree for {agent} is gone already. It was taken off the list."
             )));
@@ -546,8 +546,8 @@ impl Registry {
         Ok(names)
     }
 
-    fn forget(&self, root: &Path, path: &Path) {
-        if let Err(error) = self.team_store.forget_worktree(root, path) {
+    async fn forget(&self, root: &Path, path: &Path) {
+        if let Err(error) = self.team_store.forget_worktree(root, path).await {
             tracing::warn!(path = %path.display(), %error, "Could not forget a team worktree");
         }
     }

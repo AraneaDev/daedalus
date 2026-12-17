@@ -7,6 +7,7 @@ import {
   boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard, openDrawer, openerFocus, refreshBoard,
   showAgentBoard,
 } from "./workbench-agent-board.js";
+import { byteLimitError } from "./workbench-agent-forms.js";
 import { beginGoalDraft, canCreateGoal, resumeGoalDraft } from "./workbench-agent-goal-draft.js";
 import { closeBoardOperation } from "./workbench-agent-operations.js";
 import { updateBoardPanel } from "./workbench-agent-tasks.js";
@@ -14,7 +15,7 @@ import {
   BUILTIN_SHAPES, CLIENTS, FIRST_SHAPE, MAX_EXTRA_AGENTS, MAX_ROW_COUNT, MODEL_SUGGESTIONS, MODES, PERMISSIONS, PLACES,
   asShape, clientLabel, deleteShapeConfirm, dialogLabels as labels, draftAgents, draftSummary, failedAgents,
   goalNotSent, modeTitle, nameError, nameTyped, newDraft, outcomeLine, outcomeStarted, recordStart, refreshNames,
-  removeRow, resetRows, setRow, startsTeam, stopConfirmation, validateAgents, validateRows,
+  removeRow, resetRows, setRow, shapeNameError, startsTeam, stopConfirmation, validateAgents, validateRows,
 } from "./workbench-agent-team-model.js";
 import {
   allShapes, answeringRequest, findShape, flight, holdRequest, isSaved, queueShapes, requestWaits, teamRequest, teamShape,
@@ -252,11 +253,10 @@ function select(options, value, change) {
   return control;
 }
 
-function textField(value, maxLength, input) {
+function textField(value, input) {
   const control = element("input");
   control.type = "text";
   control.value = value;
-  control.maxLength = maxLength;
   control.autocomplete = "off";
   control.addEventListener("input", () => input(control.value));
   return control;
@@ -311,7 +311,7 @@ function nameFields(view, draft, index, first) {
       error.hidden = !error.textContent;
       input.setAttribute("aria-invalid", String(!error.hidden));
     };
-    const input = textField(draft.names[slot], 64, (value) => {
+    const input = textField(draft.names[slot], (value) => {
       edited(draft);
       draft.names[slot] = value;
       nameTyped(draft, slot);
@@ -342,7 +342,7 @@ function roleRow(view, draft, index, first) {
   const line = element("div");
   line.className = "board-start-line";
   line.append(
-    field(labels.role, textField(row.role, 32, (value) => changeRow("role", value)), "role-" + index),
+    field(labels.role, textField(row.role, (value) => changeRow("role", value)), "role-" + index),
     field(labels.count, select(Array.from({ length: MAX_ROW_COUNT }, (_, count) => [String(count + 1), String(count + 1)]),
       String(row.count), (value) => changeRow("count", value, "count-" + index)), "count-" + index),
   );
@@ -369,7 +369,7 @@ function roleRow(view, draft, index, first) {
   client.append(
     field(labels.client, select(CLIENTS.map((id) => [id, clientLabel(id)]), row.client,
       (value) => changeRow("client", value, "client-" + index)), "client-" + index),
-    field(labels.model, textField(row.model ?? "", 64, (value) => changeRow("model", value)), "model-" + index),
+    field(labels.model, textField(row.model ?? "", (value) => changeRow("model", value)), "model-" + index),
     suggestions,
   );
   const settings = element("div");
@@ -426,7 +426,7 @@ function shapeRows(view, draft) {
 
 function teamRows(view, draft) {
   const nodes = [];
-  const goal = textField(draft.goal, 4096, (value) => {
+  const goal = textField(draft.goal, (value) => {
     edited(draft);
     draft.goal = value;
   });
@@ -439,7 +439,10 @@ function teamRows(view, draft) {
     }), "extra"));
   const save = element("div");
   save.className = "board-start-line";
-  const shapeName = textField(draft.shapeName, 64, (value) => { draft.shapeName = value; });
+  const shapeName = textField(draft.shapeName, (value) => {
+    edited(draft);
+    draft.shapeName = value;
+  });
   // Enter here saves the shape; nothing in the dialog opens terminals but Start.
   shapeName.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
@@ -591,7 +594,7 @@ function submitStart(view) {
   const agents = draftAgents(draft);
   const goal = startsTeam(draft.mode) && draft.goal.trim() ? draft.goal.trim() : null;
   // What the daemon would refuse is refused here, with its words, before anything is sent.
-  const rule = validateAgents(agents, draft.extraAgents, goal);
+  const rule = validateAgents(agents, draft.extraAgents, goal) ?? byteLimitError("Goal", goal ?? "", 4096);
   if (rule) {
     draft.error = rule;
     rebuild(view);
@@ -707,8 +710,10 @@ function saveShape(view) {
   const draft = dialogOf(view)?.draft;
   if (!draft) return;
   const name = draft.shapeName.trim();
-  if (!name) {
-    byId("board-start-fields").querySelector('[data-focus-key="shape-name"]')?.focus();
+  const error = shapeNameError(name);
+  if (error) {
+    draft.error = error;
+    rebuild(view, "shape-name");
     return;
   }
   const shape = asShape(draft, name);

@@ -144,6 +144,14 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   }));
   await page.keyboard.press("ArrowLeft");
   assert(await completed.isChecked());
+  for (const overlong of ["x".repeat(4097), "🚀".repeat(1024) + "x"]) {
+    await result.fill("");
+    await page.keyboard.insertText(overlong);
+    await finish.getByRole("button", { name: "Save task outcome" }).click();
+    await finish.getByText("Result must be at most 4096 UTF-8 bytes.").waitFor();
+    assert.equal(await result.inputValue(), overlong);
+    assert(!calls.some(({ request }) => request.action === "agent.finish"));
+  }
   await result.fill("All green");
   await blocked.focus();
   await page.keyboard.press("Enter");

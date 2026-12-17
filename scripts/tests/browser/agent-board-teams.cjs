@@ -279,6 +279,26 @@ test("Team shape changes run in order and a refused save leaves later reads avai
   assert.deepEqual(calls, ["Review pair", "Rejected", "team.shapes"]);
 });
 
+test("Agent Board keeps a shape suffix beyond 64 UTF-16 units and rejects overlong names", async (t) => {
+  const { board, header, page, calls } = await openBoard(t);
+  await header.getByRole("button", { name: labels.start_a_team, exact: true }).click();
+  const dialog = dialogOf(board, labels.start_a_team);
+  const field = dialog.getByLabel(labels.shape_name, { exact: true });
+  const name = "🚀".repeat(32) + "x".repeat(32);
+  await field.focus();
+  await page.keyboard.insertText(name + "!");
+  await field.press("Enter");
+  await dialog.getByText("A shape name has at most 64 characters.").waitFor();
+  assert.equal(await field.inputValue(), name + "!");
+  assert.equal(teamCalls(calls, "team.shape.save").length, 0);
+  await field.focus();
+  await field.selectText();
+  await page.keyboard.insertText(name);
+  await field.press("Enter");
+  await poll(() => teamCalls(calls, "team.shape.save").length === 1);
+  assert.equal(teamCalls(calls, "team.shape.save")[0].shape.name, name);
+});
+
 test("Agent Board saves and deletes team shapes", async (t) => {
   const { board, header, page, calls } = await openBoard(t);
   await header.getByRole("button", { name: labels.start_a_team, exact: true }).click();
@@ -673,6 +693,13 @@ test("Agent Board shows a lead's agent request in Needs you and starts, changes 
   assert(await focused(review.getByRole("button", { name: requestLabels.decline, exact: true })));
   assert.equal(await board.locator("#board-start-dialog").isVisible(), false);
   await review.getByRole("button", { name: requestLabels.decline, exact: true }).click();
+  const overlong = "🚀".repeat(128) + "x";
+  await reason.focus();
+  await page.keyboard.insertText(overlong);
+  await reason.press("Enter");
+  await board.getByText("Reason must be at most 512 UTF-8 bytes.").waitFor();
+  assert.equal(await reason.inputValue(), overlong);
+  assert.equal(teamCalls(calls, "agent.request.decline").length, 0);
   await reason.fill("  Not this sprint  ");
   await reason.press("Enter");
   await poll(() => teamCalls(calls, "agent.request.decline").length === 1);

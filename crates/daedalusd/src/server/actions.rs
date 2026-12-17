@@ -718,12 +718,12 @@ async fn execute_domain(
         )),
         ActionRequest::TeamShapeSave { shape } => {
             require_person(origin)?;
-            let reply = registry.team_shape_save(shape)?;
+            let reply = registry.team_shape_save(shape).await?;
             Ok((ResponsePayload::AgentTeam(reply).into(), None, true))
         }
         ActionRequest::TeamShapeDelete { name } => {
             require_person(origin)?;
-            let reply = registry.team_shape_delete(&name)?;
+            let reply = registry.team_shape_delete(&name).await?;
             Ok((ResponsePayload::AgentTeam(reply).into(), None, true))
         }
         ActionRequest::AgentSend { ref from, .. } => {

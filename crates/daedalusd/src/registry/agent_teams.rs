@@ -631,6 +631,7 @@ impl Registry {
         if let Err(error) = self
             .team_store
             .record_worktree(&workspace.canonical_root, record)
+            .await
         {
             let reason = format!(
                 "The worktree for {name} was not recorded: {}",
@@ -670,6 +671,7 @@ impl Registry {
                 if let Err(error) = self
                     .team_store
                     .forget_worktree(&workspace.canonical_root, &path)
+                    .await
                 {
                     tracing::warn!(path = %path.display(), %error, "Could not forget a removed team worktree");
                 }

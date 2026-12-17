@@ -499,8 +499,12 @@ export function createTerminalTasks({
     preview.textContent = "";
   }
   function updateSelection() {
-    resetPreview();
     const id = list.value;
+    if (reviewed.selectedPane !== id) {
+      reviewed.selectedPane = id;
+      resetPreview();
+      byId("task-label").value = layout().names[id] ?? "";
+    }
     for (const key of ["task-peek", "task-open", "task-park", "task-label", "task-rename-pane", "task-move"]) {
       byId(key).disabled = !id;
     }
@@ -512,7 +516,6 @@ export function createTerminalTasks({
     byId("task-labels").value = reviewed?.records?.labels[id]?.join(", ") ?? "";
     byId("task-labels").disabled = byId("task-save-labels").disabled = !id;
     byId("task-copy-address").disabled = !addressFor(id);
-    byId("task-label").value = layout().names[id] ?? "";
     byId("task-park").textContent = parked(id) ? "Restore" : "Park";
     byId("task-temporary").hidden = Boolean(view.temporary);
     byId("task-temporary").disabled = !id || !session.paneId || id === session.paneId || parked(id) || view.hidden.has(owner(id) || id);

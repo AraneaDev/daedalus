@@ -181,7 +181,11 @@ impl GhosttyVt {
         debug_assert!(self.next_alternate_row <= MAX_EXACT_ROW);
     }
 
-    fn feed_plain(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
+    fn feed_plain(
+        &mut self,
+        graphics: &mut crate::graphics::Graphics,
+        bytes: &[u8],
+    ) -> Vec<SemanticEvent> {
         for chunk in bytes.chunks(256) {
             let mut start = 0;
             for split in self.modes.feed(chunk) {
@@ -200,7 +204,11 @@ impl GhosttyVt {
                         if start < switch {
                             self.feed_chunk(&chunk[start..switch], false);
                         }
+                        let was_alternate = self.info.alternate;
                         self.feed_chunk(&chunk[switch..end], false);
+                        if was_alternate && !self.info.alternate {
+                            graphics.leave_alternate();
+                        }
                         start = end;
                     }
                 }

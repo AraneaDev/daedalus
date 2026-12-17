@@ -363,6 +363,11 @@ function checkModel(model) {
   return null;
 }
 
+function shapeNameError(name) {
+  if (!name) return "Give the shape a name.";
+  return chars(name) > MAX_NAME_CHARS ? `A shape name has at most ${MAX_NAME_CHARS} characters.` : null;
+}
+
 // The rows of a shape against the limits the daemon enforces; null when it takes them.
 function validateRows(rows) {
   if (!rows.length) return "Add at least one role.";
@@ -414,6 +419,6 @@ export {
   closeRowsHidden, dialogLabels, draftAgents, draftSummary, failedAgents, goalNotSent, ignoredFilesDeleted, isClean, isReservedName,
   modeTitle, nameError, nameTyped, newDraft, outcomeLine, outcomeStarted, recordStart, refreshNames,
   removeCleanWorktrees, removeRow, removeWorktreeTitle, requestLabels, requestTitle, reservedNameError, resetRows, reviewedWorktree,
-  setRow, startSummary, startsTeam, stopConfirmation, uncommittedLost, unmergedBranch, validateAgents, validateRows,
+  setRow, shapeNameError, startSummary, startsTeam, stopConfirmation, uncommittedLost, unmergedBranch, validateAgents, validateRows,
   worktreeDetail, worktreeKept, worktreeLabels, worktreePath, worktreesHeading,
 };

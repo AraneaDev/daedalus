@@ -24,6 +24,7 @@ struct PerformerState {
     grid: Grid,
     pending_events: Vec<SemanticEvent>,
     last_graphic: Option<char>,
+    left_alternate: bool,
 }
 
 impl BuiltinVt {
@@ -35,6 +36,7 @@ impl BuiltinVt {
                 grid: Grid::new(config.cols, config.rows, config.scrollback_limit),
                 pending_events: Vec::new(),
                 last_graphic: None,
+                left_alternate: false,
             },
         }
     }
@@ -43,8 +45,16 @@ impl BuiltinVt {
         self.state.grid.row_text_range(abs_row, start_col, end_col)
     }
 
-    fn feed_plain(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
+    fn feed_plain(
+        &mut self,
+        graphics: &mut crate::graphics::Graphics,
+        bytes: &[u8],
+    ) -> Vec<SemanticEvent> {
         crate::advance_parser(&mut self.parser, &mut self.state, bytes);
+        // The same parser advance can already have entered a fresh screen.
+        if std::mem::take(&mut self.state.left_alternate) {
+            graphics.leave_alternate();
+        }
         std::mem::take(&mut self.state.pending_events)
     }
 }
@@ -261,7 +271,10 @@ impl Perform for PerformerState {
                 for &p in &flat {
                     match p {
                         25 => self.grid.set_cursor_visible(false),
-                        1049 => self.grid.leave_alt_screen(),
+                        1049 => {
+                            self.left_alternate |= self.grid.terminal_modes.alternate_screen;
+                            self.grid.leave_alt_screen();
+                        }
                         _ => {}
                     }
                 }

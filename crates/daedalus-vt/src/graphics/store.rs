@@ -8,16 +8,24 @@ use std::{collections::BTreeMap, sync::Arc};
 const MISSING: &str = "ENOENT:image not found";
 const MAX_RAW: usize = 4 * 1024 * 1024;
 
+// Anonymous uploads have no protocol handle. Keep their budget and
+// lifetime independent of every possible u32 supplied by the client.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ImageKey {
+    Named(u32),
+    Anonymous(usize),
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Store {
-    images: BTreeMap<u32, Arc<Image>>,
+    images: BTreeMap<ImageKey, Arc<Image>>,
     pub placements: Vec<Placement>,
     revision: u64,
 }
 
 #[derive(Clone)]
 pub(super) struct Placement {
-    pub id: u32,
+    key: ImageKey,
     pub control: Control,
     pub view: Arc<Image>,
     pub top: u64,
@@ -104,9 +112,9 @@ impl Store {
     }
 
     fn parent(&self, c: Control) -> Option<usize> {
-        self.placements
-            .iter()
-            .position(|p| p.id == c.parent && p.control.placement == c.parent_placement)
+        self.placements.iter().position(|p| {
+            p.key == ImageKey::Named(c.parent) && p.control.placement == c.parent_placement
+        })
     }
 
     pub fn prune(&mut self) {
@@ -116,13 +124,14 @@ impl Store {
             .position(|p| p.control.parent != 0 && self.parent(p.control).is_none())
         {
             let removed = self.placements.remove(i);
-            if !self.placements.iter().any(|p| p.id == removed.id) {
-                self.images.remove(&removed.id);
+            if !self.placements.iter().any(|p| p.key == removed.key) {
+                self.images.remove(&removed.key);
             }
         }
         // Anonymous uploads have no protocol handle for future placement.
-        self.images
-            .retain(|id, image| !image.anonymous || self.placements.iter().any(|p| p.id == *id));
+        self.images.retain(|key, _| {
+            matches!(key, ImageKey::Named(_)) || self.placements.iter().any(|p| p.key == *key)
+        });
     }
 
     fn resolve(&mut self) -> Result<()> {
@@ -167,6 +176,7 @@ impl Store {
         if matches!(c.action, b'd' | b'p' | b'a' | b'c') && (!data.is_empty() || c.compressed) {
             return Err(INVALID);
         }
+        let mut key = ImageKey::Named(c.id);
         match c.action {
             b'd' if !matches!(c.delete, b'f' | b'F') => {
                 let all = matches!(c.delete, b'a' | b'A');
@@ -174,18 +184,18 @@ impl Store {
                     return Err(INVALID);
                 }
                 self.placements.retain(|p| {
-                    !all && (p.id != c.id || c.placement != 0 && p.control.placement != c.placement)
+                    !all && (p.key != key || c.placement != 0 && p.control.placement != c.placement)
                 });
                 if c.delete.is_ascii_uppercase() {
                     self.images.retain(|&id, _| {
-                        !all && (id != c.id || self.placements.iter().any(|p| p.id == id))
+                        !all && (id != key || self.placements.iter().any(|p| p.key == id))
                     });
                 }
                 self.prune();
                 return Ok(None);
             }
             b'f' | b'a' | b'c' | b'd' => {
-                let image = self.images.get_mut(&c.id).ok_or(MISSING)?;
+                let image = self.images.get_mut(&key).ok_or(MISSING)?;
                 if c.action == b'd' && image.animation.as_ref().is_none_or(|a| a.frames.len() == 1)
                 {
                     if c.rows > 1 {
@@ -201,7 +211,7 @@ impl Store {
                 self.check_limits()?;
                 for index in 0..self.placements.len() {
                     let p = &mut self.placements[index];
-                    if p.id == c.id {
+                    if p.key == key {
                         if c.action == b'a' && cropped(p.control) {
                             // Timing changes leave every cached crop intact.
                             Arc::make_mut(&mut p.view).edit(c, &[], self.revision, now)?;
@@ -216,23 +226,23 @@ impl Store {
             b'p' => {
                 if c.placement != 0 {
                     self.placements
-                        .retain(|p| p.id != c.id || p.control.placement != c.placement);
+                        .retain(|p| p.key != key || p.control.placement != c.placement);
                 }
             }
             _ => {
-                let mut image = pixels::normalize(c, &decode(c, data)?)?;
-                image.anonymous = c.id == 0;
-                if c.action == b'q' || (image.anonymous && c.action == b't') {
+                let image = pixels::normalize(c, &decode(c, data)?)?;
+                if c.action == b'q' || (c.id == 0 && c.action == b't') {
                     return Ok(None);
                 }
                 if c.id == 0 {
-                    c.id = (1..=MAX_COUNT as u32 + 1)
+                    key = (0..MAX_COUNT)
+                        .map(ImageKey::Anonymous)
                         .find(|i| !self.images.contains_key(i))
                         .ok_or(TOO_BIG)?;
                 }
-                self.placements.retain(|p| p.id != c.id);
+                self.placements.retain(|p| p.key != key);
                 self.prune();
-                self.images.insert(c.id, Arc::new(image));
+                self.images.insert(key, Arc::new(image));
                 if c.action == b't' {
                     return Ok(None);
                 }
@@ -241,10 +251,10 @@ impl Store {
         if c.parent == 0 && (c.parent_placement != 0 || c.horizontal != 0 || c.vertical != 0) {
             return Err(INVALID);
         }
-        let view = view(self.images.get(&c.id).ok_or(MISSING)?, c)?;
+        let view = view(self.images.get(&key).ok_or(MISSING)?, c)?;
         let (cols, rows) = view.size(c);
         self.placements.push(Placement {
-            id: c.id,
+            key,
             control: c,
             view,
             top: vt.current_abs_row(),
@@ -276,7 +286,7 @@ fn repeated_placements_charge_full_encoded_and_decoded_sizes() {
     let mut image = pixels::normalize(c, &vec![0; 4 * 1024 * 1024]).unwrap();
     image.png = "x".repeat(MAX_BYTES / 2);
     let place = |view: Arc<Image>| Placement {
-        id: 7,
+        key: ImageKey::Named(7),
         control: c,
         view,
         top: 0,

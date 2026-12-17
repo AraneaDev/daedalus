@@ -13,7 +13,7 @@ import {
   boardActions, boardSetupStep, boardStatus, clearBoardStatus, isCurrentBoard, leaveAgentBoard, openBoardSetup,
   openDrawer, renderGoalLine, writeBoard,
 } from "./workbench-agent-board.js";
-import { requiredSelect, requiredText } from "./workbench-agent-forms.js";
+import { readNonEmpty, requiredSelect, requiredText } from "./workbench-agent-forms.js";
 import { renderAttention } from "./workbench-agent-attention.js";
 import {
   canCreateGoal, reconcileGoalCreate, renderGoalEntry, startGoalDraft,
@@ -384,7 +384,7 @@ function openSendBack(view, plan) {
       draft.note = note.value;
       view.planFeedback = draft;
     });
-  }, () => planCommand(view, { kind: "send_back", ...update, note: valueOf("plan-feedback").trim() }), () => {
+  }, () => planCommand(view, { kind: "send_back", ...update, note: readNonEmpty("plan-feedback", "Enter feedback.") }), () => {
     if (view.planFeedback === draft) view.planFeedback = null;
     return "Revision sent back to the lead.";
   });
@@ -394,7 +394,7 @@ function cancelPlanButton(view, plan) {
   return button("Cancel plan", () => openPlanOperation(view, "Cancel plan", "Cancel plan", (fields) => {
     fields.append(element("p", "Cancellation stops new claims. Use the terminal controls to stop any running processes."));
     requiredText(fields, "plan-cancel-reason", "Reason", 2048);
-  }, () => ({ kind: "cancel", plan_id: plan.id, revision: plan.revision, reason: valueOf("plan-cancel-reason").trim() }),
+  }, () => ({ kind: "cancel", plan_id: plan.id, revision: plan.revision, reason: readNonEmpty("plan-cancel-reason", "Enter a cancellation reason.") }),
   "Plan cancelled."), "agent.plan.apply");
 }
 

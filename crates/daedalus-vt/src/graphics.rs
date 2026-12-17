@@ -46,6 +46,15 @@ impl Graphics {
         !self.store.placements.is_empty()
     }
 
+    pub fn leave_alternate(&mut self) {
+        let before = self.store.placements.len();
+        self.store.placements.retain(|p| !p.alternate);
+        if self.store.placements.len() != before {
+            self.store.prune();
+            self.dirty = true;
+        }
+    }
+
     pub fn render(&self, rows: &mut [GridRow], alternate: bool) {
         let Some(first) = rows.first() else { return };
         let start = first.abs_row;
@@ -65,7 +74,7 @@ impl Graphics {
                 continue;
             }
             row.images.push(InlineImage {
-                id: p.id,
+                id: p.control.id,
                 col: p.col,
                 cols: p.cols,
                 rows: p.rows,
@@ -83,11 +92,11 @@ impl Graphics {
         &mut self,
         vt: &mut V,
         bytes: &[u8],
-        plain: fn(&mut V, &[u8]) -> Vec<SemanticEvent>,
+        plain: fn(&mut V, &mut Self, &[u8]) -> Vec<SemanticEvent>,
     ) -> Vec<SemanticEvent> {
         use State::*;
         if self.state == Ground && !bytes.contains(&27) {
-            return plain(vt, bytes);
+            return plain(vt, self, bytes);
         }
         let mut events = Vec::new();
         let mut start = 0;
@@ -97,9 +106,9 @@ impl Graphics {
                     // ESC _ may already have reached the backend in an earlier
                     // read. Terminate that empty APC and own the entire payload.
                     if start < index {
-                        events.extend(plain(vt, &bytes[start..index]));
+                        events.extend(plain(vt, self, &bytes[start..index]));
                     }
-                    events.extend(plain(vt, b"\x1b\\"));
+                    events.extend(plain(vt, self, b"\x1b\\"));
                     start = index + 1;
                     Body
                 }
@@ -111,7 +120,7 @@ impl Graphics {
                     if let Some((cols, rows)) = movement {
                         let mut move_bytes = vec![b'\n'; usize::from(rows - 1)];
                         move_bytes.extend(format!("\x1b[{cols}C").bytes());
-                        events.extend(plain(vt, &move_bytes));
+                        events.extend(plain(vt, self, &move_bytes));
                     }
                     Ground
                 }
@@ -138,7 +147,7 @@ impl Graphics {
                 (Escape, b'[') => Csi,
                 (Csi, b'2') => Two,
                 (Two, b'J') if self.placed() => {
-                    events.extend(plain(vt, &bytes[start..=index]));
+                    events.extend(plain(vt, self, &bytes[start..=index]));
                     start = index + 1;
                     let top = vt
                         .current_abs_row()
@@ -155,7 +164,7 @@ impl Graphics {
             };
         }
         if start < bytes.len() && !matches!(self.state, Body | End) {
-            events.extend(plain(vt, &bytes[start..]));
+            events.extend(plain(vt, self, &bytes[start..]));
         }
         events
     }
