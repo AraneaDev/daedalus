@@ -813,8 +813,21 @@ impl Registry {
         &self,
         workspace_id: WorkspaceId,
         pane_id: PaneId,
-        _lifecycle: tokio::sync::OwnedMutexGuard<()>,
+        lifecycle: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(), ProtoError> {
+        self.close_pane_under_lifecycle(workspace_id, pane_id, &lifecycle)
+            .await
+            .map(|_| ())
+    }
+
+    /// Return whether teardown confirmed the process stopped, so callers removing
+    /// the launch directory can keep it when termination was uncertain.
+    pub(super) async fn close_pane_under_lifecycle(
+        &self,
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        _lifecycle: &tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<bool, ProtoError> {
         if self.get_pane(pane_id).await?.workspace_id() != workspace_id {
             return Err(ProtoError::PaneNotFound(pane_id));
         }
@@ -836,9 +849,9 @@ impl Registry {
             ws.recovery.remove(pane_id);
         }
         self.notify_membership();
-        self.stop_workspace_pane(&handle).await;
+        let stopped = self.stop_workspace_pane(&handle).await;
         self.persist_state().await;
-        Ok(())
+        Ok(stopped)
     }
 }
 

@@ -1,7 +1,7 @@
 //! The worktrees teams leave behind, the team shapes the person saved, and closing a workspace
 //! whose team still runs.
 
-use super::message;
+use super::{PaneId, message};
 use crate::agent_teams::invalid;
 use crate::agent_teams::store::TeamWorktree;
 use crate::agent_teams::worktrees::{
@@ -95,13 +95,30 @@ impl Registry {
         }
         self.check_removal(&root, &record, member.is_some(), &removal)
             .await?;
-        let registration = self
-            .guard_team_checkout(&record.path)
+        let (registration, checkout) = self
+            .guard_team_checkout(&record.path, member.map(|member| member.pane))
             .await
             .map_err(invalid)?;
         if let Some(member) = member {
-            match self.close_pane(member.pane).await {
-                Ok(()) | Err(ProtoError::PaneNotFound(_)) => {}
+            // Assignments and re-joins use this same lock. Check the exact pane
+            // again because the board could have changed during the Git checks.
+            let lifecycle = self.lock_workspace_lifecycle(id).await?;
+            let (pane, lifecycle) = self
+                .agent_bus
+                .check_leave(id, agent.clone(), lifecycle)
+                .await?;
+            if pane != member.pane {
+                return Err(invalid(
+                    "The agent's terminal changed. Review it again before removing it.",
+                ));
+            }
+            match self.close_pane_under_lifecycle(id, pane, &lifecycle).await {
+                Ok(true) | Err(ProtoError::PaneNotFound(_)) => {}
+                Ok(false) => {
+                    return Err(invalid(format!(
+                        "Could not confirm that the terminal of {agent} stopped."
+                    )));
+                }
                 Err(error) => {
                     return Err(invalid(format!(
                         "The terminal of {agent} did not close: {}",
@@ -110,11 +127,13 @@ impl Registry {
                 }
             }
             if let Err(error) = self
-                .agent_bus(
+                .agent_bus_locked(
                     id,
                     Request::Leave {
                         name: agent.clone(),
                     },
+                    None,
+                    lifecycle,
                 )
                 .await
             {
@@ -123,6 +142,9 @@ impl Registry {
                     message(error)
                 )));
             }
+            self.check_agent_launch_dirs(&checkout, None)
+                .await
+                .map_err(invalid)?;
         }
 
         // Even with no terminal to close, registration may have blocked while files
@@ -267,20 +289,46 @@ impl Registry {
 
     /// Take registration after the folder lock, including when close has released its own
     /// registration guard. Move this guard into the blocking removal so cancellation is safe.
-    async fn guard_team_checkout(&self, path: &Path) -> Result<OwnedMutexGuard<()>, String> {
+    async fn guard_team_checkout(
+        &self,
+        path: &Path,
+        closing: Option<PaneId>,
+    ) -> Result<(OwnedMutexGuard<()>, PathBuf), String> {
         let registration = self.create_lock.clone().lock_owned().await;
         let users = self.checkout_users(None).await;
         let path = path.to_owned();
-        tokio::task::spawn_blocking(move || {
+        let checkout = tokio::task::spawn_blocking(move || {
             let checkout =
                 crate::registry::canonicalize(&path).map_err(|error| error.to_string())?;
             if users.iter().any(|user| user.uses(&checkout)) {
                 return Err(ANOTHER_WORKSPACE_USES_IT.to_owned());
             }
-            Ok(registration)
+            Ok(checkout)
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())??;
+        self.check_agent_launch_dirs(&checkout, closing).await?;
+        Ok((registration, checkout))
+    }
+
+    // Leaving the board does not stop the terminal. Registration prevents a new
+    // agent launch from publishing a pane between this check and removal.
+    async fn check_agent_launch_dirs(
+        &self,
+        checkout: &Path,
+        closing: Option<PaneId>,
+    ) -> Result<(), String> {
+        if self.panes.read().await.iter().any(|(id, pane)| {
+            Some(*id) != closing
+                && pane.exit_status().is_none()
+                && pane
+                    .agent_launch_dir
+                    .as_deref()
+                    .is_some_and(|dir| dir.starts_with(checkout))
+        }) {
+            return Err("An active agent uses this worktree. Close its terminal first.".to_owned());
+        }
+        Ok(())
     }
 
     /// Removes the clean worktrees of `root` that workspace `id` may remove. The records of a
@@ -311,9 +359,9 @@ impl Registry {
             } else if let Some(reason) = keep_changes(&listed) {
                 Some(reason)
             } else {
-                match self.guard_team_checkout(&record.path).await {
+                match self.guard_team_checkout(&record.path, None).await {
                     Err(reason) => Some(reason),
-                    Ok(registration) => {
+                    Ok((registration, _)) => {
                         let target = record.clone();
                         let repo = root.to_owned();
                         tokio::task::spawn_blocking(move || {

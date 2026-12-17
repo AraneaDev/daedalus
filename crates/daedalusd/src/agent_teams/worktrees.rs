@@ -38,8 +38,23 @@ pub(crate) fn create_team_worktree(
     let exists = branch_exists(repo, &branch)?;
     let created =
         crate::worktree::create_worktree_for_registration(repo, &branch, !exists, base_dir)?;
+    // A successful post-checkout hook can switch or detach HEAD. Leave that checkout intact.
+    let path = &created.info.path;
+    let actual = attached_branch(path).map_err(|error| {
+        format!(
+            "{error} Inspect the checkout at {} before retrying.",
+            path.display()
+        )
+    })?;
+    if actual.as_deref() != Some(branch.as_str()) {
+        return Err(format!(
+            "Expected branch {branch}, found {}. Inspect the checkout at {} before retrying.",
+            actual.as_deref().unwrap_or("detached HEAD"),
+            path.display()
+        ));
+    }
     let id = Uuid::new_v4();
-    if let Err(error) = register(&created.info.path, id) {
+    if let Err(error) = register(path, id) {
         return match created.rollback() {
             Ok(()) => Err(error),
             Err(reason) => Err(format!("{error}. {reason}")),
@@ -53,7 +68,7 @@ fn attached_branch(path: &Path) -> Result<Option<String>, String> {
     match out.status.code() {
         Some(0) if !out.stdout_was_lossy => out
             .stdout
-            .trim()
+            .trim_end_matches(['\r', '\n'])
             .strip_prefix("refs/heads/")
             .map(|name| Some(name.to_owned()))
             .ok_or_else(|| "HEAD does not point to a local branch.".to_owned()),
@@ -364,6 +379,59 @@ mod tests {
         let mut legacy = record(&created, &base, id);
         legacy.registration_id = None;
         assert!(is_listed(&repo, &legacy).unwrap());
+    }
+
+    #[test]
+    fn a_base_branch_keeps_its_trailing_non_breaking_space() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repo(temp.path());
+        git(&repo, &["checkout", "-b", "main\u{a0}"]);
+        let (created, base, id) =
+            create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
+        assert_eq!(base, "main\u{a0}");
+        assert!(
+            status(&repo, &record(&created, &base, id), true)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_that_changes_head_leaves_an_unmarked_checkout_for_inspection() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (args, expected) in [
+            ("--detach", None),
+            ("-b team/builder-1\u{a0}", Some("team/builder-1\u{a0}")),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let repo = repo(temp.path());
+            let hook = repo.join(".git/hooks/post-checkout");
+            std::fs::write(
+                &hook,
+                format!("#!/bin/sh\ngit -c core.hooksPath=/dev/null checkout {args}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let error = match create_team_worktree(&repo, "builder-1", &temp.path().join("wt")) {
+                Err(error) => error,
+                Ok(_) => panic!("a checkout on the wrong branch must not be registered"),
+            };
+            let checkout = discover_worktrees(&repo)
+                .unwrap()
+                .into_iter()
+                .find(|entry| !entry.is_primary)
+                .unwrap();
+            assert!(error.contains(checkout.path.to_str().unwrap()), "{error}");
+            assert!(error.contains("team/builder-1"), "{error}");
+            assert_eq!(
+                attached_branch(&checkout.path).unwrap().as_deref(),
+                expected
+            );
+            assert!(!registration_file(&checkout.path).unwrap().exists());
+        }
     }
 
     #[test]

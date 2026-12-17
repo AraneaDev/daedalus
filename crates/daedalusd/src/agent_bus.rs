@@ -166,6 +166,23 @@ impl Store {
         .map(|(result, _)| result)
     }
 
+    /// Return the current pane only if the participant can leave. The caller keeps
+    /// the lifecycle guard through terminal shutdown and the actual Leave request.
+    pub(crate) async fn check_leave(
+        &self,
+        id: WorkspaceId,
+        name: String,
+        lifecycle: OwnedMutexGuard<()>,
+    ) -> Result<(PaneId, OwnedMutexGuard<()>), ProtoError> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let (pane, _) = store.transact(id, |state| Ok((state.check_leave(&name)?, None)))?;
+            Ok((pane, lifecycle))
+        })
+        .await
+        .map_err(|error| ProtoError::Internal(error.to_string()))?
+    }
+
     pub(crate) async fn tracked_writer_panes(
         &self,
         id: WorkspaceId,

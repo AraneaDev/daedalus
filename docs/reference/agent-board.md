@@ -484,7 +484,9 @@ commits ahead of BASE`.
 Removing one worktree follows these rules:
 
 - If its agent is still on the board, the removal is refused until you confirm closing the
-  agent's terminal (`--close-agent`).
+  agent's terminal (`--close-agent`). Resolve assigned tasks and proposals and close any
+  active plan involving the agent first. If the agent has left the board and its terminal
+  is still using the worktree, close that terminal before removing the worktree.
 - Uncommitted changes are removed only when you confirm them by name. The CLI lists them and
   sends the list back. If the set has grown since you looked, for instance because the agent
   wrote more before its terminal closed, the removal is refused and names the unconfirmed paths.

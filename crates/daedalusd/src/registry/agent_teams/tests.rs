@@ -1268,6 +1268,145 @@ async fn removal_refuses_changes_the_confirmation_did_not_name() {
 }
 
 #[tokio::test]
+async fn leaving_the_board_keeps_the_live_agents_worktree_until_its_pane_closes() {
+    let f = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &f,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    let path = worktree_of(&f, "builder");
+    let pane = f.board().await.participants[0].pane;
+    f.registry
+        .agent_bus(
+            f.workspace,
+            Request::Leave {
+                name: "builder".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let reason = "An active agent uses this worktree. Close its terminal first.";
+    assert_eq!(
+        remove(
+            &f,
+            &path,
+            Removal {
+                close_agent: true,
+                ..PLAIN
+            }
+        )
+        .await,
+        refused(reason)
+    );
+    assert_eq!(
+        f.registry
+            .team_worktree_remove_clean(f.workspace)
+            .await
+            .unwrap(),
+        Reply::Removed {
+            removed: vec![],
+            kept: vec![agent_team::KeptWorktree {
+                path: path.clone(),
+                reason: reason.into()
+            }],
+        }
+    );
+    assert!(path.exists());
+    assert_eq!(f.agent_panes().await, [pane]);
+    f.registry.close_pane(pane).await.unwrap();
+    assert_eq!(remove(&f, &path, PLAIN).await, Ok(removed_only(&path)));
+    f.close().await;
+}
+
+#[tokio::test]
+async fn worktree_removal_keeps_the_terminal_for_proposals_tasks_and_plans() {
+    let f = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &f,
+        vec![
+            lead(),
+            agent("builder", AgentClient::Claude, Place::Worktree),
+        ],
+    )
+    .await;
+    let path = worktree_of(&f, "builder");
+    let close = || Removal {
+        close_agent: true,
+        ..PLAIN
+    };
+    let panes = f.agent_panes().await;
+    let mut removal = Box::pin(remove(&f, &path, close()));
+    wait_for_registration(&f, removal.as_mut()).await;
+    // A proposal arrived after the board was read, before the terminal closed.
+    let BusReply::Proposed { task } = f
+        .registry
+        .agent_bus(
+            f.workspace,
+            Request::Dispatch {
+                from: "lead".into(),
+                to: "builder".into(),
+                goal: "Build".into(),
+                done_when: "Built".into(),
+                artifacts: vec![],
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a proposal")
+    };
+    let busy = "Finish or cancel this participant's tasks and proposals before removing them";
+    assert_eq!(removal.await, refused(busy));
+    assert_eq!(f.agent_panes().await, panes);
+    f.registry
+        .agent_bus(f.workspace, Request::Approve { task: task.id })
+        .await
+        .unwrap();
+    assert_eq!(remove(&f, &path, close()).await, refused(busy));
+    assert_eq!(f.agent_panes().await, panes);
+    f.registry
+        .agent_bus(
+            f.workspace,
+            Request::Cancel {
+                from: "lead".into(),
+                task: task.id,
+            },
+        )
+        .await
+        .unwrap();
+    f.registry
+        .agent_plan(
+            f.workspace,
+            Some((
+                Command::Create {
+                    plan_id: Uuid::new_v4(),
+                    goal: "Ship".into(),
+                    lead: "lead".into(),
+                    team: vec!["builder".into()],
+                },
+                ActionOrigin::HumanAuthenticated,
+            )),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        remove(&f, &path, close()).await,
+        refused("Close the active plan before removing one of its participants")
+    );
+    assert_eq!(f.agent_panes().await, panes);
+    assert!(
+        f.board()
+            .await
+            .participants
+            .iter()
+            .all(|member| member.online)
+    );
+    assert!(path.exists());
+    f.close().await;
+}
+
+#[tokio::test]
 async fn removing_a_worktree_of_an_agent_on_the_board_needs_close_agent() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     crew(
