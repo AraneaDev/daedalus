@@ -11,7 +11,10 @@ use git_command::{GIT_TIMEOUT, run_git_with_timeout_for};
 pub(crate) use git_command::{GitOutput, run_git_with_timeout};
 #[cfg(test)]
 pub use observation::git_workspace_status;
-pub(crate) use observation::{GitObservation, git_observation, probe_git_status_and_branch};
+pub(crate) use observation::{
+    GitObservation, check_worktree_index, check_worktree_status, git_observation,
+    probe_git_status_and_branch,
+};
 pub use observation::{current_branch, git_workspace_status_and_branch};
 
 use daedalus_proto::GitWorktreeInfo;
@@ -610,6 +613,7 @@ impl CreatedWorktree {
         let status = run_git_with_timeout(
             path,
             &[
+                OsStr::new("--no-optional-locks"),
                 OsStr::new("status"),
                 OsStr::new("--porcelain"),
                 OsStr::new("--untracked-files=all"),
@@ -617,12 +621,7 @@ impl CreatedWorktree {
                 OsStr::new("--ignore-submodules=none"),
             ],
         )?;
-        if !status.status.success() {
-            return Err(format!(
-                "could not check checkout: {}",
-                status.stderr.trim()
-            ));
-        }
+        check_worktree_status(&status)?;
         if !status.stdout.is_empty() {
             return Err("the checkout contains local files or changes".into());
         }
@@ -695,7 +694,8 @@ pub fn validate_worktree_removal(path: &Path, force: bool) -> Result<PathBuf, Wo
         .map(|wt| wt.info.path.clone())
         .ok_or_else(|| WorktreeError::NotAWorktree(path.to_path_buf()))?;
 
-    if !force && observation::git_worktree_is_dirty(path) {
+    check_worktree_index(path).map_err(WorktreeError::GitFailed)?;
+    if observation::git_worktree_is_dirty(path).map_err(WorktreeError::GitFailed)? && !force {
         return Err(WorktreeError::DirtyWorktree(path.to_path_buf()));
     }
 
@@ -707,7 +707,13 @@ pub fn remove_worktree(path: &Path, force: bool) -> Result<(), WorktreeError> {
     let primary_repo = validate_worktree_removal(path, force)?;
     let target = canonicalize_path(path);
 
-    let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
+    // Git runs its own status check. Keep late arrivals visible there too.
+    let mut args = vec![
+        OsStr::new("-c"),
+        OsStr::new("status.showUntrackedFiles=all"),
+        OsStr::new("worktree"),
+        OsStr::new("remove"),
+    ];
     if force {
         args.push(OsStr::new("--force"));
     }
@@ -1421,6 +1427,70 @@ detached\0";
         let created = create_worktree(&repo, "topic/a", true, &parent).unwrap();
         assert_eq!(created.path, target.path);
         assert!(prepare_worktree_target(&repo, "topic-a", &parent).is_err());
+    }
+
+    #[test]
+    fn hidden_untracked_files_prevent_removal() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        run_git_test(&repo, &["config", "status.showUntrackedFiles", "no"]);
+        let path = create_worktree(&repo, "topic", true, &root.path().join("worktrees"))
+            .unwrap()
+            .path;
+        let file = path.join("untracked");
+        std::fs::write(&file, "keep this").unwrap();
+        assert!(git_workspace_status(&path).unwrap().dirty);
+        assert!(matches!(
+            remove_worktree(&path, false),
+            Err(WorktreeError::DirtyWorktree(_))
+        ));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep this");
+    }
+
+    #[test]
+    fn hidden_index_changes_survive_rollback_and_forced_removal() {
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            let root = TempDir::new().unwrap();
+            let repo = init_temp_repo(root.path(), "repo");
+            let created = create_worktree_for_registration(
+                &repo,
+                "topic",
+                true,
+                &root.path().join("worktrees"),
+            )
+            .unwrap();
+            let path = created.info.path.clone();
+            run_git_test(&path, &["update-index", flag, "README.md"]);
+            let file = path.join("README.md");
+            std::fs::write(&file, "keep this").unwrap();
+            assert!(created.rollback().unwrap_err().contains("README.md"));
+            assert!(remove_worktree(&path, false).is_err());
+            std::fs::write(path.join("visible"), "confirmed").unwrap();
+            assert!(remove_worktree(&path, true).is_err());
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "keep this");
+        }
+    }
+
+    #[test]
+    fn removal_allows_absent_sparse_entries_and_ignored_files() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        std::fs::write(repo.join(".git/info/exclude"), "cache\n").unwrap();
+        let path = create_worktree(&repo, "topic", true, &root.path().join("worktrees"))
+            .unwrap()
+            .path;
+        run_git_test(&path, &["update-index", "--skip-worktree", "README.md"]);
+        std::fs::remove_file(path.join("README.md")).unwrap();
+        std::fs::write(path.join("cache"), "ignored").unwrap();
+        remove_worktree(&path, false).unwrap();
+    }
+
+    #[test]
+    fn failed_status_probe_does_not_report_clean() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        std::fs::write(repo.join(".git/index"), "corrupt").unwrap();
+        assert!(observation::git_worktree_is_dirty(&repo).is_err());
     }
 
     #[test]

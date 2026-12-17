@@ -213,13 +213,18 @@ pub(crate) fn status(
         return Ok(None);
     }
 
+    crate::worktree::check_worktree_index(path)?;
     let porcelain = git(
         path,
-        &["status", "--porcelain", "-z", "--untracked-files=all"],
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+        ],
     )?;
-    if !porcelain.status.success() {
-        return Err(format!("git status failed: {}", porcelain.stderr.trim()));
-    }
+    crate::worktree::check_worktree_status(&porcelain)?;
     if porcelain.stdout_was_lossy {
         return Err("git status reported a filename that is not valid UTF-8.".to_owned());
     }
@@ -500,6 +505,29 @@ mod tests {
         git(wt, &["commit", "--allow-empty", "-m", "detached 1"]);
         git(wt, &["commit", "--allow-empty", "-m", "detached 2"]);
         assert_eq!(unbranched_commits(wt), Ok(2));
+    }
+
+    #[test]
+    fn team_review_and_removal_refuse_hidden_index_changes() {
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            let temp = tempfile::tempdir().unwrap();
+            let repo = repo(temp.path());
+            let (created, base, id) =
+                create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
+            let record = record(&created, &base, id);
+            let path = &record.path;
+            git(path, &["update-index", flag, "a.txt"]);
+            std::fs::write(path.join("a.txt"), "hidden").unwrap();
+            let flags = git(path, &["ls-files", "-v"]);
+            assert!(status(&repo, &record, None).unwrap_err().contains("a.txt"));
+            std::fs::write(path.join("b.txt"), "visible").unwrap();
+            assert!(remove_team_worktree(&repo, &record, true).is_err());
+            assert_eq!(git(path, &["ls-files", "-v"]), flags);
+            assert_eq!(
+                std::fs::read_to_string(path.join("a.txt")).unwrap(),
+                "hidden"
+            );
+        }
     }
 
     #[test]

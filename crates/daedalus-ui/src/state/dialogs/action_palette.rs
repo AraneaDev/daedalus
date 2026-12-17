@@ -2,7 +2,7 @@ use super::{GlobalCommand, SessionAction, WorkspaceLaunchAction};
 use crate::state::remove_last_grapheme;
 use daedalus_proto::{CustomAction, PaneId, WorkspaceId};
 
-const COMMIT_MESSAGE_BYTES: usize = 4096;
+const DRAFT_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Default)]
 pub struct ActionPaletteState {
@@ -23,7 +23,7 @@ pub struct ActionPaletteState {
     pub context: (Option<WorkspaceId>, Option<PaneId>),
     pub workspace_launch_origin: Option<(WorkspaceId, WorkspaceLaunchAction)>,
     session: u64,
-    commit_edit_rejected: bool,
+    edit_rejected: bool,
 }
 
 impl ActionPaletteState {
@@ -50,6 +50,12 @@ impl ActionPaletteState {
                 .cloned()
                 .collect(),
         );
+        if let Some(error) = self.machine_input_error()
+            && let Some([SessionAction::Machine { label, .. }]) =
+                self.session_actions.as_deref_mut()
+        {
+            error.clone_into(label);
+        }
     }
 
     pub fn is_terminal_actions_picker(&self) -> bool {
@@ -74,7 +80,7 @@ impl ActionPaletteState {
         self.inbox_selection_removed = false;
         self.inbox = false;
         self.query.clear();
-        self.commit_edit_rejected = false;
+        self.edit_rejected = false;
         self.query_focused = true;
         self.commands.clear();
         self.manifest_actions.clear();
@@ -167,7 +173,7 @@ impl ActionPaletteState {
         self.inbox_selection_removed = false;
         self.inbox = false;
         self.query.clear();
-        self.commit_edit_rejected = false;
+        self.edit_rejected = false;
         self.commands.clear();
         self.manifest_actions.clear();
         self.context = (None, None);
@@ -175,7 +181,7 @@ impl ActionPaletteState {
     }
 
     pub fn commit_message(&self) -> Result<&str, &'static str> {
-        if self.commit_edit_rejected || self.query.len() > COMMIT_MESSAGE_BYTES {
+        if self.edit_rejected || self.query.len() > DRAFT_BYTES {
             Err("Edit rejected · Keep the message within 4096 UTF-8 bytes")
         } else if self.query.contains('\0') {
             Err("Remove NUL characters from the commit message")
@@ -184,6 +190,26 @@ impl ActionPaletteState {
         } else {
             Ok(self.query.trim())
         }
+    }
+
+    fn is_machine_field(&self) -> bool {
+        use super::MachineChoice;
+        matches!(
+            self.session_actions.as_deref(),
+            Some([SessionAction::Machine {
+                choice: MachineChoice::Name
+                    | MachineChoice::SaveName(_)
+                    | MachineChoice::Endpoint(_)
+                    | MachineChoice::Save { .. }
+                    | MachineChoice::SaveTokenVariable(_),
+                ..
+            }])
+        )
+    }
+
+    pub fn machine_input_error(&self) -> Option<&'static str> {
+        (self.is_machine_field() && (self.edit_rejected || self.query.len() > DRAFT_BYTES))
+            .then_some("Edit rejected · Keep this field within 4096 UTF-8 bytes")
     }
 
     fn query_limit(&self) -> usize {
@@ -211,10 +237,10 @@ impl ActionPaletteState {
 
     pub fn set_query(&mut self, query: String) {
         self.inbox_selection_removed = false;
-        self.commit_edit_rejected = false;
-        if self.is_commit_message() {
-            if query.len() > COMMIT_MESSAGE_BYTES {
-                self.commit_edit_rejected = true;
+        self.edit_rejected = false;
+        if self.is_commit_message() || self.is_machine_field() {
+            if query.len() > DRAFT_BYTES {
+                self.edit_rejected = true;
             } else {
                 self.query = query;
             }
@@ -242,12 +268,15 @@ impl ActionPaletteState {
 
     pub fn edit_query(&mut self, append: Option<&str>) {
         self.inbox_selection_removed = false;
-        self.commit_edit_rejected = false;
+        if self.edit_rejected && append == Some("") && self.is_machine_field() {
+            return;
+        }
+        self.edit_rejected = false;
         match append {
-            Some(text) if self.is_commit_message() => {
-                // Refuse the whole edit and block review until the draft is edited again.
-                if text.len() > COMMIT_MESSAGE_BYTES.saturating_sub(self.query.len()) {
-                    self.commit_edit_rejected = true;
+            Some(text) if self.is_commit_message() || self.is_machine_field() => {
+                // A prefix can be a valid but different SSH destination. Reject the entire edit.
+                if text.len() > DRAFT_BYTES.saturating_sub(self.query.len()) {
+                    self.edit_rejected = true;
                 } else {
                     self.query.push_str(text);
                 }

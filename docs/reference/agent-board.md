@@ -505,6 +505,11 @@ your work. A workspace open in the checkout or a subdirectory also prevents remo
 Close that workspace before trying again. A tag with the same name as a branch does
 not count toward the merge check.
 
+Git can hide tracked edits from status. Daedalus keeps the worktree if a file is marked
+`assume-unchanged` or if a file marked `skip-worktree` is present on disk. Check those
+files before clearing the flags. Absent sparse checkout files do not prevent cleanup.
+Ordinary untracked files count as changes even when Git is configured to hide them.
+
 Remove all clean (`remove-clean`) is stricter. It removes only worktrees whose agent is off
 the board and that have no uncommitted changes and no commits beyond the base branch, and it
 keeps their branches. Every other worktree stays, with the reason. A worktree whose agent is on
