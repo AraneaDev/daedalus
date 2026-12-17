@@ -1,6 +1,7 @@
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { byId, element, on, setValue, valueOf } from "./workbench-ui.js";
-import { createWidgetElementEditor, readProgressMaximum, widgetElementOptions } from "./workbench-widget-elements.js";
+import { isWidgetJsonObject, parseWidgetDefinition } from "./workbench-widget-definition.js";
+import { createWidgetElementEditor } from "./workbench-widget-elements.js";
 import {
   currentLibraryConnection, libraryConnectionIsCurrent, readLibrary, recordLibrary, updateLibrary,
 } from "./workbench-widget-template-library.js";
@@ -431,9 +432,6 @@ export function createWidgetEditor({
       this.field = field;
     }
   }
-  function isWidgetJsonObject(value) {
-    return value !== null && typeof value === "object" && !Array.isArray(value);
-  }
   function setWidgetJsonArray(name, value) {
     const field = byId("widget-" + name);
     field.value = stringifyWorkbenchJson(value, 2);
@@ -515,49 +513,11 @@ export function createWidgetEditor({
     }
   }
   function readFullWidgetDefinition() {
-    let definition;
-    try { definition = parseWorkbenchJson(widgetDefinitionJson.value); }
-    catch { throw new Error("Enter valid widget definition JSON."); }
-    const object = isWidgetJsonObject;
-    if (!object(definition)) throw new Error("Enter a widget definition JSON object.");
-    const { display = {}, sources = [], rules = [], actions = [] } = definition;
-    if (!object(display) || (display.appearance !== undefined && !object(display.appearance))) {
-      throw new Error("Display and Appearance must be JSON objects.");
+    const choices = {};
+    for (const name of ["style", "density", "surface", "status-option"]) {
+      choices[name] = Array.from(widgetAppearanceOption(name), (input) => input.value);
     }
-    const { appearance = {}, summary = [], details = [], elements = [] } = display;
-    for (const [value, keys] of [
-      [definition, ["sources", "display", "rules", "actions"]],
-      [display, ["icon", "style", "primary_action", "summary", "details", "elements", "appearance"]],
-      [appearance, ["accent", "width", "density", "surface", "status"]],
-    ]) {
-      const unknown = Object.keys(value).find((key) => !keys.includes(key));
-      if (unknown) throw new Error("Unrecognized definition field: " + unknown + ".");
-    }
-    for (const [label, items] of Object.entries({ Sources: sources, Rules: rules, Actions: actions, Summary: summary, Details: details, Elements: elements })) {
-      if (!Array.isArray(items) || !items.every(object)) throw new Error(label + " must be a JSON array of objects.");
-    }
-    for (const [options, value] of [["style", display.style], ["density", appearance.density],
-      ["surface", appearance.surface], ["status-option", appearance.status]]) {
-      if (value !== undefined && ![...widgetAppearanceOption(options)].some((input) => input.value === value)) {
-        throw new Error("Select a supported " + options.replace("-", " ") + " in the definition.");
-      }
-    }
-    if ([display.icon, display.primary_action, appearance.accent].some((value) => value != null && typeof value !== "string")) {
-      throw new Error("Icon, primary action, and accent must be text.");
-    }
-    if (appearance.width != null && (!Number.isInteger(appearance.width) || appearance.width < 110 || appearance.width > 1024)) {
-      throw new Error("Preferred width must be an integer from 110 to 1024.");
-    }
-    const required = { label: ["text"], status: [], counter: ["source", "field"], progress: ["source", "field"], button: ["action"] };
-    for (const [index, entry] of elements.entries()) {
-      if (!widgetElementOptions.some(([kind]) => kind === entry.kind) ||
-        required[entry.kind].some((key) => typeof entry[key] !== "string") ||
-        (entry.label != null && typeof entry.label !== "string")) {
-        throw new Error("Check the kind and text fields of element " + (index + 1) + ".");
-      }
-      if (entry.kind === "progress") readProgressMaximum(String(entry.max ?? 100));
-    }
-    return definition;
+    return parseWidgetDefinition(widgetDefinitionJson.value, choices);
   }
   on("edit-full-widget-definition", "click", () => {
     const status = byId("widget-editor-status");
