@@ -439,10 +439,11 @@ html:not(.dark) .vp-doc img[src*="#gh-dark-mode-only"] {
     display: none;
 }
 
-/* Keep the project mark alongside the introduction at wide widths. */
+/* Show the workbench beside the introduction on wide screens. */
 .VPHome .VPHero .container {
     position: relative;
-    align-items: flex-start;
+    align-items: center;
+    gap: 36px;
 }
 .VPHome .VPHero .main {
     width: 100%;
@@ -482,31 +483,38 @@ html:not(.dark) .vp-doc img[src*="#gh-dark-mode-only"] {
 .VPHome .vp-doc h2 {
     margin-top: 42px;
 }
-@media (min-width: 768px) {
+.VPHome .VPHero .image {
+    order: 2;
+    width: 100%;
+    margin: 0;
+}
+.VPHome .VPHero .image-container {
+    width: 100%;
+    height: auto;
+    transform: none;
+}
+.VPHome .VPHero .screenshot-trigger {
+    overflow: hidden;
+    border: 1px solid var(--vp-c-border);
+    box-shadow: 0 16px 48px #08090b24;
+}
+.VPHome .VPHero .screenshot-trigger:hover {
+    border-color: var(--vp-c-brand-1);
+}
+.VPHome .VPHero img {
+    width: 100%;
+    height: auto;
+}
+@media (min-width: 960px) {
     .VPHome .VPHero .main {
-        width: 68%;
+        flex: 0 0 43%;
     }
-    .VPHome .VPHero .container::after {
-        content: "";
-        position: absolute;
-        width: 24%;
-        aspect-ratio: 1;
-        right: 3%;
-        top: 50%;
-        transform: translateY(-50%);
-        background:
-            var(--project-mark) center / 68% no-repeat,
-            linear-gradient(var(--kn-accent), var(--kn-accent)) left top / 18%
-                2px no-repeat,
-            linear-gradient(var(--kn-violet), var(--kn-violet)) right bottom /
-                18% 2px no-repeat,
-            linear-gradient(#edf3f609 1px, transparent 1px) center / 12.5% 12.5%,
-            linear-gradient(90deg, #edf3f609 1px, transparent 1px) center /
-                12.5% 12.5%,
-            var(--kn-chrome);
-        border: 1px solid var(--kn-edge);
-        border-radius: 6px;
-        box-shadow: 0 16px 48px #08090b14;
+    .VPHome .VPHero .image {
+        flex: 1;
+        min-width: 0;
+    }
+    .VPHome .VPHero .text {
+        font-size: clamp(2rem, 3.4vw, 3rem);
     }
 }
 @media (max-width: 959px) {
@@ -548,9 +556,6 @@ html:not(.dark) .vp-doc img[src*="#gh-dark-mode-only"] {
     }
 }
 
-:root {
-    --project-mark: url("/mark.svg");
-}
 @media (min-width: 768px) and (max-width: 1100px) {
     .VPNavBar .VPNavBarMenuLink,
     .VPNavBar .VPNavBarMenuGroup .button {

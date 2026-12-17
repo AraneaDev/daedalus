@@ -96,6 +96,29 @@ impl TextRenderer {
         self.flush_deferred_icons(&cx, deferred);
     }
 
+    fn settings_line_spec<'a>(
+        &self,
+        scale: f32,
+        text: &'a str,
+        rect: Rect,
+        size: f32,
+        color: crate::theme::Rgba,
+    ) -> ChromeLineSpec<'a> {
+        let dpi = self.scale_factor;
+        let inset = 11.0 * scale;
+        ChromeLineSpec {
+            text,
+            left: rect.x + inset,
+            top: rect.y + (rect.height - size * 1.4 * scale) * 0.5,
+            max_w: (rect.width - 2.0 * inset).max(1.0),
+            bounds: rect,
+            font_size_logical: size * scale / dpi,
+            line_height_logical: size * 1.4 * scale / dpi,
+            color,
+            bold: false,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn settings_line(
         &mut self,
@@ -107,19 +130,7 @@ impl TextRenderer {
         monospace: bool,
         centered: bool,
     ) {
-        let dpi = self.scale_factor;
-        let inset = 11.0 * scale;
-        let spec = ChromeLineSpec {
-            text,
-            left: rect.x + inset,
-            top: rect.y + (rect.height - size * 1.4 * scale) * 0.5,
-            max_w: (rect.width - 2.0 * inset).max(1.0),
-            bounds: rect,
-            font_size_logical: size * scale / dpi,
-            line_height_logical: size * 1.4 * scale / dpi,
-            color,
-            bold: false,
-        };
+        let spec = self.settings_line_spec(scale, text, rect, size, color);
         if monospace {
             if let Some(item) = self.build_chrome_text_in_family(
                 spec,
@@ -211,9 +222,10 @@ impl TextRenderer {
         } else {
             0.
         };
-        self.settings_line(
+        let title = dialog.heading();
+        let mut heading = self.settings_line_spec(
             scale,
-            &dialog.heading(),
+            &title,
             Rect {
                 x: section_left + status_inset,
                 width: section.right() - section_left - count_width - status_inset,
@@ -229,9 +241,9 @@ impl TextRenderer {
                 Some(_) => theme.text_muted,
                 None => theme.text_primary,
             },
-            false,
-            false,
         );
+        heading.bold = !output && status_level.is_none();
+        self.push_modal_line(heading);
         if !position.is_empty() {
             self.settings_line(
                 scale,

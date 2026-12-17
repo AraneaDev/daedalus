@@ -5,9 +5,15 @@ automation rules and helper lifetimes.
 
 In the browser, open **Agent Board** next to **Terminals** in the Workbench header. On desktop,
 open it from the toolbar or press **Ctrl+Shift+G** (**Cmd+Shift+G** on macOS) from a terminal.
-The board shows one screen for the workspace: who is on the team and what each agent is doing,
-what waits for your decision, the work by stage, and the conversation between the agents and
-you. Details open in a drawer over that screen, so nothing hides behind a tab.
+The board shows one workspace at a time. Start with the area that matches your task.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Set up your first team or add a running terminal | [First run](#first-run) |
+| Review a proposal or answer an agent | [Needs you](#needs-you) |
+| Find out what one agent is doing | [Agent cards](#agent-cards) |
+| See what is queued, running or complete | [Work](#work) |
+| Read a result or send a follow-up | [Conversation](#conversation) |
 
 ## Agent inbox
 
@@ -333,12 +339,15 @@ In the CLI, `agent approval-mode auto-start` switches to direct dispatch and
 
 ![Browser Agent Board first-run panel with the three setup steps](../screenshots/browser-agent-board-first-run.png)
 
-A board with no agents, no team and no work in hand shows one panel under the header: **Set up a
-team for this workspace**, three steps (**1 · Start a team**, **2 · Give it a goal**, **3 ·
-Approve the plan**) with **Start a team** on the first, and **Already have agents running?** with
-**Add an open terminal**. Only live work keeps the panel away: an open proposal or task, an
-agent request, an active goal, a write hold, an agent on a goal plan or a listed team worktree.
-That way leftover work always stays in reach. The panel goes as soon as an agent joins.
+If you already have an agent running in this workspace, choose **Add an open terminal**.
+To start from scratch, follow the three steps in **Set up a team for this workspace**.
+
+1. Choose [**Start a team**](#start-a-team) and select the agents and their roles.
+2. Give the team a goal and wait for the lead to propose a plan.
+3. Open **Review** in **Needs you**. Check the tasks and assignments before approving the revision.
+
+The setup panel disappears when an agent joins. If the board still shows tasks, requests,
+an active plan, a write hold or a team worktree, you can review that work before starting again.
 
 ## Start a team
 

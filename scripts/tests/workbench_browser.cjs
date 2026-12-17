@@ -94,12 +94,17 @@ async function main() {
       await icon.decode();
       return icon.naturalWidth;
     }), 256);
-  await page.getByRole("heading", { name: "No workspaces open", exact: true }).waitFor();
-    const workspace = cli(["workspace", "create", "Browser parity", "--dir", project]);
+    await page.getByRole("heading", { name: "No workspaces open", exact: true }).waitFor();
+    const emptyImage = screenshotPath("browser-empty.png");
+    if (emptyImage) {
+      await page.getByRole("button", { name: "Create workspace", exact: true }).waitFor();
+      await captureScreenshot(page, page, { path: emptyImage });
+    }
+    const workspace = cli(["workspace", "create", "Orbit services", "--dir", project]);
     const shell = "/bin/sh";
     const first = cli(["pane", "spawn", workspace, "--shell", shell]);
     const other = cli(["pane", "spawn", workspace, "--shell", shell]);
-    await page.getByRole("heading", { name: "Browser parity" }).waitFor();
+    await page.getByRole("heading", { name: "Orbit services" }).waitFor();
     await page.getByRole("button", { name: "Agent 2", exact: true }).waitFor();
     assert(!new URL(page.url()).hash);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -110,13 +115,13 @@ async function main() {
     await page.keyboard.press("Enter");
     await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "hidden" });
 
-    const command = "printf '%s\\n' 'daedalus-browser-'42";
+    const command = "printf 'health: %s\\n' ok";
     const input = page.getByRole("textbox", { name: "Interactive terminal" });
     await input.focus();
     await page.keyboard.type(command);
     await page.keyboard.press("Enter");
     try {
-      await page.waitForFunction(() => document.getElementById("screen").textContent.includes("daedalus-browser-42"), null, { timeout: 10000 });
+      await page.waitForFunction(() => document.getElementById("screen").textContent.includes("health: ok"), null, { timeout: 10000 });
     } catch (error) {
       const detail = await page.evaluate(() => {
         const rows = [...document.querySelectorAll("#screen .terminal-row")].map((row) => row.textContent.trimEnd()).filter(Boolean);
@@ -127,10 +132,10 @@ async function main() {
     const pane = await page.locator("#pane-id").textContent();
     const remaining = pane === first ? other : first;
     await page.getByRole("button", { name: "Find", exact: true }).click();
-    await page.getByLabel("Find terminal text").fill("daedalus-browser-42");
+    await page.getByLabel("Find terminal text").fill("health: ok");
     await page.getByRole("button", { name: "Search terminal" }).click();
     await page.getByText(/match(?:es)? · rows?/).waitFor();
-    assert.equal(rpc({ action: "terminal.search", pane_id: pane, query: "daedalus-browser-42", case_sensitive: false }).matches.length, 1);
+    assert.equal(rpc({ action: "terminal.search", pane_id: pane, query: "health: ok", case_sensitive: false }).matches.length, 1);
 
     for (const width of [320, 360, 420, 421, 780, 781, 1024, 1440, 1920]) {
       await page.setViewportSize({ width, height: 900 });
@@ -507,18 +512,21 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await participantTasks.click();
   await board.getByText("Showing tasks for browser-worker", { exact: true }).waitFor();
   const review = taskReview("Check terminal output");
+  // A board refresh can replace a row between resolving its button and evaluating it.
+  // Match the exact task and keyboard focus in the same DOM query.
+  const focusedReview = review.and(page.locator(":focus"));
   await review.click();
   await details.getByText("Check terminal output", { exact: true }).waitFor();
   await details.getByText(completion, { exact: true }).waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await control("Close", details).click();
   await details.waitFor({ state: "hidden" });
-  assert(await review.evaluate((button) => button === document.activeElement));
+  await focusedReview.waitFor();
   await review.press("Enter");
   await details.waitFor();
   await page.keyboard.press("Escape");
   await details.waitFor({ state: "hidden" });
-  assert(await review.evaluate((button) => button === document.activeElement));
+  await focusedReview.waitFor();
 
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const goal of ["Check terminal output", "Check browser parity"]) {

@@ -41,8 +41,8 @@ Download the installer for your machine from
 | macOS, Apple Silicon or Intel | `*-arm64.pkg` or `*-x86_64.pkg` | Open the package, follow Installer, then open **Daedalus** from Applications. CLI tools are linked in `/usr/local/bin`. |
 | Windows, x64 | `.msi` | Open the setup wizard, choose **Install**, then launch **Daedalus** from Start. Open a new terminal to use the CLI. |
 
-Portable archives are also available for Linux x86-64, Apple Silicon and Windows x64.
-On Ubuntu 24.04, use the Debian package.
+Portable archives are also available for Linux x86-64 and ARM64, Apple Silicon and
+Windows x64. On Ubuntu 24.04, use the Debian package for your architecture.
 
 Packages include the UI, daemon and control CLI. The macOS and Windows installers are unsigned. Each
 asset has a sibling SHA-256 checksum. Compare the downloaded file with its checksum using
@@ -52,8 +52,10 @@ asset has a sibling SHA-256 checksum. Compare the downloaded file with its check
 
 Launch **Daedalus** to set up your first workspace. Choose a project folder on the daemon host and
 select **Review setup**. Daedalus reads the repository configuration and suggests commands
-for the coding agent, development server, and tests. Review the commands and choose **Open
-workspace**. Only the agent starts by default. Use **Run tests** when you are ready.
+for the coding agent, development server, and tests. Check which commands have **Start**
+selected. With only the agent selected, choose **Open and start 1 terminal**. The button
+shows the number of terminals you selected. Clear all three options to **Open without
+starting terminals**. Use **Run tests** when you are ready.
 
 ![Browser New workspace dialog with project fields, Recent projects, and Review setup](../screenshots/browser-new-workspace.png)
 
@@ -92,11 +94,25 @@ On desktop, `Enter` in the picker adds an agent and `Shift+Enter` replaces the s
 pane. On either client, **Terminal actions** offers **Replace agent** for the selected Agent.
 
 ![Browser Terminal actions for the selected Agent terminal](../screenshots/browser-terminal-actions.png)
-Choose **Add terminal** from the workspace launch menu to open a one-off Agent, Service, or
-Runner. Select **Default shell**, a built-in or saved preset, or **Custom command**. Shell and
+To open a one-off Agent, Service or Runner, choose **Add terminal** from the desktop
+launch menu or the browser’s workspace rail. Select **Default shell**, a built-in
+or saved preset, or **Custom command**. Shell and
 environment overrides under **Advanced launch options** apply only to that launch.
 Docker and Compose are needed only for container workflows.
 
 ![Browser Add terminal form with the Runner role and a custom command selected](../screenshots/browser-add-terminal.png)
 
-See [workspaces and terminals](workspaces.md) for saved launch presets and Git worktrees.
+## Try your first workflow
+
+1. If your daemon runs on Unix, edit a tracked file in a Git project. Focus a
+   terminal in that checkout and open [Changes](workspaces.md#review-git-changes)
+   to see the unstaged diff. On a Windows daemon, run `git diff` in the shell.
+2. Save your test command as a [Runner preset](workspaces.md#save-launch-presets).
+   Open **Launch → Run saved tests**. You can keep editing while it runs.
+3. If a test fails, open the [failure report](workspaces.md#activity-and-failed-runs)
+   or use [keyboard copy mode](../reference/shortcuts.md#keyboard-copy-mode)
+   to copy the relevant lines from the Runner.
+
+To keep build output separate from review work, [group terminals into
+tasks](workspaces.md#organize-terminals-by-task). You can also [choose what runs
+in each side panel](workspaces.md#choose-what-runs-in-each-side-panel).

@@ -283,9 +283,9 @@ impl TextRenderer {
                             self.push_chrome_line(ChromeLineSpec {
                                 text,
                                 bounds: *rect,
-                                left: rect.x + 12. * s,
+                                left: rect.x + 24. * s,
                                 top: rect.y + offset * s,
-                                max_w: (rect.width - 17. * s).max(1.),
+                                max_w: (rect.width - 29. * s).max(1.),
                                 font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL,
                                 line_height_logical: CHROME_SUB_LINE_HEIGHT_LOGICAL,
                                 color,

@@ -336,35 +336,55 @@ impl TextRenderer {
     }
 
     fn build_empty_pane_text(&mut self, state: &AppState, pane_rect: &PaneRect, theme: &Theme) {
+        let Some((title, hint)) = state.terminal_guidance(pane_rect.role) else {
+            return;
+        };
         let s = self.scale_factor;
-        if let Some((title, hint)) = state.terminal_guidance(pane_rect.role) {
-            let body = pane_rect.viewport;
-            let inset = 8.0 * s;
-            let mut top = body.y + inset;
-            for (text, bold) in [(title, true)]
-                .into_iter()
-                .chain(hint.map(|hint| (hint, false)))
-            {
-                if top + CHROME_LINE_HEIGHT_LOGICAL * s > body.bottom() {
-                    break;
-                }
-                self.push_chrome_line(ChromeLineSpec {
-                    text,
-                    bounds: body,
-                    left: body.x + inset,
-                    top,
-                    max_w: (body.width - 2.0 * inset).max(1.0),
-                    font_size_logical: CHROME_FONT_SIZE_LOGICAL,
-                    line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
-                    color: if bold {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    },
-                    bold,
-                });
-                top += CHROME_LINE_HEIGHT_LOGICAL * s;
+        let body = pane_rect.viewport;
+        let line = CHROME_LINE_HEIGHT_LOGICAL * s;
+        let start = self.chrome_items.len();
+        let mut height = 0.;
+        let mut width = 0_f32;
+        for (text, bold) in [(title, true)]
+            .into_iter()
+            .chain(hint.map(|hint| (hint, false)))
+        {
+            let remaining = body.height - height;
+            if remaining < line {
+                break;
             }
+            let spec = ChromeLineSpec {
+                text,
+                bounds: Rect::new(body.x, body.y + height, body.width, remaining),
+                left: body.x,
+                top: body.y + height,
+                max_w: body.width - 16. * s,
+                font_size_logical: if bold {
+                    CHROME_FONT_SIZE_LOGICAL
+                } else {
+                    CHROME_SUB_FONT_SIZE_LOGICAL
+                },
+                line_height_logical: CHROME_LINE_HEIGHT_LOGICAL,
+                color: if bold {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                },
+                bold,
+            };
+            if let Some(mut item) = self.build_chrome_text(spec, ChromeText::WRAP_TRIMMED) {
+                for run in item.buffer.layout_runs() {
+                    width = width.max(run.line_w);
+                    height += line;
+                }
+                item.bounds = super::rect_to_bounds(body);
+                self.chrome_items.push(item);
+            }
+        }
+        // Center the block as a unit so wrapped recovery steps keep a shared left edge.
+        for item in &mut self.chrome_items[start..] {
+            item.left += ((body.width - width) * 0.5).round();
+            item.top += ((body.height - height) * 0.5).round();
         }
     }
 }
@@ -572,6 +592,50 @@ mod tests {
                 Some("Last known · 1 listening port · 1 container")
             );
             assert_eq!(compact_service_summary(0, 0, connection), None);
+        }
+    }
+
+    #[test]
+    fn empty_pane_centers_guidance_and_wraps_it_in_a_narrow_split() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            1200,
+            800,
+            1.,
+            14.,
+            None,
+        );
+        let (mut state, mut layout) = make_state_with_agent_row();
+        state.set_workspaces(Vec::new());
+        let pane = layout
+            .panes
+            .iter_mut()
+            .find(|pane| pane.role == state.focused_role)
+            .unwrap();
+        for width in [140., 800.] {
+            pane.viewport = Rect::new(100., 90., width, 300.);
+            renderer.chrome_items.clear();
+            renderer.build_empty_pane_text(&state, pane, &Theme::dark());
+            let items = &renderer.chrome_items;
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].left, items[1].left);
+            let rows = items[1].buffer.layout_runs().count();
+            assert_eq!(rows > 1, width < 200.);
+            let bottom = items[1].top + rows as f32 * CHROME_LINE_HEIGHT_LOGICAL;
+            assert!(
+                (items[0].top - pane.viewport.y - (pane.viewport.bottom() - bottom)).abs() <= 1.
+            );
+            for item in items {
+                assert!(item.left > pane.viewport.x);
+                assert!(
+                    item.buffer
+                        .layout_runs()
+                        .all(|run| item.left + run.line_w <= pane.viewport.right())
+                );
+            }
         }
     }
 

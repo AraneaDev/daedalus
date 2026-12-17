@@ -1395,10 +1395,8 @@ pub(crate) mod tests {
         };
         let underline_is_visible = |state: &AppState| {
             let (quads, base) = collect_quads(state, &layout, &theme, width, height, 1., (8., 19.));
-            quads[base as usize..].iter().any(|quad| {
-                quad.rect == [diagnostics.x + 10., diagnostics.bottom() - 4., 12., 1.]
-                    && quad.color == theme.text_muted.to_array()
-            })
+            // Keyboard focus spans the label as well as the icon, like the other fields.
+            has_focus_underline(&quads[base as usize..], diagnostics, &theme)
         };
         assert!(matches!(
             state.settings.click(x, y, width, height, 1.),

@@ -251,9 +251,9 @@ function renderWorkspaceEmptyState(kind) {
   empty.dataset.kind = kind;
   empty.hidden = kind === "ready";
   const states = {
-    workspace: ["No workspaces open", "Choose Workspaces → + Workspace.", "empty-create-workspace"],
-    emptyTask: ["No visible terminals", "Use Organize to move or restore a terminal, or select Shell to open one here."],
-    terminal: ["No terminals open", "Choose Launch to start a session.", "empty-launch"],
+    workspace: ["No workspaces open", "Choose a project folder to set up your first terminal.", "empty-create-workspace"],
+    emptyTask: ["No visible terminals", "Move a terminal into this task, restore a parked terminal or choose Shell to start a new one.", "empty-organize"],
+    terminal: ["No terminals open", "Start a session or review saved terminals in Recovery.", "empty-launch"],
     unavailable: ["Workspaces are unavailable", "Check that the daemon is running, then retry.", "empty-retry"],
   };
   const [heading, hint, action] = states[kind] ?? [];

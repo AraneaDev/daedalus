@@ -1,8 +1,7 @@
 # Keyboard shortcuts
 
-![Browser command palette showing searchable workspace and terminal commands](../screenshots/browser-command-palette.png)
-
-These shortcuts are for the desktop app. On macOS, use `Cmd+Shift+letter` for shortcuts
+These are the desktop defaults. See the [browser workbench](../guide/browser.md)
+for browser controls. On macOS, use `Cmd+Shift+letter` for shortcuts
 shown as `Ctrl+Shift+letter`. Workspace switching with `Ctrl+Tab` and `Ctrl+Shift+Tab`,
 and moving a project with `Ctrl+Shift+PageUp` and `Ctrl+Shift+PageDown`, use the physical
 Ctrl key on macOS.
@@ -14,6 +13,10 @@ the focused shell or terminal program needs that key.
 |----------|--------|
 | `Alt+1` / `Alt+2` / `Alt+3` | Focus the agent, service or runner terminal. Repeat to cycle through terminals of the same role. |
 | `Ctrl+Shift+H/J/K/L` | Directional focus across panes |
+| `Ctrl+Alt+Shift+H/J/K/L` | Swap with the pane to the left, below, above or right. Use Cmd+Option+Shift on macOS. |
+| `F6`, then arrows | Focus a [task divider](../guide/workspaces.md#navigate-and-resize-task-panes) and resize the split. Home and End go to the limits. |
+| `Alt+Shift+Left/Right` | [Move the selected task tab](../guide/workspaces.md#reorder-task-tabs-and-workspaces). The order is shared with other viewers. |
+| `Alt+Shift+Up/Down` | Move the active workspace within its repository group for this session. |
 | `Ctrl+Shift+Z` | Switch between Focus terminal and Split terminals |
 | `Ctrl+Shift+B` | Toggle workspace sidebar |
 | `Ctrl+Shift+G` | Toggle the agent board. Escape returns keyboard focus to the terminal. |
@@ -23,7 +26,7 @@ the focused shell or terminal program needs that key.
 | `Ctrl+Shift+O` | Stop the active workspace: stop its terminals and run `docker compose stop`, keeping its containers and volumes. When the workspace is stopped, or none of its terminals is running, run `docker compose start` and relaunch its saved terminals. |
 | `Ctrl+Shift+U` | Open Launch or stop sessions |
 | `Ctrl+Shift+P` | Open/close Agent preset picker (`agy`, `claude`, `codex`, `shell`) |
-| `Ctrl+Shift+X` | Close the focused terminal and stop its process. You can also click × on the selected terminal tab. |
+| `Ctrl+Shift+X` | Ask to close the focused terminal and stop its process. When an image preview is selected, close just the preview. |
 | `Ctrl+Shift+W` | Open/close New Git Worktree modal |
 | `Ctrl+K` (`Cmd+K` on macOS) | Search workbench commands. Type to filter, use ↑/↓ to choose, and press Enter to run. |
 | `Ctrl+Shift+A` | Open workspace action palette |
@@ -33,6 +36,7 @@ the focused shell or terminal program needs that key.
 | `Ctrl+Shift+Y` | Browse the Since you left recap. Use Up or Down to select a pane event and Enter to open its terminal. |
 | `Ctrl+Shift+E` | Forward latest `Runner` failure trace to `Agent` (bracketed paste) |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy selected terminal text or paste from the clipboard. |
+| `Ctrl+Shift+Space` | Enter [keyboard copy mode](#keyboard-copy-mode) to select across scrollback. Esc resumes terminal input. |
 | `Ctrl+C` / `Ctrl+V` (Windows) | Copy selected terminal text or paste from the clipboard. |
 | `Ctrl+.` (Windows) | Send an interrupt to the focused terminal. |
 | `Shift+Arrow` | Send a modified arrow key to the focused terminal. |

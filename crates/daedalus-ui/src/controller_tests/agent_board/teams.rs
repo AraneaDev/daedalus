@@ -657,6 +657,18 @@ fn the_dialog_reopens_on_the_last_shape_used() {
 fn an_empty_workspace_shows_the_first_run_panel_with_start_a_team_highlighted() {
     let (w, _) = empty_board("First run");
     let board = rendered_board(&w);
+    let panel = board
+        .items
+        .iter()
+        .find(|item| item.appearance == Appearance::Card)
+        .unwrap()
+        .rect;
+    assert!((panel.x - (board.bounds.right() - panel.right())).abs() < 1.);
+    assert!(panel.height < board.bounds.height);
+    let view = board.work_scroll.as_ref().unwrap();
+    assert_eq!(view.max_offset, 0.);
+    assert!(panel.contains(view.viewport.x, view.viewport.y));
+    assert!(panel.contains(view.viewport.right(), view.viewport.bottom()));
     for label in [
         board_copy::FIRST_RUN_TITLE.to_string(),
         board_copy::FIRST_RUN_BODY.to_string(),

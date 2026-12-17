@@ -5,7 +5,7 @@ title: Daedalus
 hero:
   name: Daedalus
   text: A workspace for each Git branch
-  tagline: Run agents, services, and tests in isolated Git worktrees. Reconnect from the desktop or browser.
+  tagline: Run agents, services and tests side by side. Switch worktrees and return to the same running terminals from your desktop or browser.
   actions:
     - theme: brand
       text: Get started
@@ -15,15 +15,11 @@ hero:
       link: https://github.com/AraneaDev/daedalus/releases/latest
 ---
 
-![Daedalus desktop with a Git diff, service output and test results alongside the agent](./screenshots/desktop-workbench.png)
-
-One workspace keeps a branch, its agent, services and test results together.
-
-## Open a branch without disturbing your current work
+## Open your first workspace
 
 1. [Install Daedalus](./guide/getting-started.md) and choose a project directory on the daemon host.
-2. Select **Review setup** and check the suggested commands. When you open the workspace,
-   only the agent starts by default.
+2. Select **Review setup** and check the suggested commands. Leave only the agent selected
+   and choose **Open and start 1 terminal**.
 3. Choose **Run tests** when you want to check the branch. Use **Split terminals** to
    watch the test output alongside the agent.
 
@@ -37,9 +33,15 @@ From an existing repository, open a workspace with a shell as the agent.
 daedalus-ui --dir . --agent shell
 ```
 
-- [Workspaces and terminals](./guide/workspaces.md) explains how to set up a separate Git
-  worktree for another branch.
-- [Agent coordination](./guide/agent-coordination.md) shows how to assign tasks and review
-  approvals on the Agent Board.
-- [Browser workbench](./guide/browser.md) explains how to reconnect to the daemon and pick
-  up running terminals.
+## Pick up a running task
+
+- **Find a terminal.** Open [Organize](./guide/workspaces.md#organize-terminals-by-task), search by
+  name and select **Peek** to read its latest output without switching panes.
+- **Review a change.** In the browser, open
+  [Files → Changes](./guide/workspaces.md#review-git-changes) and select a file to see the diff.
+- **Check on a team.** Open the [Agent Board](./guide/agent-coordination.md) to review requests,
+  assign tasks and follow progress across worktrees.
+- **Reconnect.** Use the [browser workbench](./guide/browser.md) to return to a running workspace on
+  the same daemon.
+
+![Agent Board showing the team, current tasks and recent activity](./screenshots/agent-coordination.png)
