@@ -24,6 +24,25 @@ fn reconcile_focus(board: Option<&BoardLayout>, requested: Action) -> Action {
         .unwrap_or(requested)
 }
 
+fn board_cursor_move(key: &Key) -> Option<SearchMove> {
+    match key {
+        Key::Named(NamedKey::ArrowLeft) => Some(SearchMove::Left),
+        Key::Named(NamedKey::ArrowRight) => Some(SearchMove::Right),
+        Key::Named(NamedKey::Home) => Some(SearchMove::Home),
+        Key::Named(NamedKey::End) => Some(SearchMove::End),
+        _ => None,
+    }
+}
+
+/// Whether focus should move in reverse for a traversal key.
+fn board_focus_direction(key: &Key, shift: bool) -> Option<bool> {
+    match key {
+        Key::Named(NamedKey::ArrowUp) => Some(true),
+        Key::Named(NamedKey::Tab | NamedKey::ArrowDown) => Some(shift),
+        _ => None,
+    }
+}
+
 impl DaedalusApp {
     pub(crate) fn agent_board_key(&mut self, key: &Key, text: Option<&str>, repeat: bool) -> bool {
         let shortcut = (self.modifiers.control_key() || self.modifiers.super_key())
@@ -111,20 +130,6 @@ impl DaedalusApp {
                 }
                 Key::Named(NamedKey::Backspace) if !primary => editor.backspace(field),
                 Key::Named(NamedKey::Delete) if !primary => editor.delete(field),
-                Key::Named(
-                    direction @ (NamedKey::ArrowLeft
-                    | NamedKey::ArrowRight
-                    | NamedKey::Home
-                    | NamedKey::End),
-                ) if !self.modifiers.alt_key() => {
-                    let movement = match direction {
-                        NamedKey::ArrowLeft => SearchMove::Left,
-                        NamedKey::ArrowRight => SearchMove::Right,
-                        NamedKey::Home => SearchMove::Home,
-                        _ => SearchMove::End,
-                    };
-                    editor.move_cursor(field, movement, self.modifiers.shift_key(), primary);
-                }
                 Key::Named(NamedKey::Enter) if repeat => {}
                 Key::Named(NamedKey::Enter)
                     if field.is_multiline()
@@ -140,19 +145,22 @@ impl DaedalusApp {
                 {
                     editor.scroll_lines(field, *direction == NamedKey::PageUp);
                 }
-                Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
-                    self.move_agent_board_focus(
-                        board,
-                        current.clone(),
-                        self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp),
-                    );
-                }
-                _ if !primary && !self.modifiers.alt_key() => {
-                    if let Some(text) = text.or_else(|| key.to_text()) {
+                _ => {
+                    if !self.modifiers.alt_key()
+                        && let Some(movement) = board_cursor_move(key)
+                    {
+                        editor.move_cursor(field, movement, self.modifiers.shift_key(), primary);
+                    } else if let Some(reverse) =
+                        board_focus_direction(key, self.modifiers.shift_key())
+                    {
+                        self.move_agent_board_focus(board, current.clone(), reverse);
+                    } else if !primary
+                        && !self.modifiers.alt_key()
+                        && let Some(text) = text.or_else(|| key.to_text())
+                    {
                         self.agent_board_text(text);
                     }
                 }
-                _ => {}
             }
             self.request_redraw();
             return true;
@@ -197,20 +205,6 @@ impl DaedalusApp {
             }
             Key::Named(NamedKey::Backspace) if !primary => panel.compose_backspace(which),
             Key::Named(NamedKey::Delete) if !primary => panel.compose_delete(which),
-            Key::Named(
-                direction @ (NamedKey::ArrowLeft
-                | NamedKey::ArrowRight
-                | NamedKey::Home
-                | NamedKey::End),
-            ) if !self.modifiers.alt_key() => {
-                let movement = match direction {
-                    NamedKey::ArrowLeft => SearchMove::Left,
-                    NamedKey::ArrowRight => SearchMove::Right,
-                    NamedKey::Home => SearchMove::Home,
-                    _ => SearchMove::End,
-                };
-                panel.compose_move(which, movement, self.modifiers.shift_key());
-            }
             Key::Named(NamedKey::Enter) if repeat => {}
             Key::Named(NamedKey::Enter) => self.activate_agent_board(match which {
                 ComposeBox::Conversation => Action::SendConversation,
@@ -227,19 +221,21 @@ impl DaedalusApp {
                 ComposeBox::Team(_) => return,
                 ComposeBox::Decline => Action::AgentRequest(RequestAction::SendDecline),
             }),
-            Key::Named(NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown) => {
-                self.move_agent_board_focus(
-                    board,
-                    which.field(),
-                    self.modifiers.shift_key() || *key == Key::Named(NamedKey::ArrowUp),
-                );
-            }
-            _ if !primary && !self.modifiers.alt_key() => {
-                if let Some(text) = text.or_else(|| key.to_text()) {
+            _ => {
+                if !self.modifiers.alt_key()
+                    && let Some(movement) = board_cursor_move(key)
+                {
+                    panel.compose_move(which, movement, self.modifiers.shift_key());
+                } else if let Some(reverse) = board_focus_direction(key, self.modifiers.shift_key())
+                {
+                    self.move_agent_board_focus(board, which.field(), reverse);
+                } else if !primary
+                    && !self.modifiers.alt_key()
+                    && let Some(text) = text.or_else(|| key.to_text())
+                {
                     self.agent_board_text(text);
                 }
             }
-            _ => {}
         }
         self.request_redraw();
     }
