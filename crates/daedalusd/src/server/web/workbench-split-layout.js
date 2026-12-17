@@ -1,3 +1,4 @@
+import { workspaceCache } from "./workbench-session.js";
 import { displayLabel } from "./workbench-labels.js";
 import { releaseTerminalImages } from "./workbench-terminal-render.js";
 import { mergeTerminalGrid } from "./workbench-terminal-state.js";
@@ -18,7 +19,7 @@ const splitHolder = byId("terminal-layout");
 const splitHandles = [byId("terminal-divider"), byId("terminal-row-divider")];
 const splitRoles = ["agent", "service", "runner"];
 const sideNames = { service: "Upper panel", runner: "Lower panel" };
-const splitSelections = new Map();
+const splitSelections = workspaceCache();
 let sharedLayout;
 
 function startSplitLayout(settings) {

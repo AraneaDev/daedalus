@@ -1,3 +1,4 @@
+import { workspaceCache } from "./workbench-session.js";
 import { peekTarget } from "./workbench-terminal-links.js";
 import { personal } from "./workbench-personalization.js";
 import { button, byId, cycleNavigation, on, reorderControls, storageGet } from "./workbench-ui.js";
@@ -92,7 +93,7 @@ export function createTerminalTasks({
     },
   });
   // Watches belong to this page and daemon, across workspace switches.
-  const watches = new Map();
+  const watches = workspaceCache();
   let watchEpoch;
   let view;
   let catalog;
@@ -156,8 +157,8 @@ export function createTerminalTasks({
       watchEpoch = session.daemonEpoch;
       watches.clear();
     }
-    if (!watches.has(session.workspaceId)) watches.set(session.workspaceId, new Map());
-    view = { hidden: watches.get(session.workspaceId), id: session.workspaceId, generation: session.workspaceGeneration, epoch: session.daemonEpoch,
+    const hidden = watches.getOrCreate(session.workspaceId, () => new Map());
+    view = { hidden, id: session.workspaceId, generation: session.workspaceGeneration, epoch: session.daemonEpoch,
       tab: "", focus: new Map(), zoom: new Set(), lastRead: 0 };
   }
   document.addEventListener("workbench:workspace-pending", reset);

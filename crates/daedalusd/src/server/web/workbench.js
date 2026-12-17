@@ -15,7 +15,7 @@ import {
   distinctWorkspacePath, statusScopePrefix, workspaceCheckLabel, workspaceChecks, workspaceLabel, workspaceRunner, workspaceToolRows,
 } from "./workbench-workspace-rail-model.js";
 import { createPickers } from "./workbench-pickers.js";
-import { createSession } from "./workbench-session.js";
+import { createSession, publishWorkspaceList } from "./workbench-session.js";
 import { createReview } from "./workbench-review.js";
 import { startImageUpload } from "./workbench-image-upload.js";
 import { createImagePreview, imageTabId } from "./workbench-image-preview.js";
@@ -368,6 +368,7 @@ async function loadWorkspace(read, { recoveryEpoch, background } = {}) {
   const snapshot = background && selected && selected.id === session.activeWorkspace?.id &&
     list.epoch && list.epoch === activeWorkspaceEpoch ? selected : null;
   workspacePublishedSequence = read.sequence;
+  publishWorkspaceList(entries);
   session.moveDestinations = entries;
   renderWorkspaces(entries, next);
   const state = next && !snapshot ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;

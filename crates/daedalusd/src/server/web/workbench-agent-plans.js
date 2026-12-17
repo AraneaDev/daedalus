@@ -1,3 +1,4 @@
+import { workspaceCache } from "./workbench-session.js";
 import { renderFirstRun } from "./workbench-agent-first-run.js";
 import { openStartDialog } from "./workbench-agent-team.js";
 import { MODES } from "./workbench-agent-team-model.js";
@@ -34,11 +35,10 @@ const planTaskStatus = {
   waiting_on_prerequisites: "Waiting on prerequisites", waiting_for_assignee: "Waiting for assignee",
   waiting_for_writer: "Waiting for writer", done: "Done", cancelled: "Cancelled",
 };
-const planSelections = new Map();
+const planSelections = workspaceCache();
 
 function planSelection(workspace) {
-  if (!planSelections.has(workspace)) planSelections.set(workspace, {});
-  return planSelections.get(workspace);
+  return planSelections.getOrCreate(workspace, () => ({}));
 }
 
 function renderPlanSurfaces(view) {

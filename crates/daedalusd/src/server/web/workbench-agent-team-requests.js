@@ -1,3 +1,4 @@
+import { workspaceCache } from "./workbench-session.js";
 import { BUILTIN_SHAPES, FIRST_SHAPE, dialogLabels as labels } from "./workbench-agent-team-model.js";
 
 // The entry point supplies the workbench transport before the board starts polling.
@@ -23,11 +24,11 @@ async function teamRequest(action, fields) {
 // What is on its way per workspace, kept apart from the board view so leaving the board and
 // coming back never sends a second start: the start or retry, the agent requests it answers,
 // a start's outcomes that arrived while the dialog was closed, a stop, and whether a team runs.
-const flights = new Map();
+const flights = workspaceCache((entry) => entry.start || entry.stop || entry.answering.size);
 function flight(workspace) {
-  let entry = flights.get(workspace);
-  if (!entry) flights.set(workspace, entry = { start: null, answering: new Set(), result: null, stop: false, team: null });
-  return entry;
+  return flights.getOrCreate(workspace, () => ({
+    start: null, answering: new Set(), result: null, stop: false, team: null,
+  }));
 }
 // Whether an agent request is being answered, from its row or a dialog.
 const answeringRequest = (workspace, request) => flight(workspace).answering.has(request);

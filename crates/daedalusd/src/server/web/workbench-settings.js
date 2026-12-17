@@ -1,3 +1,4 @@
+import { workspaceCache } from "./workbench-session.js";
 import { syncBrowserPreferences } from "./workbench-browser-preferences.js";
 import { startDiagnostics } from "./workbench-diagnostics.js";
 import { stringifyWorkbenchJson } from "./workbench-json.js";
@@ -13,7 +14,7 @@ import {
   terminalSize,
 } from "./workbench.js";
 
-const sharedStates = new Map();
+const sharedStates = workspaceCache();
 const browserSettings = {
   workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0,
   launch: null, showAllAssignments: true,
@@ -30,7 +31,7 @@ function cachedSettingsState(workspace) {
 function recordSettings(workspace, state) {
   const previous = sharedStates.get(workspace);
   if ((previous?.revision ?? -1) > state.revision) return;
-  sharedStates.set(workspace, state);
+  if (!sharedStates.set(workspace, state)) return;
   if (workspace !== session.workspaceId) return;
   if (previous && previous.revision !== state.revision) {
     const widgets = new Map(state.document.widgets.map((widget) => [widget.id, widget]));
