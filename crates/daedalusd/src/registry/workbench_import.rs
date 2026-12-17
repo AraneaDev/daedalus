@@ -33,14 +33,7 @@ impl Registry {
             WorkspaceImportSource::Repo => {
                 read_workspace_path(&root_dir.join(SHARED_WORKSPACE_FILE)).await?
             }
-            WorkspaceImportSource::Text(text) if !linked => {
-                parse_workspace(&text).map_err(document_error)?
-            }
-            WorkspaceImportSource::Text(_) => {
-                return Err(ProtoError::InvalidRequest(
-                    "A linked workspace must be imported from the repo".into(),
-                ));
-            }
+            WorkspaceImportSource::Text(text) => parse_import_text(&text, linked)?,
         };
         Ok(WorkspaceCreationPreview {
             root_dir,
@@ -135,14 +128,7 @@ impl Registry {
         let state = self.workbench(id).await?;
         let incoming = match source {
             WorkspaceImportSource::Repo => self.read_repo_workbench(id).await?,
-            WorkspaceImportSource::Text(text) if !linked => {
-                parse_workspace(&text).map_err(document_error)?
-            }
-            WorkspaceImportSource::Text(_) => {
-                return Err(ProtoError::InvalidRequest(
-                    "A linked workspace must be imported from the repo".into(),
-                ));
-            }
+            WorkspaceImportSource::Text(text) => parse_import_text(&text, linked)?,
         };
         import_preview(id, state, incoming, linked, &BTreeMap::new())
     }
@@ -248,6 +234,15 @@ impl Registry {
             .root_dir
             .join(SHARED_WORKSPACE_FILE))
     }
+}
+
+fn parse_import_text(text: &str, linked: bool) -> Result<WorkspaceDocument, ProtoError> {
+    if linked {
+        return Err(ProtoError::InvalidRequest(
+            "A linked workspace must be imported from the repo".into(),
+        ));
+    }
+    parse_workspace(text).map_err(document_error)
 }
 
 async fn read_workspace_path(path: &Path) -> Result<WorkspaceDocument, ProtoError> {

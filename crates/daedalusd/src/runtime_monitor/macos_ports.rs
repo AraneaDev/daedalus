@@ -1,13 +1,13 @@
+use super::LocalPortMap;
 use crate::process::inventory::descendant_pids_including_roots;
-use daedalus_proto::{PortMapping, PortSource};
+use daedalus_proto::PortMapping;
 use libproc::libproc::bsd_info::BSDInfo;
 use libproc::libproc::file_info::{ListFDs, ProcFDType, pidfdinfo};
 use libproc::libproc::net_info::{SocketFDInfo, SocketInfoKind, TcpSIState};
 use libproc::libproc::proc_pid::{listpidinfo, name, pidinfo};
-use std::collections::BTreeMap;
 
 pub fn discover_local_ports_for_roots(roots: &[u32]) -> Vec<PortMapping> {
-    let mut by_port = BTreeMap::new();
+    let mut by_port = LocalPortMap::default();
     let mut pids: Vec<_> = descendant_pids_including_roots(roots).into_iter().collect();
     pids.sort_unstable();
     for pid in pids {
@@ -39,20 +39,9 @@ pub fn discover_local_ports_for_roots(roots: &[u32]) -> Vec<PortMapping> {
             let port = u16::from_be(tcp.tcpsi_ini.insi_lport as u16);
             if port != 0 && matches!(TcpSIState::from(tcp.tcpsi_state), TcpSIState::Listen) {
                 let label = service.get_or_insert_with(|| name(pid).ok());
-                let existing = by_port.entry(port).or_insert(None);
-                if existing.is_none() {
-                    existing.clone_from(label);
-                }
+                by_port.record(port, label.as_deref());
             }
         }
     }
-    by_port
-        .into_iter()
-        .map(|(host_port, service)| PortMapping {
-            host_port,
-            container_port: None,
-            service,
-            source: PortSource::LocalProcess,
-        })
-        .collect()
+    by_port.into_mappings()
 }
