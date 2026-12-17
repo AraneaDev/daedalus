@@ -339,6 +339,20 @@ function drawTree(holder, tree) {
   }
 }
 
+function selectVisibleSplitPanes(panes, task, tree, paneId) {
+  if (!task || tree || panes.length <= 3) return panes;
+  const selected = panes.find(([pane]) => pane.id === paneId);
+  const visible = panes.slice(0, 3);
+  if (selected && !visible.includes(selected)) visible[2] = selected;
+  return visible;
+}
+
+function projectSplitSlotIds(slots) {
+  const original = [...slots];
+  slots.clear();
+  for (const [id, slot] of original) slots.set(terminalTasks.projectPane(id), slot);
+}
+
 function renderSplitLayout() {
   const holder = splitHolder;
   const paneArea = byId("split-terminals");
@@ -346,13 +360,9 @@ function renderSplitLayout() {
   const focus = captureSplitFocus(paneArea);
   const state = sharedLayout.cachedSettingsState(session.workspaceId);
   const task = terminalTasks.active();
-  let panes = terminalTasks.visible(labeledPanes(session.activeWorkspace?.panes ?? []));
+  const candidates = terminalTasks.visible(labeledPanes(session.activeWorkspace?.panes ?? []));
   const tree = terminalTasks.visibleTree();
-  if (task && !tree && panes.length > 3) {
-    const selected = panes.find((entry) => entry[0].id === session.paneId);
-    panes = panes.slice(0, 3);
-    if (selected && !panes.includes(selected)) panes[2] = selected;
-  }
+  const panes = selectVisibleSplitPanes(candidates, task, tree, session.paneId);
   const livePane = panes.find(([pane]) => pane.id === session.paneId)?.[0];
   const liveRole = livePane?.role;
   const selected = splitSelections.get(session.workspaceId) ?? { defaults: {} };
@@ -396,11 +406,7 @@ function renderSplitLayout() {
     ? { slots: new Map(panes.map(([pane], index) => [pane.id, splitRoles[index] ?? "task-" + index])), missing: {} }
     : resolveSplitSlots(panes.map(([pane, label]) => [terminalTasks.placement(pane), label]),
         terminalTasks.placement(livePane), selected, state.document);
-  if (!task) {
-    const original = [...slots];
-    slots.clear();
-    for (const [id, slot] of original) slots.set(terminalTasks.projectPane(id), slot);
-  }
+  if (!task) projectSplitSlotIds(slots);
   const liveSlot = slots.get(livePane.id);
   holder.dataset.activeSlot = liveSlot;
   const passive = panes.filter(([pane]) => pane.id !== session.paneId);
