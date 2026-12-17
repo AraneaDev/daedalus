@@ -3,7 +3,7 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { poll, start, userWorkspace } = require("./fixture.cjs");
 
-test("Workspace settings waits for the initial workspace before offering Launch presets", async (t) => {
+async function holdInitialWorkspace(t) {
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   t.after(release);
@@ -11,6 +11,48 @@ test("Workspace settings waits for the initial workspace before offering Launch 
     state.beforeWorkspaceState = () => held;
   });
   await poll(() => calls.some(({ request }) => request.action === "workspace.state"));
+  return { page, release };
+}
+
+test("Sharing waits for the initial workspace before choosing its import and export target", async (t) => {
+  const { page, release } = await holdInitialWorkspace(t);
+  await page.locator("#open-sharing").press("Enter");
+  assert(!await page.locator("#settings").isVisible());
+  release();
+  await page.locator("#sharing-heading:focus").waitFor();
+  assert.equal(await page.locator("#sharing-target").inputValue(), "current");
+  assert(await page.locator("#export-workspace").isEnabled());
+  assert((await page.locator("#sharing-export-workspace").textContent()).includes(userWorkspace.name));
+  await page.keyboard.press("Escape");
+  await page.locator("#open-sharing:focus").waitFor();
+});
+
+test("Diagnostics from the palette supersedes an earlier settings request during startup", async (t) => {
+  const { page, release } = await holdInitialWorkspace(t);
+  await page.locator("#open-settings").press("Enter");
+  await page.locator("#open-commands").press("Enter");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("searchbox", { name: "Search commands" }).fill("Diagnostics");
+  await palette.getByRole("button", { name: "Diagnostics", exact: true }).press("Enter");
+  assert(!await page.locator("#settings").isVisible());
+  release();
+  await page.getByText("Workbench revision · 12", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#open-commands:focus").waitFor();
+});
+
+test("a deferred Sharing request leaves a newer dialog open", async (t) => {
+  const { page, release } = await holdInitialWorkspace(t);
+  await page.locator("#open-sharing").press("Enter");
+  await page.locator("#open-commands").press("Enter");
+  release();
+  await page.locator('#workspaces[aria-busy="false"]').waitFor();
+  assert(await page.getByRole("dialog", { name: "Command palette" }).isVisible());
+  assert(!await page.locator("#settings").isVisible());
+});
+
+test("Workspace settings waits for the initial workspace before offering Launch presets", async (t) => {
+  const { page, release } = await holdInitialWorkspace(t);
   const open = page.getByRole("button", { name: "Workspace settings", exact: true });
   await open.press("Enter");
   const settings = page.getByRole("dialog", { name: "Workspace settings" });

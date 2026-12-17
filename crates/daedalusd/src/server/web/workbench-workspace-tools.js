@@ -49,11 +49,11 @@ export function createWorkspaceTools({
     }
   }
 
-  function showDiagnostics() {
-    void features().settings.showSettings("diagnostics", byId("workspace-menu").open ? "workspace-menu" : undefined);
+  function showDiagnostics(opener) {
+    void features().settings.showSettings("diagnostics", opener);
   }
 
-  on("workspace-diagnostics", "click", showDiagnostics);
+  on("workspace-diagnostics", "click", () => showDiagnostics("workspace-menu"));
 
   let worktreeView;
   function showWorktrees(event) {
