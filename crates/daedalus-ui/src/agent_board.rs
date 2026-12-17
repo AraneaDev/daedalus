@@ -38,7 +38,7 @@ pub use model::{
     WorktreeAction, WorktreeRemoval,
 };
 pub use plans::{PlanAction, PlanView};
-pub use requests::{BeginOutcome, Dispatch, RequestFollowup};
+pub use requests::{BeginOutcome, Dispatch, RequestFollowup, SubmittedMessage};
 pub use rows::removable_worktrees;
 use rows::{
     active_plan, board_events, compose_rows, conversation_feed_rows, roster_rows, team_heading_row,

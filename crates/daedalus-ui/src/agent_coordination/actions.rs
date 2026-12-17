@@ -479,7 +479,7 @@ impl DaedalusApp {
         }
         if let Some(request) = panel.thread_request() {
             panel.thread_error = None;
-            self.request_agent_board(request);
+            self.request_message(request, ComposeBox::Thread);
         }
     }
 
@@ -594,7 +594,7 @@ impl DaedalusApp {
             Some(Err(refusal)) => panel.conversation_error = Some(refusal),
             Some(Ok(request)) => {
                 panel.conversation_error = None;
-                self.request_agent_board(request);
+                self.request_message(request, ComposeBox::Conversation);
             }
         }
     }

@@ -203,6 +203,72 @@ fn filter_pick_keeps_focus_on_the_filter() {
     );
 }
 
+fn builder_message() -> Request {
+    Request::Send {
+        from: PERSON.into(),
+        to: "builder-1".into(),
+        text: "OK".into(),
+    }
+}
+
+#[test]
+fn deferred_thread_send_preserves_matching_conversation_draft() {
+    let (mut w, id, board) = crew_board("Matching drafts");
+    w.app
+        .activate_agent_board(Action::SetCompose("@builder-1 OK".into()));
+    w.app
+        .activate_agent_board(Action::OpenDrawer(Drawer::Agent("builder-1".into())));
+    let inbox = board_request(
+        &w,
+        id,
+        Request::Inbox {
+            name: "builder-1".into(),
+            after: 0,
+        },
+    );
+    assert!(matches!(w.command(), UiCommand::AgentTerminalTail { .. }));
+    w.app.activate_agent_board(Action::SetThread("OK".into()));
+    w.app.activate_agent_board(Action::SendThread);
+    assert_eq!(w.app.state.agent_board.deferred, Some(builder_message()));
+    board_reply(&mut w, id, inbox, Ok(board.clone()));
+    let ticket = board_request(&w, id, builder_message());
+    board_reply(&mut w, id, ticket, Ok(board));
+    assert_eq!(w.app.state.agent_board.conversation_draft, "@builder-1 OK");
+    assert!(w.app.state.agent_board.thread_draft.is_empty());
+}
+
+#[test]
+fn editing_a_sent_draft_preserves_both_boxes_even_when_the_payload_matches() {
+    let (mut w, id, board) = crew_board("Edited draft");
+    open_agent_drawer(&mut w, id, "builder-1", board.clone());
+    w.app
+        .activate_agent_board(Action::SetCompose("@builder-1 OK".into()));
+    w.app.activate_agent_board(Action::SetThread("OK".into()));
+    w.app.activate_agent_board(Action::SendThread);
+    let ticket = board_request(&w, id, builder_message());
+    w.app.agent_board_text(" ");
+    board_reply(&mut w, id, ticket, Ok(board));
+    assert_eq!(w.app.state.agent_board.thread_draft, "OK ");
+    assert_eq!(w.app.state.agent_board.conversation_draft, "@builder-1 OK");
+}
+
+#[test]
+fn a_conversation_failure_does_not_move_to_a_matching_thread() {
+    let (mut w, id, board) = crew_board("Matching drafts");
+    open_agent_drawer(&mut w, id, "builder-1", board);
+    w.app.activate_agent_board(Action::SetThread("OK".into()));
+    w.app
+        .activate_agent_board(Action::SetCompose("@builder-1 OK".into()));
+    w.app.activate_agent_board(Action::SendConversation);
+    let ticket = board_request(&w, id, builder_message());
+    board_reply(&mut w, id, ticket, Err("Send failed".into()));
+    assert_eq!(
+        w.app.state.agent_board.error.as_deref(),
+        Some("Send failed")
+    );
+    assert_eq!(w.app.state.agent_board.thread_error, None);
+}
+
 #[test]
 fn failed_thread_send_shows_one_error() {
     let (mut w, id, board) = crew_board("Thread error");

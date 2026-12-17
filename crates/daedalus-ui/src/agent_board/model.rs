@@ -285,6 +285,7 @@ pub struct AgentBoard {
     pub approval_draft: Option<ApprovalDraft>,
     pub pending: Option<Uuid>,
     pub deferred: Option<Request>,
+    pub deferred_message: Option<super::SubmittedMessage>,
     pub refresh_at: Option<Instant>,
     pub error: Option<String>,
     pub notice: Option<(String, bool)>,
@@ -362,6 +363,7 @@ pub struct AgentBoard {
     /// Why the box refused to send, until the draft changes.
     pub conversation_error: Option<String>,
     pub active_request: Option<Request>,
+    pub active_message: Option<super::SubmittedMessage>,
     pub write_view: Option<Option<Details>>,
     pub submitted_editor: Option<Uuid>,
     pub redispatch: Option<Task>,
