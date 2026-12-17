@@ -542,3 +542,45 @@ fn graphics_alternate_exit_reclaims_placements_even_with_immediate_reentry() {
         assert_eq!(vt.snapshot(pane, 3).rows_data[0].images, primary);
     });
 }
+
+#[test]
+fn graphics_erase_uses_the_viewport_top_across_row_id_gaps() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"\x1b[2;1H\x1b_Ga=T,s=1,v=1,r=1,C=1;/wAA/w==\x1b\\");
+        vt.feed(b"\x1b[?1049h\x1b[?1049l\n\n");
+        assert_eq!(vt.snapshot(pane, 0).rows_data[0].images.len(), 1);
+        vt.feed(b"\x1b[2J");
+        assert!(vt.snapshot(pane, 1).rows_data[0].images.is_empty());
+    });
+}
+
+#[test]
+fn graphics_reuses_anonymous_capacity_after_history_loss() {
+    for eviction in [b"\n\n\n\x1b[3J".as_slice(), &[b'\n'; 13]] {
+        exercise(|vt| {
+            let upload = b"\x1b_Ga=T,s=1,v=1,r=1,C=1;/wAA/w==\x1b\\";
+            assert!(vt.feed(&upload.repeat(64)).is_empty());
+            assert_eq!(vt.snapshot(PaneId::new(), 0).rows_data[0].images.len(), 64);
+            let mut input = eviction.to_vec();
+            input.extend_from_slice(upload);
+            assert!(vt.feed(&input).is_empty());
+            assert_eq!(vt.snapshot(PaneId::new(), 1).rows_data[2].images.len(), 1);
+        });
+    }
+}
+
+#[test]
+fn graphics_eviction_keeps_partial_images_dependencies_and_named_data() {
+    exercise(|vt| {
+        vt.feed(b"\x1b_Ga=T,i=1,p=1,s=1,v=1,r=1,C=1;/wAA/w==\x1b\\");
+        vt.feed(b"\x1b_Ga=p,i=1,P=1,Q=1,V=1,r=1,C=1\x1b\\");
+        vt.feed(b"\x1b_Ga=T,s=1,v=1,r=2,C=1;/wAA/w==\x1b\\");
+        vt.feed(&[b'\n'; 13]);
+        let history = vt.scrollback_window(10, 3);
+        assert_eq!(history[0].images.len(), 2);
+        assert_eq!(history[0].images[1].row_offset, 1);
+        vt.feed(b"\n\x1b_Ga=p,i=1,C=1\x1b\\");
+        assert_eq!(vt.snapshot(PaneId::new(), 1).rows_data[2].images[0].id, 1);
+    });
+}

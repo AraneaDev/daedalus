@@ -274,6 +274,17 @@ impl Grid {
         }
     }
 
+    pub(super) fn viewport_top(&self) -> u64 {
+        self.viewport[0].abs_row
+    }
+
+    pub(super) fn oldest_retained(&self) -> u64 {
+        self.scrollback
+            .iter()
+            .next()
+            .map_or_else(|| self.viewport_top(), |row| row.abs_row)
+    }
+
     pub fn current_abs_row(&self) -> u64 {
         let idx = (self.cursor_row as usize).min(self.viewport.len().saturating_sub(1));
         self.viewport[idx].abs_row
@@ -403,7 +414,7 @@ impl Grid {
     }
 
     pub fn tab(&mut self) {
-        let next = ((self.cursor_col / 8) + 1) * 8;
+        let next = ((self.cursor_col / 8) + 1).saturating_mul(8);
         self.cursor_col = next.min(self.cols.saturating_sub(1));
     }
 
@@ -898,25 +909,43 @@ impl Grid {
     }
 
     pub(super) fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
-        let retained = start_abs_row..=end_abs_row;
-        let mut next_retained = false;
-        let rows = self
-            .viewport
+        // A partial scroll can put newly allocated IDs above older footer rows.
+        let rows = self.scrollback.iter().chain(&self.viewport);
+        let Some(end) = rows.clone().position(|row| row.abs_row == end_abs_row) else {
+            return String::new();
+        };
+        let start = rows
+            .clone()
+            .position(|row| row.abs_row == start_abs_row)
+            // The start may have fallen out of retained history.
+            .or_else(|| rows.clone().position(|row| row.abs_row > start_abs_row));
+        let Some(start) = start.filter(|&start| start <= end) else {
+            return String::new();
+        };
+        Self::collect_failure_rows(
+            rows.rev()
+                .skip(self.scrollback.len() + self.viewport.len() - end - 1)
+                .take(end - start + 1),
+        )
+    }
+
+    pub(super) fn recent_failure_output(&self, count: usize) -> String {
+        let rows = self.viewport[..=usize::from(self.cursor_row)]
             .iter()
             .rev()
             .chain(self.scrollback.iter().rev())
-            .filter_map(|row| {
-                let joins = next_retained && row.wrap_column.is_some();
-                next_retained = retained.contains(&row.abs_row);
-                next_retained.then(|| {
-                    let end = row.wrap_column.map_or(row.cells.len(), usize::from);
-                    (
-                        joins,
-                        row.cells[..end].iter().map(|cell| cell.text.as_str()),
-                    )
-                })
-            });
-        crate::semantic::failure_output_tail(rows)
+            .take(count);
+        Self::collect_failure_rows(rows)
+    }
+
+    fn collect_failure_rows<'a>(rows: impl Iterator<Item = &'a StoredRow>) -> String {
+        crate::semantic::failure_output_tail(rows.enumerate().map(|(index, row)| {
+            let end = row.wrap_column.map_or(row.cells.len(), usize::from);
+            (
+                index > 0 && row.wrap_column.is_some(),
+                row.cells[..end].iter().map(|cell| cell.text.as_str()),
+            )
+        }))
     }
 
     pub fn row_text_range(&self, abs_row: u64, start_col: u16, end_col: Option<u16>) -> String {
@@ -974,6 +1003,14 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_clamps_at_the_last_column_of_the_widest_grid() {
+        let mut grid = Grid::new(u16::MAX, 1, 0);
+        grid.move_cursor(u16::MAX - 7, 0);
+        grid.tab();
+        assert_eq!(grid.cursor().col, u16::MAX - 1);
+    }
 
     #[test]
     fn scrollback_keeps_the_newest_contiguous_rows_within_its_byte_budget() {

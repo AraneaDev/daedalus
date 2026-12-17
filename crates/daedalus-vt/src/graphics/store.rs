@@ -117,6 +117,39 @@ impl Store {
         })
     }
 
+    pub fn evict_before(&mut self, oldest: u64, alternate: bool) -> bool {
+        let expired = |p: &Placement| {
+            p.alternate == alternate && p.top.saturating_add(u64::from(p.rows)) <= oldest
+        };
+        if !self.placements.iter().any(expired) {
+            return false;
+        }
+        // A retained relative placement still needs its ancestors for later moves.
+        let mut keep = [false; MAX_COUNT];
+        for (index, placement) in self.placements.iter().enumerate() {
+            if expired(placement) {
+                continue;
+            }
+            let mut cursor = index;
+            while !keep[cursor] {
+                keep[cursor] = true;
+                let control = self.placements[cursor].control;
+                if control.parent == 0 {
+                    break;
+                }
+                cursor = self.parent(control).expect("resolved placement");
+            }
+        }
+        let before = self.placements.len();
+        let mut flags = keep.into_iter();
+        self.placements.retain(|_| flags.next().unwrap());
+        if self.placements.len() == before {
+            return false;
+        }
+        self.prune();
+        true
+    }
+
     pub fn prune(&mut self) {
         while let Some(i) = self
             .placements

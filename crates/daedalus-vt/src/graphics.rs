@@ -38,7 +38,15 @@ enum State {
     Two,
 }
 
+pub(crate) trait GraphicsViewport: VtEngine {
+    fn viewport_top(&self) -> u64;
+}
+
 impl Graphics {
+    pub fn evict_before(&mut self, oldest: u64, alternate: bool) {
+        self.dirty |= self.store.evict_before(oldest, alternate);
+    }
+
     pub fn changed(&mut self) -> bool {
         std::mem::take(&mut self.dirty)
     }
@@ -88,7 +96,7 @@ impl Graphics {
         }
     }
 
-    pub fn feed<V: VtEngine>(
+    pub fn feed<V: GraphicsViewport>(
         &mut self,
         vt: &mut V,
         bytes: &[u8],
@@ -149,12 +157,10 @@ impl Graphics {
                 (Two, b'J') if self.placed() => {
                     events.extend(plain(vt, self, &bytes[start..=index]));
                     start = index + 1;
-                    let top = vt
-                        .current_abs_row()
-                        .saturating_sub(u64::from(vt.cursor().row));
+                    let top = vt.viewport_top();
+                    let alternate = vt.terminal_modes().alternate_screen;
                     self.store.placements.retain(|p| {
-                        p.alternate != vt.terminal_modes().alternate_screen
-                            || p.top.saturating_add(u64::from(p.rows)) <= top
+                        p.alternate != alternate || p.top.saturating_add(u64::from(p.rows)) <= top
                     });
                     self.store.prune();
                     self.dirty = true;

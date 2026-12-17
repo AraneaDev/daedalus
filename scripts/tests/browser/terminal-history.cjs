@@ -425,7 +425,11 @@ for (const role of ["agent", "service", "runner"]) {
         await check();
       }
     }
-    await page.evaluate(() => document.documentElement.style.setProperty("--terminal-font-size", "32px"));
+    await page.evaluate(async () => {
+      document.documentElement.style.setProperty("--terminal-font-size", "32px");
+      // Let the split layout's ResizeObserver apply the new terminal measurement.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
     await check();
     await query.press("Escape");
     await query.waitFor({ state: "hidden" });

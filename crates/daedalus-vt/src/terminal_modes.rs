@@ -67,8 +67,8 @@ fn is_screen_switch(parameters: &Params, intermediates: &[u8], ignore: bool, act
 pub(crate) enum Split {
     /// The final byte of a full reset (`ESC c`), fed on its own.
     FullReset(usize),
-    /// The bytes `start..end` of a screen switch sequence, fed on their own.
-    ScreenSwitch { start: usize, end: usize },
+    /// The bytes `start..end` of a screen switch or scrollback erase, fed on their own.
+    HistoryBoundary { start: usize, end: usize },
 }
 
 // Ghostty exposes whether tracking is active but keeps the effective mouse
@@ -91,12 +91,12 @@ impl ModeObserver {
 
     /// Feeds `bytes` and reports where the Ghostty backend must split them:
     /// every full reset, and around every DEC private mode 47, 1047 or 1049
-    /// set or reset, so each screen switch is fed as a chunk of its own.
+    /// set or reset and CSI 3 J, to sample history before and after each change.
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<Split> {
         struct ModePerformer<'a> {
             modes: &'a mut TerminalModes,
             full_reset: bool,
-            screen_switch: bool,
+            history_boundary: bool,
         }
 
         impl vte::Perform for ModePerformer<'_> {
@@ -108,8 +108,12 @@ impl ModeObserver {
                 action: char,
             ) {
                 apply_dec_mode(self.modes, parameters, intermediates, ignore, action);
-                if is_screen_switch(parameters, intermediates, ignore, action) {
-                    self.screen_switch = true;
+                let erase_history = action == 'J'
+                    && !ignore
+                    && intermediates.is_empty()
+                    && parameters.iter().next() == Some(&[3][..]);
+                if erase_history || is_screen_switch(parameters, intermediates, ignore, action) {
+                    self.history_boundary = true;
                 }
             }
 
@@ -124,14 +128,16 @@ impl ModeObserver {
         let mut performer = ModePerformer {
             modes: &mut self.modes,
             full_reset: false,
-            screen_switch: false,
+            history_boundary: false,
         };
         let mut consumed = 0;
         let mut splits = Vec::new();
         // An ESC inside a control sequence cancels it, so the last ESC before a
         // switch begins that switch. None means it began in an earlier feed.
         let mut sequence_start = None;
-        for segment in bytes.split_inclusive(|byte| matches!(byte, 0x1b | b'c' | b'h' | b'l')) {
+        for segment in
+            bytes.split_inclusive(|byte| matches!(byte, 0x1b | b'c' | b'h' | b'l' | b'J'))
+        {
             crate::advance_parser(&mut self.parser, &mut performer, segment);
             consumed += segment.len();
             if segment.last() == Some(&0x1b) {
@@ -140,8 +146,8 @@ impl ModeObserver {
             if std::mem::take(&mut performer.full_reset) {
                 splits.push(Split::FullReset(consumed - 1));
             }
-            if std::mem::take(&mut performer.screen_switch) {
-                splits.push(Split::ScreenSwitch {
+            if std::mem::take(&mut performer.history_boundary) {
+                splits.push(Split::HistoryBoundary {
                     start: sequence_start.unwrap_or(0),
                     end: consumed,
                 });
@@ -166,11 +172,11 @@ mod tests {
         assert_eq!(
             observer.feed(bytes),
             [
-                Split::ScreenSwitch { start: 2, end: 10 },
-                Split::ScreenSwitch { start: 12, end: 20 },
+                Split::HistoryBoundary { start: 2, end: 10 },
+                Split::HistoryBoundary { start: 12, end: 20 },
                 Split::FullReset(23),
-                Split::ScreenSwitch { start: 25, end: 33 },
-                Split::ScreenSwitch { start: 33, end: 41 },
+                Split::HistoryBoundary { start: 25, end: 33 },
+                Split::HistoryBoundary { start: 33, end: 41 },
             ]
         );
         assert!(observer.modes().application_cursor);
@@ -182,7 +188,7 @@ mod tests {
         assert_eq!(observer.feed(b"x\x1b[?10"), []);
         assert_eq!(
             observer.feed(b"49hy"),
-            [Split::ScreenSwitch { start: 0, end: 3 }]
+            [Split::HistoryBoundary { start: 0, end: 3 }]
         );
     }
 }

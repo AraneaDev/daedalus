@@ -197,9 +197,9 @@ impl GhosttyVt {
                         self.feed_chunk(&chunk[reset..=reset], true);
                         start = reset + 1;
                     }
-                    // Feed the switch alone, so the primary history is sampled at
-                    // the switch and output around it is not mistaken for pruning.
-                    Split::ScreenSwitch { start: switch, end } => {
+                    // Isolate switches and scrollback erases so preceding scrolls
+                    // are counted even if history is empty after this write.
+                    Split::HistoryBoundary { start: switch, end } => {
                         let switch = switch.max(start);
                         if start < switch {
                             self.feed_chunk(&chunk[start..switch], false);
@@ -217,7 +217,17 @@ impl GhosttyVt {
                 self.feed_chunk(&chunk[start..], false);
             }
         }
+        graphics.evict_before(
+            self.base() + self.first_visible_history() as u64,
+            self.info.alternate,
+        );
         self.terminal.take_events()
+    }
+}
+
+impl crate::graphics::GraphicsViewport for GhosttyVt {
+    fn viewport_top(&self) -> u64 {
+        self.base() + self.info.history as u64
     }
 }
 
@@ -233,6 +243,10 @@ impl VtEngine for GhosttyVt {
         if self.terminal.resize(cols, rows) {
             self.info = self.terminal.info();
             self.remember_row_ids();
+            self.graphics.evict_before(
+                self.base() + self.first_visible_history() as u64,
+                self.info.alternate,
+            );
             self.generation = self.generation.wrapping_add(1);
             self.changed = true;
         }
