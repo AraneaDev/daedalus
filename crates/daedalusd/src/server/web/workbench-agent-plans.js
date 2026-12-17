@@ -141,6 +141,18 @@ function appendPlanResult(parent, result) {
   parent.append(artifacts);
 }
 
+// A blocked attempt gave up the writer slot. A later task can use the same pane.
+function recoveryHold(holds, task) {
+  if (task.status !== "interrupted" || task.spec.access !== "write") return;
+  const pane = task.attempts.at(-1)?.pane;
+  return holds.find((hold) => hold.pane === pane);
+}
+
+function currentWriter(plan, pane) {
+  return plan?.tasks.some(({ spec, attempts, status }) => spec.access === "write" &&
+    ["running", "interrupted"].includes(status) && attempts.at(-1)?.pane === pane);
+}
+
 function planTaskDetails(view, plan, task, active) {
   const { spec, attempts, recoveries, status } = task;
   const details = element("div");
@@ -190,7 +202,7 @@ function planTaskDetails(view, plan, task, active) {
   }
   if (active && plan.status === "running" && ["blocked", "interrupted"].includes(status) && attempts.length) {
     const attempt = attempts.at(-1);
-    const hold = spec.access === "write" && view.plans.write_holds.find(({ pane }) => pane === attempt.pane);
+    const hold = recoveryHold(view.plans.write_holds, task);
     if (hold) details.append(element("p", hold.can_confirm
       ? "The previous write terminal’s status is uncertain. Confirm that it stopped before recovering this task."
       : "Stop the previous write terminal or let it report a blocker before recovering this task."));
@@ -223,15 +235,12 @@ function planAttentionItems(view, item) {
   }
 
   const holds = plans?.write_holds ?? [];
-  const currentWriterPanes = new Set();
   if (active?.status === "running") {
-    for (const { spec, status, attempts } of active.tasks) {
+    for (const task of active.tasks) {
+      const { spec, status, attempts } = task;
       const attempt = attempts.at(-1);
-      if (!attempt) continue;
-      const recovering = status === "blocked" || status === "interrupted";
-      const hold = spec.access === "write" && holds.find(({ pane }) => pane === attempt.pane);
-      if (hold && (recovering || status === "running")) currentWriterPanes.add(hold.pane);
-      if (!recovering) continue;
+      if (!attempt || !["blocked", "interrupted"].includes(status)) continue;
+      const hold = recoveryHold(holds, task);
       reviews.push(item("recovery", [active.id, spec.id, attempt.id], spec.goal,
         recoveryDetail(status === "interrupted", active.goal, Boolean(hold)), REVIEW_RECOVERY,
         { planId: active.id, taskId: spec.id }));
@@ -240,7 +249,7 @@ function planAttentionItems(view, item) {
 
   const writerHolds = [];
   for (const { pane, can_confirm } of holds) {
-    if (currentWriterPanes.has(pane)) continue;
+    if (currentWriter(active, pane)) continue;
     const terminal = view.panes ? view.panes.find(({ id }) => id === pane) : paneSummary(pane);
     const participant = plans.participants.find((entry) => entry.pane === pane);
     const label = participant ? participant.name + " terminal" : "Terminal " + pane;
@@ -429,9 +438,7 @@ function renderPlanBoard(view) {
     if (planError) nodes.push(element("p", "Could not refresh goal plans · " + planError));
     if (plans.active) nodes.push(renderPlan(view, plans.active, true));
     for (const hold of plans.write_holds) {
-      const current = plans.active?.tasks.some(({ spec, attempts, status }) => spec.access === "write" &&
-        ["running", "interrupted"].includes(status) && attempts.at(-1)?.pane === hold.pane);
-      if (current) continue;
+      if (currentWriter(plans.active, hold.pane)) continue;
       const notice = element("div");
       notice.className = "plan-overview";
       notice.dataset.focusGroup = hold.pane;
@@ -632,8 +639,7 @@ function planCommand(view, command) {
       requireBoard(task?.attempts.at(-1)?.id === command.attempt_id &&
         ["blocked", "interrupted"].includes(task.status),
         "The task attempt changed. Review the latest plan before continuing.");
-      const pane = task.attempts.at(-1).pane;
-      const hold = task.spec.access === "write" && holds.find((entry) => entry.pane === pane);
+      const hold = recoveryHold(holds, task);
       requireBoard(!hold || (hold.can_confirm && command.confirm_stopped),
         "Check the previous write terminal before recovering this task.");
     } else {

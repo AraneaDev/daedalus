@@ -417,7 +417,9 @@ async function start(t, workspace = userWorkspace, configurePage, browserOptions
           task.status = "ready";
           task.spec.assignee = command.assignee ?? task.spec.assignee;
           task.recoveries.push({ attempt_id: command.attempt_id, assignee: task.spec.assignee, origin: "http" });
-          state.plans.write_holds = [];
+          if (command.confirm_stopped) {
+            state.plans.write_holds = state.plans.write_holds.filter(({ pane }) => pane !== task.attempts.at(-1).pane);
+          }
         } else if (command.kind === "cancel") {
           plan.status = "cancelled";
           plan.cancellation_reason = command.reason;
