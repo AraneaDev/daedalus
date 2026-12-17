@@ -512,18 +512,21 @@ async function exerciseWorkspaceFeatures(page, origin, token, workspace, shell) 
   await participantTasks.click();
   await board.getByText("Showing tasks for browser-worker", { exact: true }).waitFor();
   const review = taskReview("Check terminal output");
+  // A board refresh can replace a row between resolving its button and evaluating it.
+  // Match the exact task and keyboard focus in the same DOM query.
+  const focusedReview = review.and(page.locator(":focus"));
   await review.click();
   await details.getByText("Check terminal output", { exact: true }).waitFor();
   await details.getByText(completion, { exact: true }).waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await control("Close", details).click();
   await details.waitFor({ state: "hidden" });
-  assert(await review.evaluate((button) => button === document.activeElement));
+  await focusedReview.waitFor();
   await review.press("Enter");
   await details.waitFor();
   await page.keyboard.press("Escape");
   await details.waitFor({ state: "hidden" });
-  assert(await review.evaluate((button) => button === document.activeElement));
+  await focusedReview.waitFor();
 
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const goal of ["Check terminal output", "Check browser parity"]) {
