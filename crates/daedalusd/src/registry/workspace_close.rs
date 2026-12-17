@@ -1,5 +1,6 @@
 use super::persistence::WorkspaceChange;
 use super::{Registry, canonicalize};
+use crate::agent_teams::worktrees::unbranched_commits;
 use crate::isolation;
 use crate::worktree::{self, WorktreeError};
 use daedalus_proto::{ProtoError, WorkspaceId};
@@ -324,6 +325,8 @@ impl Registry {
                     cleaned = true;
                 }
                 if worktree != WorktreeRemoval::Keep {
+                    // Pane shutdown or Compose teardown may have changed HEAD since preflight.
+                    ensure_commits_saved(&cleanup_root)?;
                     (commands.remove_worktree)(&cleanup_root, worktree == WorktreeRemoval::Force)
                         .map_err(map_worktree_error)?;
                     if let Some(ws) = workspaces.blocking_write().get_mut(&workspace_id) {
@@ -438,6 +441,7 @@ impl Registry {
                     )));
                 }
                 worktree::validate_worktree_removal(&target, force).map_err(map_worktree_error)?;
+                ensure_commits_saved(&target)?;
             }
             Ok(target)
         })
@@ -466,6 +470,21 @@ impl Registry {
                 .await;
         }
     }
+}
+
+/// Force permits discarding file changes. Ordinary close has no confirmation for losing commits.
+fn ensure_commits_saved(path: &Path) -> Result<(), ProtoError> {
+    let count = unbranched_commits(path).map_err(|error| {
+        ProtoError::Internal(format!(
+            "Cannot verify worktree commits before removal: {error}"
+        ))
+    })?;
+    if count > 0 {
+        return Err(ProtoError::InvalidRequest(
+            "The detached HEAD has commits that no local branch contains. Create a branch at HEAD or close without removing the worktree.".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn map_worktree_error(err: WorktreeError) -> ProtoError {

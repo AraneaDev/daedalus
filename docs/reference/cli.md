@@ -86,6 +86,10 @@ Group close stops terminals and teams and forgets the workspace registrations. G
 branches, checkout directories, uncommitted changes and Compose services are kept.
 You cannot combine `--group` with `--compose-down`, `--remove-worktree` or `--force`.
 
+When closing a single workspace with `--remove-worktree`, save any detached commits
+that have no branch first. Run `git branch saved-work HEAD` in the checkout, choosing
+an unused name. The `--force` flag only authorizes discarding local file changes.
+
 ## Shell completions
 
 Generate completions locally with `daedalus-ctl completions <shell>`. This works

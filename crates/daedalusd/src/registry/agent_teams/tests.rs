@@ -2013,6 +2013,75 @@ async fn a_failed_join_takes_a_participant_the_start_created_off_the_board() {
 }
 
 #[tokio::test]
+async fn registered_checkout_blocks_manual_removal_before_the_agent_is_closed() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    let path = worktree_of(&fixture, "builder");
+    fixture
+        .registry
+        .create_workspace("editor".into(), path.clone(), HashMap::new())
+        .await
+        .unwrap();
+    let removal = Removal {
+        close_agent: true,
+        delete_branch: true,
+        ..PLAIN
+    };
+    assert_eq!(
+        remove(&fixture, &path, removal).await,
+        refused("Another workspace uses it.")
+    );
+    assert_eq!(fixture.agent_panes().await.len(), 1);
+    assert!(path.exists());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn registered_subfolder_survives_bulk_and_after_close_cleanup() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    stop(&fixture).await;
+    let path = worktree_of(&fixture, "builder");
+    let nested = path.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    fixture
+        .registry
+        .create_workspace("editor".into(), nested.clone(), HashMap::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .registry
+            .team_worktree_remove_clean(fixture.workspace)
+            .await
+            .unwrap(),
+        Reply::Removed {
+            removed: vec![],
+            kept: vec![agent_team::KeptWorktree {
+                path: path.clone(),
+                reason: "Another workspace uses it.".into(),
+            }],
+        }
+    );
+    let (result, _) = fixture
+        .registry
+        .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, true, None)
+        .await;
+    assert_eq!(result, Ok(()));
+    assert!(nested.is_dir());
+    assert_eq!(worktree_of(&fixture, "builder"), path);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn remove_all_clean_keeps_a_worktree_another_workspace_on_the_same_root_uses() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     let path = format!("{}:/usr/bin:/bin", fixture.bin.display());

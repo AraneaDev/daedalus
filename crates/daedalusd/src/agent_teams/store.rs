@@ -13,6 +13,9 @@ use std::sync::Mutex;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TeamWorktree {
     pub(crate) path: PathBuf,
+    /// Linked Git registrations can reuse both the directory and the branch.
+    #[serde(default)]
+    pub(crate) registration_id: Option<uuid::Uuid>,
     pub(crate) branch: String,
     pub(crate) base_branch: String,
     pub(crate) agent: String,
@@ -230,6 +233,7 @@ mod tests {
     fn record(path: &str) -> TeamWorktree {
         TeamWorktree {
             path: PathBuf::from(path),
+            registration_id: None,
             branch: "team/builder-1".into(),
             base_branch: "main".into(),
             agent: "builder-1".into(),

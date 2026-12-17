@@ -607,13 +607,14 @@ impl Registry {
             name.to_owned(),
             self.worktrees_base_dir(),
         );
-        let (created, base_branch) =
+        let (created, base_branch, registration_id) =
             tokio::task::spawn_blocking(move || create_team_worktree(&repo, &agent, &base_dir))
                 .await
                 .map_err(|error| error.to_string())?
                 .map_err(|error| format!("The worktree for {name} was not created: {error}"))?;
         let record = TeamWorktree {
             path: created.info.path.clone(),
+            registration_id: Some(registration_id),
             branch: format!("{BRANCH_PREFIX}{name}"),
             base_branch,
             agent: name.to_owned(),

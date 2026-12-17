@@ -5,10 +5,9 @@ use super::message;
 use crate::agent_teams::invalid;
 use crate::agent_teams::store::TeamWorktree;
 use crate::agent_teams::worktrees::{
-    delete_branch as delete_team_branch, status, unbranched_commits,
+    delete_branch as delete_team_branch, remove_team_worktree, status, unbranched_commits,
 };
 use crate::registry::{ProtoError, Registry, WorkspaceId, WorktreeRemoval};
-use crate::worktree::remove_worktree;
 use daedalus_proto::agent_bus::Request;
 use daedalus_proto::agent_team::{
     KeptWorktree, Reply, ReviewedWorktree, TeamShape, WorktreeStatus, builtin_shapes,
@@ -16,6 +15,7 @@ use daedalus_proto::agent_team::{
 use daedalus_proto::board_copy::ANOTHER_WORKSPACE_USES_IT;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use tokio::sync::OwnedMutexGuard;
 
 /// How many changed paths a refusal names before it counts the rest.
 const NAMED_CHANGES: usize = 5;
@@ -84,6 +84,10 @@ impl Registry {
         let mut checked = self
             .check_removal(&root, &record, member.is_some(), &removal)
             .await?;
+        let registration = self
+            .guard_team_checkout(&record.path)
+            .await
+            .map_err(invalid)?;
         if let Some(member) = member {
             match self.close_pane(member.pane).await {
                 Ok(()) | Err(ProtoError::PaneNotFound(_)) => {}
@@ -111,14 +115,16 @@ impl Registry {
             checked = self.check_removal(&root, &record, false, &removal).await?;
         }
 
+        let (checked, tip) = checked;
         let force = !checked.changes.is_empty();
-        let (target, repo, branch) = (record.path.clone(), root.clone(), record.branch.clone());
+        let (target, repo) = (record.clone(), root.clone());
         let removed = tokio::task::spawn_blocking(move || {
-            remove_worktree(&target, force).map_err(|error| Failed::Worktree(error.to_string()))?;
+            let _registration = registration;
+            remove_team_worktree(&repo, &target, force).map_err(Failed::Worktree)?;
             // The merge was checked above against the recorded base, which need not be the
             // branch the folder has checked out now, so git's own `-d` check does not apply.
             if removal.delete_branch {
-                delete_team_branch(&repo, &branch, true).map_err(Failed::Branch)?;
+                delete_team_branch(&repo, &target.branch, &tip).map_err(Failed::Branch)?;
             }
             Ok(())
         })
@@ -247,6 +253,24 @@ impl Registry {
             .remove(&id);
     }
 
+    /// Take registration after the folder lock, including when close has released its own
+    /// registration guard. Move this guard into the blocking removal so cancellation is safe.
+    async fn guard_team_checkout(&self, path: &Path) -> Result<OwnedMutexGuard<()>, String> {
+        let registration = self.create_lock.clone().lock_owned().await;
+        let users = self.checkout_users(None).await;
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let checkout =
+                crate::registry::canonicalize(&path).map_err(|error| error.to_string())?;
+            if users.iter().any(|user| user.uses(&checkout)) {
+                return Err(ANOTHER_WORKSPACE_USES_IT.to_owned());
+            }
+            Ok(registration)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
     /// Removes the clean worktrees of `root` that workspace `id` may remove. The records of a
     /// folder are shared by every workspace open on it, so one whose agent is on another such
     /// workspace's board stays.
@@ -281,13 +305,22 @@ impl Registry {
                     status.base_branch
                 ))
             } else {
-                let target = record.path.clone();
-                tokio::task::spawn_blocking(move || remove_worktree(&target, false))
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|result| result.map_err(|error| error.to_string()))
-                    .err()
-                    .map(|error| format!("The worktree for {agent} was not removed: {error}"))
+                match self.guard_team_checkout(&record.path).await {
+                    Err(reason) => Some(reason),
+                    Ok(registration) => {
+                        let target = record.clone();
+                        let repo = root.to_owned();
+                        tokio::task::spawn_blocking(move || {
+                            let _registration = registration;
+                            remove_team_worktree(&repo, &target, false)
+                        })
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result)
+                        .err()
+                        .map(|error| format!("The worktree for {agent} was not removed: {error}"))
+                    }
+                }
             };
             match reason {
                 Some(reason) => kept.push(KeptWorktree {
@@ -310,13 +343,14 @@ impl Registry {
         on_board: &HashSet<String>,
     ) -> Result<Vec<(TeamWorktree, WorktreeStatus)>, ProtoError> {
         let records = self.team_store.worktrees(root);
+        let repo = root.to_owned();
         let on_board = on_board.clone();
         let read = tokio::task::spawn_blocking(move || {
             records
                 .into_iter()
                 .map(|record| {
                     let here = on_board.contains(&record.agent);
-                    let status = status(&record, here);
+                    let status = status(&repo, &record, here);
                     (record, here, status)
                 })
                 .collect::<Vec<_>>()
@@ -326,7 +360,7 @@ impl Registry {
         let mut listed = Vec::with_capacity(read.len());
         for (record, here, status) in read {
             match status {
-                Ok(Some(status)) => listed.push((record, status)),
+                Ok(Some((status, _))) => listed.push((record, status)),
                 Ok(None) => self.forget(root, &record.path),
                 Err(error) => {
                     let status = unreadable(&record, here, error);
@@ -345,10 +379,11 @@ impl Registry {
         record: &TeamWorktree,
         on_board: bool,
         removal: &Removal,
-    ) -> Result<WorktreeStatus, ProtoError> {
+    ) -> Result<(WorktreeStatus, String), ProtoError> {
         let agent = &record.agent;
         let read = record.clone();
-        let status = tokio::task::spawn_blocking(move || status(&read, on_board))
+        let repo = root.to_owned();
+        let status = tokio::task::spawn_blocking(move || status(&repo, &read, on_board))
             .await
             .map_err(|error| ProtoError::Internal(error.to_string()))?
             .map_err(|error| {
@@ -356,7 +391,7 @@ impl Registry {
                     "The worktree for {agent} could not be read: {error}"
                 ))
             })?;
-        let Some(status) = status else {
+        let Some((status, tip)) = status else {
             self.forget(root, &record.path);
             return Err(invalid(format!(
                 "The worktree for {agent} is gone already. It was taken off the list."
@@ -396,7 +431,7 @@ impl Registry {
                 status.branch, status.base_branch
             )));
         }
-        Ok(status)
+        Ok((status, tip))
     }
 
     async fn board_names(&self, id: WorkspaceId) -> Result<HashSet<String>, ProtoError> {

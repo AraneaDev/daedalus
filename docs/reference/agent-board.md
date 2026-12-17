@@ -497,6 +497,12 @@ Removing one worktree follows these rules:
 - Ignored files in the worktree, such as `.env` files or build output, are deleted with it and
   are not listed as changes.
 
+Before removing a team worktree, Daedalus checks that it still belongs to the project.
+If a different branch is checked out, switch back to the recorded branch after saving
+your work. A workspace open in the checkout or a subdirectory also prevents removal.
+Close that workspace before trying again. A tag with the same name as a branch does
+not count toward the merge check.
+
 Remove all clean (`remove-clean`) is stricter. It removes only worktrees whose agent is off
 the board and that have no uncommitted changes and no commits beyond the base branch, and it
 keeps their branches. Every other worktree stays, with the reason. A worktree whose agent is on

@@ -3,10 +3,11 @@
 //! `spawn_blocking`.
 
 use super::store::TeamWorktree;
-use crate::worktree::{CreatedWorktree, current_branch, discover_worktrees, run_git_with_timeout};
+use crate::worktree::{CreatedWorktree, discover_worktrees, run_git_with_timeout};
 use daedalus_proto::agent_team::{BRANCH_PREFIX, WorktreeStatus};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 fn git(dir: &Path, args: &[&str]) -> Result<crate::worktree::GitOutput, String> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
@@ -19,8 +20,8 @@ pub(crate) fn create_team_worktree(
     repo: &Path,
     name: &str,
     base_dir: &Path,
-) -> Result<(CreatedWorktree, String), String> {
-    let base = current_branch(repo).ok_or_else(|| {
+) -> Result<(CreatedWorktree, String, Uuid), String> {
+    let base = attached_branch(repo)?.ok_or_else(|| {
         "The project is on a detached HEAD. Check out a branch before starting a team that works in worktrees."
             .to_string()
     })?;
@@ -37,7 +38,67 @@ pub(crate) fn create_team_worktree(
     let exists = branch_exists(repo, &branch)?;
     let created =
         crate::worktree::create_worktree_for_registration(repo, &branch, !exists, base_dir)?;
-    Ok((created, base))
+    let id = Uuid::new_v4();
+    if let Err(error) = register(&created.info.path, id) {
+        return match created.rollback() {
+            Ok(()) => Err(error),
+            Err(reason) => Err(format!("{error}. {reason}")),
+        };
+    }
+    Ok((created, base, id))
+}
+
+fn attached_branch(path: &Path) -> Result<Option<String>, String> {
+    let out = git(path, &["symbolic-ref", "--quiet", "HEAD"])?;
+    match out.status.code() {
+        Some(0) if !out.stdout_was_lossy => out
+            .stdout
+            .trim()
+            .strip_prefix("refs/heads/")
+            .map(|name| Some(name.to_owned()))
+            .ok_or_else(|| "HEAD does not point to a local branch.".to_owned()),
+        Some(1) => Ok(None),
+        _ => Err(format!("git symbolic-ref failed: {}", out.stderr.trim())),
+    }
+}
+
+// Git removes this private directory when the worktree is unregistered, even if a new
+// checkout later reuses the same path, branch and worktree name.
+fn registration_file(path: &Path) -> Result<PathBuf, String> {
+    let out = git(path, &["rev-parse", "--absolute-git-dir"])?;
+    if !out.status.success() || out.stdout_was_lossy {
+        return Err(format!(
+            "Could not find Git registration for {}.",
+            path.display()
+        ));
+    }
+    Ok(Path::new(out.stdout.trim_end()).join("daedalus-team-id"))
+}
+
+fn register(path: &Path, id: Uuid) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::File::create_new(registration_file(path)?)
+        .and_then(|mut file| file.write_all(id.as_bytes()))
+        .map_err(|error| format!("Could not mark the team worktree: {error}"))
+}
+
+fn branch_tip(repo: &Path, branch: &str) -> Result<String, String> {
+    let out = git(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--hash",
+            &format!("refs/heads/{branch}"),
+        ],
+    )?;
+    if !out.status.success() {
+        return Err(format!(
+            "Could not read branch {branch}: {}",
+            out.stderr.trim()
+        ));
+    }
+    Ok(out.stdout.trim().to_owned())
 }
 
 /// Whether `refs/heads/<branch>` exists. A lookup git could not do is an error, so a
@@ -59,7 +120,7 @@ pub(crate) fn branch_exists(repo: &Path, branch: &str) -> Result<bool, String> {
     }
 }
 
-fn canonical_if_present(path: &Path) -> Result<Option<std::path::PathBuf>, String> {
+fn canonical_if_present(path: &Path) -> Result<Option<PathBuf>, String> {
     match std::fs::canonicalize(path) {
         Ok(path) => Ok(Some(path)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -67,29 +128,72 @@ fn canonical_if_present(path: &Path) -> Result<Option<std::path::PathBuf>, Strin
     }
 }
 
-fn is_listed(path: &Path) -> Result<bool, String> {
+fn is_listed(root: &Path, record: &TeamWorktree) -> Result<bool, String> {
+    let path = &record.path;
     let Some(canonical) = canonical_if_present(path)? else {
         return Ok(false);
     };
-    // A readable match settles the question even if a sibling checkout is inaccessible.
-    let mut result = Ok(false);
-    for worktree in discover_worktrees(path)? {
-        match canonical_if_present(&worktree.path) {
-            Ok(Some(listed)) if listed == canonical => return Ok(true),
-            Err(error) => result = Err(error),
-            Ok(_) => {}
+    let mismatch = || {
+        format!(
+            "{} no longer matches the registered team worktree on {}.",
+            path.display(),
+            record.branch
+        )
+    };
+    let worktrees = discover_worktrees(root)?;
+    let Some(listed) = worktrees.iter().find(|entry| {
+        canonical_if_present(&entry.path).ok().flatten().as_ref() == Some(&canonical)
+    }) else {
+        return Err(mismatch());
+    };
+    if listed.is_primary || attached_branch(path)?.is_some_and(|branch| branch != record.branch) {
+        return Err(mismatch());
+    }
+    // A stale registration in the original repository may still name a path
+    // that now belongs to another repository.
+    if let Some(id) = record.registration_id {
+        let marker = registration_file(path)?;
+        if std::fs::read(marker).ok().as_deref() != Some(id.as_bytes().as_slice()) {
+            return Err(mismatch());
+        }
+    } else {
+        // Older records have no marker. Cross-check both repositories' primary paths.
+        let original = worktrees
+            .iter()
+            .find(|entry| entry.is_primary)
+            .ok_or_else(mismatch)?;
+        let actual = discover_worktrees(path)?
+            .into_iter()
+            .find(|entry| entry.is_primary)
+            .ok_or_else(mismatch)?;
+        if canonical_if_present(&original.path)?.ok_or_else(mismatch)?
+            != canonical_if_present(&actual.path)?.ok_or_else(mismatch)?
+        {
+            return Err(mismatch());
         }
     }
-    result
+    Ok(true)
 }
 
-/// What a team worktree holds now. `None` when git no longer lists it.
+pub(crate) fn remove_team_worktree(
+    root: &Path,
+    record: &TeamWorktree,
+    force: bool,
+) -> Result<(), String> {
+    if !is_listed(root, record)? {
+        return Err(format!("{} is gone already.", record.path.display()));
+    }
+    crate::worktree::remove_worktree(&record.path, force).map_err(|error| error.to_string())
+}
+
+/// Status and the exact team branch tip checked for ancestry. A missing path returns `None`.
 pub(crate) fn status(
+    root: &Path,
     record: &TeamWorktree,
     on_board: bool,
-) -> Result<Option<WorktreeStatus>, String> {
+) -> Result<Option<(WorktreeStatus, String)>, String> {
     let path = &record.path;
-    if !is_listed(path)? {
+    if !is_listed(root, record)? {
         return Ok(None);
     }
 
@@ -105,7 +209,9 @@ pub(crate) fn status(
     }
     let changes = changed_paths(&porcelain.stdout);
 
-    let range = format!("{}..HEAD", record.base_branch);
+    let base = branch_tip(root, &record.base_branch)?;
+    let tip = branch_tip(root, &record.branch)?;
+    let range = format!("{base}..HEAD");
     let ahead = git(path, &["rev-list", "--count", &range])?;
     if !ahead.status.success() {
         return Err(format!("git rev-list failed: {}", ahead.stderr.trim()));
@@ -116,15 +222,7 @@ pub(crate) fn status(
         .parse()
         .map_err(|_| format!("git rev-list gave no commit count: {}", ahead.stdout.trim()))?;
 
-    let ancestor = git(
-        path,
-        &[
-            "merge-base",
-            "--is-ancestor",
-            &record.branch,
-            &record.base_branch,
-        ],
-    )?;
+    let ancestor = git(path, &["merge-base", "--is-ancestor", &tip, &base])?;
     let merged = match ancestor.status.code() {
         Some(0) => true,
         Some(1) => false,
@@ -133,19 +231,22 @@ pub(crate) fn status(
         }
     };
 
-    Ok(Some(WorktreeStatus {
-        created_at_ms: record.created_at_ms,
-        path: record.path.clone(),
-        branch: record.branch.clone(),
-        base_branch: record.base_branch.clone(),
-        agent: record.agent.clone(),
-        agent_on_board: on_board,
-        uncommitted: u32::try_from(changes.len()).unwrap_or(u32::MAX),
-        changes,
-        ahead,
-        merged,
-        error: None,
-    }))
+    Ok(Some((
+        WorktreeStatus {
+            created_at_ms: record.created_at_ms,
+            path: record.path.clone(),
+            branch: record.branch.clone(),
+            base_branch: record.base_branch.clone(),
+            agent: record.agent.clone(),
+            agent_on_board: on_board,
+            uncommitted: u32::try_from(changes.len()).unwrap_or(u32::MAX),
+            changes,
+            ahead,
+            merged,
+            error: None,
+        },
+        tip,
+    )))
 }
 
 /// Paths from `git status --porcelain -z`. A rename or copy entry is followed by
@@ -166,11 +267,8 @@ fn changed_paths(porcelain: &str) -> Vec<String> {
 /// How many commits the worktree at `path` holds on a detached HEAD that no branch has:
 /// the ones removing the worktree would lose. 0 when a branch is checked out.
 pub(crate) fn unbranched_commits(path: &Path) -> Result<u32, String> {
-    let out = git(path, &["symbolic-ref", "--quiet", "HEAD"])?;
-    match out.status.code() {
-        Some(0) => return Ok(0),
-        Some(1) => {}
-        _ => return Err(format!("git symbolic-ref failed: {}", out.stderr.trim())),
+    if attached_branch(path)?.is_some() {
+        return Ok(0);
     }
     let count = git(
         path,
@@ -186,10 +284,27 @@ pub(crate) fn unbranched_commits(path: &Path) -> Result<u32, String> {
         .map_err(|_| format!("git rev-list gave no commit count: {}", count.stdout.trim()))
 }
 
-/// `git branch -d`, or `-D` when `force` is set.
-pub(crate) fn delete_branch(repo: &Path, branch: &str, force: bool) -> Result<(), String> {
-    let flag = if force { "-D" } else { "-d" };
-    let out = git(repo, &["branch", flag, "--", branch])?;
+/// Delete only the tip whose merge status was checked, as in worktree rollback.
+/// Git's update-ref checks the old object ID atomically but does not check worktrees.
+pub(crate) fn delete_branch(repo: &Path, branch: &str, tip: &str) -> Result<(), String> {
+    if discover_worktrees(repo)?
+        .iter()
+        .any(|entry| entry.branch.as_deref() == Some(branch))
+    {
+        return Err(format!(
+            "Could not delete branch {branch}: it is checked out."
+        ));
+    }
+    let out = git(
+        repo,
+        &[
+            "update-ref",
+            "--no-deref",
+            "-d",
+            &format!("refs/heads/{branch}"),
+            tip,
+        ],
+    )?;
     if out.status.success() {
         Ok(())
     } else {
@@ -232,9 +347,10 @@ mod tests {
         repo
     }
 
-    fn record(created: &CreatedWorktree, base: &str) -> TeamWorktree {
+    fn record(created: &CreatedWorktree, base: &str, id: Uuid) -> TeamWorktree {
         TeamWorktree {
             path: created.info.path.clone(),
+            registration_id: Some(id),
             branch: "team/builder-1".into(),
             base_branch: base.into(),
             agent: "builder-1".into(),
@@ -246,7 +362,7 @@ mod tests {
     fn a_new_team_worktree_branches_from_the_current_branch() {
         let temp = tempfile::tempdir().unwrap();
         let repo = repo(temp.path());
-        let (created, base) =
+        let (created, base, id) =
             create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
         assert_eq!(base, "main");
         assert_eq!(created.info.branch.as_deref(), Some("team/builder-1"));
@@ -255,6 +371,9 @@ mod tests {
             git(&repo, &["rev-parse", "main"])
         );
         assert!(created.info.path.join("a.txt").is_file());
+        let mut legacy = record(&created, &base, id);
+        legacy.registration_id = None;
+        assert!(is_listed(&repo, &legacy).unwrap());
     }
 
     #[test]
@@ -276,7 +395,7 @@ mod tests {
         let repo = repo(temp.path());
         let base_dir = temp.path().join("wt");
         git(&repo, &["branch", "team/builder-1"]);
-        let (created, _) = create_team_worktree(&repo, "builder-1", &base_dir).unwrap();
+        let (created, _, _) = create_team_worktree(&repo, "builder-1", &base_dir).unwrap();
         assert_eq!(created.info.branch.as_deref(), Some("team/builder-1"));
 
         let error = match create_team_worktree(&repo, "builder-1", &base_dir) {
@@ -311,7 +430,7 @@ mod tests {
     fn only_commits_on_no_branch_count_as_unbranched() {
         let temp = tempfile::tempdir().unwrap();
         let repo = repo(temp.path());
-        let (created, _) =
+        let (created, _, _) =
             create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
         let wt = &created.info.path;
         git(wt, &["commit", "--allow-empty", "-m", "on the branch"]);
@@ -327,12 +446,12 @@ mod tests {
     fn status_counts_changes_and_commits_ahead_and_drops_removed_worktrees() {
         let temp = tempfile::tempdir().unwrap();
         let repo = repo(temp.path());
-        let (created, base) =
+        let (created, base, id) =
             create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
-        let record = record(&created, &base);
+        let record = record(&created, &base, id);
         let wt = &record.path;
 
-        let clean = status(&record, true).unwrap().unwrap();
+        let (clean, _) = status(&repo, &record, true).unwrap().unwrap();
         assert_eq!((clean.uncommitted, clean.ahead, clean.merged), (0, 0, true));
         assert!(clean.agent_on_board);
 
@@ -340,7 +459,7 @@ mod tests {
         std::fs::write(wt.join("b.txt"), "changed\n").unwrap();
         std::fs::create_dir(wt.join("new")).unwrap();
         std::fs::write(wt.join("new/c.txt"), "c\n").unwrap();
-        let dirty = status(&record, false).unwrap().unwrap();
+        let (dirty, _) = status(&repo, &record, false).unwrap().unwrap();
         assert_eq!(dirty.uncommitted, 3);
         let mut changes = dirty.changes.clone();
         changes.sort();
@@ -353,7 +472,7 @@ mod tests {
 
         git(wt, &["add", "."]);
         git(wt, &["commit", "-m", "work"]);
-        let committed = status(&record, false).unwrap().unwrap();
+        let (committed, _) = status(&repo, &record, false).unwrap().unwrap();
         assert_eq!(
             (committed.uncommitted, committed.ahead, committed.merged),
             (0, 1, false)
@@ -363,7 +482,7 @@ mod tests {
             &repo,
             &["worktree", "remove", "--force", wt.to_str().unwrap()],
         );
-        assert_eq!(status(&record, false).unwrap(), None);
+        assert_eq!(status(&repo, &record, false).unwrap(), None);
     }
 
     #[cfg(unix)]
@@ -371,12 +490,12 @@ mod tests {
     fn an_unresolvable_path_is_not_a_missing_worktree() {
         let temp = tempfile::tempdir().unwrap();
         let repo = repo(temp.path());
-        let (created, base) =
+        let (created, base, id) =
             create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
-        let mut record = record(&created, &base);
+        let mut record = record(&created, &base, id);
         record.path = temp.path().join("loop");
         std::os::unix::fs::symlink("loop", &record.path).unwrap();
-        assert!(status(&record, false).is_err());
+        assert!(status(&repo, &record, false).is_err());
     }
 
     #[cfg(target_os = "linux")]
@@ -386,44 +505,110 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let repo = repo(temp.path());
-        let (created, base) =
+        let (created, base, id) =
             create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
-        let record = record(&created, &base);
+        let record = record(&created, &base, id);
         std::fs::write(record.path.join("valid-\u{fffd}"), "first").unwrap();
         assert_eq!(
-            status(&record, false).unwrap().unwrap().changes,
+            status(&repo, &record, false).unwrap().unwrap().0.changes,
             ["valid-\u{fffd}"]
         );
         std::fs::write(record.path.join(OsStr::from_bytes(b"valid-\xff")), "second").unwrap();
-        assert!(status(&record, false).unwrap_err().contains("UTF-8"));
+        assert!(status(&repo, &record, false).unwrap_err().contains("UTF-8"));
     }
 
     #[test]
     fn every_changed_path_is_listed_without_a_cap() {
         let temp = tempfile::tempdir().unwrap();
         let repo = repo(temp.path());
-        let (created, base) =
+        let (created, base, id) =
             create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
-        let record = record(&created, &base);
+        let record = record(&created, &base, id);
         for index in 0..30 {
             std::fs::write(record.path.join(format!("f{index}.txt")), "x\n").unwrap();
         }
-        let status = status(&record, true).unwrap().unwrap();
+        let (status, _) = status(&repo, &record, true).unwrap().unwrap();
         assert_eq!((status.uncommitted, status.changes.len()), (30, 30));
     }
 
     #[test]
-    fn a_branch_is_deleted_safely_unless_forced() {
+    fn colliding_tags_do_not_change_the_base_or_hide_unmerged_work() {
         let temp = tempfile::tempdir().unwrap();
         let repo = repo(temp.path());
-        git(&repo, &["branch", "team/merged"]);
-        delete_branch(&repo, "team/merged", false).unwrap();
-        git(&repo, &["checkout", "-b", "team/work"]);
-        std::fs::write(repo.join("a.txt"), "work\n").unwrap();
-        git(&repo, &["commit", "-am", "work"]);
-        git(&repo, &["checkout", "main"]);
-        assert!(delete_branch(&repo, "team/work", false).is_err());
-        delete_branch(&repo, "team/work", true).unwrap();
-        assert!(git(&repo, &["branch", "--list", "team/*"]).is_empty());
+        git(&repo, &["tag", "main"]);
+        let (created, base, id) =
+            create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
+        assert_eq!(base, "main");
+        let record = record(&created, &base, id);
+        git(&repo, &["tag", &record.branch]);
+        git(&record.path, &["commit", "--allow-empty", "-m", "work"]);
+        let (work, tip) = status(&repo, &record, false).unwrap().unwrap();
+        assert_eq!((work.ahead, work.merged), (1, false));
+        assert_eq!(tip, git(&record.path, &["rev-parse", "HEAD"]));
+        git(&repo, &["merge", "--ff-only", &tip]);
+        let (merged, _) = status(&repo, &record, false).unwrap().unwrap();
+        assert_eq!((merged.ahead, merged.merged), (0, true));
+    }
+
+    #[test]
+    fn branch_deletion_respects_other_checkouts_and_requires_the_checked_tip() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repo(temp.path());
+        let (created, base, id) =
+            create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
+        let record = record(&created, &base, id);
+        let (_, tip) = status(&repo, &record, false).unwrap().unwrap();
+        assert!(delete_branch(&repo, &record.branch, &tip).is_err());
+        remove_team_worktree(&repo, &record, false).unwrap();
+        git(&repo, &["commit", "--allow-empty", "-m", "new work"]);
+        git(&repo, &["branch", "-f", &record.branch]);
+        assert!(delete_branch(&repo, &record.branch, &tip).is_err());
+        let updated = git(&repo, &["rev-parse", "HEAD"]);
+        assert_eq!(branch_tip(&repo, &record.branch).unwrap(), updated);
+        delete_branch(&repo, &record.branch, &updated).unwrap();
+        assert!(!branch_exists(&repo, &record.branch).unwrap());
+    }
+
+    #[test]
+    fn removal_refuses_a_switched_branch_or_a_reused_registration() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repo(temp.path());
+        let (created, base, id) =
+            create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
+        let record = record(&created, &base, id);
+        let path = record.path.to_str().unwrap();
+        git(&record.path, &["checkout", "-b", "other"]);
+        assert!(status(&repo, &record, false).is_err());
+        assert!(remove_team_worktree(&repo, &record, true).is_err());
+        git(&repo, &["worktree", "remove", path]);
+        git(&repo, &["worktree", "add", path, &record.branch]);
+        assert!(status(&repo, &record, false).is_err());
+        assert!(remove_team_worktree(&repo, &record, true).is_err());
+        assert!(record.path.exists());
+    }
+
+    #[test]
+    fn a_foreign_checkout_cannot_satisfy_a_stale_project_registration() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = repo(temp.path());
+        let other = repo(&temp.path().join("foreign"));
+        let (created, base, id) =
+            create_team_worktree(&original, "builder-1", &temp.path().join("wt")).unwrap();
+        let mut record = record(&created, &base, id);
+        std::fs::rename(&record.path, temp.path().join("moved")).unwrap();
+        git(
+            &other,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &record.branch,
+                record.path.to_str().unwrap(),
+            ],
+        );
+        assert!(status(&original, &record, false).is_err());
+        record.registration_id = None;
+        assert!(remove_team_worktree(&original, &record, true).is_err());
+        assert!(record.path.exists());
     }
 }
