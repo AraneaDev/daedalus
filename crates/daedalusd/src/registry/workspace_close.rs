@@ -414,6 +414,19 @@ impl Registry {
             )));
         };
         let siblings = if force_worktree_removal.is_some() {
+            // Registration stays locked through removal. A team start must publish
+            // its pane under that same lock before we can inspect the checkout.
+            if self.panes.read().await.values().any(|pane| {
+                pane.agent_launch_dir
+                    .as_deref()
+                    .is_some_and(|dir| dir.starts_with(&registered_root))
+                    && pane.workspace_id() != id
+                    && pane.exit_status().is_none()
+            }) {
+                return Err(ProtoError::InvalidRequest(format!(
+                    "An agent in another workspace uses this checkout. {advice}"
+                )));
+            }
             self.checkout_users(Some(id)).await
         } else {
             Vec::new()

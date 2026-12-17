@@ -11,6 +11,7 @@ use daedalus_ui::state::CloseWorkspaceControl;
 
 fn status(agent: &str, uncommitted: u32) -> WorktreeStatus {
     WorktreeStatus {
+        registration_id: None,
         created_at_ms: 0,
         path: format!("/w/{agent}").into(),
         branch: format!("team/{agent}"),

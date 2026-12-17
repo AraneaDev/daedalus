@@ -926,6 +926,7 @@ mod tests {
             action(ActionRequest::TeamWorktreeRemove {
                 workspace_id: own,
                 path: "/tmp/worktree".into(),
+                reviewed_worktree: None,
                 confirmed_changes: Vec::new(),
                 close_agent: false,
                 delete_branch: false,

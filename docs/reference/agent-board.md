@@ -524,7 +524,9 @@ is still on the board. Its terminal will be closed first.** when that applies, *
 it are deleted too.**, the checkbox **Also delete the branch**, and for an unmerged branch a second
 checkbox, **{branch} is not merged into {base}. Delete it anyway?** **Cancel** has the focus; the
 danger **Remove** sends `team.worktree.remove` with the changes shown and the agent's state as
-seen. **Remove all clean** shows under the list while a clean worktree's agent is off the board.
+seen. The confirmation closes if another worktree takes the same path. The daemon checks
+`reviewed_worktree` against its registration before closing a terminal or removing any files.
+**Remove all clean** shows under the list while a clean worktree's agent is off the board.
 It takes a second step, **Ignored files in them are deleted too.** (**in it** for one) with
 **Cancel** and **Remove {n} clean worktrees**, and sends `team.worktree.remove_clean`.
 

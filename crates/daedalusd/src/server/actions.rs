@@ -684,6 +684,7 @@ async fn execute_domain(
         ActionRequest::TeamWorktreeRemove {
             workspace_id,
             path,
+            reviewed_worktree,
             confirmed_changes,
             close_agent,
             delete_branch,
@@ -695,6 +696,7 @@ async fn execute_domain(
                     workspace_id,
                     path,
                     TeamWorktreeRemoval {
+                        reviewed_worktree,
                         confirmed_changes,
                         close_agent,
                         delete_branch,
@@ -1174,6 +1176,7 @@ mod tests {
             ActionRequest::TeamWorktreeRemove {
                 workspace_id,
                 path: directory.path().join("worktree"),
+                reviewed_worktree: None,
                 confirmed_changes: Vec::new(),
                 close_agent: false,
                 delete_branch: false,

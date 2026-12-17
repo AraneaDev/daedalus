@@ -898,6 +898,14 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   await remove.click();
   const deleteBranch = confirm.getByRole("checkbox", { name: worktreeLabels.also_delete_branch, exact: true });
   await deleteBranch.check();
+  // Everything except the registration is identical, including the creation time.
+  const registration_id = "11111111-2222-4333-8444-555555555555";
+  state.teamWorktrees = [{ ...dirty, registration_id }, clean];
+  await refreshBoard(page);
+  await confirm.waitFor({ state: "detached" });
+  await remove.click();
+  assert.equal(await deleteBranch.isChecked(), false);
+  await deleteBranch.check();
   const unmerged = confirm.getByRole("checkbox", { name: "team/builder-1 is not merged into master. Delete it anyway?",
     exact: true });
   await unmerged.waitFor();
@@ -911,6 +919,8 @@ test("Agent Board lists team worktrees and names uncommitted changes before remo
   const [sent] = teamCalls(calls, "team.worktree.remove");
   assert.deepEqual(sent, {
     action: "team.worktree.remove", workspace_id: fixture.workspace, path: dirty.path,
+    reviewed_worktree: { path: dirty.path, branch: dirty.branch, base_branch: dirty.base_branch,
+      agent: dirty.agent, created_at_ms: 0, registration_id },
     confirmed_changes: dirty.changes, close_agent: true, delete_branch: true, confirm_unmerged: true,
   });
   // The list is read again; with every worktree clean, the section closes.

@@ -447,12 +447,18 @@ impl Registry {
             .participants
             .iter()
             .any(|member| member.name == *name);
+        // Take registration after the folder lock, like team removal. Until the pane
+        // is published an ordinary close cannot see that the new checkout is in use.
+        let registration = match spec.place {
+            Place::Worktree => Some(self.create_lock.lock().await),
+            Place::Shared => None,
+        };
         let mut worktree = None;
         let cwd = match spec.place {
             Place::Shared => workspace.root.clone(),
             Place::Worktree => {
                 let created = self.create_worktree(&workspace, name).await?;
-                let path = created.info.path.clone();
+                let path = created.canonical_target.clone();
                 worktree = Some(created);
                 #[cfg(test)]
                 {
@@ -482,6 +488,8 @@ impl Registry {
                 return Err(self.undo_start(&workspace, None, worktree, reason).await);
             }
         };
+
+        drop(registration);
 
         // The join-time brief only knows who joined so far, so the planned one is queued instead.
         let joined = self

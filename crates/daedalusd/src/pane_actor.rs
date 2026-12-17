@@ -335,6 +335,8 @@ pub struct PaneHandle {
     id: PaneId,
     owner: PaneOwner,
     pub(crate) movable_shell: bool,
+    /// Kept separate from recovery's mutable current directory for checkout protection.
+    pub(crate) agent_launch_dir: Option<Arc<std::path::Path>>,
     role: PaneRole,
     monitor_root: Option<MonitorRoot>,
     assignment: Option<std::sync::Arc<Assignment>>,
@@ -357,6 +359,7 @@ impl PaneHandle {
             id: summary.id,
             owner: PaneOwner::new(summary.workspace_id, Default::default()),
             movable_shell: false,
+            agent_launch_dir: None,
             role: summary.role,
             monitor_root: None,
             assignment: None,
@@ -509,6 +512,13 @@ impl PaneHandle {
         if let (Some(detector), Some((argv, _))) = (&mut output.detector, &command_launch) {
             detector.configure(argv);
         }
+        let agent_launch_dir = if role == PaneRole::Agent {
+            command_launch
+                .as_ref()
+                .map(|(_, cwd)| Arc::from(cwd.as_path()))
+        } else {
+            None
+        };
         if direct && role == PaneRole::Runner {
             let (command, cwd) = command_launch
                 .map(|(argv, cwd)| (Some(argv.join(" ")), Some(cwd)))
@@ -538,6 +548,7 @@ impl PaneHandle {
             id: pane_id,
             owner,
             movable_shell: false,
+            agent_launch_dir,
             role,
             monitor_root,
             assignment: None,

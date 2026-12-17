@@ -1,5 +1,5 @@
 import {
-  ignoredFilesDeleted, isClean, removeCleanWorktrees, worktreeKept, worktreeLabels,
+  ignoredFilesDeleted, isClean, removeCleanWorktrees, reviewedWorktree, worktreeKept, worktreeLabels,
 } from "./workbench-agent-team-model.js";
 import { byId, element, on } from "./workbench-ui.js";
 
@@ -181,7 +181,7 @@ export function createWorkspaceClose({
         throw new Error("Confirm removal of the worktree with local changes before closing.");
       }
       const reviewed = byId("close-team-worktrees").checked ? cleanTeamWorktrees()
-        .map(({ path, branch, base_branch, agent, created_at_ms = 0 }) => ({ path, branch, base_branch, agent, created_at_ms })) : [];
+        .map(reviewedWorktree) : [];
       const cleanups = {
         compose_down: composeTeardownAvailable(activeWorkspace()?.id === target.id ? activeWorkspace() : target) &&
           !byId("compose-option").hidden && byId("compose-down").checked,

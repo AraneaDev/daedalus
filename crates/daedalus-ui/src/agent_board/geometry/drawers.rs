@@ -217,7 +217,7 @@ pub(super) fn layout_popover(
     let opener = match popover {
         Popover::StopTeam => Action::Team(TeamAction::ConfirmStop(true)),
         Popover::RemoveWorktree => Action::Worktree(WorktreeAction::Remove(
-            panel.worktree_removal.as_ref()?.path.clone(),
+            panel.worktree_removal.as_ref()?.reviewed.path.clone(),
         )),
         _ => Action::Popover(Some(popover)),
     };

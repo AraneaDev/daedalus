@@ -1075,6 +1075,7 @@ async fn listing_worktrees_waits_for_registration_before_pruning() {
 }
 
 const PLAIN: Removal = Removal {
+    reviewed_worktree: None,
     confirmed_changes: Vec::new(),
     close_agent: false,
     delete_branch: false,
@@ -1097,6 +1098,110 @@ fn removed_only(path: &Path) -> Reply {
 
 fn refused(text: &str) -> Result<Reply, ProtoError> {
     Err(ProtoError::InvalidRequest(text.into()))
+}
+
+/// Poll removal until it queues for registration. Tokio hands the lock to the
+/// first waiter on drop, so try_lock fails before removal can run again.
+async fn wait_for_registration<F: Future>(fixture: &Fixture, mut removal: std::pin::Pin<&mut F>) {
+    let lock = &fixture.registry.create_lock;
+    let mut guard = lock.lock().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut removal => panic!("removal finished before registration"),
+                _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+            }
+            drop(guard);
+            let Ok(next) = lock.try_lock() else { break };
+            guard = next;
+        }
+    })
+    .await
+    .expect("removal never waited for registration");
+}
+
+#[tokio::test]
+async fn forced_removal_rechecks_changes_after_waiting_for_registration() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    stop(&fixture).await;
+    let path = worktree_of(&fixture, "builder");
+    std::fs::write(path.join("known"), "known").unwrap();
+    let request = Removal {
+        confirmed_changes: vec!["known".into()],
+        ..PLAIN
+    };
+    let mut removal = Box::pin(remove(&fixture, &path, request));
+    wait_for_registration(&fixture, removal.as_mut()).await;
+    std::fs::write(path.join("new"), "new").unwrap();
+    assert_eq!(
+        removal.await,
+        refused(
+            "The worktree for builder has uncommitted changes: known, new. Confirm to remove them."
+        )
+    );
+    assert!(path.join("new").exists());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn cleanup_rechecks_detached_commits_after_waiting_for_registration() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    stop(&fixture).await;
+    let path = worktree_of(&fixture, "builder");
+    git(&path, &["checkout", "-q", "--detach"]);
+    let mut cleanup = Box::pin(
+        fixture
+            .registry
+            .team_worktree_remove_clean(fixture.workspace),
+    );
+    wait_for_registration(&fixture, cleanup.as_mut()).await;
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "late"]);
+    let Reply::Removed { removed, kept } = cleanup.await.unwrap() else {
+        panic!("expected cleanup result")
+    };
+    assert!(removed.is_empty());
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].path, path);
+    assert!(kept[0].reason.contains("commits that are not in main"));
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]).trim(), "late");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn stale_registration_refuses_removal_before_closing_the_agent() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    let current = listed(&fixture).await.remove(0);
+    let mut stale = agent_team::ReviewedWorktree::from(&current);
+    stale.registration_id = Some(uuid::Uuid::new_v4());
+    let removal = Removal {
+        reviewed_worktree: Some(stale),
+        close_agent: true,
+        delete_branch: true,
+        ..PLAIN
+    };
+    assert_eq!(
+        remove(&fixture, &current.path, removal).await,
+        refused("The worktree changed. Review it again before removing it.")
+    );
+    assert_eq!(fixture.agent_panes().await.len(), 1);
+    assert!(current.path.exists());
+    fixture.close().await;
 }
 
 #[tokio::test]
@@ -2251,3 +2356,51 @@ async fn remove_all_clean_waits_for_a_start_in_another_workspace_on_the_same_fol
 }
 
 mod helpers;
+
+#[tokio::test]
+async fn ordinary_close_protects_another_workspaces_starting_and_live_agent() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    let (reached, paused) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    *fixture.registry.start_pause.lock().unwrap() = Some((reached, released));
+    let start = crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    );
+    let check_registration = async {
+        paused.await.unwrap();
+        // Until the pane is visible, the same lock that serializes ordinary
+        // removal must still protect the newly recorded checkout.
+        assert!(fixture.agent_panes().await.is_empty());
+        assert!(fixture.registry.create_lock.try_lock().is_err());
+        release.send(()).unwrap();
+    };
+    tokio::join!(start, check_registration);
+    let path = worktree_of(&fixture, "builder");
+    let editor = fixture
+        .registry
+        .create_workspace("editor".into(), path.clone(), HashMap::new())
+        .await
+        .unwrap()
+        .id;
+    for removal in [WorktreeRemoval::Remove, WorktreeRemoval::Force] {
+        let (result, committed) = fixture
+            .registry
+            .close_workspace_with_team(editor, false, removal, false, None)
+            .await;
+        assert!(
+            matches!(result, Err(ProtoError::InvalidRequest(reason)) if reason.contains("An agent in another workspace"))
+        );
+        assert!(!committed);
+        assert!(path.exists());
+        assert_eq!(fixture.agent_panes().await.len(), 1);
+    }
+    stop(&fixture).await;
+    fixture
+        .registry
+        .close_workspace(editor, false, WorktreeRemoval::Remove)
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    fixture.close().await;
+}

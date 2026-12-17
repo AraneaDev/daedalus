@@ -61,6 +61,18 @@ impl Registry {
                 path.display()
             )));
         };
+        if removal.reviewed_worktree.as_ref().is_some_and(|review| {
+            review.registration_id != record.registration_id
+                || review.created_at_ms != record.created_at_ms
+                || review.path != record.path
+                || review.branch != record.branch
+                || review.base_branch != record.base_branch
+                || review.agent != record.agent
+        }) {
+            return Err(invalid(
+                "The worktree changed. Review it again before removing it.",
+            ));
+        }
         let agent = record.agent.clone();
         // The records of a folder are shared by every workspace open on it. A board that cannot
         // be read refuses the removal rather than risk one under a running agent.
@@ -81,8 +93,7 @@ impl Registry {
                 "{agent} is still on the board. Confirm closing its terminal first."
             )));
         }
-        let mut checked = self
-            .check_removal(&root, &record, member.is_some(), &removal)
+        self.check_removal(&root, &record, member.is_some(), &removal)
             .await?;
         let registration = self
             .guard_team_checkout(&record.path)
@@ -112,10 +123,11 @@ impl Registry {
                     message(error)
                 )));
             }
-            checked = self.check_removal(&root, &record, false, &removal).await?;
         }
 
-        let (checked, tip) = checked;
+        // Even with no terminal to close, registration may have blocked while files
+        // or a detached HEAD changed. Only this read may authorize a forced removal.
+        let (checked, tip) = self.check_removal(&root, &record, false, &removal).await?;
         let force = !checked.changes.is_empty();
         let (target, repo) = (record.clone(), root.clone());
         let removed = tokio::task::spawn_blocking(move || {
@@ -284,26 +296,20 @@ impl Registry {
         let elsewhere = self.board_names_elsewhere(id, root).await?;
         let mut removed = Vec::new();
         let mut kept = Vec::new();
-        for (record, status) in self.read_worktrees(root, on_board).await? {
+        for (record, listed) in self.read_worktrees(root, on_board).await? {
             // An omitted review preserves explicit folder-wide cleanup. An empty review removes nothing.
-            if reviewed.is_some_and(|items| !items.contains(&ReviewedWorktree::from(&status))) {
+            if reviewed.is_some_and(|items| !items.contains(&ReviewedWorktree::from(&listed))) {
                 continue;
             }
             let agent = &record.agent;
-            let reason = if let Some(error) = status.error {
+            let reason = if let Some(error) = listed.error {
                 Some(error)
-            } else if status.agent_on_board {
+            } else if listed.agent_on_board {
                 Some(format!("{agent} is still on the board."))
             } else if elsewhere.contains(agent) {
                 Some(ANOTHER_WORKSPACE_USES_IT.to_owned())
-            } else if status.uncommitted > 0 {
-                Some(format!("The worktree for {agent} has uncommitted changes."))
-            } else if status.ahead > 0 {
-                // Commits made on a detached HEAD live only in the worktree.
-                Some(format!(
-                    "The worktree for {agent} has commits that are not in {}.",
-                    status.base_branch
-                ))
+            } else if let Some(reason) = keep_changes(&listed) {
+                Some(reason)
             } else {
                 match self.guard_team_checkout(&record.path).await {
                     Err(reason) => Some(reason),
@@ -312,6 +318,14 @@ impl Registry {
                         let repo = root.to_owned();
                         tokio::task::spawn_blocking(move || {
                             let _registration = registration;
+                            // Git permits removal of a clean detached HEAD, even when
+                            // it gained a commit after the folder-wide scan.
+                            let (current, _) = status(&repo, &target, false)?.ok_or_else(|| {
+                                format!("{} is gone already.", target.path.display())
+                            })?;
+                            if let Some(reason) = keep_changes(&current) {
+                                return Err(reason);
+                            }
                             remove_team_worktree(&repo, &target, false)
                         })
                         .await
@@ -477,6 +491,20 @@ impl Registry {
     }
 }
 
+fn keep_changes(status: &WorktreeStatus) -> Option<String> {
+    let agent = &status.agent;
+    if status.uncommitted > 0 {
+        Some(format!("The worktree for {agent} has uncommitted changes."))
+    } else if status.ahead > 0 {
+        Some(format!(
+            "The worktree for {agent} has commits that are not in {}.",
+            status.base_branch
+        ))
+    } else {
+        None
+    }
+}
+
 /// The step of a removal that failed.
 enum Failed {
     Worktree(String),
@@ -485,6 +513,7 @@ enum Failed {
 
 /// What the person confirmed for one removal.
 pub(crate) struct Removal {
+    pub(crate) reviewed_worktree: Option<ReviewedWorktree>,
     pub(crate) confirmed_changes: Vec<String>,
     pub(crate) close_agent: bool,
     pub(crate) delete_branch: bool,
@@ -524,6 +553,7 @@ fn unconfirmed_changes(agent: &str, changes: &[String], confirmed: &[String]) ->
 /// A listed worktree git could not read: its error, and counts that claim nothing.
 fn unreadable(record: &TeamWorktree, on_board: bool, error: String) -> WorktreeStatus {
     WorktreeStatus {
+        registration_id: record.registration_id,
         created_at_ms: record.created_at_ms,
         path: record.path.clone(),
         branch: record.branch.clone(),

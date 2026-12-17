@@ -233,6 +233,7 @@ pub(crate) fn status(
 
     Ok(Some((
         WorktreeStatus {
+            registration_id: record.registration_id,
             created_at_ms: record.created_at_ms,
             path: record.path.clone(),
             branch: record.branch.clone(),
@@ -284,27 +285,16 @@ pub(crate) fn unbranched_commits(path: &Path) -> Result<u32, String> {
         .map_err(|_| format!("git rev-list gave no commit count: {}", count.stdout.trim()))
 }
 
-/// Delete only the tip whose merge status was checked, as in worktree rollback.
-/// Git's update-ref checks the old object ID atomically but does not check worktrees.
+/// Check the reviewed tip immediately before asking Git to delete the branch.
+/// Only Git knows all the worktrees using it (including detached rebases) and
+/// removes its configuration. The comparison and deletion are separate commands.
 pub(crate) fn delete_branch(repo: &Path, branch: &str, tip: &str) -> Result<(), String> {
-    if discover_worktrees(repo)?
-        .iter()
-        .any(|entry| entry.branch.as_deref() == Some(branch))
-    {
+    if branch_tip(repo, branch)? != tip {
         return Err(format!(
-            "Could not delete branch {branch}: it is checked out."
+            "Could not delete branch {branch}: its tip changed."
         ));
     }
-    let out = git(
-        repo,
-        &[
-            "update-ref",
-            "--no-deref",
-            "-d",
-            &format!("refs/heads/{branch}"),
-            tip,
-        ],
-    )?;
+    let out = git(repo, &["branch", "-D", "--", branch])?;
     if out.status.success() {
         Ok(())
     } else {
@@ -567,6 +557,36 @@ mod tests {
         assert_eq!(branch_tip(&repo, &record.branch).unwrap(), updated);
         delete_branch(&repo, &record.branch, &updated).unwrap();
         assert!(!branch_exists(&repo, &record.branch).unwrap());
+    }
+
+    #[test]
+    fn branch_deletion_respects_a_rebase_and_cleans_up_configuration_afterward() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repo(temp.path());
+        let branch = "team/probe";
+        let key = "branch.team/probe.description";
+        git(&repo, &["checkout", "-b", branch]);
+        git(&repo, &["config", key, "keep"]);
+        std::fs::write(repo.join("a.txt"), "team\n").unwrap();
+        git(&repo, &["commit", "-am", "team"]);
+        let tip = branch_tip(&repo, branch).unwrap();
+        git(&repo, &["checkout", "main"]);
+        std::fs::write(repo.join("a.txt"), "main\n").unwrap();
+        git(&repo, &["commit", "-am", "main"]);
+        git(&repo, &["checkout", branch]);
+        let conflict = super::git(&repo, &["rebase", "main"]).unwrap();
+        assert!(!conflict.status.success());
+        assert_eq!(attached_branch(&repo), Ok(None));
+        assert!(delete_branch(&repo, branch, &tip).is_err());
+        assert_eq!(branch_tip(&repo, branch).unwrap(), tip);
+        assert_eq!(git(&repo, &["config", "--get", key]), "keep");
+
+        git(&repo, &["rebase", "--abort"]);
+        git(&repo, &["checkout", "main"]);
+        delete_branch(&repo, branch, &tip).unwrap();
+        assert!(!branch_exists(&repo, branch).unwrap());
+        let config = super::git(&repo, &["config", "--get", key]).unwrap();
+        assert_eq!(config.status.code(), Some(1));
     }
 
     #[test]

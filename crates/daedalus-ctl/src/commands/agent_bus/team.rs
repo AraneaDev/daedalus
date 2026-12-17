@@ -464,6 +464,7 @@ pub(super) async fn run(
                 .ok_or(
                     "This workspace has no team worktree at that path. Run: agent team worktrees",
                 )?;
+            let reviewed_worktree = Some((&status).into());
             let confirmed_changes = if confirm_changes {
                 if let Some(notice) = changes_notice(&status.changes) {
                     if json {
@@ -481,6 +482,7 @@ pub(super) async fn run(
                 ActionRequest::TeamWorktreeRemove {
                     workspace_id,
                     path: status.path,
+                    reviewed_worktree,
                     confirmed_changes,
                     close_agent,
                     delete_branch,
@@ -656,6 +658,7 @@ mod tests {
 
     fn held(branch: &str) -> WorktreeStatus {
         WorktreeStatus {
+            registration_id: None,
             created_at_ms: 0,
             path: PathBuf::from("/worktrees/x"),
             branch: branch.into(),

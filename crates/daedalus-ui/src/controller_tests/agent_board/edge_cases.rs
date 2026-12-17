@@ -436,6 +436,7 @@ fn first_run_waits_for_the_worktrees_read() {
 
 fn worktree(agent: &str) -> WorktreeStatus {
     WorktreeStatus {
+        registration_id: None,
         created_at_ms: 0,
         path: format!("/w/{agent}").into(),
         branch: format!("team/{agent}"),

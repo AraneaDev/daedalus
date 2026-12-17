@@ -305,7 +305,10 @@ define_actions! {
     AgentRequestStart { workspace_id: WorkspaceId, request: Uuid, agent: Option<AgentSpec>, cols: u16 => schema::terminal_cols, rows: u16 => schema::terminal_rows } => "agent.request.start", true;
     AgentRequestDecline { workspace_id: WorkspaceId, request: Uuid, reason: Option<String> } => "agent.request.decline", true;
     TeamWorktrees { workspace_id: WorkspaceId } => "team.worktrees", false;
-    TeamWorktreeRemove { workspace_id: WorkspaceId, path: PathBuf, confirmed_changes: Vec<String>, close_agent: bool, delete_branch: bool, confirm_unmerged: bool } => "team.worktree.remove", true;
+    TeamWorktreeRemove { workspace_id: WorkspaceId, path: PathBuf, confirmed_changes: Vec<String>, close_agent: bool, delete_branch: bool, confirm_unmerged: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reviewed_worktree: Option<crate::agent_team::ReviewedWorktree>
+    } => "team.worktree.remove", true;
     TeamWorktreeRemoveClean { workspace_id: WorkspaceId } => "team.worktree.remove_clean", true;
     TeamShapes {} => "team.shapes", false;
     TeamShapeSave { shape: TeamShape } => "team.shape.save", true;

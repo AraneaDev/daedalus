@@ -8,7 +8,7 @@ import { worktreesKept, worktreesReadFailed } from "./workbench-agent-board-copy
 import { renderFirstRun } from "./workbench-agent-first-run.js";
 import { teamRequest } from "./workbench-agent-team-requests.js";
 import {
-  closesAgentTerminal, dialogLabels, ignoredFilesDeleted, isClean, removeCleanWorktrees, removeWorktreeTitle,
+  closesAgentTerminal, dialogLabels, ignoredFilesDeleted, isClean, removeCleanWorktrees, removeWorktreeTitle, reviewedWorktree,
   uncommittedLost, unmergedBranch, worktreeDetail, worktreeLabels as labels, worktreePath, worktreesHeading,
 } from "./workbench-agent-team-model.js";
 import { localClipboardWrite } from "./workbench-client-local.js";
@@ -20,6 +20,10 @@ const writes = new Set();
 
 const listed = (view) => view.worktrees ?? [];
 const listedAt = (view, path) => listed(view).find((status) => status.path === path) ?? null;
+function reviewedStatus(view, removal) {
+  const status = listedAt(view, removal.reviewed.path);
+  return status && JSON.stringify(reviewedWorktree(status)) === JSON.stringify(removal.reviewed) ? status : null;
+}
 const allClean = (list) => list.every(isClean);
 // The worktrees Remove all clean removes: clean, and their agent off the board.
 const removable = (view) => listed(view).filter((status) => isClean(status) && !status.agent_on_board).length;
@@ -59,10 +63,10 @@ function applyWorktrees(view, worktrees) {
   }
   if (!view.worktrees || allClean(view.worktrees) !== allClean(worktrees)) view.worktreesOpen = !allClean(worktrees);
   view.worktrees = worktrees;
-  // A removal whose worktree went closes its confirmation.
+  // A new registration at the same path needs its own confirmation.
   const removal = view.worktreeRemoval;
   let refocus = false;
-  if (removal && !listedAt(view, removal.path)) {
+  if (removal && !reviewedStatus(view, removal)) {
     refocus = byId("board-worktrees").querySelector('[role="dialog"]')?.contains(document.activeElement) ?? false;
     view.worktreeRemoval = null;
   }
@@ -105,9 +109,10 @@ async function write(view, action, fields) {
 }
 
 function openRemoval(view, path) {
-  if (!listedAt(view, path)) return;
+  const status = listedAt(view, path);
+  if (!status) return;
   view.confirmRemoveClean = false;
-  view.worktreeRemoval = { path, deleteBranch: false, confirmUnmerged: false };
+  view.worktreeRemoval = { reviewed: reviewedWorktree(status), deleteBranch: false, confirmUnmerged: false };
   renderWorktrees(view);
   // Cancel first, so a second Enter removes nothing.
   focusSection("removal-cancel");
@@ -118,14 +123,14 @@ function closeRemoval(view) {
   if (!removal) return false;
   view.worktreeRemoval = null;
   renderWorktrees(view);
-  byId("board-worktrees").querySelector(`[data-focus-group="${CSS.escape(removal.path)}"] [data-focus-key="remove"]`)
+  byId("board-worktrees").querySelector(`[data-focus-group="${CSS.escape(removal.reviewed.path)}"] [data-focus-key="remove"]`)
     ?.focus({ preventScroll: true });
   return true;
 }
 
 function confirmRemoval(view) {
   const removal = view.worktreeRemoval;
-  const status = removal && listedAt(view, removal.path);
+  const status = removal && reviewedStatus(view, removal);
   if (!status) return;
   // An unmerged branch goes only once the person ticked that it may.
   if (removal.deleteBranch && !status.merged && !removal.confirmUnmerged) {
@@ -138,7 +143,7 @@ function confirmRemoval(view) {
   focusSection("toggle");
   // What the person saw is what the daemon checks: a list that changed since is refused.
   void write(view, "team.worktree.remove", {
-    path: status.path, confirmed_changes: status.changes, close_agent: status.agent_on_board,
+    path: status.path, reviewed_worktree: removal.reviewed, confirmed_changes: status.changes, close_agent: status.agent_on_board,
     delete_branch: removal.deleteBranch, confirm_unmerged: removal.deleteBranch && removal.confirmUnmerged,
   });
 }
@@ -248,7 +253,7 @@ function worktreeEntry(view, status) {
   const remove = button(labels.remove, () => openRemoval(view, status.path), "team.worktree.remove");
   remove.dataset.focusKey = "remove";
   remove.setAttribute("aria-haspopup", "dialog");
-  const removing = view.worktreeRemoval?.path === status.path;
+  const removing = view.worktreeRemoval?.reviewed.path === status.path;
   remove.setAttribute("aria-expanded", String(removing));
   const controls = element("div");
   controls.className = "controls";

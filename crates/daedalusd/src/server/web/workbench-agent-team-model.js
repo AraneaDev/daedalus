@@ -145,6 +145,10 @@ const visibleText = (text) => text.replace(HIDDEN_CHARACTERS, "");
 // The uncommitted changes the removal confirmation names before "and N more".
 const NAMED_CHANGES = 5;
 
+function reviewedWorktree({ path, branch, base_branch, agent, created_at_ms = 0, registration_id }) {
+  return { path, branch, base_branch, agent, created_at_ms, ...(registration_id ? { registration_id } : {}) };
+}
+
 // Clean: nothing uncommitted, nothing ahead and read without an error. `merged` alone says nothing.
 const isClean = (status) => status.uncommitted === 0 && status.ahead === 0 && status.error == null;
 const worktreesHeading = (count) => worktreeLabels.worktrees + " · " + count;
@@ -408,7 +412,7 @@ export {
   RESERVED_NAMES, STOP_TEAM, asShape, clientLabel, closesAgentTerminal, deleteShapeConfirm, deriveNames,
   closeRowsHidden, dialogLabels, draftAgents, draftSummary, failedAgents, goalNotSent, ignoredFilesDeleted, isClean, isReservedName,
   modeTitle, nameError, nameTyped, newDraft, outcomeLine, outcomeStarted, recordStart, refreshNames,
-  removeCleanWorktrees, removeRow, removeWorktreeTitle, requestLabels, requestTitle, reservedNameError, resetRows,
+  removeCleanWorktrees, removeRow, removeWorktreeTitle, requestLabels, requestTitle, reservedNameError, resetRows, reviewedWorktree,
   setRow, startSummary, startsTeam, stopConfirmation, uncommittedLost, unmergedBranch, validateAgents, validateRows,
   worktreeDetail, worktreeKept, worktreeLabels, worktreePath, worktreesHeading,
 };

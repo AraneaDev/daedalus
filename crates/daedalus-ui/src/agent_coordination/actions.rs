@@ -871,7 +871,7 @@ fn toggle_popover(
     let opener = panel.popover.take().map(|open| match open {
         Popover::RemoveWorktree => panel.worktree_removal.take().map_or_else(
             || panel.region_focus(),
-            |removal| Action::Worktree(WorktreeAction::Remove(removal.path)),
+            |removal| Action::Worktree(WorktreeAction::Remove(removal.reviewed.path)),
         ),
         _ => Action::Popover(Some(open)),
     });

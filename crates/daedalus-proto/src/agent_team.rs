@@ -137,6 +137,8 @@ pub struct AgentRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewedWorktree {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_id: Option<Uuid>,
     pub created_at_ms: u64,
     pub path: PathBuf,
     pub branch: String,
@@ -147,6 +149,7 @@ pub struct ReviewedWorktree {
 impl From<&WorktreeStatus> for ReviewedWorktree {
     fn from(status: &WorktreeStatus) -> Self {
         Self {
+            registration_id: status.registration_id,
             created_at_ms: status.created_at_ms,
             path: status.path.clone(),
             branch: status.branch.clone(),
@@ -158,6 +161,8 @@ impl From<&WorktreeStatus> for ReviewedWorktree {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_id: Option<Uuid>,
     /// Distinguishes a new registration at a previously reviewed path.
     #[serde(default)]
     pub created_at_ms: u64,

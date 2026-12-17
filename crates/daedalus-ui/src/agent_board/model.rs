@@ -117,7 +117,7 @@ pub enum WorktreeAction {
 /// The worktree removal the confirmation shows, with its choices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeRemoval {
-    pub path: PathBuf,
+    pub reviewed: daedalus_proto::agent_team::ReviewedWorktree,
     pub delete_branch: bool,
     pub confirm_unmerged: bool,
 }
