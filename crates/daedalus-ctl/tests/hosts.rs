@@ -223,20 +223,28 @@ async fn fake_ssh() {
 #[test]
 fn ambient_agent_identity_is_rejected_before_selecting_another_daemon() {
     let dir = tempfile::tempdir().unwrap();
-    for var in ["DAEDALUS_PANE_ID", "DAEDALUS_WORKSPACE_ID"] {
-        for action in ["join", "next", "helpers", "board"] {
-            let out = cli(&dir)
-                .env_remove("DAEDALUS_PANE_ID")
-                .env_remove("DAEDALUS_WORKSPACE_ID")
-                .env(var, uuid::Uuid::new_v4().to_string())
-                .args(["--host", "Build", "agent", action])
-                .output()
-                .unwrap();
-            assert!(!out.status.success());
-            assert!(
-                String::from_utf8_lossy(&out.stderr).contains("agent --host requires a shell"),
-                "{out:?}"
-            );
+    for (target, diagnostic) in [
+        (
+            "--host",
+            "agent --host requires a shell without DAEDALUS_PANE_ID or DAEDALUS_WORKSPACE_ID",
+        ),
+        ("--server", "agent --server requires an unscoped shell"),
+    ] {
+        for var in ["DAEDALUS_PANE_ID", "DAEDALUS_WORKSPACE_ID"] {
+            for action in ["join", "next", "helpers", "board"] {
+                let out = cli(&dir)
+                    .env_remove("DAEDALUS_PANE_ID")
+                    .env_remove("DAEDALUS_WORKSPACE_ID")
+                    .env(var, uuid::Uuid::new_v4().to_string())
+                    .args([target, "Build", "agent", action])
+                    .output()
+                    .unwrap();
+                assert!(!out.status.success());
+                assert!(
+                    String::from_utf8_lossy(&out.stderr).contains(diagnostic),
+                    "{out:?}"
+                );
+            }
         }
     }
 }
