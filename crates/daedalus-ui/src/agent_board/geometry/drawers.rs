@@ -151,12 +151,47 @@ pub(super) fn layout_first_run(
         }
         area.width = area.width.min(width);
     }
+    // Keep every available pixel for the steps on narrow or short boards.
+    let pad = 16. * scale;
+    let framed =
+        area.width >= FIRST_RUN_WIDTH * scale + 2. * pad && area.height >= 8. * b.row_height;
+    if framed {
+        area.x += (area.width - FIRST_RUN_WIDTH * scale) / 2.;
+        area.y += pad;
+        area.height -= 2. * pad;
+    }
     area.width = area.width.min(FIRST_RUN_WIDTH * scale);
     let mut rows: Rows = feedback_row.into_iter().collect();
     let width = area.width;
     rows.extend(first_run::first_run_rows(state, |step, action| {
         label_span(step, scale, f32::INFINITY) + label_span(action, scale, f32::INFINITY) <= width
     }));
+    if framed {
+        // The scroll owns wrapping and row positions. Centre the short guide only when
+        // it all fits, leaving longer feedback free to scroll in the same viewport.
+        let height = rows
+            .iter()
+            .map(|line| board_body_row_height(line, b.row_height, scale, area.width))
+            .sum::<f32>()
+            + BOARD_SECTION_SPACE * scale;
+        if height < area.height && frame.drawer.is_none() {
+            area.y += (area.height - height) / 2.;
+            area.height = height;
+        }
+        b.items.push(Item {
+            rect: Rect::new(
+                area.x - pad,
+                area.y - pad,
+                area.width + 2. * pad,
+                area.height.min(height) + 2. * pad,
+            ),
+            clip: None,
+            label: String::new(),
+            description: None,
+            appearance: Appearance::Card,
+            action: None,
+        });
+    }
     b.region = Region::Work;
     layout.work_scroll = layout_scroll(
         b,

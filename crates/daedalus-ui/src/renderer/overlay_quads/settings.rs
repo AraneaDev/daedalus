@@ -261,16 +261,8 @@ impl OverlayQuads<'_> {
             Rgba::new(0., 0., 0., 0.)
         };
         push_control(quads, rect, fill, border, border_w, 6. * unit);
-        if focused && widget_choice {
+        if focused {
             push_focus_underline(quads, rect, unit, theme.text_muted);
-        } else if focused {
-            quads.push(QuadInstance::from_xywh(
-                rect.x + 10. * unit,
-                rect.bottom() - 4. * unit,
-                12. * unit,
-                border_w,
-                theme.text_muted,
-            ));
         }
         if selected {
             let marker = Rect::new(rect.x, rect.y + unit, 2. * unit, rect.height - 2. * unit);

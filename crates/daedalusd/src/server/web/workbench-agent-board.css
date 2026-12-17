@@ -185,7 +185,7 @@
 }
 .board-region { min-inline-size: 0; align-content: start; }
 #board-flow { display: contents; }
-.board-region-heading { margin: 0; }
+#agent-board .board-region-heading { margin: 0; font-weight: 600; }
 #board-needs:has(> #board-attention[hidden]) { display: none; }
 #board-drawer {
   z-index: 2; display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0;
@@ -203,6 +203,7 @@
 #board-attention-list article {
   display: flex; flex-wrap: wrap; align-items: center;
   gap: 4px 8px; padding: 4px 6px 4px 9px; background: var(--board-panel);
+  box-shadow: inset 3px 0 var(--warning);
 }
 /* A row's title and detail take the room; its decisions sit beside them, or under them when
    the row is too narrow for both. */
@@ -501,12 +502,28 @@ ul.board-drawer-brief { padding-inline-start: var(--space-4); }
 /* The first-run panel stands in for the regions; beside an open drawer it keeps to the rest. */
 #board-first-run {
   grid-column: 1 / -1; grid-row: 1 / -1; display: grid; align-content: start; gap: var(--space-2);
-  max-inline-size: 720px;
+  min-inline-size: 0; max-inline-size: 720px; align-self: start;
+  padding: var(--space-3); background: var(--board-panel);
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+#agent-board #board-first-run-title { font-size: 18px; font-weight: 600; }
+@container workbench (min-width: 860px) {
+  #board-first-run {
+    padding: var(--space-4); min-block-size: 0; max-block-size: 100%; overflow: auto;
+  }
+  #board-content[data-first-run]:has(> #board-drawer[hidden]) > #board-first-run {
+    justify-self: center; inline-size: 100%; align-self: safe center;
+  }
 }
 #board-first-run[hidden], #board-content[data-first-run] > :is(#board-needs, #board-team, #board-flow) { display: none; }
 #board-first-run > :is(h3, p), #board-first-run li > p { margin: 0; }
 #board-first-run > ol { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-#board-first-run li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+#board-first-run li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--line);
+}
+#board-first-run li:first-child { border-inline-start-color: var(--accent); background: var(--board-active); }
+#board-first-run li > p { flex: 1 1 24rem; min-inline-size: 0; }
 #board-first-run li:not(:first-child) > p, .board-first-run-body { color: var(--muted); }
 .board-first-run-already { font-weight: 600; margin-block-start: var(--space-2) !important; }
 #board-first-run > button { justify-self: start; }

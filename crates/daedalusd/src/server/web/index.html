@@ -17,7 +17,7 @@
     <div class="workspace-heading" data-agent-action="workspace.state">
       <img class="brand-mark" src="/daedalus.png" alt="" width="26" height="26">
       <h1 id="workspace-name">Daedalus</h1>
-      <span id="workspace-branch" hidden></span>
+      <span id="workspace-branch" class="rail-icon" data-icon="branch" hidden></span>
     </div>
     <nav id="workspace-views" aria-label="Workspace views" hidden>
       <button id="back-to-terminals" type="button" aria-controls="terminals-view" aria-current="page">Terminals</button>
@@ -63,7 +63,7 @@
         <div class="rail-actions">
           <button type="button" id="new-workspace" class="rail-icon" data-icon="add" aria-label="New workspace" data-agent-action="workspace.create_manual">Workspace</button>
           <button type="button" id="quick-worktrees" class="rail-icon" data-icon="branch" aria-label="New Git worktree" data-agent-action="worktree.list" hidden>Worktree</button>
-          <button type="button" id="open-sharing" class="rail-icon" data-icon="sharing" aria-label="Sharing" title="Sharing" aria-controls="settings" data-agent-action="sharing.repo_status"></button>
+          <button type="button" id="open-sharing" class="rail-icon" data-icon="sharing" aria-label="Sharing" title="Sharing" aria-controls="settings" data-agent-action="sharing.repo_status"><span>Sharing</span></button>
         </div>
         <section id="agent-rail" aria-labelledby="agent-rail-heading" hidden>
           <h2 id="agent-rail-heading">Agents</h2>
@@ -87,8 +87,8 @@
           <ol id="events"></ol>
         </details>
         <div class="rail-tools" role="group" aria-label="Workspace tools">
-          <button id="add-terminal" class="rail-icon" data-icon="add" type="button" aria-label="Add terminal" title="Add terminal" data-agent-action="terminal.spawn" hidden></button>
-          <button id="open-activity" class="rail-icon" data-icon="activity" type="button" aria-label="Activity" title="Activity" data-agent-action="workspace.activity" hidden></button>
+          <button id="add-terminal" class="rail-icon" data-icon="add" type="button" aria-label="Add terminal" title="Add terminal" data-agent-action="terminal.spawn" hidden><span>Add terminal</span></button>
+          <button id="open-activity" class="rail-icon" data-icon="activity" type="button" aria-label="Activity" title="Activity" data-agent-action="workspace.activity" hidden><span>Activity</span></button>
           <button id="refresh" class="rail-icon" data-icon="refresh" type="button" data-testid="refresh-workspace">Refresh</button>
         </div>
       </nav>
@@ -106,10 +106,13 @@
             <h2 id="empty-heading">Connecting to the daemon…</h2>
             <p id="empty-hint" hidden></p>
           </div>
-          <button type="button" id="empty-create-workspace" class="rail-icon" data-icon="add" data-agent-action="workspace.create_manual" hidden>Create workspace</button>
-          <button type="button" id="empty-launch" class="rail-icon" data-icon="launch" hidden>Open launch options</button>
-          <button type="button" id="empty-recovery" class="rail-icon" data-icon="history" data-agent-action="recovery.list" aria-haspopup="dialog" hidden>Recovery</button>
-          <button type="button" id="empty-retry" hidden>Retry</button>
+          <div class="empty-actions">
+            <button type="button" id="empty-create-workspace" class="dialog-icon primary" data-icon="add" data-agent-action="workspace.create_manual" aria-haspopup="dialog" hidden>Create workspace</button>
+            <button type="button" id="empty-launch" class="dialog-icon primary" data-icon="launch" aria-haspopup="dialog" hidden>Open launch options</button>
+            <button type="button" id="empty-recovery" class="dialog-icon" data-icon="history" data-agent-action="recovery.list" aria-haspopup="dialog" hidden>Recovery</button>
+            <button type="button" id="empty-organize" class="dialog-icon primary" data-icon="tasks" data-agent-action="terminal.tasks" aria-haspopup="dialog" hidden>Organize terminals</button>
+            <button type="button" id="empty-retry" class="dialog-icon primary" data-icon="refresh" hidden>Retry</button>
+          </div>
         </section>
         <div id="terminal-layout" hidden>
           <span id="terminal-measure" aria-hidden="true">M</span>
@@ -546,7 +549,7 @@
         <option value="record">Record the event</option>
       </select></label>
       <label>Destination<select id="automation-target" required></select></label>
-      <label id="automation-save-label" hidden><input type="checkbox" id="automation-save"> Save for explicit terminal recovery</label>
+      <label id="automation-save-label" class="checkbox" hidden><input type="checkbox" id="automation-save"> Save for explicit terminal recovery</label>
       <p id="automation-preview">Forwarding pastes output without pressing Enter. Review it before submitting.</p>
       <div class="dialog-actions">
         <button type="button" id="automation-refresh">Refresh</button>

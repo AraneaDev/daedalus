@@ -1,5 +1,30 @@
 import { button, byId, element, on } from "./workbench-ui.js";
 
+function renderPatch(content, text) {
+  // Keep the original text selectable, even for patches with thousands of short lines.
+  const lines = text.split("\n", 2001);
+  if (lines.length > 2000) {
+    content.textContent = text;
+    return;
+  }
+  let inHunk = false;
+  const fragment = document.createDocumentFragment();
+  for (const [index, line] of lines.entries()) {
+    if (index) fragment.append("\n");
+    if (line.startsWith("diff --git ")) inHunk = false;
+    const header = line.startsWith("@@");
+    if (header) inHunk = true;
+    const kind = header ? "hunk" : inHunk && line.startsWith("+") ? "added"
+      : inHunk && line.startsWith("-") ? "removed" : null;
+    if (kind) {
+      const span = element("span", line);
+      span.className = "diff-" + kind;
+      fragment.append(span);
+    } else fragment.append(line);
+  }
+  content.replaceChildren(fragment);
+}
+
 export function createReview({ session, execute, showDialog, supportsCommit, supportsFiles, supportsChanges }) {
   const toggle = byId("toggle-files");
   const drawer = byId("review");
@@ -84,7 +109,8 @@ export function createReview({ session, execute, showDialog, supportsCommit, sup
       const label = text == null ? "Binary file" : !text ? (patch ? "No text changes" : "Empty file") : truncated ? "Preview truncated at 256 KiB" : "";
       detail.textContent = [relative, truncated && patch ? "" : size.toLocaleString() + " bytes", label].filter(Boolean).join(" · ");
       if (!text) return;
-      content.textContent = text;
+      if (patch && patch.section !== "untracked") renderPatch(content, text);
+      else content.textContent = text;
       content.hidden = false;
       content.scrollTo(0, 0);
     }, detail);

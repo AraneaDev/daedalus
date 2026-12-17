@@ -1979,6 +1979,17 @@ fn workspace_settings_fit_labeled_fields_at_compact_and_wide_widths() {
 }
 
 #[test]
+fn preferences_show_font_units_and_separate_workspace_and_client_settings() {
+    let mut frame = Frame::new();
+    frame.state.settings.begin(vec![]);
+    frame.state.settings.activate(Control::PreferencesPage);
+    let labels = frame.labels(1200., 800.);
+    for label in ["Terminal font size (px)", "This workspace", "This client"] {
+        assert_eq!(labels.iter().filter(|text| *text == label).count(), 1);
+    }
+}
+
+#[test]
 fn preferences_keep_the_rail_and_open_choices_within_short_viewports() {
     let mut frame = Frame::new();
     frame.state.settings.begin(vec![]);

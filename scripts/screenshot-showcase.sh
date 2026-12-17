@@ -86,7 +86,7 @@ from service import health
 
 
 class HealthTests(unittest.TestCase):
-    def test_service_name(self):
+    def test_name(self):
         self.assertEqual(health()["service"], "orbit")
 
     def test_address(self):
@@ -599,6 +599,8 @@ capture desktop-terminal-capacity-wide 1440x900+0+0
 xdotool windowsize --sync "$window" 1200 760
 capture desktop-terminal-capacity-resized 1200x760+0+0
 xdotool windowsize --sync "$window" 1920 1080
+# Documentation captures skip the intermediate frames during the resize sequence.
+settings_control "View diff" enabled
 # Keep the fixture daemon's reply pending while the desktop renders the action state.
 kill -STOP "$daemon_pid"
 settings_control "View diff" activate

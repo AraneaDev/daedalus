@@ -25,7 +25,7 @@ function openScreenshot(event: MouseEvent) {
   if (!button || !dialog.value || dialog.value.open) return
 
   const pageScreenshots = Array.from(document.querySelectorAll<HTMLButtonElement>(
-    '.vp-doc button.screenshot-trigger',
+    'button.screenshot-trigger',
   )).flatMap((trigger) => {
     const image = trigger.querySelector('img')
     if (!image || !trigger.getClientRects().length) return []

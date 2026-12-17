@@ -662,6 +662,7 @@ export function createTerminalTasks({
     void refresh();
   }
   on("organize-terminals", "click", () => organize(session.paneId));
+  on("empty-organize", "click", () => organize(session.paneId));
   document.addEventListener("click", (event) => {
     const link = event.target.closest("a[data-peek-address]");
     if (!link || event.defaultPrevented) return;

@@ -50,9 +50,9 @@ is unavailable or outside the workspace, browsing starts at the workspace root.
 
 Open a folder to list its contents or select a text file to preview it. On desktop, use
 the arrow keys and **Enter** to navigate. Folders show up to 200 entries per page.
-Use the page controls for more entries or the follow control to return to the focused
-terminal’s directory. Press **Esc** to close the drawer. Services and Runner keep their
-current terminals.
+Use the page controls for more entries. To return to the terminal’s directory,
+choose **Follow focused pane** on desktop or **Follow pane** in the browser.
+Press **Esc** to close the drawer. Services and Runner keep their current terminals.
 
 Files requires a Unix daemon, including when connecting over SSH from Windows.
 Previews are read-only and show up to 256 KiB of text. Binary files have no text preview.
@@ -70,7 +70,14 @@ the working copy with the index. Untracked files show their current contents.
 Resolve conflicts before previewing affected files. Unstaged symlinks and
 submodules have no preview.
 
-Refresh the list after editing or staging files. Changes checks the revision
+The browser highlights added and removed lines in short diffs. The `+` and
+`-` markers stay in the text when you copy it. Long diffs and untracked
+files appear as plain text.
+
+![Browser Changes drawer with the unstaged diff for service.py on feature/healthcheck](../screenshots/browser-changes.png)
+
+After editing or staging files, choose **Refresh Changes** on desktop or
+**Refresh** in the browser. Changes checks the revision
 when you select a path. Edits made while Git generates the preview can still
 appear in it. Refresh and reselect the path if another process is editing it.
 Reviewing a diff leaves the index and working copy untouched.
@@ -85,8 +92,15 @@ files to check for edits.
 Use **Commit all** only in a checkout you trust. Git runs the repository’s hooks
 and configured signing tools on the daemon host. Review all listed paths, including
 deletions and untracked files. A partially staged file contributes its entire
-working copy. Ignored untracked files stay out. Enter a message, review the list
-and confirm. This creates a local commit on the displayed branch and never pushes.
+working copy. Ignored untracked files stay out.
+
+- **Desktop** — In **Changes**, choose **Commit all…**, enter a message and select
+  **Review included files**. Check the list before choosing **Confirm commit all**.
+- **Browser** — In **Changes**, choose **Review commit…**. Check the branch and
+  paths, enter a message and select **Commit all**.
+
+This creates a local commit on the displayed branch and never pushes. To commit
+only selected paths or staged lines, use Git directly.
 
 On desktop, run the Unix daemon with a distinct `DAEDALUS_HUMAN_TOKEN` and give
 the desktop the same value as its `DAEDALUS_AUTH_TOKEN`. Use a local Unix socket.
@@ -102,6 +116,14 @@ After a timeout or lost connection, check `git log -1` and `git status` before
 reviewing again. Neither interface automatically retries the commit.
 
 ## Workspace settings and preferences
+
+Choose the section based on who should see the change.
+
+| What you want to change | Where to go | Who sees it |
+| --- | --- | --- |
+| Name and preferred layout | **This workspace → Workspace** | Everyone using this workspace |
+| Which presets appear in the side panels | [**This workspace → Workspace**](#choose-what-runs-in-each-side-panel) | Everyone using this workspace |
+| Theme and terminal text size | [**This client → Preferences**](#client-preferences-and-diagnostics) | This desktop or browser only |
 
 Under **Workspace settings → This workspace**, open **Workspace** to rename the workspace,
 set its preferred terminal layout, or adjust the Agent column width. Choose **Save** to share
@@ -315,7 +337,7 @@ terminals too. Neither action clears the scrollback of a running terminal.
 
 ## Follow terminal activity in titles
 
-Open **Tasks ▾** on desktop or **Organize terminals** in the browser. Choose
+Open **Tasks ▾** on desktop or **Organize** in the browser. Choose
 **Set workspace title** or **Rename task**, leave the field empty and save.
 The title follows the first working terminal in workspace order. A task considers
 only its members. The title shows the session name or role, the current folder
@@ -354,15 +376,27 @@ viewer changes either layout, reopen the controls to review the move.
 
 ## Organize terminals by task
 
-Open **Tasks ▾** on desktop or use the task controls in the
-browser. Create two tasks, for example **Build** and **Review**. Select a terminal in
-**Workspace**, move it to Build, then repeat for Review. Search by task name, terminal
-name or ID. Give terminals distinct names if several run the same agent.
+Use task tabs to separate work in the same project. For example, put a test
+runner in **Build** and a shell for inspecting diffs in **Review**.
 
-Open **New shell** beside a running terminal to inherit its current directory. If the
-daemon cannot find that directory, choose an absolute path on the daemon host. With no
-sibling, a new shell starts in the workspace directory. Saved presets keep their own
-launch settings.
+- **Desktop** — Choose **Tasks ▾ → New task** and name it **Build**. The new tab
+  starts empty. Return to **Workspace**, focus your runner and choose **Tasks ▾**
+  again. Select **Move** with the runner’s name and **Build** as the destination.
+- **Browser** — Choose **Organize**, select the runner, enter **Build** in
+  **New task name** and choose **Create task**. This moves the selected terminal
+  into the new task. For an existing task, select the destination and choose **Move**.
+
+Repeat with the shell for **Review**. Search by task name, terminal name, label or
+pane ID to find a terminal. Use **Peek** to check its output before moving it.
+
+![Browser Organize terminals dialog with a read-only preview of test results from Checks](../screenshots/browser-organize.png)
+
+To start a shell in a running terminal’s directory, focus that terminal.
+On desktop, choose **Tasks ▾ → New shell · inherit directory**. In the browser,
+choose **Shell**, keep **Agent** and **Default shell** selected and leave the
+directory blank. If the daemon cannot find that directory, choose an absolute
+path on the daemon host. With no sibling, a new shell starts in the workspace
+directory. Saved presets keep their own launch settings.
 
 - Split a task side by side or stack the panes. Resize the leading pane between 15% and
   85% and swap terminals to change their order. Use tabs to reach additional terminals.
@@ -471,7 +505,8 @@ their own focus.
 - Drag a divider to give the first side 15% to 85% of that split. Release to
   save once or press Escape during the drag to cancel. You can also focus a
   divider (F6 on desktop, Tab in the browser) and use the arrow keys along its
-  axis. Home and End go to the limits.
+  axis. Home and End go to the limits. On desktop, press Shift+F6 to move
+  back through dividers or Esc to leave the divider.
 - If someone changes the layout during a drag, let the view refresh and drag
   again. The earlier drag cannot overwrite their change.
 

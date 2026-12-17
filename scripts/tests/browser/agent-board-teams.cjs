@@ -339,11 +339,18 @@ test("Agent Board shows the first-run panel in an empty workspace and drops it o
   }
   const startTeam = panel.getByRole("button", { name: firstRun.start, exact: true });
   assert(await startTeam.evaluate((node) => node.classList.contains("primary")));
+  const bounds = await panel.boundingBox();
+  const content = await board.locator("#board-content").boundingBox();
+  assert(Math.abs(bounds.x + bounds.width / 2 - content.x - content.width / 2) < 1);
+  assert(bounds.height < content.height && bounds.y > content.y);
+  assert(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth));
   await startTeam.click();
   const dialog = dialogOf(board, labels.start_a_team);
   await dialog.waitFor();
   // The panel stays beside the drawer, which covers the rest.
   assert(await panel.isVisible());
+  const beside = await panel.boundingBox();
+  assert(beside.x + beside.width <= (await board.locator("#board-drawer").boundingBox()).x);
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
   assert(await focused(startTeam));
