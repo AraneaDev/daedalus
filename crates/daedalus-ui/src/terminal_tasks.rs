@@ -15,8 +15,14 @@ use daedalus_ui::{
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-// Background metadata replies must never complete an interactive task read.
-const INDEX_READ: u64 = u64::MAX;
+mod edits;
+mod index;
+mod prompt;
+
+use edits::{
+    SplitEdit, TaskEdit, append_pane, edit_task_split, move_task_pane, nest_task_pane, swap,
+};
+use prompt::{Submission, validate_task_prompt};
 
 type Selection = Option<TaskSelection>;
 
@@ -39,32 +45,6 @@ impl DaedalusApp {
             self.state.task_views.pending = Some(workspace_id);
         }
         self.refresh_task_index(workspace_id);
-    }
-
-    fn refresh_task_index(&mut self, active: WorkspaceId) {
-        let now = Instant::now();
-        if self.state.inbox.task_refresh.is_some_and(|due| due > now) {
-            return;
-        }
-        self.state.inbox.task_refresh = Some(now + Duration::from_secs(5));
-        for _ in 0..self.state.workspaces.len() {
-            if self.state.inbox.task_reads.len() >= 2 {
-                break;
-            }
-            let cursor = self.state.inbox.task_cursor % self.state.workspaces.len();
-            self.state.inbox.task_cursor = cursor + 1;
-            let workspace_id = self.state.workspaces[cursor].id;
-            if workspace_id != active
-                && !self.state.inbox.task_reads.contains(&workspace_id)
-                && self.send_command(UiCommand::TerminalTasks {
-                    request: Box::new(ActionRequest::TerminalTasks { workspace_id }),
-                    navigation: INDEX_READ,
-                    select: None,
-                })
-            {
-                self.state.inbox.task_reads.insert(workspace_id);
-            }
-        }
     }
 
     fn task_request(&mut self, request: ActionRequest, select: Selection) -> bool {
@@ -113,14 +93,8 @@ impl DaedalusApp {
         select: Selection,
         result: Result<TerminalTasks, String>,
     ) {
-        if navigation == INDEX_READ {
-            if self.state.inbox.task_reads.remove(&workspace) {
-                if let Ok(tasks) = result {
-                    self.state.inbox.task_index.insert(workspace, tasks);
-                } else {
-                    self.state.inbox.task_index.remove(&workspace);
-                }
-            }
+        if navigation == index::INDEX_READ {
+            self.receive_task_index(workspace, result);
             return;
         }
         self.receive_layout(
@@ -383,11 +357,15 @@ impl DaedalusApp {
         self.cancel_divider_drag();
         self.state.switch_task(task);
         self.state.confirm_terminal_focus();
+        self.finish_task_switch();
+        self.refresh_tasks();
+        self.request_redraw();
+    }
+
+    fn finish_task_switch(&mut self) {
         self.pointer.retire_selection_gestures(&self.state);
         self.claim_focused_terminal_size();
         self.schedule_resize_flush();
-        self.refresh_tasks();
-        self.request_redraw();
     }
 
     fn task_picker(
@@ -800,17 +778,14 @@ impl DaedalusApp {
         let Some(workspace_id) = self.state.active_workspace_id else {
             return;
         };
-        let Some(mut tasks) = self.state.tasks().cloned() else {
+        let Some(tasks) = self.state.tasks() else {
             return;
         };
-        let active = self.state.task().map(|tab| tab.id);
-        let mut trees = self.state.task_views.trees.get(&workspace_id).cloned();
-        let mut select = None;
         if self.state.return_target().is_some() && matches!(choice, Swap(..) | Nest(..)) {
             return;
         }
 
-        match submission {
+        let edit = match submission {
             Submission::Place(destination) => {
                 return self.request_pane_placement(workspace_id, tasks.revision, destination);
             }
@@ -850,9 +825,7 @@ impl DaedalusApp {
             Direct(Peek(id)) => return self.peek_task(id),
             Direct(Substitute(id)) => {
                 self.state.substitute_terminal(id);
-                self.pointer.retire_selection_gestures(&self.state);
-                self.claim_focused_terminal_size();
-                self.schedule_resize_flush();
+                self.finish_task_switch();
                 return;
             }
             Direct(Return) => {
@@ -865,9 +838,7 @@ impl DaedalusApp {
             }
             Direct(HideTab) => {
                 self.state.hide_tab();
-                self.pointer.retire_selection_gestures(&self.state);
-                self.claim_focused_terminal_size();
-                self.schedule_resize_flush();
+                self.finish_task_switch();
                 return;
             }
             Direct(CopyAddress(id)) => {
@@ -895,8 +866,57 @@ impl DaedalusApp {
                     false,
                 );
             }
-            Submission::Shell(cwd) => return self.request_task_shell(workspace_id, active, cwd),
-            Submission::Create(query) => {
+            Submission::Shell(cwd) => {
+                let active = self.state.task().map(|tab| tab.id);
+                return self.request_task_shell(workspace_id, active, cwd);
+            }
+            Submission::WorkspaceTitle(query) => {
+                self.save_titles(workspace_id, |titles| titles.workspace = Some(query));
+                return;
+            }
+            Submission::Edit(SplitEdit::Rename(name)) => {
+                let Some(tab) = self.state.task() else { return };
+                let id = tab.id;
+                if name.is_empty() {
+                    let current = tab.name.clone();
+                    self.save_titles(workspace_id, |titles| {
+                        titles.automatic_tasks.insert(id, current);
+                    });
+                    return;
+                }
+                if name == tab.name {
+                    self.save_titles(workspace_id, |titles| {
+                        titles.automatic_tasks.remove(&id);
+                    });
+                    return;
+                }
+                TaskEdit::Split(SplitEdit::Rename(name))
+            }
+            Direct(Keep(id)) if !tasks.parked.contains(&id) => {
+                return self.activate_session(HitTarget::SelectSession(id));
+            }
+            Direct(Output | Apply(_) | Split(_) | Swap(..) | Shell) => return,
+            Submission::Create(query) => TaskEdit::Create(query),
+            Submission::Name(id, query) => TaskEdit::Name(id, query),
+            Submission::Edit(edit) => TaskEdit::Split(edit),
+            Direct(Nest(focus, other, axis)) => TaskEdit::Nest(focus, other, axis),
+            Direct(Flatten) => TaskEdit::Flatten,
+            Direct(Move(id, target)) => TaskEdit::Move(id, target),
+            Direct(Keep(id)) => TaskEdit::Restore(id, self.state.task_of(id)),
+            Direct(Park(id)) => TaskEdit::Park(id),
+        };
+        self.apply_task_edit(workspace_id, edit);
+    }
+
+    fn apply_task_edit(&mut self, workspace_id: WorkspaceId, edit: TaskEdit) {
+        let Some(mut tasks) = self.state.tasks().cloned() else {
+            return;
+        };
+        let active = self.state.task().map(|tab| tab.id);
+        let mut trees = self.state.task_views.trees.get(&workspace_id).cloned();
+        let mut select = None;
+        match edit {
+            TaskEdit::Create(query) => {
                 let id = Uuid::new_v4();
                 tasks.tabs.push(TerminalTask {
                     id,
@@ -907,26 +927,14 @@ impl DaedalusApp {
                 });
                 select = Some(TaskSelection::Focus(Some(id), None));
             }
-            Submission::WorkspaceTitle(query) => {
-                self.save_titles(workspace_id, |titles| titles.workspace = Some(query));
-                return;
-            }
-            Submission::Edit(SplitEdit::Rename(query)) if query.is_empty() => {
-                if let Some(tab) = self.state.task().cloned() {
-                    self.save_titles(workspace_id, |titles| {
-                        titles.automatic_tasks.insert(tab.id, tab.name);
-                    });
-                }
-                return;
-            }
-            Submission::Name(id, query) => {
+            TaskEdit::Name(id, query) => {
                 if query.is_empty() {
                     tasks.names.remove(&id.to_string());
                 } else {
                     tasks.names.insert(id.to_string(), query);
                 }
             }
-            Direct(Nest(focus, other, axis)) => {
+            TaskEdit::Nest(focus, other, axis) => {
                 let Some(tab) = tasks.tabs.iter_mut().find(|t| Some(t.id) == active) else {
                     return;
                 };
@@ -936,24 +944,16 @@ impl DaedalusApp {
                 };
                 select = Some(reveal);
             }
-            Direct(Flatten) => {
+            TaskEdit::Flatten => {
                 let Some(task) = active else { return };
                 if let Some(map) = trees.as_mut() {
                     map.remove(&task.to_string());
                 }
             }
-            Submission::Edit(edit) => {
+            TaskEdit::Split(edit) => {
                 let Some(tab) = tasks.tabs.iter_mut().find(|tab| Some(tab.id) == active) else {
                     return;
                 };
-                if let SplitEdit::Rename(name) = &edit
-                    && tab.name == *name
-                {
-                    self.save_titles(workspace_id, |titles| {
-                        titles.automatic_tasks.remove(&tab.id);
-                    });
-                    return;
-                }
                 let tree = trees
                     .as_mut()
                     .and_then(|map| map.get_mut(&tab.id.to_string()));
@@ -961,19 +961,15 @@ impl DaedalusApp {
                     return;
                 }
             }
-            Direct(Move(id, target)) => {
+            TaskEdit::Move(id, target) => {
                 move_task_pane(&mut tasks, &mut trees, id, target);
                 select = Some(TaskSelection::Focus(target, Some(id)));
             }
-            Direct(Keep(id)) if !tasks.parked.contains(&id) => {
-                return self.activate_session(HitTarget::SelectSession(id));
-            }
-            Direct(Keep(id)) => {
+            TaskEdit::Restore(id, target) => {
                 tasks.parked.retain(|p| *p != id);
-                select = Some(TaskSelection::Focus(self.state.task_of(id), Some(id)));
+                select = Some(TaskSelection::Focus(target, Some(id)));
             }
-            Direct(Park(id)) => tasks.parked.push(id),
-            Direct(Output | Apply(_) | Split(_) | Swap(..) | Shell) => return,
+            TaskEdit::Park(id) => tasks.parked.push(id),
         }
         self.save_tasks(workspace_id, tasks, trees, select);
     }
@@ -1072,214 +1068,4 @@ impl DaedalusApp {
             self.show_toast("Reconnect to open a shell.", true);
         }
     }
-}
-
-enum Submission {
-    Direct(TaskChoice),
-    Place(PaneDestination),
-    Shell(Option<String>),
-    Labels(PaneId, u64, Vec<String>),
-    Create(String),
-    WorkspaceTitle(String),
-    Name(PaneId, String),
-    Edit(SplitEdit),
-}
-
-enum SplitEdit {
-    Rename(String),
-    Ratio(u16),
-    Orientation(bool),
-    Swap(PaneId, PaneId),
-}
-
-fn validate_task_prompt(prompt: TaskPrompt, raw: &str) -> Result<Submission, &'static str> {
-    use TaskPrompt::*;
-    let query = raw.trim();
-    let ratio = || {
-        query
-            .parse::<u16>()
-            .ok()
-            .filter(|v| (15..=85).contains(v))
-            .ok_or("Enter a number between 15 and 85")
-    };
-    let invalid_name = "Enter a name of 1–120 characters";
-    match prompt {
-        Directory if raw.is_empty() || raw.chars().count() >= 240 => {
-            Err("Enter a directory shorter than 240 characters")
-        }
-        Directory => Ok(Submission::Shell(Some(raw.to_owned()))),
-        Labels(..) if raw.chars().count() > daedalus_ui::state::tasks::LABEL_INPUT_LIMIT => {
-            Err("Enter up to eight labels in 334 characters")
-        }
-        Labels(id, revision) => Ok(Submission::Labels(
-            id,
-            revision,
-            query
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-        )),
-        Ratio => Ok(Submission::Edit(SplitEdit::Ratio(ratio()?))),
-        PlaceSplit(workspace_id, revision, neighbor, direction) => {
-            Ok(Submission::Place(PaneDestination::Split {
-                workspace_id,
-                revision,
-                neighbor,
-                direction,
-                ratio: ratio()?,
-            }))
-        }
-        WorkspaceTitle | Rename | Name(_)
-            if query.chars().count() > 120 || query.chars().any(char::is_control) =>
-        {
-            Err(invalid_name)
-        }
-        WorkspaceTitle => Ok(Submission::WorkspaceTitle(query.to_owned())),
-        Rename => Ok(Submission::Edit(SplitEdit::Rename(query.to_owned()))),
-        Name(id) => Ok(Submission::Name(id, query.to_owned())),
-        PlaceWorkspace | PlaceTab(..) | Create
-            if query.is_empty() || query.chars().count() > 120 =>
-        {
-            Err(invalid_name)
-        }
-        PlaceWorkspace => Ok(Submission::Place(PaneDestination::NewWorkspace {
-            name: query.to_owned(),
-        })),
-        PlaceTab(workspace_id, revision) => Ok(Submission::Place(PaneDestination::NewTab {
-            workspace_id,
-            revision,
-            name: query.to_owned(),
-        })),
-        Create => Ok(Submission::Create(query.to_owned())),
-    }
-}
-
-fn nest_task_pane(
-    tab: &mut TerminalTask,
-    map: &mut Trees,
-    focus: PaneId,
-    other: PaneId,
-    axis: Axis,
-) -> Selection {
-    let key = tab.id.to_string();
-    if !tab.panes.contains(&other) || focus == other {
-        return None;
-    }
-    let mut tree = map
-        .get(&key)
-        .cloned()
-        .or_else(|| from_flat(tab))
-        .and_then(|tree| tree.map_leaves(&|id| (id != other).then_some(id)))?;
-    if !tree.split_after(focus, other, axis) {
-        return None;
-    }
-    tree.project(tab);
-    map.insert(key, tree);
-    Some(TaskSelection::RevealSplit {
-        task: tab.id,
-        focus: Some(focus),
-        other: Some(other),
-    })
-}
-
-fn edit_task_split(
-    tab: &mut TerminalTask,
-    mut tree: Option<&mut SplitNode>,
-    edit: SplitEdit,
-    focus: Option<PaneId>,
-    select: &mut Selection,
-) -> bool {
-    match edit {
-        SplitEdit::Rename(name) => tab.name = name,
-        SplitEdit::Ratio(ratio) => tab.ratio = ratio,
-        SplitEdit::Orientation(vertical) => {
-            tab.vertical = vertical;
-            *select = Some(TaskSelection::RevealSplit {
-                task: tab.id,
-                focus,
-                other: None,
-            });
-        }
-        SplitEdit::Swap(a, b) => {
-            if !swap(tab, tree.as_deref_mut(), a, b) {
-                return false;
-            }
-        }
-    }
-    if let Some(SplitNode::Split { axis, ratio, .. }) = tree {
-        *axis = if tab.vertical {
-            Axis::Vertical
-        } else {
-            Axis::Horizontal
-        };
-        *ratio = tab.ratio;
-    }
-    true
-}
-
-fn move_task_pane(
-    tasks: &mut TerminalTasks,
-    trees: &mut Option<Trees>,
-    id: PaneId,
-    target: Option<Uuid>,
-) {
-    for tab in &mut tasks.tabs {
-        if Some(tab.id) == target {
-            append_pane(tab, id, trees);
-        } else if tab.panes.contains(&id) {
-            tab.panes.retain(|p| *p != id);
-            let key = tab.id.to_string();
-            if let Some(map) = trees.as_mut()
-                && let Some(tree) = map.remove(&key)
-                && let Some(tree) = tree.map_leaves(&|p| (p != id).then_some(p))
-            {
-                tree.project(tab);
-                if matches!(tree, SplitNode::Split { .. }) {
-                    map.insert(key, tree);
-                }
-            }
-        }
-    }
-}
-
-fn append_pane(tab: &mut TerminalTask, id: PaneId, trees: &mut Option<Trees>) {
-    let key = tab.id.to_string();
-    if let Some(map) = trees.as_mut()
-        && let Some(root) = map.remove(&key)
-    {
-        let tree = SplitNode::Split {
-            axis: Axis::Horizontal,
-            ratio: 50,
-            first: Box::new(root),
-            second: Box::new(SplitNode::Leaf(id)),
-        };
-        tree.project(tab);
-        map.insert(key, tree);
-    } else {
-        tab.panes.push(id);
-    }
-}
-
-fn swap(tab: &mut TerminalTask, tree: Option<&mut SplitNode>, a: PaneId, b: PaneId) -> bool {
-    let index = |id| tab.panes.iter().position(|p| *p == id);
-    let (Some(i), Some(j)) = (index(a), index(b)) else {
-        return false;
-    };
-    tab.panes.swap(i, j);
-    if let Some(t) = tree {
-        *t = t
-            .map_leaves(&|id| {
-                Some(if id == a {
-                    b
-                } else if id == b {
-                    a
-                } else {
-                    id
-                })
-            })
-            .expect("swap preserves leaves");
-    }
-    true
 }
