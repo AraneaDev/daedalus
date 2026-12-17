@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.0.55](https://github.com/AraneaDev/daedalus/compare/v0.0.54...v0.0.55) (2026-12-17)
+
+
+### Features
+
+* **ui:** clarify workbench navigation, settings and agent coordination ([#211](https://github.com/AraneaDev/daedalus/issues/211)) ([3a16418](https://github.com/AraneaDev/daedalus/commit/3a1641865d12336afa245c20df42260eaae182df))
+
+
+### Bug Fixes
+
+* **workspace:** protect agent drafts, settings and reviewed worktree cleanup ([#213](https://github.com/AraneaDev/daedalus/issues/213)) ([f688fc3](https://github.com/AraneaDev/daedalus/commit/f688fc3e6c3062dbc064181958fe9159f68cf957))
+
 ## [0.0.54](https://github.com/AraneaDev/daedalus/compare/v0.0.53...v0.0.54) (2026-12-16)
 
 
