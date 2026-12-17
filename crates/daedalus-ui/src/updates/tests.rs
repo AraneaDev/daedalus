@@ -244,29 +244,31 @@ fn palette_offers_all_client_controls_without_a_daemon() {
     use daedalus_ui::{input::UiAction, state::AppState};
     let mut state = AppState::new();
     state.action_palette.query = "client updates".into();
-    let commands = state.global_palette_commands();
-    for command in [
-        UpdateCommand::Stable,
-        UpdateCommand::Preview,
-        UpdateCommand::Download,
-        UpdateCommand::Restart,
-        UpdateCommand::Daemon,
-        UpdateCommand::StageDaemon,
-        UpdateCommand::Manual,
-        UpdateCommand::Notify,
-        UpdateCommand::Automatic,
-        UpdateCommand::PackageManager,
-        UpdateCommand::Notes,
-        UpdateCommand::ReplayNotes,
-        UpdateCommand::Check,
-        UpdateCommand::Status,
-    ] {
-        assert!(
-            commands
-                .iter()
-                .any(|entry| entry.ui_action() == UiAction::ClientUpdate(command))
-        );
-    }
+    let actions: Vec<_> = state
+        .global_palette_commands()
+        .iter()
+        .map(|entry| entry.ui_action())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            UpdateCommand::Check,
+            UpdateCommand::Stable,
+            UpdateCommand::Preview,
+            UpdateCommand::Download,
+            UpdateCommand::Restart,
+            UpdateCommand::Daemon,
+            UpdateCommand::StageDaemon,
+            UpdateCommand::Notes,
+            UpdateCommand::ReplayNotes,
+            UpdateCommand::Status,
+            UpdateCommand::Manual,
+            UpdateCommand::Notify,
+            UpdateCommand::Automatic,
+            UpdateCommand::PackageManager,
+        ]
+        .map(UiAction::ClientUpdate)
+    );
 }
 
 #[test]

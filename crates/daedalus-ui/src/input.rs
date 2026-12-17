@@ -47,6 +47,23 @@ pub enum UpdateCommand {
 }
 
 impl UpdateCommand {
+    pub(crate) const PALETTE_ORDER: [Self; 14] = [
+        Self::Check,
+        Self::Stable,
+        Self::Preview,
+        Self::Download,
+        Self::Restart,
+        Self::Daemon,
+        Self::StageDaemon,
+        Self::Notes,
+        Self::ReplayNotes,
+        Self::Status,
+        Self::Manual,
+        Self::Notify,
+        Self::Automatic,
+        Self::PackageManager,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Stable => "Client updates · Use stable releases",
