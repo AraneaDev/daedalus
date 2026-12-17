@@ -370,6 +370,28 @@ fn terminal_save_tasks_moves_swaps_resizes_parks_and_restores_by_id() {
 }
 
 #[test]
+fn invalid_ratio_stays_editable_until_navigation_invalidates_the_prompt() {
+    let (mut w, _, tasks) = fixture();
+    w.app.state.switch_task(Some(tasks.tabs[0].id));
+    submit(&mut w, TaskPrompt::Ratio, "86");
+    let palette = &w.app.state.action_palette;
+    assert!(palette.open);
+    assert_eq!(palette.query, "86");
+    assert_eq!(
+        palette.session_actions.as_ref().unwrap()[0].label(),
+        "Enter a number between 15 and 85"
+    );
+    w.app.state.advance_terminal_navigation();
+    w.app.handle_ui_action(UiAction::ActionPaletteConfirm);
+    assert!(!w.app.state.action_palette.open);
+    assert_eq!(w.app.state.tasks(), Some(&tasks));
+    assert!(w.commands.try_iter().all(|cmd| matches!(
+        cmd, UiCommand::TerminalTasks { request, .. }
+        if matches!(*request, ActionRequest::TerminalTasks { .. })
+    )));
+}
+
+#[test]
 fn terminal_new_shell_targets_selected_sibling_and_explicit_daemon_directory() {
     let (mut w, ws, tasks) = fixture();
     let pane = ws.panes[1].id;
@@ -763,6 +785,44 @@ fn nested_task() -> (
     w.app.receive_layout(ws.id, 0, None, Ok(layout.clone()));
     w.app.state.switch_task(Some(task));
     (w, ws, layout)
+}
+
+#[test]
+fn moving_a_nested_pane_saves_one_projected_tree_and_focus_target() {
+    use daedalus_ui::bridge::TaskSelection;
+    let (mut w, ws, mut expected) = nested_task();
+    let source = expected.tasks.tabs[0].id.to_string();
+    let target = expected.tasks.tabs[1].id;
+    let pane = w.app.state.focused_pane_id().unwrap();
+    let remaining = expected
+        .trees
+        .remove(&source)
+        .unwrap()
+        .map_leaves(&|id| (id != pane).then_some(id))
+        .unwrap();
+    remaining.project(&mut expected.tasks.tabs[0]);
+    expected.trees.insert(source, remaining);
+    expected.tasks.tabs[1].panes.push(pane);
+    choose(&mut w, TaskChoice::Move(pane, Some(target)));
+    let mut saves = w.commands.try_iter().filter_map(|command| match command {
+        UiCommand::TerminalTasks {
+            request, select, ..
+        } if matches!(*request, ActionRequest::TerminalSaveTaskTrees { .. }) => {
+            Some((*request, select))
+        }
+        _ => None,
+    });
+    assert_eq!(
+        saves.next(),
+        Some((
+            ActionRequest::TerminalSaveTaskTrees {
+                workspace_id: ws.id,
+                layout: expected
+            },
+            Some(TaskSelection::Focus(Some(target), Some(pane))),
+        ))
+    );
+    assert!(saves.next().is_none());
 }
 
 #[test]

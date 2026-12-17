@@ -219,6 +219,11 @@ impl DaedalusApp {
         else {
             return;
         };
+        if let Some(error) = palette.machine_input_error() {
+            self.show_toast(error, true);
+            self.request_redraw();
+            return;
+        }
         let choice = choice.clone();
         let value = palette.query.trim().to_owned();
         palette.close();

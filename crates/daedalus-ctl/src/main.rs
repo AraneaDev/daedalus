@@ -642,6 +642,12 @@ async fn cli_main() -> std::process::ExitCode {
     }
 }
 
+fn has_ambient_agent_identity() -> bool {
+    ["DAEDALUS_PANE_ID", "DAEDALUS_WORKSPACE_ID"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+}
+
 async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> {
     if dae {
         commands::agent_bus::pane_from_env()?;
@@ -720,11 +726,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         return commands::host::execute(action, &profile).await;
     }
     if cli.server.is_some() {
-        if matches!(cli.command, Commands::Agent(_))
-            && ["DAEDALUS_PANE_ID", "DAEDALUS_WORKSPACE_ID"]
-                .iter()
-                .any(|key| std::env::var_os(key).is_some())
-        {
+        if matches!(cli.command, Commands::Agent(_)) && has_ambient_agent_identity() {
             return Err("agent --server requires an unscoped shell".into());
         }
         cli.auth_token = None;
@@ -735,11 +737,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         // Agent join gets its pane from clap, while helper, "me" and workspace
         // resolution read these variables at runtime. Reject both sources before
         // opening a tunnel. A matching UUID on another daemon is unrelated.
-        if matches!(cli.command, Commands::Agent(_))
-            && ["DAEDALUS_PANE_ID", "DAEDALUS_WORKSPACE_ID"]
-                .iter()
-                .any(|key| std::env::var_os(key).is_some())
-        {
+        if matches!(cli.command, Commands::Agent(_)) && has_ambient_agent_identity() {
             return Err(
                 "agent --host requires a shell without DAEDALUS_PANE_ID or DAEDALUS_WORKSPACE_ID"
                     .into(),

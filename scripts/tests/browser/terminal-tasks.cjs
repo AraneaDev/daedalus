@@ -737,6 +737,54 @@ test("terminal labels filter live and finished records without relaunch", async 
   assert.deepEqual(errors, []);
 });
 
+for (const recordsFirst of [true, false]) {
+  test("organizer keeps Peek and draft name with " + (recordsFirst ? "records" : "snapshot") + " first", async (t) => {
+    const records = Promise.withResolvers();
+    const snapshot = Promise.withResolvers();
+    const { page, errors } = await start(t, userWorkspace, async (_page, state) => {
+      state.tasks = { ...empty(), names: { [fixture.pane]: "Original", [secondPane]: "Other" } };
+      state.records = { revision: 1, labels: { [fixture.pane]: ["Build"] }, finished: [] };
+      state.terminalTail = (id) => ["Only " + id];
+      state.beforeActionReply = ({ action }) => {
+        if (action === "terminal.records") return records.promise;
+        if (action === "terminal.snapshot") return snapshot.promise;
+      };
+    });
+    const preview = page.locator("#task-preview");
+    const ready = () => preview.filter({ hasText: "Only " + fixture.pane }).waitFor();
+    try {
+      await organize(page);
+      await page.fill("#task-label", "Draft");
+      await page.click("#task-peek");
+      await preview.waitFor();
+      if (!recordsFirst) {
+        snapshot.resolve();
+        await ready();
+      }
+      records.resolve();
+      await page.locator("#terminal-records").waitFor();
+      assert.equal(await page.inputValue("#task-labels"), "Build");
+      assert.equal(await page.inputValue("#task-label"), "Draft");
+      snapshot.resolve();
+      await ready();
+    } finally {
+      records.resolve();
+      snapshot.resolve();
+    }
+    await page.click("#terminal-organizer [data-close]");
+    await organize(page);
+    assert(await preview.isHidden());
+    assert.equal(await page.inputValue("#task-label"), "Original");
+    await page.fill("#task-label", "Another draft");
+    await page.click("#task-peek");
+    await ready();
+    await select(page, secondPane);
+    assert(await preview.isHidden());
+    assert.equal(await page.inputValue("#task-label"), "Other");
+    assert.deepEqual(errors, []);
+  });
+}
+
 test("terminal addresses peek by live identity and ignore stale or disconnected targets", async (t) => {
   const { row } = require("./fixture.cjs");
   const address = "daedalus://peek/" + fixture.cursor.epoch + "/" + fixture.workspace + "/" + secondPane;
@@ -750,6 +798,7 @@ test("terminal addresses peek by live identity and ignore stale or disconnected 
       Object.defineProperty(navigator, "clipboard", { value: { writeText: (s) => { window.copied = s; } } });
     });
     state.tasks = empty();
+    state.records = { revision: 1, labels: {}, finished: [] };
     state.copyRows = [{ ...row(address.slice(0, 60), 0, 12), wraps: true },
       row(address.slice(60), 1, 13), row(stale, 2, 14), row(other, 3, 15)];
     state.terminalTail = (id) => ["Only " + id];

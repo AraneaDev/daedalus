@@ -164,7 +164,7 @@ fn graphics_reset_preserves_one_pending_redraw() {
     // A backend may repaint the text grid on reset, masking a lost image update.
     let mut vt = BuiltinVt::new(VtConfig::default());
     let mut graphics = graphics::Graphics::default();
-    let plain = |_: &mut BuiltinVt, _: &[u8]| Vec::new();
+    let plain = |_: &mut BuiltinVt, _: &mut crate::graphics::Graphics, _: &[u8]| Vec::new();
     graphics.feed(&mut vt, b"\x1bc", plain);
     assert!(!graphics.changed());
     graphics.feed(&mut vt, b"\x1b_Ga=T,f=24,s=1,v=1,i=1,C=1;/wAA\x1b\\", plain);
@@ -477,5 +477,110 @@ fn graphics_composition_reads_source_row_independently_of_destination() {
             .frames;
         assert_eq!(rgba(&frames[0].png), [255, 0, 0, 255, 0, 255, 0, 255]);
         assert_eq!(rgba(&frames[1].png), [0, 255, 0, 255, 0, 0, 255, 255]);
+    });
+}
+
+#[test]
+fn graphics_anonymous_images_are_unreachable_by_protocol_id() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"\x1b_Ga=T,p=5,s=1,v=1,C=1;/wAA/w==\x1b\\");
+        let original = vt.snapshot(pane, 0).rows_data[0].images.clone();
+        assert_eq!(original[0].id, 0);
+        for command in [
+            "a=p,i=1,C=1",
+            "a=p,i=0,C=1",
+            "a=f,i=1,s=1,v=1;AAAA/w==",
+            "a=a,i=1,s=3",
+            "a=c,i=1",
+            "a=d,d=F,i=1",
+        ] {
+            let events = vt.feed(format!("\x1b_G{command}\x1b\\").as_bytes());
+            assert!(
+                matches!(&events[..], [SemanticEvent::TerminalReply(reply)] if String::from_utf8_lossy(reply).contains("ENOENT")),
+                "{command} {events:?}"
+            );
+        }
+        let reply = vt.feed(b"\x1b_Ga=T,i=2,P=1,Q=5,s=1,v=1;AAAA/w==\x1b\\");
+        assert!(
+            matches!(&reply[..], [SemanticEvent::TerminalReply(r)] if r.starts_with(b"\x1b_Gi=2;ENOPARENT"))
+        );
+        vt.feed(b"\x1b_Ga=d,d=I,i=1\x1b\\");
+        assert_eq!(vt.snapshot(pane, 1).rows_data[0].images, original);
+        vt.feed(b"\x1b_Ga=T,i=1,p=5,s=1,v=1,C=1;AAAA/w==\x1b\\");
+        let snapshot = vt.snapshot(pane, 2);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0], original[0]);
+        assert_eq!(images[1].id, 1);
+        vt.feed(b"\x1b_Ga=d,d=I,i=1\x1b\\");
+        assert_eq!(vt.snapshot(pane, 3).rows_data[0].images, original);
+    });
+}
+
+#[test]
+fn graphics_alternate_exit_reclaims_placements_even_with_immediate_reentry() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"\x1b_Ga=T,i=7,s=1,v=1,C=1;/wAA/w==\x1b\\");
+        let primary = vt.snapshot(pane, 0).rows_data[0].images.clone();
+        vt.feed(b"\x1b[?1049h");
+        for _ in 0..70 {
+            vt.feed(b"\x1b_Ga=p,i=7,C=1,r=8\x1b\\\x1b_Ga=T,s=1,v=1,C=1,r=8;AAAA/w==\x1b\\");
+            vt.feed(b"\x1b[?25l");
+            assert_eq!(vt.snapshot(pane, 1).rows_data[0].images.len(), 2);
+            vt.feed(b"\x1b[?104");
+            vt.feed(b"9l\x1b[?1049h");
+            assert!(
+                vt.snapshot(pane, 2)
+                    .rows_data
+                    .iter()
+                    .all(|row| row.images.is_empty())
+            );
+        }
+        vt.feed(b"\x1b[?1049l");
+        assert_eq!(vt.snapshot(pane, 3).rows_data[0].images, primary);
+    });
+}
+
+#[test]
+fn graphics_erase_uses_the_viewport_top_across_row_id_gaps() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"\x1b[2;1H\x1b_Ga=T,s=1,v=1,r=1,C=1;/wAA/w==\x1b\\");
+        vt.feed(b"\x1b[?1049h\x1b[?1049l\n\n");
+        assert_eq!(vt.snapshot(pane, 0).rows_data[0].images.len(), 1);
+        vt.feed(b"\x1b[2J");
+        assert!(vt.snapshot(pane, 1).rows_data[0].images.is_empty());
+    });
+}
+
+#[test]
+fn graphics_reuses_anonymous_capacity_after_history_loss() {
+    for eviction in [b"\n\n\n\x1b[3J".as_slice(), &[b'\n'; 13]] {
+        exercise(|vt| {
+            let upload = b"\x1b_Ga=T,s=1,v=1,r=1,C=1;/wAA/w==\x1b\\";
+            assert!(vt.feed(&upload.repeat(64)).is_empty());
+            assert_eq!(vt.snapshot(PaneId::new(), 0).rows_data[0].images.len(), 64);
+            let mut input = eviction.to_vec();
+            input.extend_from_slice(upload);
+            assert!(vt.feed(&input).is_empty());
+            assert_eq!(vt.snapshot(PaneId::new(), 1).rows_data[2].images.len(), 1);
+        });
+    }
+}
+
+#[test]
+fn graphics_eviction_keeps_partial_images_dependencies_and_named_data() {
+    exercise(|vt| {
+        vt.feed(b"\x1b_Ga=T,i=1,p=1,s=1,v=1,r=1,C=1;/wAA/w==\x1b\\");
+        vt.feed(b"\x1b_Ga=p,i=1,P=1,Q=1,V=1,r=1,C=1\x1b\\");
+        vt.feed(b"\x1b_Ga=T,s=1,v=1,r=2,C=1;/wAA/w==\x1b\\");
+        vt.feed(&[b'\n'; 13]);
+        let history = vt.scrollback_window(10, 3);
+        assert_eq!(history[0].images.len(), 2);
+        assert_eq!(history[0].images[1].row_offset, 1);
+        vt.feed(b"\n\x1b_Ga=p,i=1,C=1\x1b\\");
+        assert_eq!(vt.snapshot(PaneId::new(), 1).rows_data[2].images[0].id, 1);
     });
 }

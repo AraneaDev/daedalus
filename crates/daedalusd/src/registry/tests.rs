@@ -473,6 +473,10 @@ async fn check_removal_with_moved_alias(restart: bool) {
             .as_object_mut()
             .unwrap()
             .remove("registered_checkout_root");
+        legacy["workspaces"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("registered_worktree");
         std::fs::write(&state_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
 
         let legacy_alias = open_registry();
@@ -509,10 +513,11 @@ async fn check_removal_with_moved_alias(restart: bool) {
             Some(replacement.canonicalize().unwrap())
         );
         let (result, committed) = close_with_removal(&legacy_direct, workspace.id).await;
-        result.unwrap();
-        assert!(committed);
-        let recorded = std::fs::read_to_string(dir.path().join("removal-record")).unwrap();
-        assert_eq!(Path::new(&recorded), replacement.canonicalize().unwrap());
+        assert!(
+            matches!(result, Err(ProtoError::InvalidRequest(message)) if message.contains("No recorded Git worktree identity"))
+        );
+        assert!(!committed);
+        assert!(!dir.path().join("removal-record").exists());
         assert!(original.is_dir() && replacement.is_dir());
     }
 }
@@ -2602,6 +2607,266 @@ async fn failed_compose_install_restores_the_previous_workspace_snapshot() {
     assert!(isolation::workspace_compose_override_path(&project, retry.id).is_file());
 }
 
+fn cleanup_git(repo: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn cleanup_checkout(dir: &TempDir) -> PathBuf {
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    cleanup_git(&repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("compose.yml"), "services: {}\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), "/.daedalus/\n").unwrap();
+    cleanup_git(&repo, &["add", "compose.yml", ".gitignore"]);
+    cleanup_git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit",
+            "-m",
+            "initial",
+        ],
+    );
+    let checkout = dir.path().join("linked");
+    cleanup_git(
+        &repo,
+        &["worktree", "add", "--detach", checkout.to_str().unwrap()],
+    );
+
+    checkout
+}
+
+fn replace_checkout(checkout: &Path) {
+    let dir = checkout.parent().unwrap();
+    let repo = dir.join("repo");
+    let other = dir.join("other-repo");
+    cleanup_git(
+        &repo,
+        &["worktree", "remove", "--force", checkout.to_str().unwrap()],
+    );
+    cleanup_git(
+        dir,
+        &["clone", repo.to_str().unwrap(), other.to_str().unwrap()],
+    );
+    cleanup_git(
+        &other,
+        &["worktree", "add", "--detach", checkout.to_str().unwrap()],
+    );
+    std::fs::write(checkout.join("private"), "unsaved").unwrap();
+}
+
+#[tokio::test]
+async fn close_rejects_replaced_checkout_before_stopping_panes_even_after_restart() {
+    let dir = TempDir::new().unwrap();
+    let checkout = cleanup_checkout(&dir);
+    let open = || {
+        Registry::new_with_state_store(
+            test_supervisor(),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::new(dir.path().join("state.json"))),
+        )
+    };
+    let registry = open();
+    let workspace = registry
+        .create_workspace("original".into(), checkout.clone(), HashMap::new())
+        .await
+        .unwrap();
+    let original = registry.workspaces.read().await[&workspace.id]
+        .registered_worktree
+        .clone()
+        .unwrap();
+    drop(registry);
+    replace_checkout(&checkout);
+    let registry = open();
+    assert_eq!(registry.restore_persisted_workspaces().await.unwrap(), 1);
+    assert_eq!(
+        registry.workspaces.read().await[&workspace.id]
+            .registered_worktree
+            .as_ref(),
+        Some(&original)
+    );
+    let pane = registry
+        .spawn_pane(
+            workspace.id,
+            PaneRole::Runner,
+            Some(interactive_shell_command()),
+            None,
+            80,
+            24,
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+    let (result, committed) = registry
+        .close_workspace_tracked(workspace.id, false, WorktreeRemoval::Force)
+        .await;
+    assert!(
+        matches!(result, Err(ProtoError::InvalidRequest(message)) if message.contains("identity changed"))
+    );
+    assert!(!committed);
+    assert_eq!(registry.list_workspaces().await[0].panes[0].id, pane.id);
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("private")).unwrap(),
+        "unsaved"
+    );
+    registry
+        .close_workspace(workspace.id, false, WorktreeRemoval::Keep)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn close_rechecks_worktree_identity_after_compose_teardown() {
+    let dir = TempDir::new().unwrap();
+    let checkout = cleanup_checkout(&dir);
+    let registry = test_registry(dir.path());
+    let workspace = registry
+        .create_workspace("original".into(), checkout.clone(), HashMap::new())
+        .await
+        .unwrap();
+    let mut committed = false;
+    let result = registry
+        .close_workspace_internal(
+            workspace.id,
+            WorkspaceCloseOptions {
+                compose_down: true,
+                worktree: WorktreeRemoval::Force,
+                persist: true,
+            },
+            WorkspaceCleanupCommands {
+                compose_down: |path, _, _| {
+                    replace_checkout(path);
+                    Ok(())
+                },
+                ..WorkspaceCleanupCommands::default()
+            },
+            &mut committed,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(ProtoError::InvalidRequest(message)) if message.contains("identity changed"))
+    );
+    assert!(committed);
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("private")).unwrap(),
+        "unsaved"
+    );
+}
+
+fn commit_detached(checkout: &Path) {
+    cleanup_git(
+        checkout,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "detached work",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn close_preserves_detached_commits_and_running_panes_even_with_force() {
+    let dir = TempDir::new().unwrap();
+    let checkout = cleanup_checkout(&dir);
+    commit_detached(&checkout);
+    let registry = test_registry(dir.path());
+    let workspace = registry
+        .create_workspace("detached".into(), checkout.clone(), HashMap::new())
+        .await
+        .unwrap();
+    let pane = registry
+        .spawn_pane(
+            workspace.id,
+            PaneRole::Runner,
+            Some(interactive_shell_command()),
+            None,
+            80,
+            24,
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+    for removal in [WorktreeRemoval::Remove, WorktreeRemoval::Force] {
+        let (result, committed) = registry
+            .close_workspace_tracked(workspace.id, false, removal)
+            .await;
+        assert!(
+            matches!(result, Err(ProtoError::InvalidRequest(message)) if message.contains("detached HEAD"))
+        );
+        assert!(!committed);
+        let active = registry.list_workspaces().await;
+        assert_eq!(active[0].id, workspace.id);
+        assert_eq!(active[0].panes[0].id, pane.id);
+        assert!(checkout.is_dir());
+    }
+    cleanup_git(&checkout, &["branch", "saved"]);
+    registry
+        .close_workspace(workspace.id, false, WorktreeRemoval::Remove)
+        .await
+        .unwrap();
+    assert!(!checkout.exists());
+}
+
+#[tokio::test]
+async fn close_rechecks_detached_commits_after_compose_teardown() {
+    let dir = TempDir::new().unwrap();
+    let checkout = cleanup_checkout(&dir);
+    let registry = test_registry(dir.path());
+    let workspace = registry
+        .create_workspace("detached".into(), checkout.clone(), HashMap::new())
+        .await
+        .unwrap();
+    let mut committed = false;
+    let result = registry
+        .close_workspace_internal(
+            workspace.id,
+            WorkspaceCloseOptions {
+                compose_down: true,
+                worktree: WorktreeRemoval::Force,
+                persist: true,
+            },
+            WorkspaceCleanupCommands {
+                compose_down: |path, _, _| {
+                    commit_detached(path);
+                    Ok(())
+                },
+                ..WorkspaceCleanupCommands::default()
+            },
+            &mut committed,
+        )
+        .await;
+    assert!(
+        matches!(result, Err(ProtoError::InvalidRequest(message)) if message.contains("detached HEAD"))
+    );
+    assert!(committed);
+    assert!(checkout.is_dir());
+    assert_eq!(registry.list_workspaces().await[0].id, workspace.id);
+    registry
+        .close_workspace(workspace.id, false, WorktreeRemoval::Keep)
+        .await
+        .unwrap();
+    assert!(checkout.is_dir());
+}
+
 #[tokio::test]
 async fn close_retry_does_not_repeat_successful_compose_teardown() {
     fn record_compose_down(
@@ -2633,36 +2898,7 @@ async fn close_retry_does_not_repeat_successful_compose_teardown() {
     }
 
     let dir = TempDir::new().unwrap();
-    let repo = dir.path().join("repo");
-    std::fs::create_dir(&repo).unwrap();
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    git(&["init", "-b", "main"]);
-    std::fs::write(repo.join("compose.yml"), "services: {}\n").unwrap();
-    git(&["add", "compose.yml"]);
-    git(&[
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.com",
-        "commit",
-        "-m",
-        "initial",
-    ]);
-    let checkout = dir.path().join("linked");
-    git(&["worktree", "add", "--detach", checkout.to_str().unwrap()]);
-
+    let checkout = cleanup_checkout(&dir);
     let registry = test_registry(dir.path());
     let workspace = registry
         .create_workspace("cleanup-fixture".into(), checkout.clone(), HashMap::new())
@@ -3134,6 +3370,7 @@ async fn ambiguous_legacy_roots_survive_new_state_writes_without_becoming_active
         manual_launch: false,
         root_dir: ".".into(),
         registered_checkout_root: None,
+        registered_worktree: None,
         awaiting_checkout_target: false,
         slot_index: 0,
         agent_preset: None,

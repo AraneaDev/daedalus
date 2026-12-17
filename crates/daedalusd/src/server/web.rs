@@ -1,7 +1,6 @@
-use super::{
-    Phase, TaskKind, action_auth::Credentials, actions, constant_time_eq, report_task_exit,
-};
+use super::{Phase, TaskKind, action_auth::Credentials, actions, report_task_exit};
 use crate::accept_backoff::AcceptBackoff;
+use crate::credential_bytes::constant_time_eq;
 use crate::registry::Registry;
 use crate::watch_flag::wait_until_set;
 use catalog::CatalogScope;

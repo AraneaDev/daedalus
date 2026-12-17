@@ -82,8 +82,7 @@ function planNote(plan, task) {
   if (task.status === "waiting_for_writer") return WAITS_FOR_WRITER;
   if (task.status !== "waiting_on_prerequisites") return null;
   for (const dependency of task.spec.dependencies) {
-    const open = plan.tasks.findIndex((other) => other.spec.id === dependency && other.status !== "done");
-    const index = open >= 0 ? open : plan.tasks.findIndex((other) => other.spec.id === dependency);
+    const index = plan.tasks.findIndex((other) => other.spec.id === dependency && other.status !== "done");
     if (index >= 0) return afterTask(index + 1);
   }
   return null;

@@ -8,11 +8,11 @@ use crate::process::inventory::ProcessTree;
 use crate::process::inventory::descendant_pids_including_roots;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 use crate::process::inventory::descendant_pids_with_comms;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 use daedalus_proto::PortMapping;
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[cfg(any(unix, test))]
 use daedalus_proto::PortSource;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
@@ -119,6 +119,32 @@ pub fn parse_lsof_listen_output(output: &str) -> Vec<(u32, u16, Option<String>)>
     }
 
     out
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct LocalPortMap(BTreeMap<u16, Option<String>>);
+
+#[cfg(unix)]
+impl LocalPortMap {
+    fn record(&mut self, port: u16, service: Option<&str>) {
+        let existing = self.0.entry(port).or_default();
+        if existing.is_none() {
+            *existing = service.map(str::to_owned);
+        }
+    }
+
+    fn into_mappings(self) -> Vec<PortMapping> {
+        self.0
+            .into_iter()
+            .map(|(host_port, service)| PortMapping {
+                host_port,
+                container_port: None,
+                service,
+                source: PortSource::LocalProcess,
+            })
+            .collect()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -278,7 +304,7 @@ impl<'a> LinuxPortInventory<'a> {
             .collect();
         pids.sort_unstable();
 
-        let mut by_port: BTreeMap<u16, Option<String>> = BTreeMap::new();
+        let mut by_port = LocalPortMap::default();
         for pid in pids {
             let process_dir = self.proc_root.join(pid.to_string());
             let Ok(fd_entries) = std::fs::read_dir(process_dir.join("fd")) else {
@@ -295,30 +321,12 @@ impl<'a> LinuxPortInventory<'a> {
                 let Some(&host_port) = self.inode_to_port.get(&inode) else {
                     continue;
                 };
-                let service = comm_cache
-                    .get_or_insert_with(|| read_process_comm(&process_dir))
-                    .clone();
-                match by_port.get_mut(&host_port) {
-                    Some(existing) if existing.is_none() && service.is_some() => {
-                        *existing = service;
-                    }
-                    Some(_) => {}
-                    None => {
-                        by_port.insert(host_port, service);
-                    }
-                }
+                let service = comm_cache.get_or_insert_with(|| read_process_comm(&process_dir));
+                by_port.record(host_port, service.as_deref());
             }
         }
 
-        by_port
-            .into_iter()
-            .map(|(host_port, service)| PortMapping {
-                host_port,
-                container_port: None,
-                service,
-                source: PortSource::LocalProcess,
-            })
-            .collect()
+        by_port.into_mappings()
     }
 }
 
@@ -362,29 +370,16 @@ pub fn discover_local_ports_for_roots(root_pids: &[u32]) -> Vec<PortMapping> {
         return Vec::new();
     };
 
-    let mut by_port: BTreeMap<u16, Option<String>> = BTreeMap::new();
+    let mut by_port = LocalPortMap::default();
     for (pid, host_port, lsof_cmd) in parse_lsof_listen_output(&output) {
-        let service = comm_by_pid.get(&pid).cloned().or(lsof_cmd);
-        match by_port.get_mut(&host_port) {
-            Some(existing) if existing.is_none() && service.is_some() => {
-                *existing = service;
-            }
-            Some(_) => {}
-            None => {
-                by_port.insert(host_port, service);
-            }
-        }
+        let service = comm_by_pid
+            .get(&pid)
+            .map(String::as_str)
+            .or(lsof_cmd.as_deref());
+        by_port.record(host_port, service);
     }
 
-    by_port
-        .into_iter()
-        .map(|(host_port, service)| PortMapping {
-            host_port,
-            container_port: None,
-            service,
-            source: PortSource::LocalProcess,
-        })
-        .collect()
+    by_port.into_mappings()
 }
 
 #[cfg(test)]
@@ -394,6 +389,24 @@ mod tests {
     use std::net::TcpListener;
     #[cfg(unix)]
     use std::process::{Command, Stdio};
+
+    #[cfg(unix)]
+    #[test]
+    fn local_ports_keep_the_first_available_service_in_port_order() {
+        let mut ports = LocalPortMap::default();
+        ports.record(8080, None);
+        ports.record(3000, None);
+        ports.record(8080, Some("first"));
+        ports.record(8080, Some("second"));
+        ports.record(8080, None);
+
+        let mappings = ports.into_mappings();
+        assert_eq!(mappings.len(), 2);
+        assert_eq!(mappings[0].host_port, 3000);
+        assert_eq!(mappings[0].service, None);
+        assert_eq!(mappings[1].host_port, 8080);
+        assert_eq!(mappings[1].service.as_deref(), Some("first"));
+    }
 
     #[test]
     fn parse_proc_net_tcp_filters_listen_ipv4_and_ipv6() {

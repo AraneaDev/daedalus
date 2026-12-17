@@ -110,15 +110,68 @@ fn run_git_status(path: &Path) -> Result<GitOutput, String> {
         OsStr::new("status"),
         OsStr::new("--porcelain=v2"),
         OsStr::new("--branch"),
+        OsStr::new("--untracked-files=normal"),
     ];
     run_git_with_timeout_for(path, &args, GIT_PROBE_TIMEOUT)
 }
 
 /// Use the status result directly when the caller has already verified the linked checkout.
-pub(super) fn git_worktree_is_dirty(path: &Path) -> bool {
-    run_git_status(path).is_ok_and(|out| {
-        out.status.success() && parse_git_status_v2(&out.stdout, true).status.dirty
-    })
+pub(super) fn git_worktree_is_dirty(path: &Path) -> Result<bool, String> {
+    let out = run_git_status(path)?;
+    check_worktree_status(&out)?;
+    Ok(parse_git_status_v2(&out.stdout, true).status.dirty)
+}
+
+// Git may exit successfully with a warning when it cannot read a directory.
+pub(crate) fn check_worktree_status(out: &GitOutput) -> Result<(), String> {
+    if !out.status.success() || !out.stderr.trim().is_empty() {
+        return Err(format!(
+            "git status failed ({}): {}",
+            out.status,
+            out.stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Git status and worktree remove both trust these index flags. Check them
+/// before review and again before removal, even when other changes were confirmed.
+pub(crate) fn check_worktree_index(path: &Path) -> Result<(), String> {
+    let args = ["ls-files", "-v", "-z"].map(OsStr::new);
+    let out = run_git_with_timeout(path, &args)?;
+    if !out.status.success() || !out.stderr.trim().is_empty() {
+        return Err(format!(
+            "git ls-files failed ({}): {}",
+            out.status,
+            out.stderr.trim()
+        ));
+    }
+    for entry in out.stdout.split_terminator('\0') {
+        let (tag, name) = entry
+            .split_once(' ')
+            .ok_or("Malformed git ls-files entry")?;
+        let flag = match tag {
+            "S" | "s" => {
+                if out.stdout_was_lossy {
+                    return Err("Cannot verify a skip-worktree path with invalid UTF-8.".into());
+                }
+                // Sparse checkouts normally omit these files. A dangling
+                // symlink still counts as a local file.
+                match std::fs::symlink_metadata(path.join(name)) {
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                    Err(error) => return Err(format!("Cannot inspect {name:?}: {error}")),
+                    Ok(_) => "skip-worktree",
+                }
+            }
+            "h" | "m" | "r" | "c" | "k" | "u" => "assume-unchanged",
+            "H" | "M" | "R" | "C" | "K" | "U" => continue,
+            _ => return Err(format!("Unknown git ls-files tag {tag:?}")),
+        };
+        return Err(format!(
+            "Cannot verify changes to {name:?} while {flag} is set."
+        ));
+    }
+    Ok(())
 }
 
 fn try_git_observation(path: &Path) -> Result<Option<GitObservation>, String> {

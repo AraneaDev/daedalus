@@ -38,6 +38,7 @@ pub(super) fn action_for(message: &ClientMessage) -> Option<ActionRequest> {
             remove_worktree: *remove_worktree,
             force_remove_worktree: *force_remove_worktree,
             remove_clean_team_worktrees: *remove_clean_team_worktrees,
+            reviewed_team_worktrees: None,
         },
         ClientMessage::DiscoverWorktrees { repo_dir } => ActionRequest::DiscoverWorktrees {
             repo_dir: repo_dir.clone(),

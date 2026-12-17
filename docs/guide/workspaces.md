@@ -512,6 +512,10 @@ their own focus.
 
 ### Paste a screenshot
 
+In the browser, **Send with Enter** submits one line of up to 4096 characters.
+If you paste several lines or exceed the limit, the draft stays open for editing.
+Choose **Paste clipboard text** to paste several lines into the terminal.
+
 Copy a screenshot, focus the terminal and paste. The desktop app converts clipboard
 images to PNG. In the browser, use Ctrl+V or Command+V for a PNG. The **Paste clipboard text**
 menu action only sends text. You can also choose **Paste PNG path…**

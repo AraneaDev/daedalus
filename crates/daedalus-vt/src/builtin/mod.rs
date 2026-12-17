@@ -24,6 +24,7 @@ struct PerformerState {
     grid: Grid,
     pending_events: Vec<SemanticEvent>,
     last_graphic: Option<char>,
+    left_alternate: bool,
 }
 
 impl BuiltinVt {
@@ -35,6 +36,7 @@ impl BuiltinVt {
                 grid: Grid::new(config.cols, config.rows, config.scrollback_limit),
                 pending_events: Vec::new(),
                 last_graphic: None,
+                left_alternate: false,
             },
         }
     }
@@ -43,9 +45,27 @@ impl BuiltinVt {
         self.state.grid.row_text_range(abs_row, start_col, end_col)
     }
 
-    fn feed_plain(&mut self, bytes: &[u8]) -> Vec<SemanticEvent> {
+    fn feed_plain(
+        &mut self,
+        graphics: &mut crate::graphics::Graphics,
+        bytes: &[u8],
+    ) -> Vec<SemanticEvent> {
         crate::advance_parser(&mut self.parser, &mut self.state, bytes);
+        // The same parser advance can already have entered a fresh screen.
+        if std::mem::take(&mut self.state.left_alternate) {
+            graphics.leave_alternate();
+        }
+        graphics.evict_before(
+            self.state.grid.oldest_retained(),
+            self.state.grid.terminal_modes.alternate_screen,
+        );
         std::mem::take(&mut self.state.pending_events)
+    }
+}
+
+impl crate::graphics::GraphicsViewport for BuiltinVt {
+    fn viewport_top(&self) -> u64 {
+        self.state.grid.viewport_top()
     }
 }
 
@@ -59,6 +79,10 @@ impl VtEngine for BuiltinVt {
 
     fn resize(&mut self, cols: u16, rows: u16) {
         self.state.grid.resize(cols, rows);
+        self.graphics.evict_before(
+            self.state.grid.oldest_retained(),
+            self.state.grid.terminal_modes.alternate_screen,
+        );
     }
 
     fn snapshot(&self, pane_id: PaneId, seq: u64) -> GridSnapshot {
@@ -124,6 +148,10 @@ impl VtEngine for BuiltinVt {
 
     fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
         self.state.grid.failure_output(start_abs_row, end_abs_row)
+    }
+
+    fn recent_failure_output(&self, count: usize) -> String {
+        self.state.grid.recent_failure_output(count)
     }
 
     fn row_text_from(&self, abs_row: u64, start_col: u16) -> String {
@@ -261,7 +289,10 @@ impl Perform for PerformerState {
                 for &p in &flat {
                     match p {
                         25 => self.grid.set_cursor_visible(false),
-                        1049 => self.grid.leave_alt_screen(),
+                        1049 => {
+                            self.left_alternate |= self.grid.terminal_modes.alternate_screen;
+                            self.grid.leave_alt_screen();
+                        }
                         _ => {}
                     }
                 }

@@ -192,3 +192,123 @@ fn a_typed_join_without_the_new_fields_still_parses() {
         ))
     );
 }
+
+#[test]
+fn catalog_accepts_serialized_agent_bus_replies() {
+    use daedalus_proto::ResponsePayload;
+    use daedalus_proto::actions_v2::{
+        ActionReply, ActionValue, EventCursor, catalog, reply_matches_schema,
+    };
+    use daedalus_proto::agent_bus::{Board, Event, EventKind, EventPage, Participant, Reply};
+
+    let catalog = catalog();
+    let check = |action: &str, payload: Reply| {
+        let schema = &catalog
+            .iter()
+            .find(|entry| entry.id == action)
+            .unwrap()
+            .output_schema;
+        let reply = ActionReply {
+            result: ActionValue::Rpc(Box::new(ResponsePayload::AgentBus(payload))),
+            cursor: EventCursor {
+                epoch: Uuid::nil(),
+                sequence: 5,
+            },
+        };
+        let mut wire = serde_json::to_value(&reply).unwrap();
+        assert!(reply_matches_schema(schema, &wire), "{action}: {wire}");
+        assert_eq!(
+            serde_json::from_value::<ActionReply>(wire.clone()).unwrap(),
+            reply
+        );
+        wire["result"]["value"]["AgentBus"]["unexpected"] = true.into();
+        assert!(!reply_matches_schema(schema, &wire), "{action}");
+    };
+
+    let plan = Uuid::new_v4();
+    let events = [
+        EventKind::PlanTaskReady {
+            plan,
+            task_id: "1".into(),
+            assignee: "dev".into(),
+        },
+        EventKind::PlanSentBack {
+            plan,
+            lead: "lead".into(),
+        },
+        EventKind::PlanTaskReported {
+            plan,
+            task_id: "1".into(),
+            assignee: "dev".into(),
+            lead: "lead".into(),
+            outcome: Outcome::Completed,
+        },
+        EventKind::BriefUndelivered {
+            name: "dev".into(),
+            brief: "Run tests".into(),
+        },
+        EventKind::Unknown,
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|(kind, sequence)| Event {
+        sequence,
+        at_ms: 10,
+        kind,
+    })
+    .collect();
+    let page = EventPage {
+        cursor: 5,
+        gap: false,
+        events,
+    };
+    check("agent.timeline", Reply::Timeline { page: page.clone() });
+
+    for populated in [false, true] {
+        let participant = Participant {
+            name: "dev".into(),
+            pane: PaneId::new(),
+            online: true,
+            client: populated.then(|| "codex".into()),
+            model: populated.then(|| "model".into()),
+            nudges: !populated,
+            last_output_at: populated.then_some(10),
+            role: None,
+            auto_approve: false,
+            branch: None,
+            agent_state: None,
+            last_line: None,
+        };
+        check(
+            "agent.list",
+            Reply::Members {
+                orchestrator: None,
+                participants: vec![participant.clone()],
+            },
+        );
+        check(
+            "agent.board",
+            Reply::Board(Board {
+                participants: vec![participant],
+                recent: page.events.clone(),
+                ..Board::default()
+            }),
+        );
+        check(
+            "agent.join",
+            Reply::Updated {
+                sequence: 5,
+                joined_as: populated.then(|| "dev".into()),
+                brief: populated.then(|| "Run tests".into()),
+            },
+        );
+        check(
+            "agent.inbox",
+            Reply::Inbox {
+                tasks: vec![],
+                messages: page.clone(),
+                unread: populated.then_some(2),
+            },
+        );
+    }
+}

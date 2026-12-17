@@ -384,7 +384,7 @@ function agentDrawer(view) {
         const field = element("input");
         field.type = "text";
         field.id = "board-thread-text";
-        field.maxLength = 4096;
+        field.addEventListener("input", () => field.setCustomValidity(""));
         field.placeholder = threadPlaceholder(name);
         field.setAttribute("aria-label", threadPlaceholder(name));
         field.autocomplete = "off";
@@ -397,6 +397,8 @@ function agentDrawer(view) {
           event.preventDefault();
           const text = field.value.trim();
           if (!text) return;
+          field.setCustomValidity(conversation.messageError(text));
+          if (!field.reportValidity()) return;
           conversation.sendToAgent(view, name, text, () => {
             if (field.value.trim() === text) field.value = "";
             void conversation.readTimeline(view);

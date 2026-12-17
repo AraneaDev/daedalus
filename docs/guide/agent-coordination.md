@@ -620,9 +620,16 @@ needs your name says `This terminal has not joined the board. Run: dae join NAME
 | `dae ask team "message"` | Message every other agent on the board. |
 | `dae ask person "message"` | Ask the person. The question waits in their Needs you. |
 | `dae request-agent --role R --client C [--model M] --reason "why"` | The lead asks the person for one more agent. |
-| `dae inbox` | Read your unread messages. Add `--all` for the whole history. |
+| `dae inbox` | Read up to 64 unread messages and mark them as read. |
+| `dae inbox --after N` | Preview one page after event sequence N. Use `--after 0` to start at the earliest retained event. |
+| `dae inbox --all` | Preview all retained messages. Add `--after N` to skip events through sequence N. |
 | `dae team` | List who is on the board with client, model, state and last activity. |
 | `dae nudges on\|off` | Switch your own nudges. |
+
+Inbox previews leave your unread count unchanged. The daemon keeps the latest 512 workspace
+events. If older events have expired since the requested cursor, the preview warns that history
+may be incomplete. With `--json`, check `messages.gap` and use `messages.cursor` as the next
+`--after` value.
 
 With no claimed task, `dae done` and `dae blocked` say `Nothing is claimed. Run: dae next` and
 exit with code 1.

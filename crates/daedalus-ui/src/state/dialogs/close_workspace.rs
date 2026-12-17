@@ -53,6 +53,7 @@ impl CloseWorkspaceControl {
                     connected
                         && modal.workspace_id.is_some()
                         && modal.group_read.is_none()
+                        && modal.team_read.is_none()
                         && modal
                             .group
                             .as_ref()
@@ -87,6 +88,8 @@ pub struct CloseWorkspaceModalState {
     pub team_read: Option<Uuid>,
     /// A team runs in the workspace; closing stops it first.
     pub team_running: bool,
+    pub team_unavailable: bool,
+    worktrees_unavailable: bool,
     /// The worktrees the workspace's teams made.
     pub team_worktrees: Vec<WorktreeStatus>,
     /// Remove the clean team worktrees once the workspace is closed. On by default.
@@ -108,6 +111,8 @@ impl CloseWorkspaceModalState {
         self.remove_worktree = false;
         self.force_remove_worktree = false;
         self.team_read = None;
+        self.team_unavailable = false;
+        self.worktrees_unavailable = false;
         self.team_worktrees.clear();
         self.team_running = false;
         self.remove_clean_team_worktrees = false;
@@ -290,14 +295,16 @@ impl CloseWorkspaceModalState {
     pub fn receive_team(
         &mut self,
         ticket: Uuid,
-        team_running: bool,
+        team_running: Option<bool>,
         worktrees: Result<Vec<WorktreeStatus>, String>,
     ) -> bool {
         if !self.open || self.team_read != Some(ticket) {
             return false;
         }
         self.team_read = None;
-        self.team_running = team_running;
+        self.team_running = team_running.unwrap_or(false);
+        self.team_unavailable = team_running.is_none();
+        self.worktrees_unavailable = worktrees.is_err();
         // A list that could not be read offers nothing to remove.
         self.team_worktrees = worktrees.unwrap_or_default();
         true
@@ -311,9 +318,12 @@ impl CloseWorkspaceModalState {
             .count()
     }
 
-    /// Whether the close removes the clean team worktrees: asked for, and there are some.
-    pub fn removes_clean_team_worktrees(&self) -> bool {
-        self.remove_clean_team_worktrees && self.clean_team_worktrees() > 0
+    pub fn reviewed_team_worktrees(&self) -> Vec<agent_team::ReviewedWorktree> {
+        self.team_worktrees
+            .iter()
+            .filter(|status| self.remove_clean_team_worktrees && agent_team::is_clean(status))
+            .map(agent_team::ReviewedWorktree::from)
+            .collect()
     }
 
     /// The checkbox's label, when there are clean worktrees to remove.
@@ -331,7 +341,17 @@ impl CloseWorkspaceModalState {
 
     /// What the dialog says above the team checkbox: that the team stops first.
     pub fn team_note(&self) -> Option<&'static str> {
-        self.team_running.then_some(agent_team::CLOSE_STOPS_TEAM)
+        if self.team_read.is_some() {
+            Some("Checking team status…")
+        } else if self.team_unavailable {
+            Some("Team status unavailable. Closing stops any running team.")
+        } else if self.worktrees_unavailable && self.team_running {
+            Some("Stops the team. Worktrees could not be checked and will stay.")
+        } else if self.worktrees_unavailable {
+            Some("Team worktrees could not be checked and will stay.")
+        } else {
+            self.team_running.then_some(agent_team::CLOSE_STOPS_TEAM)
+        }
     }
 
     /// One line per team worktree kept for its uncommitted changes.

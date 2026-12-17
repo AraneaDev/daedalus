@@ -1,7 +1,7 @@
-use super::constant_time_eq;
 use crate::agent_token::{self, AgentKey};
+use crate::credential_bytes::constant_time_eq;
 use daedalus_proto::actions::ActionOrigin;
-use daedalus_proto::{ProtoError, WorkspaceId};
+use daedalus_proto::{ClientMessage, ProtoError, WorkspaceId};
 use sha2::{Digest, Sha256};
 use std::io;
 
@@ -189,6 +189,70 @@ impl Credentials {
     }
 }
 
+/// Whether an agent pane's token, scoped to `workspace`, may send `payload`. It reaches the
+/// agent bus and goal plans of its own workspace, and nothing that sets policy or decides
+/// on a task: approving, rejecting and the approval mode stay with the person.
+pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId) -> bool {
+    use daedalus_proto::actions_v2::ActionRequest as Action;
+    use daedalus_proto::agent_bus::Request as Bus;
+    match payload {
+        ClientMessage::Ping => true,
+        ClientMessage::AgentBus {
+            workspace_id,
+            request,
+        } => {
+            *workspace_id == workspace
+                && !matches!(
+                    request,
+                    Bus::Approve { .. } | Bus::Reject { .. } | Bus::SetApprovalMode { .. }
+                )
+                && !sends_as_person(payload)
+        }
+        ClientMessage::ExecuteActionV2(call) => match &call.request {
+            // An agent speaks under its own name, never as the person.
+            Action::AgentSend { .. } if sends_as_person(payload) => false,
+            Action::AgentJoin { workspace_id, .. }
+            | Action::AgentLeave { workspace_id, .. }
+            | Action::AgentSelectOrchestrator { workspace_id, .. }
+            | Action::AgentList { workspace_id }
+            | Action::AgentBoard { workspace_id }
+            | Action::AutomationStatus { workspace_id }
+            | Action::AgentPlanGet { workspace_id }
+            | Action::AgentPlanApply { workspace_id, .. }
+            | Action::AgentDispatch { workspace_id, .. }
+            | Action::AgentDispatchChecked { workspace_id, .. }
+            | Action::AgentClaim { workspace_id, .. }
+            | Action::AgentFinish { workspace_id, .. }
+            | Action::AgentCancel { workspace_id, .. }
+            | Action::AgentSend { workspace_id, .. }
+            | Action::AgentSetNudges { workspace_id, .. }
+            | Action::AgentRequest { workspace_id, .. }
+            | Action::AgentReadInbox { workspace_id, .. }
+            | Action::AgentPeekInbox { workspace_id, .. }
+            | Action::AgentInbox { workspace_id, .. }
+            | Action::AgentTimeline { workspace_id, .. } => *workspace_id == workspace,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `payload` sends a message as the person, on the agent bus or as `agent.send`.
+pub(super) fn sends_as_person(payload: &ClientMessage) -> bool {
+    use daedalus_proto::actions_v2::ActionRequest as Action;
+    use daedalus_proto::agent_bus::{PERSON, Request as Bus};
+    match payload {
+        ClientMessage::AgentBus {
+            request: Bus::Send { from, .. },
+            ..
+        } => from == PERSON,
+        ClientMessage::ExecuteActionV2(call) => {
+            matches!(&call.request, Action::AgentSend { from, .. } if from == PERSON)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn distinct_credentials_resolve_roles_without_promoting_shared_tokens() {
@@ -323,16 +387,19 @@ fn owner_file_platform_named_rotation() {
         #[cfg(not(unix))]
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let status = Command::new(std::env::current_exe().unwrap())
+        let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "server::action_auth::owner_file_platform_named_rotation",
             ])
             .env("XDG_RUNTIME_DIR", &root)
             .env("DAEDALUS_TEST_NAMED_OWNER", &root)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success() && root.join("done").exists());
+        assert!(
+            output.status.success() && root.join("done").exists(),
+            "{output:?}"
+        );
         return;
     }
     let root = std::path::PathBuf::from(std::env::var_os("DAEDALUS_TEST_NAMED_OWNER").unwrap());

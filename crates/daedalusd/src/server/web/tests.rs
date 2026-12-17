@@ -726,6 +726,7 @@ async fn session_inspection_reports_public_persistence_health() {
                     remove_worktree: false,
                     force_remove_worktree: false,
                     remove_clean_team_worktrees: false,
+                    reviewed_team_worktrees: None,
                 },
             };
             let _: serde_json::Value = json_ok(web.call(&close, &web.bearer).await);

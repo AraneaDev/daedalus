@@ -135,12 +135,48 @@ pub struct AgentRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedWorktree {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_id: Option<Uuid>,
+    pub created_at_ms: u64,
+    pub path: PathBuf,
+    pub branch: String,
+    pub base_branch: String,
+    pub agent: String,
+    /// A manual removal may close only this terminal when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_pane: Option<crate::PaneId>,
+}
+
+impl From<&WorktreeStatus> for ReviewedWorktree {
+    fn from(status: &WorktreeStatus) -> Self {
+        Self {
+            registration_id: status.registration_id,
+            created_at_ms: status.created_at_ms,
+            path: status.path.clone(),
+            branch: status.branch.clone(),
+            base_branch: status.base_branch.clone(),
+            agent: status.agent.clone(),
+            agent_pane: status.agent_pane,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_id: Option<Uuid>,
+    /// Distinguishes a new registration at a previously reviewed path.
+    #[serde(default)]
+    pub created_at_ms: u64,
     pub path: PathBuf,
     pub branch: String,
     pub base_branch: String,
     pub agent: String,
     pub agent_on_board: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_pane: Option<crate::PaneId>,
     pub uncommitted: u32,
     /// Every changed path, uncapped, so a removal can compare the full set.
     pub changes: Vec<String>,

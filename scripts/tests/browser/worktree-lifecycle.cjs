@@ -348,7 +348,32 @@ test("worktree retry uses explicit branch intent and dirty removal requires conf
 
 const teamWorktree = (agent, values = {}) => ({
   path: "/fixture/project/.daedalus/worktrees/" + agent, branch: "team/" + agent, base_branch: "main", agent,
-  agent_on_board: false, uncommitted: 0, changes: [], ahead: 0, merged: true, ...values,
+  created_at_ms: 123, agent_on_board: false, uncommitted: 0, changes: [], ahead: 0, merged: true, ...values,
+});
+
+test("close waits for team status, permits cancel and warns when the board is unavailable", async (t) => {
+  const { page, calls } = await start(t);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/agent.board", async (route) => {
+    await held;
+    await route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Unavailable" } } });
+  });
+  const dialog = page.getByRole("dialog", { name: "Close workspace?" });
+  const submit = dialog.getByRole("button", { name: "Close workspace" });
+  for (const cancel of [true, false]) {
+    await page.getByRole("button", { name: "Workspace actions" }).click();
+    await page.getByRole("button", { name: "Close workspace" }).click();
+    await dialog.getByText("Checking team status…").waitFor();
+    assert(await submit.isDisabled());
+    await dialog.locator("form").evaluate((form) => form.requestSubmit());
+    if (cancel) await dialog.getByRole("button", { name: "Cancel" }).click();
+  }
+  release();
+  await dialog.getByText("Team status unavailable. Closing stops any running team.").waitFor();
+  assert(await submit.isEnabled());
+  assert(!calls.some(({ request }) => request.action === "workspace.close"));
 });
 
 test("Closing a workspace with a team offers to remove its clean worktrees", async (t) => {
@@ -381,6 +406,8 @@ test("Closing a workspace with a team offers to remove its clean worktrees", asy
   await page.getByRole("heading", { name: "No workspaces open", exact: true }).waitFor();
   const data = calls.find(({ request }) => request.action === "workspace.close").request;
   assert.equal(data.remove_clean_team_worktrees, true);
+  assert.deepEqual(data.reviewed_team_worktrees, state.teamWorktrees.slice(0, 2)
+    .map(({ path, branch, base_branch, agent, created_at_ms }) => ({ path, branch, base_branch, agent, created_at_ms })));
 });
 
 test("Closing a workspace keeps one clean team worktree when its box is cleared", async (t) => {

@@ -35,10 +35,19 @@ fn replay(version: &str) -> io::Result<ReleaseNotes> {
     })
 }
 
+struct ReleaseNotesLock(fs::File);
+
+impl Drop for ReleaseNotesLock {
+    fn drop(&mut self) {
+        // A child between fork and exec can still hold the same file description.
+        let _ = self.0.unlock();
+    }
+}
+
 // Hold the lock until a frame containing the text reaches the screen.
 // A dropped or failed presentation leaves the old version eligible.
 pub(super) struct Pending {
-    _lock: fs::File,
+    _lock: ReleaseNotesLock,
     folder: PathBuf,
     current: Version,
 }
@@ -64,11 +73,11 @@ fn on_launch(dir: &Path, exe: &Path, version: &str) -> io::Result<Option<Pending
         .read(true)
         .append(true)
         .open(folder.join("lock"))?;
-    match lock.try_lock() {
-        Ok(()) => {}
+    let lock = match lock.try_lock() {
+        Ok(()) => ReleaseNotesLock(lock),
         Err(fs::TryLockError::WouldBlock) => return Ok(None),
         Err(fs::TryLockError::Error(e)) => return Err(e),
-    }
+    };
     let marker = folder.join("version");
     let parse = |s: &str| Version::parse(s.trim()).map_err(io::Error::other);
     let current = parse(version)?;
@@ -168,6 +177,8 @@ mod tests {
         assert!(on_launch(dir, &exe, "1.0.0")?.is_none());
         let interrupted = on_launch(dir, &exe, "1.1.0")?.expect("upgrade");
         assert!(on_launch(dir, &exe, "1.1.0")?.is_none());
+        #[cfg(unix)]
+        let _inherited = interrupted._lock.0.try_clone()?;
         drop(interrupted);
         let pending = on_launch(dir, &exe, "1.1.0")?.expect("retry failed presentation");
         pending.presented()?;

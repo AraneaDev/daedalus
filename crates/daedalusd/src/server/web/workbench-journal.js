@@ -1,3 +1,4 @@
+import { workspaceCache } from "./workbench-session.js";
 import { button, byId, element, on, stableList, storageGet, storageSet } from "./workbench-ui.js";
 import {
   actionRpc, announce, captureTerminalHistoryRequest, captureTerminalNavigation, currentTerminalGrid,
@@ -6,7 +7,7 @@ import {
 } from "./workbench.js";
 import { workspaceStatusLevels } from "./workbench-workspace-rail-model.js";
 
-const journalReplays = new Map();
+const journalReplays = workspaceCache();
 let journal;
 let journalSelection;
 function isCurrentJournal(view) {
@@ -36,12 +37,7 @@ function renderJournal(view) {
   }
 }
 function journalReplay(workspace) {
-  let replay = journalReplays.get(workspace);
-  if (!replay) {
-    replay = { cursor: null, entries: [], seed: null };
-    journalReplays.set(workspace, replay);
-  }
-  return replay;
+  return journalReplays.getOrCreate(workspace, () => ({ cursor: null, entries: [], seed: null }));
 }
 async function readJournalPage(workspace, after) {
   const page = await actionRpc("workspace.activity", { workspace_id: workspace, after }, "Activity");
@@ -137,13 +133,14 @@ function describeActivity(kind, data) {
   return activityText(journalActivityText, kind, data);
 }
 
-const recapCursors = new Map();
+const recapCursors = workspaceCache();
 let recapVisit;
 function recapCursorKey(workspace) {
   return "daedalus.browser.recap." + workspace;
 }
 function recapCursor(workspace) {
-  if (recapCursors.has(workspace)) return recapCursors.get(workspace);
+  const cached = recapCursors.get(workspace);
+  if (cached) return cached;
   try {
     const cursor = JSON.parse(storageGet(localStorage, recapCursorKey(workspace)));
     if (typeof cursor?.epoch === "string" && Number.isSafeInteger(cursor.seq) && cursor.seq >= 0) return cursor;
@@ -194,7 +191,7 @@ async function refreshWorkspaceRecap(visit) {
     }
     visit.initial = false;
     visit.cursor = page.cursor;
-    recapCursors.set(visit.workspace, page.cursor);
+    if (!recapCursors.set(visit.workspace, page.cursor)) return;
     storageSet(localStorage, recapCursorKey(visit.workspace), JSON.stringify(page.cursor));
     byId("workspace-recap-status").textContent = visit.updates ? "New activity · " + visit.updates + " updates" : "";
   } catch {

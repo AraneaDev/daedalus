@@ -1,6 +1,8 @@
 use super::plan_queries::{self, current_proposal, editor_matches};
 use super::plans::{Pending, back_action};
-use super::{Action, AgentBoard, EditorKind, Field, PlanAction, PlanView, WorkspaceScope};
+use super::{
+    Action, AgentBoard, ComposeBox, EditorKind, Field, PlanAction, PlanView, WorkspaceScope,
+};
 use crate::bridge::AgentBoardCheck;
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::Request;
@@ -39,12 +41,20 @@ pub struct RequestFollowup {
     timeline: bool,
 }
 
+/// The exact draft before addressing and whitespace normalization.
+#[derive(Clone, Debug)]
+pub struct SubmittedMessage {
+    pub origin: ComposeBox,
+    pub draft: String,
+}
+
 impl AgentBoard {
     pub fn begin_request(
         &mut self,
         active_workspace: Option<WorkspaceId>,
         connected: bool,
         request: Request,
+        message: Option<SubmittedMessage>,
     ) -> BeginOutcome {
         let panel = self;
         let Some(workspace_id) = active_workspace else {
@@ -84,6 +94,7 @@ impl AgentBoard {
             if request != Request::Board {
                 if panel.deferred.is_none() {
                     panel.deferred = Some(request);
+                    panel.deferred_message = message;
                 } else {
                     return BeginOutcome::Busy;
                 }
@@ -97,6 +108,7 @@ impl AgentBoard {
         let ticket = Uuid::new_v4();
         panel.pending = Some(ticket);
         panel.active_request = Some(request.clone());
+        panel.active_message = message;
         if request == Request::Board
             && panel.visible == Some(true)
             && let Some(visit) = panel.terminal_visit.as_mut()
@@ -160,6 +172,7 @@ impl AgentBoard {
     pub fn abandon_request(&mut self) {
         self.pending = None;
         self.active_request = None;
+        self.active_message = None;
         self.write_view = None;
         self.checking = false;
         self.submitted_editor = None;
@@ -171,6 +184,7 @@ impl AgentBoard {
     pub fn disconnected(&mut self) {
         let interrupted_write = self.active_request.as_ref().is_some_and(Request::is_write);
         self.abandon_request();
+        self.deferred_message = None;
         self.snapshot = None;
         self.participant_roster = None;
         self.participant_notice = None;
@@ -305,19 +319,19 @@ mod tests {
     fn a_second_request_is_deferred_and_a_third_is_busy() {
         let (mut board, workspace) = ready_board();
         let BeginOutcome::Send(dispatch) =
-            board.begin_request(Some(workspace), true, Request::Board)
+            board.begin_request(Some(workspace), true, Request::Board, None)
         else {
             panic!("the first request is sent");
         };
         assert_eq!(board.pending, Some(dispatch.ticket));
         board.finish_request_send(dispatch.followup, true);
         assert!(matches!(
-            board.begin_request(Some(workspace), true, Request::List),
+            board.begin_request(Some(workspace), true, Request::List, None),
             BeginOutcome::Ignored
         ));
         assert_eq!(board.deferred, Some(Request::List));
         assert!(matches!(
-            board.begin_request(Some(workspace), true, Request::Timeline { after: 0 }),
+            board.begin_request(Some(workspace), true, Request::Timeline { after: 0 }, None),
             BeginOutcome::Busy
         ));
     }
@@ -326,7 +340,7 @@ mod tests {
     fn an_unsent_request_is_abandoned() {
         let (mut board, workspace) = ready_board();
         let BeginOutcome::Send(dispatch) =
-            board.begin_request(Some(workspace), true, Request::Timeline { after: 0 })
+            board.begin_request(Some(workspace), true, Request::Timeline { after: 0 }, None)
         else {
             panic!("the request is sent");
         };

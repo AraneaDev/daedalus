@@ -2,12 +2,12 @@ mod launch_directory;
 
 use super::{Registry, WorkspaceRecord};
 use crate::pane_actor::{PaneHandle, native_terminal_grid_dimensions};
-use crate::recovery::{SavedPane, Session};
+use crate::recovery::{Binding, SavedPane, Scope, Session};
 use daedalus_proto::{
     Assignment, PaneId, PaneRole, PaneStatus, PaneSummary, ProtoError, WorkspaceId,
 };
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const DEFAULT_ROLES: [PaneRole; 3] = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner];
 
@@ -67,6 +67,81 @@ impl PaneLaunch {
             cwd: None,
             preset: None,
         }
+    }
+
+    fn prepare_session_tracking(
+        &self,
+        root_dir: &Path,
+        merged_env: &mut HashMap<String, String>,
+    ) -> SessionTracking {
+        let command = self.command.as_deref();
+        let resume = Session::recognize(self.role, command);
+        let scope = |provider: &str| {
+            Scope::capture(
+                self.workspace_id,
+                self.pane_id,
+                root_dir,
+                self.cwd.as_deref().unwrap_or(root_dir),
+                provider,
+                merged_env,
+            )
+        };
+        let binding = resume.and_then(|session| scope(session.provider())?.bind(session));
+        let reporter = crate::agent_detector::session_provider(self.role, command)
+            .filter(|_| resume.is_none())
+            .and_then(|provider| scope(provider).map(|scope| (provider, scope)))
+            .map(|(provider, scope)| {
+                let token = uuid::Uuid::new_v4();
+                merged_env.insert("DAEDALUS_SESSION_TOKEN".into(), token.to_string());
+                (provider, token, scope)
+            });
+        (resume, binding, reporter)
+    }
+
+    fn is_movable_shell(&self, launch_preset: Option<&str>) -> bool {
+        self.role == PaneRole::Agent
+            && launch_preset == Some("shell")
+            && self.kind == PaneInstallKind::Extra
+            && self.command.is_none()
+            && self.assignment.is_none()
+            && self.preset.is_none()
+            && self
+                .recovery
+                .as_ref()
+                .is_none_or(|saved| saved.assignment_id.is_none())
+    }
+}
+
+type SessionTracking = (
+    Option<Session>,
+    Option<Binding>,
+    Option<(&'static str, uuid::Uuid, Scope)>,
+);
+
+fn saved_pane_record(
+    summary: &PaneSummary,
+    cwd: PathBuf,
+    tracking: SessionTracking,
+    recovering: bool,
+) -> SavedPane {
+    let (resume, binding, reporter) = tracking;
+    SavedPane {
+        id: summary.id,
+        role: summary.role,
+        cwd,
+        name: summary
+            .session_name
+            .clone()
+            .unwrap_or_else(|| summary.role.label().into()),
+        assignment_id: summary.assignment_id.clone(),
+        resume,
+        history: String::new(),
+        reporter,
+        binding,
+        previous: String::new(),
+        excluded: false,
+        captured: None,
+        resumed: recovering && resume.is_some(),
     }
 }
 
@@ -518,24 +593,16 @@ impl Registry {
 
     pub(super) async fn install_without_save(
         &self,
-        launch: PaneLaunch,
+        mut launch: PaneLaunch,
     ) -> Result<PaneSummary, ProtoError> {
         let PaneLaunch {
             workspace_id,
             pane_id,
             role,
-            command,
-            shell,
             cols,
             rows,
-            env: pane_env,
-            labels,
-            replaces: old_pane_id,
-            kind,
-            assignment,
-            recovery,
-            cwd,
             preset,
+            ..
         } = launch;
         let (root_dir, mut merged_env, journal, manifest_preset) = {
             let ws_map = self.workspaces.read().await;
@@ -550,7 +617,7 @@ impl Registry {
                     .as_ref()
                     .filter(|_| role == PaneRole::Agent)
                     .filter(|manifest| {
-                        command.as_ref().is_some_and(|argv| {
+                        launch.command.as_ref().is_some_and(|argv| {
                             !argv.is_empty() && manifest.agent_command.as_ref() == Some(argv)
                         })
                     })
@@ -559,31 +626,13 @@ impl Registry {
             )
         };
         let (cols, rows) = native_terminal_grid_dimensions(cols, rows)?;
-        merged_env.extend(pane_env);
+        merged_env.extend(std::mem::take(&mut launch.env));
 
-        let resume = Session::recognize(role, command.as_deref());
-        let scope = |provider: &str| {
-            crate::recovery::Scope::capture(
-                workspace_id,
-                pane_id,
-                &root_dir,
-                cwd.as_deref().unwrap_or(&root_dir),
-                provider,
-                &merged_env,
-            )
-        };
-        let binding = resume.and_then(|session| scope(session.provider())?.bind(session));
-        let reporter = crate::agent_detector::session_provider(role, command.as_deref())
-            .filter(|_| resume.is_none())
-            .and_then(|provider| scope(provider).map(|scope| (provider, scope)))
-            .map(|(provider, scope)| {
-                let token = uuid::Uuid::new_v4();
-                merged_env.insert("DAEDALUS_SESSION_TOKEN".into(), token.to_string());
-                (provider, token, scope)
-            });
-        let selected = cwd
+        let tracking = launch.prepare_session_tracking(&root_dir, &mut merged_env);
+        let selected = launch
+            .cwd
             .as_deref()
-            .filter(|_| command.is_none() || recovery.is_some())
+            .filter(|_| launch.command.is_none() || launch.recovery.is_some())
             .map(|path| {
                 launch_directory::LaunchDirectory::open(path, self.supervisor.isolation_mode())
             })
@@ -591,10 +640,10 @@ impl Registry {
             .map_err(|error| {
                 ProtoError::SpawnFailed(format!("Cannot open the selected directory: {error}"))
             })?;
-        let cwd = cwd.unwrap_or(root_dir);
-        let launch = self.shell_integration.build_launch_spec_with_env(
-            command.as_deref(),
-            shell.as_deref(),
+        let cwd = launch.cwd.as_deref().unwrap_or(&root_dir);
+        let spec = self.shell_integration.build_launch_spec_with_env(
+            launch.command.as_deref(),
+            launch.shell.as_deref(),
             &merged_env,
         );
 
@@ -604,15 +653,15 @@ impl Registry {
                 workspace_id,
                 pane_id,
                 role,
-                selected.as_ref().map_or(cwd.as_path(), |dir| &dir.path),
+                selected.as_ref().map_or(cwd, |dir| &dir.path),
                 cols,
                 rows,
-                &launch,
+                &spec,
                 &merged_env,
             )
             .map_err(ProtoError::SpawnFailed)?;
         if let Some(directory) = selected
-            && !directory.still_current(&cwd)
+            && !directory.still_current(cwd)
         {
             spawned.handle.teardown();
             return Err(ProtoError::SpawnFailed(
@@ -625,15 +674,18 @@ impl Registry {
             spawned.launch_preset = manifest_preset.map(str::to_owned);
         }
 
-        let movable_shell = role == PaneRole::Agent
-            && spawned.launch_preset.as_deref() == Some("shell")
-            && kind == PaneInstallKind::Extra
-            && command.is_none()
-            && assignment.is_none()
-            && preset.is_none()
-            && recovery
-                .as_ref()
-                .is_none_or(|saved| saved.assignment_id.is_none());
+        let movable_shell = launch.is_movable_shell(spawned.launch_preset.as_deref());
+        let PaneLaunch {
+            command,
+            assignment,
+            recovery,
+            labels,
+            replaces: old_pane_id,
+            kind,
+            cwd,
+            ..
+        } = launch;
+        let cwd = cwd.unwrap_or(root_dir);
         let command_launch = command
             .filter(|_| matches!(role, PaneRole::Runner | PaneRole::Agent))
             .map(|argv| (argv, cwd.clone()));
@@ -690,24 +742,7 @@ impl Registry {
                 }
                 panes.remove(&old)
             });
-            let mut saved = SavedPane {
-                id: pane_id,
-                role,
-                cwd,
-                name: summary
-                    .session_name
-                    .clone()
-                    .unwrap_or_else(|| role.label().into()),
-                assignment_id: summary.assignment_id.clone(),
-                resume,
-                history: String::new(),
-                reporter,
-                binding,
-                previous: String::new(),
-                excluded: false,
-                captured: None,
-                resumed: recovery.is_some() && resume.is_some(),
-            };
+            let mut saved = saved_pane_record(&summary, cwd, tracking, recovery.is_some());
             if let Some(index) = recovery
                 .as_ref()
                 .and_then(|old| ws.recovery.panes.iter().position(|pane| pane.id == old.id))
@@ -778,8 +813,21 @@ impl Registry {
         &self,
         workspace_id: WorkspaceId,
         pane_id: PaneId,
-        _lifecycle: tokio::sync::OwnedMutexGuard<()>,
+        lifecycle: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<(), ProtoError> {
+        self.close_pane_under_lifecycle(workspace_id, pane_id, &lifecycle)
+            .await
+            .map(|_| ())
+    }
+
+    /// Return whether teardown confirmed the process stopped, so callers removing
+    /// the launch directory can keep it when termination was uncertain.
+    pub(super) async fn close_pane_under_lifecycle(
+        &self,
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        _lifecycle: &tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<bool, ProtoError> {
         if self.get_pane(pane_id).await?.workspace_id() != workspace_id {
             return Err(ProtoError::PaneNotFound(pane_id));
         }
@@ -801,9 +849,9 @@ impl Registry {
             ws.recovery.remove(pane_id);
         }
         self.notify_membership();
-        self.stop_workspace_pane(&handle).await;
+        let stopped = self.stop_workspace_pane(&handle).await;
         self.persist_state().await;
-        Ok(())
+        Ok(stopped)
     }
 }
 

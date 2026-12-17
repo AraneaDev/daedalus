@@ -639,7 +639,7 @@ async fn handle_command(
             compose_down,
             remove_worktree,
             force_remove_worktree,
-            remove_clean_team_worktrees,
+            reviewed_team_worktrees,
         } => {
             workspace::close_workspace(
                 conn,
@@ -648,7 +648,7 @@ async fn handle_command(
                 compose_down,
                 remove_worktree,
                 force_remove_worktree,
-                remove_clean_team_worktrees,
+                reviewed_team_worktrees,
             )
             .await?;
         }

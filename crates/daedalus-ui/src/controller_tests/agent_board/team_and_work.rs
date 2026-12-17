@@ -628,7 +628,15 @@ fn work_columns_split_standalone_and_plan_tasks_by_stage_with_ages() {
         "Write release notes",
         PlanTaskStatus::WaitingOnPrerequisites,
     );
-    after.spec.dependencies = vec!["review".into()];
+    let patch = plan_task("patch", "builder", "Prepare patch", PlanTaskStatus::Done);
+    after.spec.dependencies = vec!["patch".into(), "review".into()];
+    let mut publish = plan_task(
+        "publish",
+        "lead",
+        "Publish release",
+        PlanTaskStatus::WaitingOnPrerequisites,
+    );
+    publish.spec.dependencies = vec!["review".into(), "patch".into()];
     let writer = plan_task(
         "tag",
         "lead",
@@ -636,7 +644,7 @@ fn work_columns_split_standalone_and_plan_tasks_by_stage_with_ages() {
         PlanTaskStatus::WaitingForWriter,
     );
     let mut plan = managed_plan(PlanStatus::Running, PlanTaskStatus::Done);
-    plan.tasks = vec![running, after, writer];
+    plan.tasks = vec![patch, running, after, publish, writer];
     let panel = &mut w.app.state.agent_board;
     panel.plans_supported = true;
     panel.plans.board = Some(agent_plan::Board {
@@ -655,7 +663,7 @@ fn work_columns_split_standalone_and_plan_tasks_by_stage_with_ages() {
     assert_eq!(
         labels(&headings),
         [
-            format!("{} · 3", columns[0]),
+            format!("{} · 4", columns[0]),
             format!("{} · 2", columns[1]),
             format!("{} · 0", columns[2]),
         ]
@@ -688,7 +696,16 @@ fn work_columns_split_standalone_and_plan_tasks_by_stage_with_ages() {
     assert_eq!(column_of("Collect evidence"), 0);
     assert_eq!(column_of("builder · 5m"), 0);
     assert_eq!(column_of("Write release notes"), 0);
-    assert_eq!(column_of("after task 1"), 0);
+    assert_eq!(column_of("Publish release"), 0);
+    assert_eq!(column_of("after task 2"), 0);
+    assert_eq!(
+        board
+            .items
+            .iter()
+            .filter(|item| item.label == "after task 2" && board.region_of(item) == Region::Work)
+            .count(),
+        2
+    );
     assert_eq!(column_of("Tag the release"), 0);
     assert_eq!(column_of("waits for a writer"), 0);
     assert_eq!(column_of("Write the patch"), 1);
@@ -702,7 +719,7 @@ fn work_columns_split_standalone_and_plan_tasks_by_stage_with_ages() {
             .iter()
             .filter(|item| item.label == "Goal" && item.appearance == Appearance::Pill)
             .count()
-            == 3
+            == 4
     );
     // Each card opens the task drawer.
     let card = find(&board, "Collect evidence").unwrap();

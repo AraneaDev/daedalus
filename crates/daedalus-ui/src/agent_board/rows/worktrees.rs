@@ -108,13 +108,13 @@ pub(in crate::agent_board) fn worktree_rows(panel: &AgentBoard) -> Rows {
 /// `None` once the worktree is no longer listed.
 pub(in crate::agent_board) fn removal_rows(panel: &AgentBoard) -> Option<Rows> {
     let WorktreeRemoval {
-        path,
+        reviewed,
         delete_branch,
         confirm_unmerged,
     } = panel.worktree_removal.as_ref()?;
     let status = listed_worktrees(panel)
         .iter()
-        .find(|status| status.path == *path)?;
+        .find(|status| status.path == reviewed.path)?;
     let mut rows: Rows = vec![vec![label(
         agent_team::remove_worktree_title(&status.agent),
         Appearance::Section,
@@ -155,7 +155,7 @@ pub(in crate::agent_board) fn removal_rows(panel: &AgentBoard) -> Option<Rows> {
         control(
             agent_team::REMOVE,
             Action::Worktree(WorktreeAction::ConfirmRemove {
-                path: path.clone(),
+                path: reviewed.path.clone(),
                 // What the person saw is what the daemon checks: a list that changed since
                 // is refused.
                 confirmed_changes: status.changes.clone(),

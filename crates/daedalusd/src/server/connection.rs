@@ -1,4 +1,4 @@
-use super::action_auth::{Credentials, Grant};
+use super::action_auth::{Credentials, Grant, agent_scope_allows, sends_as_person};
 use super::dispatch_request;
 use super::outbound::{Outbound, OutboundFrame};
 use super::subscription::{SubscriberExit, Subscription, forward_subscriber_events};
@@ -6,7 +6,6 @@ use crate::watch_flag::wait_until_set;
 
 use crate::registry::Registry;
 use crate::registry::client_local::DesktopRegistration;
-use daedalus_proto::WorkspaceId;
 use daedalus_proto::actions_v2::client_local::ClientType;
 use daedalus_proto::transport::{IpcReadHalf, IpcStream};
 use daedalus_proto::{
@@ -78,17 +77,6 @@ where
         }
         result = handshake => result,
     }
-}
-
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let max_len = a.len().max(b.len());
-    let mut diff = a.len() ^ b.len();
-    for i in 0..max_len {
-        let byte_a = a.get(i).copied().unwrap_or(0);
-        let byte_b = b.get(i).copied().unwrap_or(0);
-        diff |= usize::from(byte_a ^ byte_b);
-    }
-    diff == 0
 }
 
 pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
@@ -360,81 +348,6 @@ async fn reader_task(
     drop(out_tx);
 }
 
-// OSC 7 is terminal output. Only an OS sample of the live PTY root may
-// determine the destination of an owner-authorized upload.
-fn pane_upload_target(pid: u32, basename: &str) -> Result<String, ProtoError> {
-    use super::machine_file::denied;
-    if std::path::Path::new(basename).file_name() != Some(std::ffi::OsStr::new(basename))
-        || basename.contains('\\')
-        || basename.chars().any(char::is_control)
-    {
-        return Err(denied());
-    }
-    let dir = process_directory(pid)
-        .filter(|dir| dir.is_absolute())
-        .ok_or_else(denied)?;
-    dir.join(basename)
-        .into_os_string()
-        .into_string()
-        .map_err(|_| denied())
-}
-
-#[cfg(target_os = "linux")]
-fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let proc = format!("/proc/{pid}/cwd");
-    let path = std::fs::read_link(&proc).ok()?;
-    let actual = std::fs::metadata(&proc).ok()?;
-    let resolved = std::fs::metadata(&path).ok()?;
-    ((actual.dev(), actual.ino()) == (resolved.dev(), resolved.ino())).then_some(path)
-}
-
-#[cfg(target_os = "macos")]
-fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
-    use nix::libc;
-    use std::os::unix::ffi::OsStringExt;
-    let mut buffer = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
-    let size = i32::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
-    // SAFETY: proc_pidinfo gets a writable buffer of the requested type and exact size.
-    let bytes = unsafe {
-        libc::proc_pidinfo(
-            pid.try_into().ok()?,
-            libc::PROC_PIDVNODEPATHINFO,
-            0,
-            buffer.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    if bytes != size {
-        return None;
-    }
-    // SAFETY: the initialized structure is entirely numeric, with a fixed-size path array.
-    let path = unsafe { buffer.assume_init() }.pvi_cdir.vip_path;
-    let bytes: Vec<u8> = path.into_iter().flatten().map(|b| b as u8).collect();
-    let end = bytes.iter().position(|&b| b == 0)?;
-    Some(std::ffi::OsString::from_vec(bytes[..end].to_vec()).into())
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn process_directory(_: u32) -> Option<std::path::PathBuf> {
-    None
-}
-
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-#[test]
-fn granted_file_transaction_uses_only_the_live_directory_and_a_basename() {
-    let pid = std::process::id();
-    let cwd = std::env::current_dir().unwrap();
-    assert_eq!(
-        std::path::PathBuf::from(pane_upload_target(pid, "log 1.txt").unwrap()),
-        cwd.join("log 1.txt")
-    );
-    for bad in ["", "..", ".", "../secret", "/tmp/x", "x/", "a\\b", "x\n"] {
-        assert!(pane_upload_target(pid, bad).is_err());
-    }
-    assert!(pane_upload_target(u32::MAX, "file").is_err());
-}
-
 /// Answers the messages that read or change this connection's own state,
 /// and hands everything else to the shared router.
 async fn dispatch_connection_message(
@@ -481,59 +394,14 @@ async fn dispatch_connection_message(
                     == daedalus_proto::actions::ActionOrigin::HumanAuthenticated));
     let pending = state.upload.take();
     match payload {
-        ClientMessage::MachineFile(mut request) => {
-            use daedalus_proto::machine_file::Operation;
-            state.grant.require_file_owner()?;
-            if state
-                .registry
-                .managed_runner
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                return Err(ProtoError::Unauthorized(
-                    "Machine files unavailable.".into(),
-                ));
-            }
-            let path = state
-                .registry
-                .state_path()
-                .ok_or_else(super::machine_file::denied)?
-                .to_owned();
-            let pane = match &request.operation {
-                Operation::BeginPaneUpload { pane_id } => Some(*pane_id),
-                Operation::Append { .. } | Operation::Commit { .. } => {
-                    pending.as_ref().and_then(|upload| upload.pane)
-                }
-                _ => None,
-            };
-            let root = if let Some(id) = pane {
-                let handle = state.registry.get_pane(id).await?;
-                Some(
-                    handle
-                        .monitor_root()
-                        .ok_or_else(super::machine_file::denied)?,
-                )
-            } else {
-                None
-            };
-            let (response, upload) = tokio::task::spawn_blocking(move || {
-                if let Some(root) = root {
-                    let pid = root.live_pid().ok_or_else(super::machine_file::denied)?;
-                    request.path = pane_upload_target(pid, &request.path)?;
-                    if !root.is_current() {
-                        return Err(super::machine_file::denied());
-                    }
-                    if matches!(request.operation, Operation::BeginPaneUpload { .. }) {
-                        request.operation = Operation::Begin { revision: None };
-                    }
-                }
-                let (reply, mut upload) = super::machine_file::execute(&path, request, pending)?;
-                if let Some(upload) = &mut upload {
-                    upload.pane = pane;
-                }
-                Ok((reply, upload))
-            })
-            .await
-            .map_err(|_| ProtoError::Internal("File worker failed.".into()))??;
+        ClientMessage::MachineFile(request) => {
+            let (response, upload) = super::machine_file::execute_for_connection(
+                &state.registry,
+                state.grant,
+                request,
+                pending,
+            )
+            .await?;
             state.upload = upload;
             Ok(ResponsePayload::MachineFile(response))
         }
@@ -724,70 +592,6 @@ async fn dispatch_connection_message(
     }
 }
 
-/// Whether an agent pane's token, scoped to `workspace`, may send `payload`. It reaches the
-/// agent bus and goal plans of its own workspace, and nothing that sets policy or decides
-/// on a task: approving, rejecting and the approval mode stay with the person.
-pub(super) fn agent_scope_allows(payload: &ClientMessage, workspace: WorkspaceId) -> bool {
-    use daedalus_proto::actions_v2::ActionRequest as Action;
-    use daedalus_proto::agent_bus::Request as Bus;
-    match payload {
-        ClientMessage::Ping => true,
-        ClientMessage::AgentBus {
-            workspace_id,
-            request,
-        } => {
-            *workspace_id == workspace
-                && !matches!(
-                    request,
-                    Bus::Approve { .. } | Bus::Reject { .. } | Bus::SetApprovalMode { .. }
-                )
-                && !sends_as_person(payload)
-        }
-        ClientMessage::ExecuteActionV2(call) => match &call.request {
-            // An agent speaks under its own name, never as the person.
-            Action::AgentSend { .. } if sends_as_person(payload) => false,
-            Action::AgentJoin { workspace_id, .. }
-            | Action::AgentLeave { workspace_id, .. }
-            | Action::AgentSelectOrchestrator { workspace_id, .. }
-            | Action::AgentList { workspace_id }
-            | Action::AgentBoard { workspace_id }
-            | Action::AutomationStatus { workspace_id }
-            | Action::AgentPlanGet { workspace_id }
-            | Action::AgentPlanApply { workspace_id, .. }
-            | Action::AgentDispatch { workspace_id, .. }
-            | Action::AgentDispatchChecked { workspace_id, .. }
-            | Action::AgentClaim { workspace_id, .. }
-            | Action::AgentFinish { workspace_id, .. }
-            | Action::AgentCancel { workspace_id, .. }
-            | Action::AgentSend { workspace_id, .. }
-            | Action::AgentSetNudges { workspace_id, .. }
-            | Action::AgentRequest { workspace_id, .. }
-            | Action::AgentReadInbox { workspace_id, .. }
-            | Action::AgentPeekInbox { workspace_id, .. }
-            | Action::AgentInbox { workspace_id, .. }
-            | Action::AgentTimeline { workspace_id, .. } => *workspace_id == workspace,
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// Whether `payload` sends a message as the person, on the agent bus or as `agent.send`.
-fn sends_as_person(payload: &ClientMessage) -> bool {
-    use daedalus_proto::actions_v2::ActionRequest as Action;
-    use daedalus_proto::agent_bus::{PERSON, Request as Bus};
-    match payload {
-        ClientMessage::AgentBus {
-            request: Bus::Send { from, .. },
-            ..
-        } => from == PERSON,
-        ClientMessage::ExecuteActionV2(call) => {
-            matches!(&call.request, Action::AgentSend { from, .. } if from == PERSON)
-        }
-        _ => false,
-    }
-}
-
 pub(super) fn encode_rpc_response(
     id: u64,
     result: Result<ResponsePayload, ProtoError>,
@@ -813,6 +617,7 @@ mod tests {
     use crate::agent_token::AgentKey;
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
+    use daedalus_proto::WorkspaceId;
     use daedalus_proto::agent_bus::Request as Bus;
 
     #[cfg(unix)]

@@ -264,7 +264,7 @@ pub enum UiCommand {
         remove_worktree: bool,
         force_remove_worktree: bool,
         /// Removes the team's clean worktrees once the workspace is closed.
-        remove_clean_team_worktrees: bool,
+        reviewed_team_worktrees: Vec<daedalus_proto::agent_team::ReviewedWorktree>,
     },
     /// Stop every terminal and the Compose containers of a workspace, keeping it listed.
     StopWorkspace {
@@ -508,7 +508,7 @@ pub enum UiEvent {
     CloseWorkspaceTeam {
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
-        team_running: bool,
+        team_running: Option<bool>,
         worktrees: Box<Result<Vec<daedalus_proto::agent_team::WorktreeStatus>, String>>,
     },
     WorkbenchCapability(bool),

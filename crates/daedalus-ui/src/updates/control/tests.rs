@@ -80,15 +80,17 @@ fn preferences_and_checks_use_an_isolated_user_directory() {
     const CHILD: &str = "DAEDALUS_TEST_UPDATE_HOME";
     let Some(root) = std::env::var_os(CHILD) else {
         let home = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", std::thread::current().name().unwrap()])
             .env(CHILD, home.path())
             .env("HOME", home.path())
             .env("LOCALAPPDATA", home.path())
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
-        assert!(home.path().join("finished").exists());
+        assert!(
+            output.status.success() && home.path().join("finished").exists(),
+            "{output:?}"
+        );
         return;
     };
     let root = Path::new(&root);

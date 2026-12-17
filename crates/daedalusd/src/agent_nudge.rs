@@ -80,7 +80,7 @@ const PREFIX: &str = "[daedalus] ";
 pub(crate) struct Nudges {
     agents: HashMap<(WorkspaceId, String), Agent>,
     /// Goals of direct tasks seen being dispatched, to name them when they finish.
-    goals: HashMap<Uuid, String>,
+    goals: HashMap<(WorkspaceId, Uuid), String>,
 }
 
 #[derive(Default)]
@@ -105,7 +105,7 @@ struct Agent {
 struct Pending {
     tasks: Vec<TaskTrigger>,
     /// The sender of each unread message, in arrival order.
-    messages: Vec<String>,
+    messages: Vec<(u64, String)>,
     sent_back: bool,
     reports: Vec<Report>,
 }
@@ -214,7 +214,7 @@ impl Pending {
         }
         if !self.messages.is_empty() {
             let mut senders: Vec<&str> = Vec::new();
-            for sender in &self.messages {
+            for (_, sender) in &self.messages {
                 if !senders.contains(&sender.as_str()) {
                     senders.push(sender);
                 }
@@ -284,7 +284,7 @@ impl Nudges {
         for event in events {
             match &event.kind {
                 EventKind::TaskDispatched { task } => {
-                    self.goals.insert(task.id, task.goal.clone());
+                    self.goals.insert((workspace, task.id), task.goal.clone());
                     self.agent(workspace, &task.to)
                         .pending
                         .tasks
@@ -313,7 +313,7 @@ impl Nudges {
                             self.agent(workspace, &member.name)
                                 .pending
                                 .messages
-                                .push(from.clone());
+                                .push((event.sequence, from.clone()));
                         }
                     }
                 }
@@ -321,11 +321,11 @@ impl Nudges {
                     self.agent(workspace, to)
                         .pending
                         .messages
-                        .push(from.clone());
+                        .push((event.sequence, from.clone()));
                 }
                 EventKind::TaskClaimed { name, .. } => self.task_claimed(workspace, name),
                 EventKind::TaskCancelled { task, to, .. } => {
-                    self.goals.remove(task);
+                    self.goals.remove(&(workspace, *task));
                     self.agent(workspace, to)
                         .pending
                         .tasks
@@ -337,7 +337,7 @@ impl Nudges {
                     outcome,
                     ..
                 } => {
-                    let title = self.goals.remove(task);
+                    let title = self.goals.remove(&(workspace, *task));
                     if let Some(lead) = lead.filter(|lead| lead != name) {
                         self.agent(workspace, lead).pending.reports.push(Report {
                             who: name.clone(),
@@ -435,10 +435,14 @@ impl Nudges {
         (target == pane).then_some((generation, key))
     }
 
-    /// The participant read its messages, so they are no longer news.
-    pub(crate) fn inbox_read(&mut self, workspace: WorkspaceId, name: &str) {
+    /// Acknowledge only the page read, including messages a failed paste could restore.
+    pub(crate) fn inbox_read(&mut self, workspace: WorkspaceId, name: &str, cursor: u64) {
         if let Some(agent) = self.agents.get_mut(&(workspace, name.to_owned())) {
-            agent.pending.messages.clear();
+            let unread = |(sequence, _): &(u64, String)| *sequence > cursor;
+            agent.pending.messages.retain(unread);
+            if let Some(flight) = &mut agent.in_flight {
+                flight.pending.messages.retain(unread);
+            }
         }
     }
 
@@ -465,6 +469,7 @@ impl Nudges {
     /// Forgets a workspace that closed.
     pub(crate) fn forget(&mut self, workspace: WorkspaceId) {
         self.agents.retain(|(space, _), _| *space != workspace);
+        self.goals.retain(|(space, _), _| *space != workspace);
     }
 
     /// Participants with something to deliver, or whose reaction to a nudge is still awaited.
@@ -975,6 +980,48 @@ mod tests {
     }
 
     #[test]
+    fn failed_delivery_restores_only_messages_past_the_read_cursor() {
+        let mut bench = Bench::new();
+        let now = Instant::now();
+        bench.note(vec![message("lead", TEAM), message("reviewer", "builder")]);
+        assert_eq!(bench.due(now, quiet(bench.builder)).len(), 1);
+        bench.nudges.inbox_read(bench.workspace, "builder", 1);
+        bench.nudges.failed(bench.workspace, "builder");
+        assert_eq!(
+            bench.due(now + WINDOW, quiet(bench.builder)),
+            ["[daedalus] 1 new message (reviewer). Run: dae inbox"]
+        );
+    }
+
+    impl Nudges {
+        pub(crate) fn seed_idle_task(&mut self, workspace: WorkspaceId) {
+            let mut work = task("builder", "pending");
+            // Reuse an ID across workspaces to check isolation.
+            work.id = Uuid::nil();
+            self.note(
+                workspace,
+                &events(vec![
+                    EventKind::TaskDispatched { task: work },
+                    EventKind::TaskClaimed {
+                        name: "builder".into(),
+                        task: Uuid::nil(),
+                    },
+                ]),
+                &board(&[("builder", PaneId::new())]),
+                None,
+            );
+        }
+
+        pub(crate) fn assert_idle_task(&self, workspace: WorkspaceId, present: bool) {
+            assert_eq!(
+                self.agents.contains_key(&(workspace, "builder".into())),
+                present
+            );
+            assert_eq!(self.goals.contains_key(&(workspace, Uuid::nil())), present);
+        }
+    }
+
+    #[test]
     fn reading_the_inbox_or_claiming_clears_pending_triggers() {
         let mut bench = Bench::new();
         let work = task("builder", "Pin the drag anchor");
@@ -983,7 +1030,7 @@ mod tests {
             EventKind::TaskDispatched { task: work },
             message("lead", "builder"),
         ]);
-        bench.nudges.inbox_read(bench.workspace, "builder");
+        bench.nudges.inbox_read(bench.workspace, "builder", 2);
         let t0 = Instant::now();
         assert_eq!(
             bench.due(t0, quiet(bench.builder)),
@@ -1010,7 +1057,7 @@ mod tests {
                 task: id,
             },
         ]);
-        bench.nudges.inbox_read(bench.workspace, "builder");
+        bench.nudges.inbox_read(bench.workspace, "builder", 2);
         assert!(bench.due(t0, quiet(bench.builder)).is_empty());
     }
 

@@ -27,6 +27,7 @@ mod workspace_group;
 mod workspace_power;
 mod workspace_registration;
 
+pub(crate) use self::agent_teams::Removal as TeamWorktreeRemoval;
 pub use self::workspace_close::WorktreeRemoval;
 
 use self::panes::DefaultPanes;
@@ -54,6 +55,7 @@ struct WorkspaceRecord {
     root_dir: PathBuf,
     canonical_root_dir: PathBuf,
     registered_checkout_root: Option<PathBuf>,
+    registered_worktree: Option<crate::persistence::RegisteredWorktree>,
     slot_index: u16,
     port_offset: u16,
     // An assigned identity stays reserved while its Compose file is absent.
@@ -161,6 +163,7 @@ impl WorkspaceRecord {
             name: self.name.clone(),
             root_dir: self.root_dir.clone(),
             registered_checkout_root: self.registered_checkout_root.clone(),
+            registered_worktree: self.registered_worktree.clone(),
             awaiting_checkout_target: false,
             slot_index: self.slot_index,
             manual_launch: matches!(self.default_panes, DefaultPanes::Manual),
@@ -243,7 +246,7 @@ pub struct Registry {
     start_pause: std::sync::Mutex<Option<StartPause>>,
     helpers: std::sync::Mutex<helpers::Helpers>,
     /// What the nudger still has to type into agent panes.
-    agent_nudges: std::sync::Mutex<crate::agent_nudge::Nudges>,
+    agent_nudges: Arc<std::sync::Mutex<crate::agent_nudge::Nudges>>,
     workbench_store: WorkbenchStore,
     runner_completions: Arc<crate::pane_actor::RunnerCompletions>,
     persist_lock: Arc<Mutex<persistence::PersistenceWriteState>>,
@@ -541,6 +544,7 @@ impl Registry {
             canonical_root_dir: root.clone(),
             root_dir: root,
             registered_checkout_root: None,
+            registered_worktree: None,
             slot_index: 0,
             port_offset: 0,
             compose_project_identity: None,

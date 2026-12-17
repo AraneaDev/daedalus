@@ -67,13 +67,20 @@ fn run_desktop_script(name: &str, bus_config: Option<&Path>) {
         // bus has no dconf service and needs no persistent desktop settings.
         command.arg(argument).env("GSETTINGS_BACKEND", "memory");
     }
-    let status = command
+    // Keep bus diagnostics out of the test result lines consumed by the parity check.
+    let output = command
         .arg("--")
         .arg(python)
         .arg("-B")
         .arg(script)
         .arg(ui.parent().unwrap())
-        .status()
+        .output()
         .expect("launch the Linux desktop test under D-Bus and Xvfb");
-    assert!(status.success(), "desktop test exited with {status}");
+    assert!(
+        output.status.success(),
+        "desktop test exited with {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

@@ -216,6 +216,7 @@ export function createLaunchPresets({
   }
 
   function settingsSavedStatus(text, newerEdits) {
+    if (browserSettings.conflict) text += " Settings changed again. Load the current settings before saving.";
     settingsStatus(newerEdits ? text + " Your newer edits are still in this draft." : text);
   }
 
@@ -244,7 +245,7 @@ export function createLaunchPresets({
         ? (typeof pane.status === "string" ? "Running" : "Exited")
         : errorLabels[code] ?? "Launch failed"))));
     byId("settings-launch-outcomes").hidden = false;
-    byId("settings-retry-launch").hidden = false;
+    byId("settings-retry-launch").hidden = Boolean(browserSettings.conflict);
     settingsSavedStatus("Shared settings saved. Some terminals failed to start.", newerEdits);
   }
   on("settings-retry-launch", "click", (event) => {

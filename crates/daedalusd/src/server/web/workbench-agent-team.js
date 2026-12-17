@@ -7,6 +7,7 @@ import {
   boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard, openDrawer, openerFocus, refreshBoard,
   showAgentBoard,
 } from "./workbench-agent-board.js";
+import { byteLimitError } from "./workbench-agent-forms.js";
 import { beginGoalDraft, canCreateGoal, resumeGoalDraft } from "./workbench-agent-goal-draft.js";
 import { closeBoardOperation } from "./workbench-agent-operations.js";
 import { updateBoardPanel } from "./workbench-agent-tasks.js";
@@ -14,49 +15,25 @@ import {
   BUILTIN_SHAPES, CLIENTS, FIRST_SHAPE, MAX_EXTRA_AGENTS, MAX_ROW_COUNT, MODEL_SUGGESTIONS, MODES, PERMISSIONS, PLACES,
   asShape, clientLabel, deleteShapeConfirm, dialogLabels as labels, draftAgents, draftSummary, failedAgents,
   goalNotSent, modeTitle, nameError, nameTyped, newDraft, outcomeLine, outcomeStarted, recordStart, refreshNames,
-  removeRow, resetRows, setRow, startsTeam, stopConfirmation, validateAgents, validateRows,
+  removeRow, resetRows, setRow, shapeNameError, startsTeam, stopConfirmation, validateAgents, validateRows,
 } from "./workbench-agent-team-model.js";
+import {
+  allShapes, answeringRequest, findShape, flight, holdRequest, isSaved, queueShapes, requestWaits, teamRequest, teamShape,
+} from "./workbench-agent-team-requests.js";
 import { button, byId, element, on, storageGet, storageSet } from "./workbench-ui.js";
-import { execute, session } from "./workbench.js";
+import { session } from "./workbench.js";
 
 // New agent terminals open at 80x24, as `daedalus-ctl agent team` does; the panes take their
 // real size once shown.
 const TERMINAL = { cols: 80, rows: 24 };
 const LAST_SHAPE_KEY = "daedalus.board.lastTeamShape";
 
-// What is on its way per workspace, kept apart from the board view so leaving the board and
-// coming back never sends a second start: the start or retry, the agent requests it answers,
-// a start's outcomes that arrived while the dialog was closed, a stop, and whether a team runs.
-const flights = new Map();
-function flight(workspace) {
-  let entry = flights.get(workspace);
-  if (!entry) flights.set(workspace, entry = { start: null, answering: new Set(), result: null, stop: false, team: null });
-  return entry;
-}
-// Whether an agent request is being answered, from its row or a dialog.
-const answeringRequest = (workspace, request) => flight(workspace).answering.has(request);
-// Marks an agent request as being answered until the returned release is called, so neither
-// its row nor a dialog answers it again meanwhile.
-function holdRequest(workspace, request) {
-  const { answering } = flight(workspace);
-  answering.add(request);
-  return () => answering.delete(request);
-}
-
-// The shapes the daemon offers; the built-in ones until it answers. One read or change at a time.
 // Takes an answered request off the board; the attention band hands it over at start, so the
 // two modules need not import each other.
 let forgetRequest;
 function startAgentTeam(forget) {
   forgetRequest = forget;
 }
-
-let shapes = null;
-let shapesQueue = Promise.resolve();
-const allShapes = () => [...(shapes?.builtin ?? BUILTIN_SHAPES), ...(shapes?.saved ?? [])];
-const findShape = (name) => allShapes().find((shape) => shape.name === name);
-const isSaved = (name) => Boolean(shapes?.saved.some((shape) => shape.name === name));
-const teamShape = (name) => findShape(name) ?? findShape(FIRST_SHAPE) ?? allShapes()[0] ?? { name: FIRST_SHAPE, rows: [] };
 
 const runningTeam = (view) => view.state?.team ?? null;
 const taken = (view) => (name) => Boolean(view.state?.participants.some((member) => member.name === name));
@@ -66,20 +43,6 @@ const currentView = (workspace) => {
   const view = currentBoardView();
   return view && isCurrentBoard(view) && view.workspace === workspace ? view : null;
 };
-
-// Sends a team action; resolves with the daemon's reply or throws with the team copy.
-async function teamRequest(action, fields) {
-  let value;
-  try {
-    value = await execute(action, fields, { replayUnconfirmed: false });
-  } catch (error) {
-    if (error.unconfirmed) throw new Error(labels.timed_out);
-    if (error.code) throw error;
-    throw new Error(labels.not_sent);
-  }
-  if (!value || !Object.hasOwn(value, "AgentTeam")) throw new Error(labels.unexpected_reply);
-  return value.AgentTeam;
-}
 
 // --- The mode switch ---
 
@@ -290,11 +253,10 @@ function select(options, value, change) {
   return control;
 }
 
-function textField(value, maxLength, input) {
+function textField(value, input) {
   const control = element("input");
   control.type = "text";
   control.value = value;
-  control.maxLength = maxLength;
   control.autocomplete = "off";
   control.addEventListener("input", () => input(control.value));
   return control;
@@ -349,7 +311,7 @@ function nameFields(view, draft, index, first) {
       error.hidden = !error.textContent;
       input.setAttribute("aria-invalid", String(!error.hidden));
     };
-    const input = textField(draft.names[slot], 64, (value) => {
+    const input = textField(draft.names[slot], (value) => {
       edited(draft);
       draft.names[slot] = value;
       nameTyped(draft, slot);
@@ -380,7 +342,7 @@ function roleRow(view, draft, index, first) {
   const line = element("div");
   line.className = "board-start-line";
   line.append(
-    field(labels.role, textField(row.role, 32, (value) => changeRow("role", value)), "role-" + index),
+    field(labels.role, textField(row.role, (value) => changeRow("role", value)), "role-" + index),
     field(labels.count, select(Array.from({ length: MAX_ROW_COUNT }, (_, count) => [String(count + 1), String(count + 1)]),
       String(row.count), (value) => changeRow("count", value, "count-" + index)), "count-" + index),
   );
@@ -407,7 +369,7 @@ function roleRow(view, draft, index, first) {
   client.append(
     field(labels.client, select(CLIENTS.map((id) => [id, clientLabel(id)]), row.client,
       (value) => changeRow("client", value, "client-" + index)), "client-" + index),
-    field(labels.model, textField(row.model ?? "", 64, (value) => changeRow("model", value)), "model-" + index),
+    field(labels.model, textField(row.model ?? "", (value) => changeRow("model", value)), "model-" + index),
     suggestions,
   );
   const settings = element("div");
@@ -464,7 +426,7 @@ function shapeRows(view, draft) {
 
 function teamRows(view, draft) {
   const nodes = [];
-  const goal = textField(draft.goal, 4096, (value) => {
+  const goal = textField(draft.goal, (value) => {
     edited(draft);
     draft.goal = value;
   });
@@ -477,7 +439,10 @@ function teamRows(view, draft) {
     }), "extra"));
   const save = element("div");
   save.className = "board-start-line";
-  const shapeName = textField(draft.shapeName, 64, (value) => { draft.shapeName = value; });
+  const shapeName = textField(draft.shapeName, (value) => {
+    edited(draft);
+    draft.shapeName = value;
+  });
   // Enter here saves the shape; nothing in the dialog opens terminals but Start.
   shapeName.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
@@ -611,9 +576,6 @@ on("board-start-submit", "click", () => {
 
 // --- Starting agents ---
 
-// Whether an agent request still waits on the board. Needs you shares it.
-const requestWaits = (view, request) => Boolean(view.state?.agent_requests?.some(({ id }) => id === request));
-
 // Starts what the dialog shows: a team, or agents for the board or the running team.
 function submitStart(view) {
   const dialog = dialogOf(view);
@@ -622,7 +584,7 @@ function submitStart(view) {
   const waiting = flight(view.workspace);
   if (waiting.start || draft.outcomes.length) return;
   // A request answered, or being answered, from its row is not answered again.
-  if (draft.request && (waiting.answering.has(draft.request) || !requestWaits(view, draft.request))) return;
+  if (draft.request && (answeringRequest(view.workspace, draft.request) || !requestWaits(view.state, draft.request))) return;
   // A refused name already says why beside its field; focus goes there.
   const refused = draft.names.findIndex((_, index) => nameError(draft, index));
   if (refused >= 0) {
@@ -632,7 +594,7 @@ function submitStart(view) {
   const agents = draftAgents(draft);
   const goal = startsTeam(draft.mode) && draft.goal.trim() ? draft.goal.trim() : null;
   // What the daemon would refuse is refused here, with its words, before anything is sent.
-  const rule = validateAgents(agents, draft.extraAgents, goal);
+  const rule = validateAgents(agents, draft.extraAgents, goal) ?? byteLimitError("Goal", goal ?? "", 4096);
   if (rule) {
     draft.error = rule;
     rebuild(view);
@@ -659,7 +621,7 @@ function retryFailed(view) {
   if (!draft || waiting.start) return;
   const agents = failedAgents(draft, view.state);
   if (!agents.length) return;
-  if (draft.request && (waiting.answering.has(draft.request) || !requestWaits(view, draft.request))) return;
+  if (draft.request && (answeringRequest(view.workspace, draft.request) || !requestWaits(view.state, draft.request))) return;
   const workspace_id = view.workspace;
   if (draft.request) {
     sendStart(view, "agent.request.start", { workspace_id, request: draft.request, agent: agents[0], ...TERMINAL },
@@ -673,7 +635,7 @@ async function sendStart(view, action, fields, request = null) {
   const workspace = view.workspace;
   const waiting = flight(workspace);
   waiting.start = { action };
-  if (request) waiting.answering.add(request);
+  const release = request ? holdRequest(workspace, request) : null;
   renderFooter(view, view.startDialog.draft);
   let result = null;
   let failure = "";
@@ -687,7 +649,7 @@ async function sendStart(view, action, fields, request = null) {
     failure = error.message;
   } finally {
     waiting.start = null;
-    if (request) waiting.answering.delete(request);
+    release?.();
   }
   const current = currentView(workspace);
   const draft = current?.startDialog?.draft ?? null;
@@ -715,45 +677,43 @@ async function sendStart(view, action, fields, request = null) {
 
 // --- Shapes ---
 
-function queueShapes(view, action, fields) {
+async function updateShapes(view, action, fields) {
   const workspace = view.workspace;
-  shapesQueue = shapesQueue.then(async () => {
-    try {
-      const reply = await teamRequest(action, fields);
-      if (reply.kind !== "shapes") throw new Error(labels.unexpected_reply);
-      shapes = { builtin: reply.builtin, saved: reply.saved };
-      const current = currentView(workspace);
-      const draft = current?.startDialog?.draft;
-      if (draft) {
-        // A shape just saved becomes the one shown; a shape just deleted no longer names the rows.
-        const saved = draft.shapeName.trim();
-        if (action === "team.shape.save" && saved && isSaved(saved)) {
-          draft.shape = saved;
-          draft.shapeName = "";
-        }
-        if (!findShape(draft.shape)) draft.shape = "";
-        if (current.startDialog.mode !== MODES.newGoal) rebuild(current);
-      }
-    } catch (error) {
-      const draft = currentView(workspace)?.startDialog?.draft;
-      if (draft) {
-        draft.error = error.message;
-        if (currentView(workspace).startDialog.mode !== MODES.newGoal) rebuild(currentView(workspace));
-      }
+  try {
+    await queueShapes(action, fields);
+    const current = currentView(workspace);
+    const draft = current?.startDialog?.draft;
+    if (!draft) return;
+    // A shape just saved becomes the one shown; a shape just deleted no longer names the rows.
+    const saved = draft.shapeName.trim();
+    if (action === "team.shape.save" && saved && isSaved(saved)) {
+      draft.shape = saved;
+      draft.shapeName = "";
     }
-  });
+    if (!findShape(draft.shape)) draft.shape = "";
+    if (current.startDialog.mode !== MODES.newGoal) rebuild(current);
+  } catch (error) {
+    const current = currentView(workspace);
+    const draft = current?.startDialog?.draft;
+    if (draft) {
+      draft.error = error.message;
+      if (current.startDialog.mode !== MODES.newGoal) rebuild(current);
+    }
+  }
 }
 
 function readShapes(view) {
-  queueShapes(view, "team.shapes", {});
+  void updateShapes(view, "team.shapes", {});
 }
 
 function saveShape(view) {
   const draft = dialogOf(view)?.draft;
   if (!draft) return;
   const name = draft.shapeName.trim();
-  if (!name) {
-    byId("board-start-fields").querySelector('[data-focus-key="shape-name"]')?.focus();
+  const error = shapeNameError(name);
+  if (error) {
+    draft.error = error;
+    rebuild(view, "shape-name");
     return;
   }
   const shape = asShape(draft, name);
@@ -764,7 +724,7 @@ function saveShape(view) {
     rebuild(view);
     return;
   }
-  queueShapes(view, "team.shape.save", { shape });
+  void updateShapes(view, "team.shape.save", { shape });
 }
 
 function deleteShape(view, name) {
@@ -772,7 +732,7 @@ function deleteShape(view, name) {
   if (!draft || draft.confirmDelete !== name) return;
   draft.confirmDelete = null;
   rebuild(view, "shape");
-  queueShapes(view, "team.shape.delete", { name });
+  void updateShapes(view, "team.shape.delete", { name });
 }
 
 // --- Header actions and Stop team ---
@@ -940,7 +900,7 @@ function dismissTeamOverlay(view) {
 function teamCommands() {
   const workspace = session.activeWorkspace?.id;
   const connected = byId("empty-state").dataset.kind !== "unavailable";
-  const team = Boolean(workspace) && flights.get(workspace)?.team === true;
+  const team = Boolean(workspace) && flight(workspace).team === true;
   const open = (mode) => () => {
     showAgentBoard(false);
     const view = currentBoardView();
@@ -969,6 +929,6 @@ function teamCommands() {
 }
 
 export {
-  answeringRequest, closeStartDialog, closeStop as dismissStopConfirmation, dismissTeamOverlay, holdRequest,
-  openFromRequest, openStartDialog, renderTeamHeader, requestWaits, resetTeamHeader, startAgentTeam, teamCommands, teamRequest,
+  closeStartDialog, closeStop as dismissStopConfirmation, dismissTeamOverlay,
+  openFromRequest, openStartDialog, renderTeamHeader, resetTeamHeader, startAgentTeam, teamCommands,
 };

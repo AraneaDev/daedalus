@@ -11,7 +11,10 @@ use git_command::{GIT_TIMEOUT, run_git_with_timeout_for};
 pub(crate) use git_command::{GitOutput, run_git_with_timeout};
 #[cfg(test)]
 pub use observation::git_workspace_status;
-pub(crate) use observation::{GitObservation, git_observation, probe_git_status_and_branch};
+pub(crate) use observation::{
+    GitObservation, check_worktree_index, check_worktree_status, git_observation,
+    probe_git_status_and_branch,
+};
 pub use observation::{current_branch, git_workspace_status_and_branch};
 
 use daedalus_proto::GitWorktreeInfo;
@@ -193,11 +196,14 @@ pub fn discover_worktrees(repo_dir: &Path) -> Result<Vec<GitWorktreeInfo>, Strin
 
 /// All linked worktrees resolve to the same canonical primary checkout.
 pub(crate) fn primary_checkout(repo_dir: &Path) -> Option<PathBuf> {
-    discover_worktrees(repo_dir)
-        .ok()?
+    resolve_primary_checkout(repo_dir).ok().flatten()
+}
+
+fn resolve_primary_checkout(repo_dir: &Path) -> Result<Option<PathBuf>, String> {
+    Ok(discover_worktrees(repo_dir)?
         .into_iter()
         .find(|entry| entry.is_primary)
-        .map(|entry| canonicalize_path(&entry.path))
+        .map(|entry| canonicalize_path(&entry.path)))
 }
 
 fn list_worktrees(repo_dir: &Path, timeout: Duration) -> Result<Vec<WorktreeEntry>, String> {
@@ -225,6 +231,11 @@ fn list_worktrees(repo_dir: &Path, timeout: Duration) -> Result<Vec<WorktreeEntr
         return Err(format!("git worktree list failed: {}", out.stderr.trim()));
     }
 
+    if out.stdout_was_lossy {
+        return Err(
+            "Git worktree list contains invalid UTF-8. Cannot identify checkouts safely.".into(),
+        );
+    }
     Ok(parse_worktree_porcelain(&out.stdout))
 }
 
@@ -280,7 +291,31 @@ pub(crate) fn create_checked_worktree(
     if expected.is_some_and(|path| path != target.path) {
         return Err("Worktree location changed. Review the destination again.".into());
     }
+    if !create_branch && !local_branch_exists(&target.repo_root, branch)? {
+        return Err(format!("Local branch '{branch}' does not exist."));
+    }
     create_prepared(target, branch, create_branch, None)
+}
+
+fn local_branch_exists(repo: &Path, branch: &str) -> Result<bool, String> {
+    let reference = format!("refs/heads/{branch}");
+    let out = run_git_with_timeout(
+        repo,
+        &[
+            OsStr::new("show-ref"),
+            OsStr::new("--verify"),
+            OsStr::new("--quiet"),
+            OsStr::new(&reference),
+        ],
+    )?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "Cannot inspect branch '{branch}': {}",
+            out.stderr.trim()
+        )),
+    }
 }
 
 fn create_prepared(
@@ -311,7 +346,7 @@ fn create_prepared(
         commit,
     )
     .map_err(|error| describe_failed_worktree_add(&target, error))?;
-    confirm_created_worktree(target, new_branch)
+    confirm_created_worktree(target, branch, new_branch)
 }
 
 struct WorktreeTarget {
@@ -352,12 +387,22 @@ fn prepare_destination(
         ));
     }
 
-    let repo_root_raw = PathBuf::from(toplevel_out.stdout.trim_end_matches(['\r', '\n']));
+    if toplevel_out.stdout_was_lossy {
+        return Err("Git returned a source checkout path with invalid UTF-8.".into());
+    }
+    // Git appends one line ending. On Unix every preceding CR or LF belongs to the path.
+    let root = toplevel_out
+        .stdout
+        .strip_suffix('\n')
+        .ok_or("Incomplete Git checkout path.")?;
+    #[cfg(windows)]
+    let root = root.strip_suffix('\r').unwrap_or(root);
+    let repo_root_raw = PathBuf::from(root);
     let repo_root = repo_root_raw
         .canonicalize()
         .map(daedalus_proto::strip_windows_verbatim_prefix)
         .map_err(|error| format!("Cannot resolve the source checkout: {error}"))?;
-    let primary_root = primary_checkout(&repo_root).unwrap_or_else(|| repo_root.clone());
+    let primary_root = resolve_primary_checkout(&repo_root)?.unwrap_or_else(|| repo_root.clone());
     let repo_name = primary_root
         .file_name()
         .and_then(|n| n.to_str())
@@ -513,6 +558,7 @@ fn describe_failed_worktree_add(target: &WorktreeTarget, error: String) -> Strin
 
 fn confirm_created_worktree(
     target: WorktreeTarget,
+    branch: &str,
     new_branch: Option<CreatedBranch>,
 ) -> Result<CreatedWorktree, String> {
     let canonical_target = canonicalize_path(&target.path);
@@ -530,6 +576,14 @@ fn confirm_created_worktree(
                 recovery()
             )
         })?;
+    // A successful post-checkout hook can change HEAD. Preserve the checkout for inspection.
+    if info.is_detached || info.branch.as_deref() != Some(branch) {
+        return Err(format!(
+            "Expected branch '{branch}', found {}. {}",
+            info.branch.as_deref().unwrap_or("detached HEAD"),
+            recovery()
+        ));
+    }
     Ok(CreatedWorktree {
         info,
         canonical_target,
@@ -559,6 +613,7 @@ impl CreatedWorktree {
         let status = run_git_with_timeout(
             path,
             &[
+                OsStr::new("--no-optional-locks"),
                 OsStr::new("status"),
                 OsStr::new("--porcelain"),
                 OsStr::new("--untracked-files=all"),
@@ -566,12 +621,7 @@ impl CreatedWorktree {
                 OsStr::new("--ignore-submodules=none"),
             ],
         )?;
-        if !status.status.success() {
-            return Err(format!(
-                "could not check checkout: {}",
-                status.stderr.trim()
-            ));
-        }
+        check_worktree_status(&status)?;
         if !status.stdout.is_empty() {
             return Err("the checkout contains local files or changes".into());
         }
@@ -644,7 +694,8 @@ pub fn validate_worktree_removal(path: &Path, force: bool) -> Result<PathBuf, Wo
         .map(|wt| wt.info.path.clone())
         .ok_or_else(|| WorktreeError::NotAWorktree(path.to_path_buf()))?;
 
-    if !force && observation::git_worktree_is_dirty(path) {
+    check_worktree_index(path).map_err(WorktreeError::GitFailed)?;
+    if observation::git_worktree_is_dirty(path).map_err(WorktreeError::GitFailed)? && !force {
         return Err(WorktreeError::DirtyWorktree(path.to_path_buf()));
     }
 
@@ -656,7 +707,13 @@ pub fn remove_worktree(path: &Path, force: bool) -> Result<(), WorktreeError> {
     let primary_repo = validate_worktree_removal(path, force)?;
     let target = canonicalize_path(path);
 
-    let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
+    // Git runs its own status check. Keep late arrivals visible there too.
+    let mut args = vec![
+        OsStr::new("-c"),
+        OsStr::new("status.showUntrackedFiles=all"),
+        OsStr::new("worktree"),
+        OsStr::new("remove"),
+    ];
     if force {
         args.push(OsStr::new("--force"));
     }
@@ -969,6 +1026,151 @@ detached\0";
     }
 
     #[test]
+    fn existing_worktree_branch_cannot_be_a_tag() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        run_git_test(&repo, &["tag", "release"]);
+        let base = root.path().join("worktrees");
+        let error = create_worktree(&repo, "release", false, &base).unwrap_err();
+        assert!(
+            error.contains("Local branch 'release' does not exist"),
+            "{error}"
+        );
+        assert!(!base.exists());
+        assert_eq!(discover_worktrees(&repo).unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_worktree_preserves_checkout_changed_by_successful_hook() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (create, args, expected) in
+            [(true, "--detach", None), (false, "-b other", Some("other"))]
+        {
+            let root = TempDir::new().unwrap();
+            let repo = init_temp_repo(root.path(), "repo");
+            if !create {
+                run_git_test(&repo, &["branch", "topic"]);
+            }
+            let hook = repo.join(".git/hooks/post-checkout");
+            std::fs::write(&hook, format!("#!/bin/sh\ngit -c core.hooksPath=/dev/null checkout {args} && echo keep > hook-output\n")).unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let base = root.path().join("worktrees");
+            let target = base.join("repo/topic");
+            let error = create_worktree(&repo, "topic", create, &base).unwrap_err();
+            assert!(error.contains("topic"), "{error}");
+            assert!(error.contains(target.to_str().unwrap()), "{error}");
+            assert!(error.contains("git worktree list"), "{error}");
+            assert_eq!(current_branch(&target).as_deref(), expected);
+            assert_eq!(
+                std::fs::read_to_string(target.join("hook-output")).unwrap(),
+                "keep\n"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_source_keeps_trailing_line_breaks_distinct_from_sibling() {
+        let root = TempDir::new().unwrap();
+        let sibling = init_temp_repo(root.path(), "repo");
+        let base = root.path().join("worktrees");
+        for name in ["repo\r", "repo\n", "repo\r\n"] {
+            let repo = init_temp_repo(root.path(), name);
+            let created = create_worktree(&repo, "topic", true, &base).unwrap();
+            assert_eq!(
+                created.path,
+                canonicalize_path(&base.join(name).join("topic"))
+            );
+            assert_eq!(
+                primary_checkout(&created.path),
+                Some(canonicalize_path(&repo))
+            );
+        }
+        assert_eq!(discover_worktrees(&sibling).unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    fn assert_lossy_git_paths_rejected(repo: &Path, base: &Path) {
+        let error = create_worktree(repo, "topic", true, base).unwrap_err();
+        assert_eq!(
+            error,
+            "Git returned a source checkout path with invalid UTF-8."
+        );
+        assert_eq!(
+            discover_worktrees(repo).unwrap_err(),
+            "Git worktree list contains invalid UTF-8. Cannot identify checkouts safely."
+        );
+        assert!(!base.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_rejects_lossy_git_paths_before_selecting_a_sibling() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const ROOT: &str = "DAEDALUS_TEST_LOSSY_ROOT";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let root = PathBuf::from(root);
+            assert_lossy_git_paths_rejected(&root.join("repo"), &root.join("worktrees"));
+            std::fs::write(root.join("checked"), []).unwrap();
+            return;
+        }
+
+        // macOS rejects invalid UTF-8 filenames. Emit the bytes at the Git boundary
+        // and keep the replacement-character sibling on disk.
+        let root = TempDir::new().unwrap();
+        let sibling = init_temp_repo(root.path(), "repo\u{fffd}");
+        init_temp_repo(root.path(), "repo");
+        let wrapper = root.path().join("git");
+        std::fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+repo=$2
+shift 2
+case "$*" in
+    "rev-parse --show-toplevel") printf '%s\377\n' "$repo" ;;
+    "worktree list --porcelain -z") printf 'worktree %s\377\000branch refs/heads/main\000\000' "$repo" ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worktree::tests::worktree_rejects_lossy_git_paths_before_selecting_a_sibling",
+            ])
+            .env("PATH", root.path())
+            .env(ROOT, root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && root.path().join("checked").exists(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(discover_worktrees(&sibling).unwrap().len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worktree_rejects_lossy_git_paths_on_disk() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = TempDir::new().unwrap();
+        let sibling = init_temp_repo(root.path(), "repo\u{fffd}");
+        let repo = init_temp_repo(root.path(), "repo");
+        let invalid = root.path().join(OsStr::from_bytes(b"repo\xff"));
+        std::fs::rename(repo, &invalid).unwrap();
+        assert_lossy_git_paths_rejected(&invalid, &root.path().join("worktrees"));
+        assert_eq!(discover_worktrees(&sibling).unwrap().len(), 1);
+    }
+
+    #[test]
     fn create_rejects_invalid_roots_and_preserves_existing_targets_and_branches() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing");
@@ -1004,7 +1206,10 @@ detached\0";
             "preserved"
         );
         let err = create_worktree(&repo, "unknown-existing-branch", false, &base).unwrap_err();
-        assert!(err.contains("git worktree add failed"), "{err}");
+        assert!(
+            err.contains("Local branch 'unknown-existing-branch' does not exist"),
+            "{err}"
+        );
         let blocked_base = dir.path().join("regular-file");
         std::fs::write(&blocked_base, "keep").unwrap();
         assert!(
@@ -1279,6 +1484,70 @@ detached\0";
         let created = create_worktree(&repo, "topic/a", true, &parent).unwrap();
         assert_eq!(created.path, target.path);
         assert!(prepare_worktree_target(&repo, "topic-a", &parent).is_err());
+    }
+
+    #[test]
+    fn hidden_untracked_files_prevent_removal() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        run_git_test(&repo, &["config", "status.showUntrackedFiles", "no"]);
+        let path = create_worktree(&repo, "topic", true, &root.path().join("worktrees"))
+            .unwrap()
+            .path;
+        let file = path.join("untracked");
+        std::fs::write(&file, "keep this").unwrap();
+        assert!(git_workspace_status(&path).unwrap().dirty);
+        assert!(matches!(
+            remove_worktree(&path, false),
+            Err(WorktreeError::DirtyWorktree(_))
+        ));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep this");
+    }
+
+    #[test]
+    fn hidden_index_changes_survive_rollback_and_forced_removal() {
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            let root = TempDir::new().unwrap();
+            let repo = init_temp_repo(root.path(), "repo");
+            let created = create_worktree_for_registration(
+                &repo,
+                "topic",
+                true,
+                &root.path().join("worktrees"),
+            )
+            .unwrap();
+            let path = created.info.path.clone();
+            run_git_test(&path, &["update-index", flag, "README.md"]);
+            let file = path.join("README.md");
+            std::fs::write(&file, "keep this").unwrap();
+            assert!(created.rollback().unwrap_err().contains("README.md"));
+            assert!(remove_worktree(&path, false).is_err());
+            std::fs::write(path.join("visible"), "confirmed").unwrap();
+            assert!(remove_worktree(&path, true).is_err());
+            assert_eq!(std::fs::read_to_string(file).unwrap(), "keep this");
+        }
+    }
+
+    #[test]
+    fn removal_allows_absent_sparse_entries_and_ignored_files() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        std::fs::write(repo.join(".git/info/exclude"), "cache\n").unwrap();
+        let path = create_worktree(&repo, "topic", true, &root.path().join("worktrees"))
+            .unwrap()
+            .path;
+        run_git_test(&path, &["update-index", "--skip-worktree", "README.md"]);
+        std::fs::remove_file(path.join("README.md")).unwrap();
+        std::fs::write(path.join("cache"), "ignored").unwrap();
+        remove_worktree(&path, false).unwrap();
+    }
+
+    #[test]
+    fn failed_status_probe_does_not_report_clean() {
+        let root = TempDir::new().unwrap();
+        let repo = init_temp_repo(root.path(), "repo");
+        std::fs::write(repo.join(".git/index"), "corrupt").unwrap();
+        assert!(observation::git_worktree_is_dirty(&repo).is_err());
     }
 
     #[test]

@@ -46,3 +46,36 @@ export function createSession({ token = null, workspaceId = null } = {}) {
     },
   };
 }
+
+// Each browser module registers its long-lived cache once. A late reply may
+// still use its own result, but cannot put a retired workspace back in memory.
+const workspaceCaches = [];
+let listedWorkspaces;
+export function publishWorkspaceList(entries) {
+  listedWorkspaces = new Set(entries.map(({ id }) => id));
+  for (const { values, pending } of workspaceCaches) {
+    for (const [id, value] of values) {
+      if (!listedWorkspaces.has(id) && !pending?.(value)) values.delete(id);
+    }
+  }
+}
+
+export function workspaceCache(pending) {
+  const values = new Map();
+  workspaceCaches.push({ values, pending });
+  return {
+    clear: () => values.clear(),
+    get: (id) => values.get(id),
+    set(id, value) {
+      if (listedWorkspaces && !listedWorkspaces.has(id)) return false;
+      values.set(id, value);
+      return true;
+    },
+    getOrCreate(id, create) {
+      if (values.has(id)) return values.get(id);
+      const value = create();
+      this.set(id, value);
+      return value;
+    },
+  };
+}

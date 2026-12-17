@@ -488,9 +488,9 @@ impl State {
         })
     }
 
-    fn leave(&mut self, name: String) -> Result<Reply, ProtoError> {
-        self.participant(&name)?;
-        if self.plans.uses_participant(&name) {
+    pub(super) fn check_leave(&self, name: &str) -> Result<PaneId, ProtoError> {
+        let pane = self.participant(name)?;
+        if self.plans.uses_participant(name) {
             return Err(invalid(
                 "Close the active plan before removing one of its participants",
             ));
@@ -505,6 +505,11 @@ impl State {
                 "Finish or cancel this participant's tasks and proposals before removing them",
             ));
         }
+        Ok(pane)
+    }
+
+    fn leave(&mut self, name: String) -> Result<Reply, ProtoError> {
+        self.check_leave(&name)?;
         self.participants.remove(&name);
         self.profiles.remove(&name);
         self.read_cursors.remove(&name);

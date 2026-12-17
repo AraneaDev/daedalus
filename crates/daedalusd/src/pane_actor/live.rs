@@ -298,6 +298,7 @@ pub fn attach(
             id: summary.id,
             owner: PaneOwner::new(summary.workspace_id, Default::default()),
             movable_shell: false,
+            agent_launch_dir: None,
             exit: Default::default(),
             role: summary.role,
             monitor_root: Some(root.clone()),

@@ -475,13 +475,26 @@ fn phase_03_commit_confirmation() {
     choose(&mut w, "Commit all");
     choose(&mut w, "Review included");
     assert!(labels(&w)[0].contains("nonblank"));
+    let draft = "é".repeat(2047);
     w.app
-        .handle_ui_action(UiAction::CommandPaletteText("Review this".into()));
-    choose(&mut w, "Enter a nonblank");
+        .handle_ui_action(UiAction::CommandPaletteSetQuery(draft.clone()));
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText("界".into()));
+    choose(&mut w, "Edit rejected");
+    assert!(labels(&w)[0].contains("4096 UTF-8 bytes"));
+    assert_eq!(w.app.state.action_palette.query, draft);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("x".repeat(4097)));
+    choose(&mut w, "Edit rejected");
+    assert!(labels(&w)[0].contains("4096 UTF-8 bytes"));
+    assert_eq!(w.app.state.action_palette.query, draft);
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteText("ok".into()));
+    choose(&mut w, "Review included");
     assert!(labels(&w).iter().any(|l| l.contains("new file")));
     assert_eq!(labels(&w)[0], "Cancel");
     choose(&mut w, "Confirm commit all");
     assert!(
-        matches!(request(&w).1,ActionRequest::CommitAll{message,revision,confirmed:true,..} if revision=="abc" && message=="Review this")
+        matches!(request(&w).1,ActionRequest::CommitAll{message,revision,confirmed:true,..} if revision=="abc" && message==format!("{draft}ok"))
     );
 }

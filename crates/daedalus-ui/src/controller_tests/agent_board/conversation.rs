@@ -607,6 +607,47 @@ fn show_all_beside_an_open_drawer_closes_it_and_shows_the_filter() {
 }
 
 #[test]
+fn results_include_goal_reports_for_the_assignee_and_lead_without_standalone_actions() {
+    let (mut w, _) = conversation_board();
+    w.app.state.agent_board.timeline = vec![
+        finished(
+            1,
+            "reviewer",
+            uuid::Uuid::new_v4(),
+            Outcome::Completed,
+            "Reviewed",
+        ),
+        event(
+            2,
+            AT_2040,
+            EventKind::PlanTaskReported {
+                plan: uuid::Uuid::new_v4(),
+                task_id: "patch".into(),
+                assignee: "builder-1".into(),
+                lead: "lead".into(),
+                outcome: Outcome::Blocked,
+            },
+        ),
+    ];
+    let show_all = action_of(&wide(&w), board_copy::SHOW_ALL_IN_CONVERSATION);
+    w.app.activate_agent_board(show_all);
+    let report = "20:40 · Plan task Blocked · builder-1 · patch";
+    assert!(shows(&w, "Reviewed"));
+    assert!(shows(&w, report));
+
+    w.app.state.agent_board.timeline.remove(0);
+    for name in ["builder-1", "lead"] {
+        w.app.state.agent_board.conversation.agent = Some(name.into());
+        assert!(shows(&w, report));
+        assert!(!shows(&w, board_copy::DETAILS));
+        assert!(!shows(&w, board_copy::FOLLOW_UP_TASK));
+    }
+    w.app.state.agent_board.conversation.agent = Some("reviewer".into());
+    assert!(!shows(&w, report));
+    assert!(shows(&w, board_copy::CONVERSATION_NO_MATCH));
+}
+
+#[test]
 fn the_feed_is_a_log_that_announces_new_entries_politely() {
     let (mut w, _) = conversation_board();
     w.app.state.agent_board.timeline = vec![message(1, AT_2031, "reviewer", "lead", "Done")];

@@ -1,6 +1,8 @@
 //! Pure reducers that apply an agent board reply to the panel state.
 
-use crate::agent_board::{self, Action, AgentBoard, ComposeBox, Editor, EditorKind, Field};
+use crate::agent_board::{
+    self, Action, AgentBoard, ComposeBox, Editor, EditorKind, Field, SubmittedMessage,
+};
 use daedalus_proto::WorkspaceId;
 use daedalus_proto::agent_bus::{ApprovalMode, Board, Event, EventPage, PERSON, Request, Task};
 use std::time::{Duration, Instant};
@@ -26,6 +28,7 @@ pub fn merge_events(events: &mut Vec<Event>, page: EventPage) -> u64 {
 /// What `complete_agent_board` reads and clears from the panel before applying a reply.
 pub struct ReplyContext {
     pub active: Option<Request>,
+    active_message: Option<SubmittedMessage>,
     pub listing: bool,
     pub listing_succeeded: bool,
     pub timeline_missing: bool,
@@ -35,6 +38,7 @@ pub struct ReplyContext {
     pub redispatch: Option<Task>,
     pub confirmed: bool,
     pub next: Option<Request>,
+    pub next_message: Option<SubmittedMessage>,
     pub queued_policy: bool,
     pub roster_ready: bool,
     pub failed_refresh: bool,
@@ -67,6 +71,7 @@ pub fn take_reply_context(
     let succeeded = confirmed || result.is_ok() && active.as_ref().is_some_and(Request::is_write);
     ReplyContext {
         active,
+        active_message: panel.active_message.take(),
         listing,
         listing_succeeded,
         timeline_missing,
@@ -76,6 +81,7 @@ pub fn take_reply_context(
         redispatch,
         confirmed,
         next,
+        next_message: panel.deferred_message.take(),
         queued_policy,
         roster_ready,
         failed_refresh,
@@ -286,6 +292,25 @@ fn completion_notice(request: &Request, auto_start: bool) -> Option<String> {
     })
 }
 
+impl ReplyContext {
+    fn unchanged_message_box(&self, panel: &AgentBoard) -> Option<ComposeBox> {
+        let message = self.active_message.as_ref()?;
+        let Request::Send { from, to, .. } = self.active.as_ref()? else {
+            return None;
+        };
+        if from != PERSON || panel.compose_value(message.origin) != message.draft {
+            return None;
+        }
+        match message.origin {
+            ComposeBox::Conversation => Some(ComposeBox::Conversation),
+            ComposeBox::Thread if panel.agent_drawer.as_ref() == Some(to) => {
+                Some(ComposeBox::Thread)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Applies what a successful write changes besides the snapshot: its notice, the
 /// editor it closes, the details it dismisses and the follow-up editor it opens.
 pub fn apply_success_follow_ups(
@@ -307,33 +332,25 @@ pub fn apply_success_follow_ups(
         }
     }
     // A sent message leaves the box empty, unless the person already wrote something else.
-    if let Some(sent @ Request::Send { from, to, .. }) = &context.active
-        && from == PERSON
-        && panel.compose_request().and_then(Result::ok).as_ref() == Some(sent)
-    {
-        // A message the Agent filter would hide shows under Everyone instead.
-        if panel
-            .conversation
-            .agent
-            .as_ref()
-            .is_some_and(|agent| agent != to)
+    if let Some(origin) = context.unchanged_message_box(panel) {
+        panel.set_box(origin, String::new());
+        if origin == ComposeBox::Conversation
+            && let Some(Request::Send { to, .. }) = &context.active
         {
-            panel.conversation.agent = None;
-            panel.conversation_offset = f32::INFINITY;
+            // A message the Agent filter would hide shows under Everyone instead.
+            if panel
+                .conversation
+                .agent
+                .as_ref()
+                .is_some_and(|agent| agent != to)
+            {
+                panel.conversation.agent = None;
+                panel.conversation_offset = f32::INFINITY;
+            }
+            if panel.focused.is_none() {
+                panel.focused = Some(Action::ComposeField);
+            }
         }
-        panel.set_compose(String::new());
-        if panel.focused.is_none() {
-            panel.focused = Some(Action::ComposeField);
-        }
-    }
-    // The agent drawer's box the same way, and its thread shows the message on the next
-    // inbox read.
-    if let Some(sent @ Request::Send { from, .. }) = &context.active
-        && from == PERSON
-        && panel.thread_request().as_ref() == Some(sent)
-    {
-        panel.set_box(ComposeBox::Thread, String::new());
-        panel.thread_error = None;
     }
     if matches!(context.active, Some(Request::Join { .. })) && panel.plans_supported {
         panel.plans.refresh_at = Some(Instant::now());
@@ -410,10 +427,7 @@ pub fn apply_board_error(panel: &mut AgentBoard, error: String, context: &ReplyC
             context.confirmed || context.active.as_ref().is_some_and(Request::is_write);
     }
     // A message from the agent drawer that did not go keeps its text and says why there.
-    if let Some(sent @ Request::Send { from, .. }) = &context.active
-        && from == PERSON
-        && panel.thread_request().as_ref() == Some(sent)
-    {
+    if !context.confirmed && context.unchanged_message_box(panel) == Some(ComposeBox::Thread) {
         // The text shows once, beside the box, not also in the header.
         panel.thread_error = panel.error.take();
     }

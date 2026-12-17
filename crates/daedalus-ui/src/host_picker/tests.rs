@@ -191,3 +191,58 @@ fn package_results_include_daemon_status_without_a_second_probe() {
     );
     toast(&app, false, "installed · Connected · daemon 2");
 }
+
+#[test]
+fn machine_setup_keeps_a_long_endpoint_and_rejects_overflow_before_save() {
+    let (_root, mut app, _) = fixture();
+    app.run_machine_choice(Choice::Add, String::new()).unwrap();
+    let oversized = "x".repeat(4097);
+    app.state.set_palette_query("Other".into());
+    app.state.edit_palette_query(Some(&oversized));
+    app.confirm_machine(0);
+    toast(&app, true, "Edit rejected");
+    assert_eq!(app.state.action_palette.query, "Other");
+    app.state.edit_palette_query(Some(" host"));
+    app.confirm_machine(0);
+
+    let endpoint = format!("ssh://{}{}:2222", "a".repeat(58), ".example".repeat(22));
+    assert_eq!(endpoint.len(), 245);
+    app.state.set_palette_query(endpoint.clone());
+    app.state.set_palette_query(oversized.clone());
+    app.confirm_machine(0);
+    assert_eq!(app.state.action_palette.query, endpoint);
+    app.state.set_palette_query(endpoint.clone());
+    app.confirm_machine(0);
+    assert!(picker(&app).choices[0].label().contains(&endpoint));
+
+    app.state.edit_palette_query(Some(&oversized));
+    app.confirm_machine(0);
+    assert_eq!(app.machine_rows().len(), 2);
+    app.state.set_palette_query(String::new());
+    app.confirm_machine(0);
+    let id = app
+        .machine_rows()
+        .into_iter()
+        .find(|row| row.name == "Other host")
+        .unwrap()
+        .id;
+    assert_eq!(app.machines.package_host(id).unwrap().endpoint, endpoint);
+}
+
+#[test]
+fn editing_a_machine_cannot_save_a_prefix_after_an_oversized_paste() {
+    let (_root, mut app, host) = fixture();
+    for (choice, draft) in [
+        (Choice::Rename(host.id), "Renamed"),
+        (Choice::TokenVariable(host.id), "DAEDALUS_HOST_TOKEN_NEW"),
+    ] {
+        app.run_machine_choice(choice, String::new()).unwrap();
+        app.state.set_palette_query(draft.into());
+        app.state.edit_palette_query(Some(&"x".repeat(4096)));
+        app.confirm_machine(0);
+        toast(&app, true, "Edit rejected");
+        assert_eq!(app.state.action_palette.query, draft);
+        assert_eq!(app.machines.package_host(host.id).unwrap(), host);
+        app.state.action_palette.close();
+    }
+}

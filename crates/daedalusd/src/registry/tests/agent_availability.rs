@@ -406,6 +406,50 @@ async fn plan_keeps_probing_retained_cancelled_writer_without_an_active_plan() {
 }
 
 #[tokio::test]
+async fn agent_nudge_waits_until_the_last_inbox_page_is_read() {
+    let fixture = AvailabilityFixture::new().await;
+    for name in ["lead", "builder"] {
+        fixture
+            .bus(Request::Join {
+                name: name.into(),
+                pane: fixture.pane(false).await.0,
+                model: None,
+                client: None,
+                deliver_brief: false,
+            })
+            .await
+            .unwrap();
+    }
+    for _ in 0..65 {
+        fixture
+            .bus(Request::Send {
+                from: "builder".into(),
+                to: "lead".into(),
+                text: "ready".into(),
+            })
+            .await
+            .unwrap();
+    }
+    for remaining in [1, 0] {
+        let reply = fixture
+            .bus(Request::ReadInbox {
+                name: "lead".into(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(reply, BusReply::Inbox { unread: Some(count), .. } if count == remaining));
+        let waiting = fixture
+            .registry
+            .with_nudges(|n| n.waiting(std::time::Instant::now()));
+        if remaining == 1 {
+            assert_eq!(waiting, [(fixture.workspace, "lead".into())]);
+        } else {
+            assert!(waiting.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn bus_writes_feed_the_nudger() {
     let fixture = AvailabilityFixture::new().await;
     let (lead, _) = fixture.pane(false).await;

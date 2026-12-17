@@ -1,30 +1,8 @@
+import { workspaceCache } from "./workbench-session.js";
 import { peekTarget } from "./workbench-terminal-links.js";
+import { automaticTaskTitle, savedWorkspaceTitle, taskKey, taskTitle, workspaceKey } from "./workbench-terminal-titles.js";
 import { personal } from "./workbench-personalization.js";
 import { button, byId, cycleNavigation, on, reorderControls, storageGet } from "./workbench-ui.js";
-
-// Titles come from compact pane metadata. Never use terminal output or command arguments.
-const workspaceKey = (id) => "daedalus.browser.workspace-title." + id;
-const taskKey = (ws, id) => "daedalus.browser.task-title." + ws + "." + id;
-function working(pane) {
-  return pane.status === "busy" || (pane.status === "idle" &&
-    (pane.program_status?.state === "working" || pane.tab_activity?.working_frame));
-}
-export function activityTitle(pane, root, base) {
-  if (!working(pane)) return base;
-  const folder = pane.cwd !== root && pane.cwd?.split(/[\\/]/).filter(Boolean).at(-1);
-  if (!folder || /[\p{Cc}\p{Cf}]/u.test(folder)) return base;
-  return base + " · " + [...folder].slice(0, 40).join("");
-}
-function liveTitle(workspace, fallback, members) {
-  const pane = workspace.panes.find((pane) => (!members || members.includes(pane.id)) && working(pane));
-  if (!pane) return fallback;
-  const role = { agent: "Agent", service: "Service", runner: "Runner" }[pane.role];
-  return activityTitle(pane, workspace.root_dir, pane.session_name?.trim() || role) + " · Running";
-}
-export function workspaceTitle(workspace) {
-  const saved = storageGet(localStorage, workspaceKey(workspace.id));
-  return saved === "" ? liveTitle(workspace, workspace.name) : saved ?? workspace.name;
-}
 
 // A removed or hidden leaf promotes its sibling, keeping the sibling's own ratio.
 function mapTree(node, visit, path) {
@@ -92,7 +70,7 @@ export function createTerminalTasks({
     },
   });
   // Watches belong to this page and daemon, across workspace switches.
-  const watches = new Map();
+  const watches = workspaceCache();
   let watchEpoch;
   let view;
   let catalog;
@@ -156,8 +134,8 @@ export function createTerminalTasks({
       watchEpoch = session.daemonEpoch;
       watches.clear();
     }
-    if (!watches.has(session.workspaceId)) watches.set(session.workspaceId, new Map());
-    view = { hidden: watches.get(session.workspaceId), id: session.workspaceId, generation: session.workspaceGeneration, epoch: session.daemonEpoch,
+    const hidden = watches.getOrCreate(session.workspaceId, () => new Map());
+    view = { hidden, id: session.workspaceId, generation: session.workspaceGeneration, epoch: session.daemonEpoch,
       tab: "", focus: new Map(), zoom: new Set(), lastRead: 0 };
   }
   document.addEventListener("workbench:workspace-pending", reset);
@@ -356,14 +334,10 @@ export function createTerminalTasks({
     render();
     void refresh();
   }
-  function taskTitle(task) {
-    const saved = storageGet(localStorage, taskKey(view.id, task.id));
-    return saved === task.name ? liveTitle(workspace(), task.name, task.panes) : task.name;
-  }
   function drawTabs() {
     bar.hidden = !layout();
     if (bar.hidden) return;
-    const entries = [["", "Workspace"], ...layout().tabs.filter(({ id }) => !view.hidden.has(id)).map((task) => [task.id, taskTitle(task)])];
+    const entries = [["", "Workspace"], ...layout().tabs.filter(({ id }) => !view.hidden.has(id)).map((task) => [task.id, taskTitle(view.id, workspace(), task)])];
     const signature = JSON.stringify(entries);
     if (tabs.dataset.signature !== signature) {
       tabs.dataset.signature = signature;
@@ -525,8 +499,12 @@ export function createTerminalTasks({
     preview.textContent = "";
   }
   function updateSelection() {
-    resetPreview();
     const id = list.value;
+    if (reviewed.selectedPane !== id) {
+      reviewed.selectedPane = id;
+      resetPreview();
+      byId("task-label").value = layout().names[id] ?? "";
+    }
     for (const key of ["task-peek", "task-open", "task-park", "task-label", "task-rename-pane", "task-move"]) {
       byId(key).disabled = !id;
     }
@@ -538,7 +516,6 @@ export function createTerminalTasks({
     byId("task-labels").value = reviewed?.records?.labels[id]?.join(", ") ?? "";
     byId("task-labels").disabled = byId("task-save-labels").disabled = !id;
     byId("task-copy-address").disabled = !addressFor(id);
-    byId("task-label").value = layout().names[id] ?? "";
     byId("task-park").textContent = parked(id) ? "Restore" : "Park";
     byId("task-temporary").hidden = Boolean(view.temporary);
     byId("task-temporary").disabled = !id || !session.paneId || id === session.paneId || parked(id) || view.hidden.has(owner(id) || id);
@@ -556,7 +533,7 @@ export function createTerminalTasks({
     list.replaceChildren();
     for (const [pane, name] of labeledPanes(workspace().panes)) {
       const group = layout().tabs.find((tab) => tab.id === owner(pane.id));
-      const label = [group ? taskTitle(group) : "Workspace", name, ...(reviewed?.records?.labels[pane.id] ?? []), view.hidden.has(owner(pane.id) || pane.id) ? "Hidden here" : "", parked(pane.id) ? "Parked" : "", pane.id].filter(Boolean).join(" · ");
+      const label = [group ? taskTitle(view.id, workspace(), group) : "Workspace", name, ...(reviewed?.records?.labels[pane.id] ?? []), view.hidden.has(owner(pane.id) || pane.id) ? "Hidden here" : "", parked(pane.id) ? "Parked" : "", pane.id].filter(Boolean).join(" · ");
       if (label.toLowerCase().includes(query)) list.add(new Option(label, pane.id));
     }
     const finished = byId("finished-list");
@@ -631,7 +608,7 @@ export function createTerminalTasks({
     byId("task-status").textContent = "";
     const destination = byId("task-destination");
     destination.replaceChildren(new Option("Workspace", ""));
-    for (const task of layout().tabs) destination.add(new Option(taskTitle(task), task.id));
+    for (const task of layout().tabs) destination.add(new Option(taskTitle(view.id, workspace(), task), task.id));
     destination.value = view.tab;
     if (view.placement) {
       const destinations = byId("task-place-workspace");
@@ -649,8 +626,8 @@ export function createTerminalTasks({
       if (!ws.stopped && ws.id !== view.id) target.add(new Option(ws.name + " (" + ws.id.slice(0, 8) + ")", ws.id));
     }
     byId("task-settings").hidden = !active();
-    byId("task-workspace-title").value = storageGet(localStorage, workspaceKey(view.id)) ?? workspace().name;
-    byId("task-current-name").value = active() && storageGet(localStorage, taskKey(view.id, view.tab)) !== active().name ? active().name : "";
+    byId("task-workspace-title").value = savedWorkspaceTitle(view.id) ?? workspace().name;
+    byId("task-current-name").value = active() && !automaticTaskTitle(view.id, active()) ? active().name : "";
     byId("task-remove").disabled = Boolean(active()?.panes.length);
     for (const direction of ["horizontal", "vertical"]) {
       byId("task-" + direction).setAttribute("aria-pressed", String(active()?.vertical === (direction === "vertical")));

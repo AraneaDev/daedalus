@@ -5,7 +5,9 @@ use daedalus_ui::agent_board::reply::{
     ReplyContext, apply_board_error, apply_board_snapshot, apply_success_follow_ups, merge_events,
     take_reply_context,
 };
-use daedalus_ui::agent_board::{self, Action, BeginOutcome, Details, Dispatch, ParticipantRoster};
+use daedalus_ui::agent_board::{
+    self, Action, BeginOutcome, ComposeBox, Details, Dispatch, ParticipantRoster, SubmittedMessage,
+};
 use daedalus_ui::bridge::UiCommand;
 use daedalus_ui::state::ConnectionState;
 use std::time::{Duration, Instant};
@@ -203,10 +205,20 @@ impl DaedalusApp {
     }
 
     pub(super) fn request_agent_board(&mut self, request: Request) {
+        self.request_with_message(request, None);
+    }
+
+    pub(super) fn request_message(&mut self, request: Request, origin: ComposeBox) {
+        let draft = self.state.agent_board.compose_value(origin).to_owned();
+        self.request_with_message(request, Some(SubmittedMessage { origin, draft }));
+    }
+
+    fn request_with_message(&mut self, request: Request, message: Option<SubmittedMessage>) {
         let outcome = self.state.agent_board.begin_request(
             self.state.active_workspace_id,
             self.state.connection == ConnectionState::Connected,
             request,
+            message,
         );
         match outcome {
             BeginOutcome::Ignored => {}
@@ -381,6 +393,7 @@ impl DaedalusApp {
     fn dispatch_follow_up(&mut self, context: ReplyContext, visible: bool) {
         let ReplyContext {
             next,
+            next_message,
             queued_policy,
             roster_ready,
             failed_refresh,
@@ -398,7 +411,7 @@ impl DaedalusApp {
             });
         if let Some(request) = next {
             if !panel.needs_review || !request.is_write() {
-                self.request_agent_board(request);
+                self.request_with_message(request, next_message);
             } else {
                 self.show_toast(
                     "The waiting agent action was not sent. Try again after refreshing.",

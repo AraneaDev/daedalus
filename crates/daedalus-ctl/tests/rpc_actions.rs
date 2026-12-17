@@ -232,6 +232,7 @@ async fn typed_workspace_close_warns_on_temporary_persistence_without_changing_j
         remove_worktree: false,
         force_remove_worktree: false,
         remove_clean_team_worktrees: false,
+        reviewed_team_worktrees: None,
     };
     let action_id = request.id().to_owned();
     let call = ActionCall {

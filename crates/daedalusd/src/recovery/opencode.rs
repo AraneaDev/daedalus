@@ -114,13 +114,11 @@ mod tests {
             for key in overrides {
                 child.env_remove(key);
             }
-            assert!(
-                child
-                    .arg("resume_provider_identity_opencode_rechecks_storage_and_saved_id")
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            let output = child
+                .arg("resume_provider_identity_opencode_rechecks_storage_and_saved_id")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
             return;
         }
         let root = Path::new("/project");

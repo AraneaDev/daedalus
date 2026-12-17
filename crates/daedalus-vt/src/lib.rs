@@ -120,6 +120,16 @@ pub trait VtEngine: Send {
     fn failure_output(&self, start_abs_row: u64, end_abs_row: u64) -> String {
         self.slice_plain_text(start_abs_row, end_abs_row)
     }
+    /// Captures up to `count` physical rows ending at the cursor. Engines with
+    /// noncontiguous row IDs must resolve the rows in display order.
+    fn recent_failure_output(&self, count: usize) -> String {
+        if count == 0 {
+            return String::new();
+        }
+        let end = self.current_abs_row();
+        self.failure_output(end.saturating_sub((count - 1) as u64), end)
+    }
+
     fn row_text_from(&self, abs_row: u64, start_col: u16) -> String;
     /// Reads a captured shell input row and adjacent soft-wrapped continuations.
     fn command_text_from(&self, abs_row: u64, start_col: u16) -> String {
@@ -1180,6 +1190,28 @@ mod tests {
                 .flat_map(|row| &row.cells)
                 .all(|cell| cell.bg == Color::Default)
         );
+    }
+
+    #[test]
+    fn builtin_failure_output_follows_physical_rows_after_partial_scroll() {
+        let mut vt = BuiltinVt::new(VtConfig {
+            cols: 12,
+            rows: 3,
+            scrollback_limit: 0,
+        });
+        let evicted = vt.current_abs_row();
+        vt.feed(b"old\r\nstart");
+        let start = vt.current_abs_row();
+        vt.feed(b"\r\nfooter\x1b[1;2r\x1b[2;1H\r\nerror");
+        let error = vt.current_abs_row();
+        assert_eq!(vt.failure_output(start, error), "start\nerror");
+        assert_eq!(vt.failure_output(evicted, error), "start\nerror");
+        vt.feed(b"\x1b[3;1H");
+        let footer = vt.current_abs_row();
+        assert!(footer < error);
+        assert_eq!(vt.failure_output(error, footer), "error\nfooter");
+        assert_eq!(vt.recent_failure_output(2), "error\nfooter");
+        assert_eq!(vt.recent_failure_output(0), "");
     }
 
     #[test]

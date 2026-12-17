@@ -1,7 +1,7 @@
 pub use super::model::{Pending, PlanAction, PlanView, Plans};
 use super::plan_queries::{
     cancelled_writer_holds, find_plan, goal_summary, next_goal_action, online_lead_terminal,
-    plan_status, recovery_candidates, task_status,
+    plan_status, recovery_candidates, recovery_hold, task_status,
 };
 use super::{
     Action, AgentBoard, Appearance, Cell, Drawer, Editor, EditorKind, GoalView, Rows, SetupStep,
@@ -526,11 +526,8 @@ fn task_rows(
         && matches!(task.status, TaskStatus::Blocked | TaskStatus::Interrupted)
         && !panel.plans.busy()
     {
-        let hold = board
-            .write_holds
-            .iter()
-            .find(|hold| hold.pane == attempt.pane);
-        if spec.access == TaskAccess::Write && hold.is_some_and(|hold| !hold.can_confirm) {
+        let hold = recovery_hold(board, task);
+        if hold.is_some_and(|hold| !hold.can_confirm) {
             list.text(
                 "Stop the writer from its pane controls before recovery.",
                 Appearance::Muted,
@@ -542,7 +539,7 @@ fn task_rows(
                     plan_id: plan.id,
                     task_id: task.spec.id.clone(),
                     attempt_id: attempt.id,
-                    needs_confirmation: spec.access == TaskAccess::Write && hold.is_some(),
+                    needs_confirmation: hold.is_some(),
                 }),
                 Appearance::Primary,
             );

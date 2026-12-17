@@ -227,17 +227,16 @@ impl DaedalusApp {
                     ]);
                     return;
                 }
-                let message = self.state.action_palette.query.trim().to_owned();
-                if message.is_empty() {
-                    self.file_rows(vec![
-                        row(
-                            "Enter a nonblank message to continue",
-                            FileChoice::ReviewCommit,
-                        ),
-                        row("Cancel", FileChoice::Changes),
-                    ]);
-                    return;
-                }
+                let message = match self.state.action_palette.commit_message() {
+                    Ok(message) => message.to_owned(),
+                    Err(error) => {
+                        self.file_rows(vec![
+                            row(error, FileChoice::ReviewCommit),
+                            row("Cancel", FileChoice::Changes),
+                        ]);
+                        return;
+                    }
+                };
                 if choice == FileChoice::ReviewCommit {
                     let mut rows = vec![
                         row("Cancel", FileChoice::Changes),

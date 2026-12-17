@@ -2,6 +2,8 @@ use super::{GlobalCommand, SessionAction, WorkspaceLaunchAction};
 use crate::state::remove_last_grapheme;
 use daedalus_proto::{CustomAction, PaneId, WorkspaceId};
 
+const DRAFT_BYTES: usize = 4096;
+
 #[derive(Debug, Clone, Default)]
 pub struct ActionPaletteState {
     pub open: bool,
@@ -21,6 +23,7 @@ pub struct ActionPaletteState {
     pub context: (Option<WorkspaceId>, Option<PaneId>),
     pub workspace_launch_origin: Option<(WorkspaceId, WorkspaceLaunchAction)>,
     session: u64,
+    edit_rejected: bool,
 }
 
 impl ActionPaletteState {
@@ -47,6 +50,12 @@ impl ActionPaletteState {
                 .cloned()
                 .collect(),
         );
+        if let Some(error) = self.machine_input_error()
+            && let Some([SessionAction::Machine { label, .. }]) =
+                self.session_actions.as_deref_mut()
+        {
+            error.clone_into(label);
+        }
     }
 
     pub fn is_terminal_actions_picker(&self) -> bool {
@@ -71,6 +80,7 @@ impl ActionPaletteState {
         self.inbox_selection_removed = false;
         self.inbox = false;
         self.query.clear();
+        self.edit_rejected = false;
         self.query_focused = true;
         self.commands.clear();
         self.manifest_actions.clear();
@@ -163,10 +173,43 @@ impl ActionPaletteState {
         self.inbox_selection_removed = false;
         self.inbox = false;
         self.query.clear();
+        self.edit_rejected = false;
         self.commands.clear();
         self.manifest_actions.clear();
         self.context = (None, None);
         self.workspace_launch_origin = None;
+    }
+
+    pub fn commit_message(&self) -> Result<&str, &'static str> {
+        if self.edit_rejected || self.query.len() > DRAFT_BYTES {
+            Err("Edit rejected · Keep the message within 4096 UTF-8 bytes")
+        } else if self.query.contains('\0') {
+            Err("Remove NUL characters from the commit message")
+        } else if self.query.trim().is_empty() {
+            Err("Enter a nonblank message to continue")
+        } else {
+            Ok(self.query.trim())
+        }
+    }
+
+    fn is_machine_field(&self) -> bool {
+        use super::MachineChoice;
+        matches!(
+            self.session_actions.as_deref(),
+            Some([SessionAction::Machine {
+                choice: MachineChoice::Name
+                    | MachineChoice::SaveName(_)
+                    | MachineChoice::Endpoint(_)
+                    | MachineChoice::Save { .. }
+                    | MachineChoice::SaveTokenVariable(_),
+                ..
+            }])
+        )
+    }
+
+    pub fn machine_input_error(&self) -> Option<&'static str> {
+        (self.is_machine_field() && (self.edit_rejected || self.query.len() > DRAFT_BYTES))
+            .then_some("Edit rejected · Keep this field within 4096 UTF-8 bytes")
     }
 
     fn query_limit(&self) -> usize {
@@ -194,14 +237,50 @@ impl ActionPaletteState {
 
     pub fn set_query(&mut self, query: String) {
         self.inbox_selection_removed = false;
-        self.query = query.chars().take(self.query_limit()).collect();
+        self.edit_rejected = false;
+        if self.is_commit_message() || self.is_machine_field() {
+            if query.len() > DRAFT_BYTES {
+                self.edit_rejected = true;
+            } else {
+                self.query = query;
+            }
+        } else {
+            self.query = query.chars().take(self.query_limit()).collect();
+        }
+        self.finish_query_edit();
+    }
+
+    fn finish_query_edit(&mut self) {
         self.query_focused = true;
         self.selected_index = 0;
+        if self.is_commit_message() {
+            let prompt = self
+                .commit_message()
+                .err()
+                .unwrap_or("Review included files");
+            if let Some([SessionAction::Files { label, .. }, ..]) =
+                self.session_actions.as_deref_mut()
+            {
+                prompt.clone_into(label);
+            }
+        }
     }
 
     pub fn edit_query(&mut self, append: Option<&str>) {
         self.inbox_selection_removed = false;
+        if self.edit_rejected && append == Some("") && self.is_machine_field() {
+            return;
+        }
+        self.edit_rejected = false;
         match append {
+            Some(text) if self.is_commit_message() || self.is_machine_field() => {
+                // A prefix can be a valid but different SSH destination. Reject the entire edit.
+                if text.len() > DRAFT_BYTES.saturating_sub(self.query.len()) {
+                    self.edit_rejected = true;
+                } else {
+                    self.query.push_str(text);
+                }
+            }
             Some(text) => self.query.extend(
                 text.chars().take(
                     self.query_limit()
@@ -212,8 +291,7 @@ impl ActionPaletteState {
                 remove_last_grapheme(&mut self.query);
             }
         }
-        self.query_focused = true;
-        self.selected_index = 0;
+        self.finish_query_edit();
     }
 
     /// Selects `action` in the session choices, returning its index when it is listed.
@@ -270,6 +348,14 @@ impl ActionPaletteState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_palette_queries_still_stop_at_240_characters() {
+        let mut palette = ActionPaletteState::default();
+        palette.set_query("界".repeat(241));
+        palette.edit_query(Some("a"));
+        assert_eq!(palette.query, "界".repeat(240));
+    }
 
     #[test]
     fn action_palette_wraps_for_nonempty_and_empty_workspaces() {

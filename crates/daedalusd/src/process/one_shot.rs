@@ -150,21 +150,22 @@ mod owner_command_bound {
             .argv
             .extend(["sh".into(), path.display().to_string()]);
         let task = tokio::spawn(run(command));
+        let mut pid = None;
         for _ in 0..100 {
-            if path.exists() {
+            // Shell redirection creates the file before echo writes the PID.
+            if let Ok(contents) = std::fs::read_to_string(&path)
+                && let Some(line) = contents.strip_suffix('\n')
+                && let Ok(raw) = line.parse::<i32>()
+                && raw > 0
+            {
+                pid = Some(Pid::from_raw(raw));
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
-        let pid = Pid::from_raw(
-            std::fs::read_to_string(path)
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap(),
-        );
+        let pid = pid.expect("child did not write a complete positive PID before cancellation");
         for _ in 0..100 {
             if nix::sys::signal::kill(pid, None).is_err() {
                 return;

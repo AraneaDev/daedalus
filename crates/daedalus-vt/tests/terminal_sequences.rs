@@ -40,6 +40,31 @@ fn cursor_motion_clamps_to_the_viewport_and_edits_only_the_addressed_cells() {
 }
 
 #[test]
+fn relative_vertical_motion_stops_at_the_margin_in_its_path() {
+    let mut vt = BuiltinVt::new(VtConfig {
+        cols: 8,
+        rows: 7,
+        scrollback_limit: 4,
+    });
+    vt.feed(b"\x1b[3;5r");
+    vt.feed(b"\x1b[5;2H\x1b[BD\x1b[3;2H\x1b[AU");
+    assert_eq!(vt.row_text_range(4, 0, None), " D");
+    assert_eq!(vt.row_text_range(2, 0, None), " U");
+
+    // Starting outside the region, only the far margin limits a move across it.
+    vt.feed(b"\x1b[2;1H\x1b[99B");
+    assert_eq!(vt.cursor().row, 4);
+    vt.feed(b"\x1b[6;1H\x1b[99A");
+    assert_eq!(vt.cursor().row, 2);
+
+    // Absolute positioning can still reach either side and move farther out.
+    vt.feed(b"\x1b[2;1H\x1b[99A");
+    assert_eq!(vt.cursor().row, 0);
+    vt.feed(b"\x1b[6;1H\x1b[99B");
+    assert_eq!(vt.cursor().row, 6);
+}
+
+#[test]
 fn scrolling_region_keeps_header_and_footer_while_erasing_display_to_cursor() {
     let mut vt = BuiltinVt::new(VtConfig {
         cols: 8,

@@ -133,6 +133,12 @@ pub(super) fn plan_claim(claim: &Claim) -> String {
 
 pub(super) fn inbox(tasks: &[Task], messages: &EventPage, unread: Option<u64>) -> String {
     let mut lines = Vec::new();
+    if messages.gap {
+        lines.push(
+            "Some workspace events are no longer available. Inbox history may be incomplete."
+                .into(),
+        );
+    }
     for task in tasks {
         let state = if task.claimed { "claimed" } else { "queued" };
         lines.push(format!("Task ({state}) from {}: {}", task.from, task.goal));
@@ -277,4 +283,22 @@ pub(super) fn shapes(builtin: &[TeamShape], saved: &[TeamShape]) -> String {
         lines.extend(saved.iter().map(shape_line));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inbox_reports_a_gap_even_without_retained_matches() {
+        let messages = EventPage {
+            cursor: 600,
+            gap: true,
+            events: Vec::new(),
+        };
+        assert_eq!(
+            inbox(&[], &messages, None),
+            "Some workspace events are no longer available. Inbox history may be incomplete."
+        );
+    }
 }

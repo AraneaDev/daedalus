@@ -302,6 +302,67 @@ fn send_back_requires_a_note_and_refresh_preserves_it_for_a_new_review() {
 }
 
 #[test]
+fn blocked_write_can_retry_while_another_task_uses_the_same_pane() {
+    let mut w = Workbench::new();
+    let ws = workspace("Shared writer");
+    let pane = ws.panes[0].id;
+    let mut plan = managed_plan(PlanStatus::Running, TaskStatus::Blocked);
+    let plan_id = plan.id;
+    let attempt_id = uuid::Uuid::new_v4();
+    let mut running = plan.tasks[0].clone();
+    running.spec.id = "format".into();
+    running.spec.goal = "Format files".into();
+    running.status = TaskStatus::Running;
+    let attempt = Attempt {
+        id: uuid::Uuid::new_v4(),
+        assignee: "builder".into(),
+        pane,
+        outcome: None,
+        result: None,
+        started_at_ms: 0,
+    };
+    running.attempts.push(attempt.clone());
+    plan.tasks.push(running);
+    plan.tasks[0].attempts.push(Attempt {
+        id: attempt_id,
+        outcome: Some(Outcome::Blocked),
+        result: Some(TaskResult {
+            summary: "Missing input".into(),
+            artifacts: vec![],
+        }),
+        ..attempt
+    });
+    let board = agent_plan::Board {
+        active: Some(plan),
+        participants: vec![participant("builder", pane, true)],
+        write_holds: vec![WriteHold {
+            pane,
+            can_confirm: false,
+        }],
+        ..Default::default()
+    };
+    let id = start_managed_board(&mut w, ws, board);
+    w.app.state.agent_board.supported = true;
+    w.app.state.agent_board.snapshot = Some(Board::default());
+    let recovery = attention_action(&mut w, "Review recovery");
+    assert!(!shown(&w, "Previous write terminal"));
+    click(&mut w, recovery);
+    click_label(&mut w, "Retry or reassign");
+    click(&mut w, Action::Submit);
+    plan_write(
+        &w,
+        id,
+        Command::Recover {
+            plan_id,
+            task_id: "patch".into(),
+            attempt_id,
+            assignee: None,
+            confirm_stopped: false,
+        },
+    );
+}
+
+#[test]
 fn cancellation_preserves_history_and_stopped_writer_requires_explicit_confirmation() {
     let mut w = Workbench::new();
     let ws = workspace("Cancel active writer");

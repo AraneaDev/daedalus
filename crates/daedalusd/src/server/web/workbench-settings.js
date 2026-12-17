@@ -1,3 +1,4 @@
+import { workspaceCache } from "./workbench-session.js";
 import { syncBrowserPreferences } from "./workbench-browser-preferences.js";
 import { startDiagnostics } from "./workbench-diagnostics.js";
 import { stringifyWorkbenchJson } from "./workbench-json.js";
@@ -13,7 +14,7 @@ import {
   terminalSize,
 } from "./workbench.js";
 
-const sharedStates = new Map();
+const sharedStates = workspaceCache();
 const browserSettings = {
   workspace: null, baseline: null, conflict: null, section: "shared", sectionGeneration: 0,
   launch: null, showAllAssignments: true,
@@ -30,7 +31,7 @@ function cachedSettingsState(workspace) {
 function recordSettings(workspace, state) {
   const previous = sharedStates.get(workspace);
   if ((previous?.revision ?? -1) > state.revision) return;
-  sharedStates.set(workspace, state);
+  if (!sharedStates.set(workspace, state)) return;
   if (workspace !== session.workspaceId) return;
   if (previous && previous.revision !== state.revision) {
     const widgets = new Map(state.document.widgets.map((widget) => [widget.id, widget]));
@@ -259,7 +260,6 @@ async function showSettings(section, opener) {
     if (isCurrentSettingsView(view)) settingsStatus(error.message);
   }
 }
-on("open-settings", "click", () => void showSettings());
 
 function openWidgetSettings(widgetId, origin) {
   const opening = showSettings("widgets", origin);
@@ -380,6 +380,16 @@ function buildSettingsDraft() {
   return document;
 }
 
+// Object keys can arrive in daemon order. Array order (especially argv) matters.
+function sameSettingsValue(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object" ||
+      Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && sameSettingsValue(left[key], right[key]));
+}
+
 function offerCurrentSettings(state) {
   browserSettings.conflict = state;
   byId("load-settings-current").hidden = false;
@@ -426,11 +436,7 @@ on("shared-settings-form", "submit", (event) => {
     const starting = event.submitter === byId("settings-save-launch") ? settingsLaunchTargetFields().map(({ dataset }) => dataset.id) : [];
     const savedAssignments = baseline.document.assignments ?? [];
     draft.assignments = savedAssignments;
-    const setupChanged = assignments.length !== savedAssignments.length || assignments.some((assignment, index) => {
-      const saved = savedAssignments[index];
-      return assignment.id !== saved.id || assignment.name !== saved.name || assignment.role !== saved.role ||
-        JSON.stringify(assignment.argv) !== JSON.stringify(saved.argv);
-    });
+    const setupChanged = !sameSettingsValue(assignments, savedAssignments);
     if (stringifyWorkbenchJson(draft) !== stringifyWorkbenchJson(baseline.document) || (!setupChanged && !starting.length)) {
       const result = await execute("settings.update", { workspace_id: target, revision: baseline.revision, document: draft, scope: null });
       if (!isCurrentSettingsView(view)) return;
@@ -440,6 +446,7 @@ on("shared-settings-form", "submit", (event) => {
     }
     clearSettingsLaunch();
     if (setupChanged || starting.length) {
+      const committedDocument = browserSettings.baseline.document;
       let focusSelection = false;
       let newerEdits = false;
       const result = await execute("setup.save_and_launch", {
@@ -454,8 +461,14 @@ on("shared-settings-form", "submit", (event) => {
         newerEdits = fieldValues() !== submitted;
         recordSettings(target, saved);
         if (newerEdits) {
-          adoptSettingsBaseline(saved);
           recoverLaunchFocus = false;
+          const expected = { ...committedDocument, assignments: result.baseline.assignments };
+          if (sameSettingsValue(saved.document, expected)) {
+            adoptBaseline(saved);
+            browserSettings.reviewedSetup = structuredClone(result.baseline.assignments);
+          } else {
+            offerCurrentSettings(saved);
+          }
         } else {
           focusSelection = launchSection && canFocusPreset(inSection, origin);
           recoverLaunchFocus = focusSelection;
@@ -472,7 +485,10 @@ on("shared-settings-form", "submit", (event) => {
       await showSettingsLaunchResult(target, result, focusSelection, newerEdits);
     } else {
       await refreshWorkspace(true);
-      showSettingsSaved(launchSection && canFocusPreset(inSection, origin));
+      if (!isCurrentSettingsView(view)) return;
+      const newerEdits = fieldValues() !== submitted;
+      recoverLaunchFocus = !newerEdits;
+      showSettingsSaved(!newerEdits && launchSection && canFocusPreset(inSection, origin), newerEdits);
     }
   }).finally(() => {
     syncSettingsLaunchControls();

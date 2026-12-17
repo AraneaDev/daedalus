@@ -1159,7 +1159,8 @@ dialog > header h2 { min-width: 0; font-size: inherit; font-weight: inherit; ove
 #submit-close, #submit-stop-workspace { justify-content: center; }
 #terminal-input-form { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
 #terminal-input-form .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
-#terminal-input-form :is(input, button) { padding-block: 3px; }
+#terminal-input { min-width: 0; min-height: 0; resize: vertical; }
+#terminal-input-form :is(textarea, button) { padding-block: 3px; }
 #terminal-input-form .controls button { margin: 0; }
 #pane-form .dialog-form-fields > label { color: var(--muted); }
 #pane-preset { background: var(--well); padding: 4px; }
@@ -1789,7 +1790,7 @@ dialog fieldset { min-width: 0; border: 1px solid var(--line); border-radius: va
 dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; }
 #command-results, .button-list, dialog details, dialog form p { margin-top: var(--space-2); }
 .dialog-actions { justify-content: flex-end; margin-top: var(--space-4); flex-wrap: wrap; }
-.dialog-actions button, #terminal-input-form input { flex: 1 1 auto; }
+.dialog-actions button, #terminal-input-form textarea { flex: 1 1 auto; }
 .dialog-actions .dialog-icon { justify-content: center; }
 .assignment-arguments + button { margin-block: var(--space-2); }
 .assignment-argument label { display: block; margin-block-start: var(--space-2); }

@@ -87,6 +87,13 @@ export function createTerminalMenu({
       if (isCurrent()) announce("Clipboard access was denied. Paste directly into the terminal using your browser’s paste command.", true);
     }
   });
+  // Keep pasted line breaks visible for validation while Enter still submits the form.
+  on("terminal-input", "keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    const form = event.currentTarget.form;
+    form.requestSubmit(form.querySelector('button[type="submit"]'));
+  });
   on("terminal-input-form", "submit", (event) => {
     event.preventDefault();
     const target = menuPane;
@@ -98,6 +105,8 @@ export function createTerminalMenu({
       if (!isCurrent()) throw new Error("The terminal selection changed. Reopen Terminal actions to continue.");
       const draft = byId("terminal-input");
       const submitted = draft.value;
+      if (submitted.includes("\n")) throw new Error("Send one line at a time. Use Paste clipboard text for multiple lines.");
+      if (Array.from(submitted).length > 4096) throw new Error("Terminal input exceeds 4096 characters.");
       await terminalInput.submit(submitted, target, isCurrent);
       if (!isCurrent()) return;
       followLiveForInput();

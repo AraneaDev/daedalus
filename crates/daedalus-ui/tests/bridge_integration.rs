@@ -501,7 +501,7 @@ async fn daemon_bridge_handles_mid_session_disconnect_and_reconnects_cleanly() {
         compose_down: false,
         remove_worktree: false,
         force_remove_worktree: false,
-        remove_clean_team_worktrees: false,
+        reviewed_team_worktrees: vec![],
     }));
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut rejected = 0;
@@ -568,7 +568,7 @@ async fn daemon_bridge_handles_mid_session_disconnect_and_reconnects_cleanly() {
         compose_down: false,
         remove_worktree: false,
         force_remove_worktree: false,
-        remove_clean_team_worktrees: false,
+        reviewed_team_worktrees: vec![],
     }));
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1096,7 +1096,7 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
         compose_down: false,
         remove_worktree: true,
         force_remove_worktree: false,
-        remove_clean_team_worktrees: false,
+        reviewed_team_worktrees: vec![],
     });
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1116,7 +1116,7 @@ async fn daemon_bridge_delivers_agent_state_changed_and_closes_worktree_with_rem
         compose_down: false,
         remove_worktree: true,
         force_remove_worktree: false,
-        remove_clean_team_worktrees: false,
+        reviewed_team_worktrees: vec![],
     });
 
     tokio::time::timeout(Duration::from_secs(10), async {

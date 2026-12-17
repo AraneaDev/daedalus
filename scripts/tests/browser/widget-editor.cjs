@@ -931,6 +931,18 @@ test("widget Advanced applies or discards complete JSON without losing the exist
   await json.press("Escape");
   assert(await json.isVisible());
   assert.equal(await json.inputValue(), "{ invalid");
+  for (const [display, option] of [
+    [{ style: "unknown" }, "style"],
+    [{ appearance: { density: "unknown" } }, "density"],
+    [{ appearance: { surface: "unknown" } }, "surface"],
+    [{ appearance: { status: "unknown" } }, "status option"],
+  ]) {
+    const text = JSON.stringify({ display });
+    await json.fill(text);
+    await apply.press("Enter");
+    await editor.getByRole("status").getByText("Select a supported " + option + " in the definition.").waitFor();
+    assert.equal(await json.inputValue(), text);
+  }
   await json.fill('{"display":{"elements":[null]}}');
   await apply.press("Enter");
   await editor.getByRole("status").getByText("Elements must be a JSON array of objects.").waitFor();

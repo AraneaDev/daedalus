@@ -117,11 +117,11 @@ impl DaedalusApp {
                 panel.focused = Some(Action::Worktree(WorktreeAction::Toggle));
             }
             WorktreeAction::Remove(path) => {
-                if listed_at(panel, &path).is_none() {
+                let Some(status) = listed_at(panel, &path) else {
                     return;
-                }
+                };
                 panel.worktree_removal = Some(WorktreeRemoval {
-                    path,
+                    reviewed: (&status).into(),
                     delete_branch: false,
                     confirm_unmerged: false,
                 });
@@ -144,7 +144,7 @@ impl DaedalusApp {
             }
             WorktreeAction::Cancel => {
                 if let Some(removal) = removal(panel) {
-                    let path = removal.path.clone();
+                    let path = removal.reviewed.path.clone();
                     panel.worktree_removal = None;
                     panel.popover = None;
                     panel.focused = Some(Action::Worktree(WorktreeAction::Remove(path)));
@@ -159,10 +159,13 @@ impl DaedalusApp {
                 delete_branch,
                 confirm_unmerged,
             } => {
-                let asked = removal(panel).is_some_and(|removal| removal.path == path);
-                let Some(status) = listed_at(panel, &path).filter(|_| asked) else {
+                let Some(status) = listed_at(panel, &path) else {
                     return;
                 };
+                let reviewed = agent_team::ReviewedWorktree::from(&status);
+                if removal(panel).is_none_or(|removal| removal.reviewed != reviewed) {
+                    return;
+                }
                 // An unmerged branch goes only once the person ticked that it may.
                 if delete_branch && !status.merged && !confirm_unmerged {
                     panel.focused = Some(Action::Worktree(WorktreeAction::ConfirmUnmerged));
@@ -179,6 +182,7 @@ impl DaedalusApp {
                     self.send_team(ActionRequest::TeamWorktreeRemove {
                         workspace_id,
                         path,
+                        reviewed_worktree: Some(reviewed),
                         confirmed_changes,
                         close_agent,
                         delete_branch,
@@ -360,9 +364,12 @@ impl DaedalusApp {
         if shown.map(|shown| all_clean(shown)) != Some(all_clean(&worktrees)) {
             panel.worktrees_open = !all_clean(&worktrees);
         }
-        // A removal whose worktree went closes its confirmation.
+        // A new registration at the same path needs its own confirmation.
         if let Some(removal) = panel.worktree_removal.as_ref()
-            && !worktrees.iter().any(|status| status.path == removal.path)
+            && !worktrees.iter().any(|status| {
+                status.path == removal.reviewed.path
+                    && agent_team::ReviewedWorktree::from(status) == removal.reviewed
+            })
         {
             panel.worktree_removal = None;
             if panel.popover == Some(Popover::RemoveWorktree) {

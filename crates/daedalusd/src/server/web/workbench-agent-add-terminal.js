@@ -34,7 +34,6 @@ function openAddTerminal(view, pane) {
     picker.addEventListener("change", () => refreshPicker());
     const name = textInput();
     name.required = true;
-    name.maxLength = 64;
     labeledInput(fields, "Name", "join-agent-name", name);
   }, async (_, draft) => {
     requireBoard(draft.pane, "Choose an open, unbound Agent terminal.");

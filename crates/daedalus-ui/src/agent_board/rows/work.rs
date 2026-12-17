@@ -84,16 +84,9 @@ fn plan_note(plan: &Plan, task: &PlanTask) -> Option<String> {
     match task.status {
         TaskStatus::WaitingOnPrerequisites => {
             let waiting = task.spec.dependencies.iter().find_map(|dependency| {
-                plan.tasks
-                    .iter()
-                    .position(|other| {
-                        other.spec.id == *dependency && other.status != TaskStatus::Done
-                    })
-                    .or_else(|| {
-                        plan.tasks
-                            .iter()
-                            .position(|other| other.spec.id == *dependency)
-                    })
+                plan.tasks.iter().position(|other| {
+                    other.spec.id == *dependency && other.status != TaskStatus::Done
+                })
             })?;
             Some(board_copy::after_task(waiting + 1))
         }

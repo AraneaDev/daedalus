@@ -298,7 +298,7 @@ fn describe_action(
                             .agent_board
                             .worktree_removal
                             .as_ref()
-                            .is_some_and(|removal| removal.path == *path),
+                            .is_some_and(|removal| removal.reviewed.path == *path),
                 );
             }
         }

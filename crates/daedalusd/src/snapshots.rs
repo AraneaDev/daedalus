@@ -30,6 +30,8 @@ struct LayoutWorkspace {
     name: String,
     root_dir: PathBuf,
     registered_checkout_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registered_worktree: Option<crate::persistence::RegisteredWorktree>,
     slot_index: u16,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     trees: daedalus_proto::task_tree::Trees,
@@ -60,6 +62,7 @@ impl SavedLayout {
                     name: ws.name.clone(),
                     root_dir: ws.root_dir.clone(),
                     registered_checkout_root: ws.registered_checkout_root.clone(),
+                    registered_worktree: ws.registered_worktree.clone(),
                     slot_index: ws.slot_index,
                     trees: ws.recovery.trees.clone(),
                     tasks,
@@ -103,6 +106,7 @@ impl SavedLayout {
                         root_dir: ws.root_dir,
                         awaiting_checkout_target: ws.registered_checkout_root.is_some(),
                         registered_checkout_root: ws.registered_checkout_root,
+                        registered_worktree: ws.registered_worktree,
                         slot_index: ws.slot_index,
                         manual_launch: true,
                         agent_preset: None,
@@ -371,6 +375,7 @@ mod tests {
             name: "Demo".into(),
             root_dir: temp.path().into(),
             registered_checkout_root: None,
+            registered_worktree: None,
             slot_index: 0,
             panes: tab
                 .panes

@@ -59,6 +59,7 @@ impl DaedalusApp {
     /// Reads the team of the workspace being closed, so the dialog can say the team stops
     /// first and offer to remove its clean worktrees.
     fn read_close_workspace_team(&mut self, workspace_id: WorkspaceId) {
+        self.state.close_modal.team_unavailable = true;
         if self.state.connection != ConnectionState::Connected {
             return;
         }
@@ -75,7 +76,7 @@ impl DaedalusApp {
         &mut self,
         workspace_id: WorkspaceId,
         ticket: uuid::Uuid,
-        team_running: bool,
+        team_running: Option<bool>,
         worktrees: Result<Vec<daedalus_proto::agent_team::WorktreeStatus>, String>,
     ) {
         if self.state.close_modal.workspace_id == Some(workspace_id)
@@ -128,13 +129,13 @@ impl DaedalusApp {
             && daedalus_ui::state::CloseWorkspaceModalState::can_stop_compose(workspace);
         let remove_worktree = self.state.close_modal.remove_worktree;
         let force_remove_worktree = self.state.close_modal.force_remove_worktree;
-        let remove_clean_team_worktrees = self.state.close_modal.removes_clean_team_worktrees();
+        let reviewed_team_worktrees = self.state.close_modal.reviewed_team_worktrees();
         self.state.close_modal.submitting = self.send_command(UiCommand::CloseWorkspace {
             id,
             compose_down,
             remove_worktree,
             force_remove_worktree,
-            remove_clean_team_worktrees,
+            reviewed_team_worktrees,
         });
         self.request_redraw();
     }

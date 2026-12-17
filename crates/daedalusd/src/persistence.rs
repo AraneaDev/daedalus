@@ -14,6 +14,12 @@ pub const STATE_VERSION: u32 = 1;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisteredWorktree {
+    pub git_dir: PathBuf,
+    pub id: uuid::Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedWorkspace {
     pub id: WorkspaceId,
     pub name: String,
@@ -21,6 +27,8 @@ pub struct PersistedWorkspace {
     /// The canonical target verified when registering this workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_checkout_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_worktree: Option<RegisteredWorktree>,
     /// The registered alias was present but its checkout was unavailable during restore.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_checkout_target: bool,
@@ -469,6 +477,7 @@ mod tests {
                 name: "alpha".to_string(),
                 root_dir: PathBuf::from("/tmp/alpha"),
                 registered_checkout_root: Some(PathBuf::from("/tmp/canonical-alpha")),
+                registered_worktree: None,
                 awaiting_checkout_target: false,
                 slot_index: 0,
                 manual_launch: false,
@@ -571,6 +580,7 @@ mod tests {
                 name: "one".to_string(),
                 root_dir: PathBuf::from("/tmp/one"),
                 registered_checkout_root: None,
+                registered_worktree: None,
                 awaiting_checkout_target: false,
                 slot_index: 0,
                 manual_launch: false,
@@ -593,6 +603,7 @@ mod tests {
                 name: "two".to_string(),
                 root_dir: PathBuf::from("/tmp/two"),
                 registered_checkout_root: None,
+                registered_worktree: None,
                 awaiting_checkout_target: false,
                 slot_index: 1,
                 manual_launch: false,

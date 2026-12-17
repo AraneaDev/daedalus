@@ -3,6 +3,65 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { poll, start, userWorkspace } = require("./fixture.cjs");
 
+async function holdInitialWorkspace(t) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.beforeWorkspaceState = () => held;
+  });
+  await poll(() => calls.some(({ request }) => request.action === "workspace.state"));
+  return { page, release };
+}
+
+test("Sharing waits for the initial workspace before choosing its import and export target", async (t) => {
+  const { page, release } = await holdInitialWorkspace(t);
+  await page.locator("#open-sharing").press("Enter");
+  assert(!await page.locator("#settings").isVisible());
+  release();
+  await page.locator("#sharing-heading:focus").waitFor();
+  assert.equal(await page.locator("#sharing-target").inputValue(), "current");
+  assert(await page.locator("#export-workspace").isEnabled());
+  assert((await page.locator("#sharing-export-workspace").textContent()).includes(userWorkspace.name));
+  await page.keyboard.press("Escape");
+  await page.locator("#open-sharing:focus").waitFor();
+});
+
+test("Diagnostics from the palette supersedes an earlier settings request during startup", async (t) => {
+  const { page, release } = await holdInitialWorkspace(t);
+  await page.locator("#open-settings").press("Enter");
+  await page.locator("#open-commands").press("Enter");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("searchbox", { name: "Search commands" }).fill("Diagnostics");
+  await palette.getByRole("button", { name: "Diagnostics", exact: true }).press("Enter");
+  assert(!await page.locator("#settings").isVisible());
+  release();
+  await page.getByText("Workbench revision · 12", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#open-commands:focus").waitFor();
+});
+
+test("a deferred Sharing request leaves a newer dialog open", async (t) => {
+  const { page, release } = await holdInitialWorkspace(t);
+  await page.locator("#open-sharing").press("Enter");
+  await page.locator("#open-commands").press("Enter");
+  release();
+  await page.locator('#workspaces[aria-busy="false"]').waitFor();
+  assert(await page.getByRole("dialog", { name: "Command palette" }).isVisible());
+  assert(!await page.locator("#settings").isVisible());
+});
+
+test("Workspace settings waits for the initial workspace before offering Launch presets", async (t) => {
+  const { page, release } = await holdInitialWorkspace(t);
+  const open = page.getByRole("button", { name: "Workspace settings", exact: true });
+  await open.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  assert(!await settings.isVisible());
+  release();
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  await settings.getByRole("button", { name: "Add command", exact: true }).waitFor();
+});
+
 test("saved terminal argument vectors survive browser settings and setup review", async (t) => {
   const assignments = [
     { id: "empty", name: "Empty argument", role: "runner", argv: ["cargo", ""] },
@@ -203,20 +262,87 @@ test("Launch presets retry only the failed preset on a phone", async (t) => {
   assert.deepEqual(writes[1].expected.assignments, assignments);
 });
 
+async function holdSave(t, page, action) {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  await page.route("**/api/v2/actions/" + action, async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  return release;
+}
+
+test("Workspace save distinguishes the submitted name from newer edits", async (t) => {
+  const { page, state } = await start(t);
+  const release = await holdSave(t, page, "settings.update");
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.locator("#settings");
+  const name = settings.getByLabel("Workspace name");
+  await name.fill("Submitted");
+  await name.press("Control+s");
+  await poll(() => state.settings.document.name === "Submitted");
+  await name.fill("Still editing");
+  release();
+  await settings.getByText("Your newer edits are still in this draft.", { exact: false }).waitFor();
+  assert.equal(await name.inputValue(), "Still editing");
+  assert(await name.evaluate((node) => node === document.activeElement));
+  assert.equal(state.settings.document.name, "Submitted");
+  await name.press("Control+s");
+  await settings.getByText("Shared settings saved.", { exact: true }).waitFor();
+  assert.equal(state.settings.document.name, "Still editing");
+});
+
+for (const changed of ["preset", "workspace name"]) {
+  test(`Launch presets preserve newer edits when another viewer saves a ${changed} before refresh`, async (t) => {
+    const assignments = [{ id: "agent", name: "Review", role: "agent", argv: ["cat"] }];
+    const { page, state, calls } = await start(t, { ...userWorkspace, setup: assignments }, (_, state) => {
+      state.settings.document.assignments = assignments;
+      state.launches = 1;
+    });
+    const release = await holdSave(t, page, "setup.save_and_launch");
+    await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+    const settings = page.locator("#settings");
+    await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+    const name = settings.getByLabel("Assignment name", { exact: true });
+    const save = settings.locator("#settings-save");
+    await name.fill("Submitted");
+    await save.click();
+    await poll(() => state.launches === 2);
+    await name.fill("Still editing");
+    state.settings = structuredClone(state.settings);
+    state.settings.revision++;
+    if (changed === "preset") {
+      state.settings.document.assignments[0].name = "Other viewer";
+      state.workspace = { ...state.workspace, setup: state.settings.document.assignments };
+    } else {
+      state.settings.document.name = "Other viewer";
+    }
+    release();
+    const load = settings.locator("#load-settings-current");
+    await load.waitFor();
+    assert.equal(await name.inputValue(), "Still editing");
+    assert(await name.evaluate((node) => node === document.activeElement));
+    assert(await save.isDisabled());
+    assert(await settings.locator("#settings-save-launch").isDisabled());
+    await name.press("Control+s");
+    await load.click();
+    const field = changed === "preset" ? name : settings.locator("#settings-workspace-name");
+    assert.equal(await field.inputValue(), "Other viewer");
+    assert(await save.isEnabled());
+    assert.equal(state.launches, 2);
+    assert(!calls.some(({ request }) => request.action === "settings.update"));
+  });
+}
+
 test("a successful Launch presets save preserves edits typed while saving", async (t) => {
   const assignments = [{ id: "agent", name: "Review", role: "agent", argv: ["cat"] }];
   const { page, state, calls } = await start(t, { ...userWorkspace, setup: assignments }, (_, state) => {
     state.settings.document.assignments = assignments;
     state.launches = 1;
   }, { hasTouch: true });
-  let release;
-  const held = new Promise((resolve) => { release = resolve; });
-  t.after(release);
-  await page.route("**/api/v2/actions/setup.save_and_launch", async (route) => {
-    const response = await route.fetch();
-    await held;
-    await route.fulfill({ response });
-  }, { times: 1 });
+  const release = await holdSave(t, page, "setup.save_and_launch");
   await page.setViewportSize({ width: 320, height: 262 });
   await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
@@ -229,6 +355,9 @@ test("a successful Launch presets save preserves edits typed while saving", asyn
   await poll(() => state.launches === 2);
   await name.fill("Newer edit");
   assert(await name.evaluate((node) => node === document.activeElement));
+  // The daemon can return the same assignment with a different key order.
+  state.settings.document.assignments = state.settings.document.assignments.map(({ argv, id, name, role }) =>
+    ({ argv, id, name, role }));
   release();
   await settings.getByRole("status").getByText(/Shared settings saved/).waitFor();
   assert.equal(await name.inputValue(), "Newer edit");

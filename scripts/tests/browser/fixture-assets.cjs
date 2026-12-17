@@ -17,11 +17,14 @@ const moduleProbes = {
     "setPane", "setWorkspaceRail", "showDialog", "showTerminalRow", "stateFlight", "swapDialog", "terminal", "workspaceId",
   ],
   "/workbench-ui.js": ["byId"],
-  "/workbench-settings.js": ["recordSettings"],
+  "/workbench-settings.js": ["recordSettings", "sharedStates"],
   "/workbench-template-library-ui.js": ["refreshLibrary"],
   "/workbench-workspace-surfaces.js": ["refreshWorkspaceSurface"],
-  "/workbench-split-layout.js": ["renderSplitLayout"],
+  "/workbench-split-layout.js": ["renderSplitLayout", "splitSelections"],
   "/workbench-agent-board.js": ["boardView", "refreshBoard"],
+  "/workbench-agent-plans.js": ["planSelections", "planSelection"],
+  "/workbench-agent-team-requests.js": ["flights", "holdRequest"],
+  "/workbench-journal.js": ["journalReplays", "recapCursors"],
 };
 // workbench.js keeps this state in its session store, not in module-level bindings.
 const sessionProbes = new Set(["activeWorkspace", "daemonEpoch", "eventCursor", "workspaceId"]);

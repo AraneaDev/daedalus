@@ -154,17 +154,19 @@ fn ssh_inventory_and_delete_use_the_reviewed_destination_and_receipt() {
         )
         .unwrap();
         fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
-        let status = Command::new(std::env::current_exe().unwrap())
+        let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", std::thread::current().name().unwrap()])
             .current_dir(&path)
             .env("DAEDALUS_SERVER_FIXTURE", "1")
             .env("PATH", &path)
             .env("XDG_RUNTIME_DIR", path.join("runtime"))
             .env("XDG_STATE_HOME", path.join("state"))
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
-        assert!(root.path().join("args").exists());
+        assert!(
+            output.status.success() && root.path().join("args").exists(),
+            "{output:?}"
+        );
         return;
     }
     let root = std::env::current_dir().unwrap();

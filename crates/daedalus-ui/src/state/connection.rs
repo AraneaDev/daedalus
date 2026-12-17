@@ -116,6 +116,9 @@ impl AppState {
         }
         self.daemon_features.close_group = false;
         self.close_modal.submitting = false;
+        if self.close_modal.team_read.take().is_some() {
+            self.close_modal.team_unavailable = true;
+        }
         self.stop_workspace_modal.close();
         if self.worktree_modal.discovery_pending {
             self.worktree_modal.discovery_pending = false;

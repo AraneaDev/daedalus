@@ -123,7 +123,7 @@ impl LaneFailure {
             } => UiEvent::CloseWorkspaceTeam {
                 workspace_id,
                 ticket,
-                team_running: false,
+                team_running: None,
                 worktrees: Box::new(Err(daedalus_proto::agent_team::TEAM_ACTION_FAILED.into())),
             },
             Self::ActionFeed { token } => UiEvent::ActionFeedPage {

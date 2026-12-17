@@ -7,8 +7,10 @@ import {
   boardActions, boardRegionFocus, boardSetupStep, boardStatus, currentBoardView, isCurrentBoard, leaveAgentBoard,
   openBoardSetup, refreshBoard,
 } from "./workbench-agent-board.js";
+import { byteLimitError } from "./workbench-agent-forms.js";
 import { boardEvents, boardParticipants, member, orchestrator, proposalById, requireBoard } from "./workbench-agent-model.js";
-import { answeringRequest, holdRequest, openFromRequest, requestWaits, teamRequest } from "./workbench-agent-team.js";
+import { openFromRequest } from "./workbench-agent-team.js";
+import { answeringRequest, holdRequest, requestWaits, teamRequest } from "./workbench-agent-team-requests.js";
 import { dialogLabels, goalNotSent, outcomeLine, requestLabels, requestTitle } from "./workbench-agent-team-model.js";
 import { button, byId, element, stableList, storageGet, storageSet } from "./workbench-ui.js";
 
@@ -233,7 +235,7 @@ function renderAttention(view, actions) {
   const list = byId("board-attention-list");
   // A refresh that drops the request being declined closes its reason field.
   let refocus = null;
-  if (view.declineDraft && !requestWaits(view, view.declineDraft.id)) {
+  if (view.declineDraft && !requestWaits(view.state, view.declineDraft.id)) {
     refocus = rowNeighbours(list, requestKey(view, view.declineDraft.id));
     view.declineDraft = null;
   }
@@ -332,7 +334,7 @@ function forgetRequest(view, request) {
 async function answerRequest(view, request, action, fields) {
   const workspace = view.workspace;
   if (!isCurrentBoard(view) || rowAnswers.has(workspace) || answeringRequest(workspace, request) ||
-      !requestWaits(view, request)) return;
+      !requestWaits(view.state, request)) return;
   rowAnswers.set(workspace, request);
   const release = holdRequest(workspace, request);
   let failure = null;
@@ -365,22 +367,26 @@ async function answerRequest(view, request, action, fields) {
 
 // Decline asks for an optional reason on the row.
 function openDecline(view, request) {
-  if (!isCurrentBoard(view) || answeringRequest(view.workspace, request) || !requestWaits(view, request)) return;
+  if (!isCurrentBoard(view) || answeringRequest(view.workspace, request) || !requestWaits(view.state, request)) return;
   view.declineDraft = { id: request, reason: "" };
   renderAttention(view, boardActions);
   rowOf(byId("board-attention-list"), requestKey(view, request))?.querySelector("input")?.focus();
 }
 
+const declineError = (reason) => byteLimitError("Reason", reason.trim(), 512);
+
 function sendDecline(view) {
   const draft = view.declineDraft;
   if (!draft || !isCurrentBoard(view) || rowAnswers.has(view.workspace) || answeringRequest(view.workspace, draft.id)) return;
-  if (!requestWaits(view, draft.id)) {
+  if (!requestWaits(view.state, draft.id)) {
     view.declineDraft = null;
     renderAttention(view, boardActions);
     boardRegionFocus().focus({ preventScroll: true });
     return;
   }
-  void answerRequest(view, draft.id, "agent.request.decline", { reason: draft.reason.trim() || null });
+  const reason = draft.reason.trim();
+  if (declineError(reason)) return;
+  void answerRequest(view, draft.id, "agent.request.decline", { reason: reason || null });
 }
 
 // Puts the row back, with focus on its Decline.
@@ -406,13 +412,21 @@ function declineRow(view, item, index) {
   reason.id = "board-attention-reason-" + index;
   const field = element("input");
   field.type = "text";
-  field.maxLength = 2048;
   field.value = view.declineDraft.reason;
   field.placeholder = requestLabels.decline_reason;
   field.setAttribute("aria-label", requestLabels.decline_reason);
-  field.setAttribute("aria-describedby", title.id + " " + reason.id);
+  const error = element("p");
+  error.id = "board-decline-error";
+  error.setAttribute("role", "status");
+  const checkReason = () => {
+    error.textContent = declineError(field.value) ?? "";
+    field.setAttribute("aria-invalid", String(Boolean(error.textContent)));
+  };
+  checkReason();
+  field.setAttribute("aria-describedby", title.id + " " + reason.id + " " + error.id);
   field.dataset.focusKey = "decline-reason";
   field.addEventListener("input", () => {
+    checkReason();
     if (view.declineDraft?.id === item.requestId) view.declineDraft.reason = field.value;
   });
   field.addEventListener("keydown", (event) => {
@@ -435,7 +449,7 @@ function declineRow(view, item, index) {
   const controls = element("div");
   controls.className = "controls board-decline";
   controls.append(field, send, cancel);
-  row.append(textBlock(title, reason), controls);
+  row.append(textBlock(title, reason, error), controls);
   return row;
 }
 

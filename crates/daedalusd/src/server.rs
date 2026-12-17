@@ -20,7 +20,6 @@ mod workbench;
 
 use crate::agent_token::AgentKey;
 use action_auth::Credentials;
-pub(crate) use connection::constant_time_eq;
 use connection::handle_client;
 use dispatch::dispatch_request;
 use task_exit::{Phase, TaskKind, join_worker, report_task_exit};
@@ -471,7 +470,7 @@ mod tests {
     #[cfg(unix)]
     use crate::supervisor::IsolationMode;
     use action_auth::Grant;
-    use connection::agent_scope_allows;
+    use action_auth::agent_scope_allows;
     #[cfg(unix)]
     use daedalus_proto::PaneId;
     use daedalus_proto::actions::ActionOrigin;
@@ -927,6 +926,7 @@ mod tests {
             action(ActionRequest::TeamWorktreeRemove {
                 workspace_id: own,
                 path: "/tmp/worktree".into(),
+                reviewed_worktree: None,
                 confirmed_changes: Vec::new(),
                 close_agent: false,
                 delete_branch: false,
@@ -1060,6 +1060,7 @@ mod tests {
                     remove_worktree,
                     force_remove_worktree: false,
                     remove_clean_team_worktrees: false,
+                    reviewed_team_worktrees: None,
                 },
             }));
             assert_eq!(must_finish_during_shutdown(&legacy), drain);
@@ -1075,6 +1076,7 @@ mod tests {
                 remove_worktree: false,
                 force_remove_worktree: false,
                 remove_clean_team_worktrees: true,
+                reviewed_team_worktrees: None,
             },
         }));
         assert!(must_finish_during_shutdown(&typed));
@@ -1204,15 +1206,5 @@ mod tests {
             & 0o777;
         assert_eq!(mode2, 0o700);
         drop(srv2);
-    }
-
-    #[test]
-    fn constant_time_eq_checks_bytes_and_lengths() {
-        assert!(constant_time_eq(b"", b""));
-        assert!(constant_time_eq(b"secret-token-123", b"secret-token-123"));
-        assert!(!constant_time_eq(b"secret-token-123", b"secret-token-124"));
-        assert!(!constant_time_eq(b"secret", b"secret-longer"));
-        assert!(!constant_time_eq(b"secret-longer", b"secret"));
-        assert!(!constant_time_eq(b"", b"nonempty"));
     }
 }

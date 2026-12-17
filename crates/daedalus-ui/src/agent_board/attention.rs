@@ -7,10 +7,10 @@ use super::{
 use crate::state::AppState;
 use daedalus_proto::AgentState;
 use daedalus_proto::agent_bus::{Board, EventKind, Outcome, PERSON};
-use daedalus_proto::agent_plan::{PlanStatus, TaskAccess, TaskStatus};
+use daedalus_proto::agent_plan::{PlanStatus, TaskStatus};
 use daedalus_proto::agent_team;
 use daedalus_proto::board_copy;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 struct Item {
@@ -384,7 +384,6 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
         );
     }
 
-    let mut covered_holds = HashSet::new();
     if let Some(plan) = active.filter(|plan| plan.status == PlanStatus::Running) {
         for task in &plan.tasks {
             let interrupted = match task.status {
@@ -395,16 +394,8 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
             let Some(attempt) = task.attempts.last() else {
                 continue;
             };
-            let hold = task.spec.access == TaskAccess::Write
-                && plan_board.is_some_and(|board| {
-                    board
-                        .write_holds
-                        .iter()
-                        .any(|hold| hold.pane == attempt.pane)
-                });
-            if hold {
-                covered_holds.insert(attempt.pane);
-            }
+            let hold =
+                plan_board.is_some_and(|board| plan_queries::recovery_hold(board, task).is_some());
             add(
                 Target::Recovery(plan.id, task.spec.id.clone(), attempt.id),
                 task.spec.goal.clone(),
@@ -438,9 +429,7 @@ fn items(panel: &AgentBoard, board: &Board) -> Vec<Item> {
     }
 
     if let Some(plan_board) = plan_board {
-        for hold in plan_queries::cancelled_writer_holds(plan_board)
-            .filter(|hold| !covered_holds.contains(&hold.pane))
-        {
+        for hold in plan_queries::cancelled_writer_holds(plan_board) {
             let terminal = plan_board
                 .participants
                 .iter()
