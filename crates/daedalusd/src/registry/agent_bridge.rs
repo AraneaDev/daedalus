@@ -67,8 +67,8 @@ impl Registry {
             if let Some(feed) = &feed {
                 note(nudges, id, feed);
             }
-            if let Some(name) = &reader {
-                nudges.inbox_read(id, name);
+            if let (Some(name), Reply::Inbox { messages, .. }) = (&reader, &reply) {
+                nudges.inbox_read(id, name, messages.cursor);
             }
             if let (
                 Some((pane, generation)),

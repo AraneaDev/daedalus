@@ -370,6 +370,7 @@ impl Registry {
             }
         } else {
             let workspace = self.workspaces.write().await.remove(&workspace_id);
+            self.with_nudges(|nudges| nudges.forget(workspace_id));
             if let Some(workspace) = workspace {
                 workspace.widget_commands.close();
                 let store = self.workbench_store.clone();

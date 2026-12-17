@@ -121,6 +121,7 @@ struct CommitPublication {
     panes: Arc<RwLock<HashMap<daedalus_proto::PaneId, super::PaneHandle>>>,
     workbench_store: WorkbenchStore,
     agent_bus: crate::agent_bus::Store,
+    agent_nudges: Arc<std::sync::Mutex<crate::agent_nudge::Nudges>>,
     project_setups: Arc<RwLock<ProjectSetupState>>,
     recent_projects: Arc<RwLock<Vec<PersistedRecentProject>>>,
     retired_compose_projects: Arc<RwLock<BTreeSet<String>>>,
@@ -146,6 +147,7 @@ impl CommitPublication {
             panes,
             workbench_store,
             agent_bus,
+            agent_nudges,
             project_setups,
             recent_projects,
             retired_compose_projects,
@@ -199,6 +201,10 @@ impl CommitPublication {
             if let Some(record) = workspaces.remove(&id) {
                 record.widget_commands.close();
             }
+            agent_nudges
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .forget(id);
             project_setups.blocking_write().forget_workspace(id);
         }
         *recent_projects.blocking_write() = recent;
@@ -313,6 +319,7 @@ impl Registry {
             panes: self.panes.clone(),
             workbench_store: self.workbench_store.clone(),
             agent_bus: self.agent_bus.clone(),
+            agent_nudges: Arc::clone(&self.agent_nudges),
             project_setups: Arc::clone(&self.project_setups),
             recent_projects: Arc::clone(&self.recent_projects),
             retired_compose_projects: Arc::clone(&self.retired_compose_projects),

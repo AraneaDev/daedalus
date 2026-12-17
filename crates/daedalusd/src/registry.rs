@@ -244,7 +244,7 @@ pub struct Registry {
     start_pause: std::sync::Mutex<Option<StartPause>>,
     helpers: std::sync::Mutex<helpers::Helpers>,
     /// What the nudger still has to type into agent panes.
-    agent_nudges: std::sync::Mutex<crate::agent_nudge::Nudges>,
+    agent_nudges: Arc<std::sync::Mutex<crate::agent_nudge::Nudges>>,
     workbench_store: WorkbenchStore,
     runner_completions: Arc<crate::pane_actor::RunnerCompletions>,
     persist_lock: Arc<Mutex<persistence::PersistenceWriteState>>,
