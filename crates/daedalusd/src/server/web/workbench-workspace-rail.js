@@ -1,4 +1,4 @@
-import { workspaceTitle } from "./workbench-terminal-tasks.js";
+import { workspaceTitle } from "./workbench-terminal-titles.js";
 import { displayLabel } from "./workbench-labels.js";
 import { button, byId, element, on, reorderControls, storageGet, storageSet } from "./workbench-ui.js";
 import {
