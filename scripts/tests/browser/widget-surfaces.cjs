@@ -973,6 +973,17 @@ test("Preferences keeps labels and controls aligned at phone and desktop widths"
   assert.equal(await settings.locator("#preference-font-value").inputValue(), "32");
   await font.press("ArrowLeft");
   assert.equal(await settings.locator("#preference-font-value").inputValue(), "31.5");
+  const fieldFocused = (input) => document.activeElement === input &&
+    getComputedStyle(input).outlineStyle === "solid";
+  assert(await font.evaluate(fieldFocused));
+  await font.press("Tab");
+  assert(await settings.locator("#preference-font-value").evaluate(fieldFocused));
+  for (const summary of await settings.locator("#settings-preference-fields > details > summary").all()) {
+    assert(await summary.evaluate((node) => getComputedStyle(node).cursor === "pointer"));
+    await summary.press("Enter");
+    assert(await summary.evaluate((node) => node.parentElement.open));
+    await summary.press("Enter");
+  }
   await page.reload();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
   await settings.getByRole("button", { name: "Preferences", exact: true }).click();

@@ -38,13 +38,13 @@ struct LabelStyle {
 
 fn label_style(item: &Item, theme: &Theme, s: f32) -> LabelStyle {
     let (font, fg, bold) = match item.appearance {
-        Appearance::Title => (18., theme.text_primary, false),
-        Appearance::EditorTitle => (16., theme.text_primary, false),
+        Appearance::Title => (18., theme.text_primary, true),
+        Appearance::EditorTitle => (16., theme.text_primary, true),
         Appearance::Section | Appearance::AttentionTitle => (14., theme.text_primary, false),
         Appearance::Context => (BOARD_CONTEXT_FONT_SIZE, theme.text_primary, false),
-        Appearance::ColumnHeading => (13., theme.text_muted, true),
+        Appearance::ColumnHeading => (13., theme.text_primary, true),
         Appearance::LastLine => (12., theme.text_muted, false),
-        Appearance::DrawerTitle => (16., theme.text_primary, false),
+        Appearance::DrawerTitle => (16., theme.text_primary, true),
         Appearance::Mono => (12., theme.text_primary, false),
         Appearance::TableHeading => (12., theme.text_muted, true),
         Appearance::StatePill(tone) => (11., tone_color(theme, tone), false),
@@ -251,7 +251,8 @@ impl TextRenderer {
     fn board_label(&mut self, item: &Item, state: &AppState, theme: &Theme, board_width: f32) {
         if matches!(
             item.appearance,
-            Appearance::AttentionSurface
+            Appearance::Card
+                | Appearance::AttentionSurface
                 | Appearance::AgentCard { .. }
                 | Appearance::ResultCard { .. }
                 | Appearance::ColumnBreak

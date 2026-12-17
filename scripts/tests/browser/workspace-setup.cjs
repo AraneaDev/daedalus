@@ -41,6 +41,30 @@ test("empty workbench keeps creation and connection recovery reachable with a co
   await page.getByRole("dialog", { name: "Workspace actions" }).waitFor();
 });
 
+test("empty workspaces keep primary actions in the pane with the rail open", async (t) => {
+  const { page, state } = await start(t, null);
+  const empty = page.locator("#empty-state");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator("#workspace-rail").waitFor();
+  const create = empty.getByRole("button", { name: "Create workspace" });
+  await create.waitFor();
+  assert(await empty.evaluate((node) => {
+    const pane = node.getBoundingClientRect();
+    const heading = node.querySelector("h2").getBoundingClientRect();
+    const action = node.querySelector("button:not([hidden])").getBoundingClientRect();
+    return Math.abs(heading.left + heading.right - pane.left - pane.right) < 2 &&
+      Math.abs(heading.top + action.bottom - pane.top - pane.bottom) < 2;
+  }));
+  await create.press("Enter");
+  await page.getByRole("dialog", { name: "New workspace" }).waitFor();
+  await page.keyboard.press("Escape");
+  state.workspace = { ...userWorkspace, panes: [] };
+  await page.evaluate(() => refreshWorkspace(true));
+  await empty.getByRole("button", { name: "Open launch options" }).waitFor();
+  await empty.getByRole("button", { name: "Recovery" }).waitFor();
+  assert(await empty.locator("#empty-hint").isVisible());
+});
+
 test("command search leaves composing keys to the input method", async (t) => {
   const { page } = await start(t);
   await page.getByRole("button", { name: "Search commands", exact: true }).press("Enter");

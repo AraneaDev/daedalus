@@ -1,4 +1,5 @@
-const { dirname, join, resolve } = require("node:path");
+const { writeFile } = require("node:fs/promises");
+const { basename, dirname, join, resolve } = require("node:path");
 const { browser } = require("../data/docs-screenshots.json");
 const desktop = { width: 2560, height: 1440 };
 
@@ -30,13 +31,22 @@ async function captureScreenshot(page, target, options, theme = "dark") {
     storedTheme: localStorage.getItem("daedalus.theme"),
     selection: control.value,
   }));
+  // Render the board wide enough for all three columns. Dialogs need less space.
+  const scale = basename(options.path).startsWith("browser-agent-board-") ? 1.6 : 2;
+  const viewport = { width: desktop.width / scale, height: desktop.height / scale };
+  const session = await page.context().newCDPSession(page);
   try {
     await themeControl.evaluate(setThemePreference, { theme });
     await page.locator(`html[data-theme="${theme}"]`).waitFor({ state: "attached" });
-    await page.setViewportSize(desktop);
+    await page.setViewportSize(viewport);
+    await session.send("Emulation.setDeviceMetricsOverride", {
+      ...viewport, deviceScaleFactor: scale, mobile: false,
+    });
     await page.evaluate(() => new Promise((ready) => requestAnimationFrame(() => requestAnimationFrame(ready))));
-    await page.screenshot({ path: options.path });
+    const { data } = await session.send("Page.captureScreenshot", { format: "png" });
+    await writeFile(options.path, data, "base64");
   } finally {
+    await session.detach();
     await themeControl.evaluate(setThemePreference, {
       ...previousTheme,
       theme: previousTheme.storedTheme || "system",

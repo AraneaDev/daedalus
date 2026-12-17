@@ -31,3 +31,4 @@ require("./browser/workspace-terminal-actions.cjs");
 require("./browser/widget-persistence.cjs");
 require("./browser/compact-workbench.cjs");
 require("./browser/automation.cjs");
+require("./browser/review-workflow.cjs");

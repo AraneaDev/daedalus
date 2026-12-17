@@ -116,7 +116,11 @@ test("a changed daemon discards an in-flight automation reply without replaying 
 test("saved automation previews automatic submission and persists disable", async (t) => {
   const { page, requests, errors } = await open(t, true);
   assert.equal(requests[0].request.action, "automation.saved");
-  await page.check("#automation-save");
+  await page.locator("#automation-target").focus();
+  await page.keyboard.press("Tab");
+  assert(await page.locator("#automation-save").evaluate((node) =>
+    node.matches(":focus-visible") && getComputedStyle(node.closest("label")).textDecorationLine === "underline"));
+  await page.keyboard.press("Space");
   await page.getByText(/Automatically submit.*idle codex/).waitFor();
   page.once("dialog", (dialog) => dialog.dismiss());
   await page.getByRole("button", { name: "Enable rule" }).click();

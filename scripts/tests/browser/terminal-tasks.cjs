@@ -137,6 +137,11 @@ test("compact tasks keep parked jobs separate and preserve dormant IDs when rest
   await page.setViewportSize({ width: 320, height: 720 });
   await page.locator("#empty-state").getByText("No visible terminals").waitFor();
   assert(!calls.some(({ request }) => ["terminal.snapshot", "terminal.updates", "terminal.resize"].includes(request.action)));
+  const organizeEmpty = page.getByRole("button", { name: "Organize terminals", exact: true });
+  await organizeEmpty.press("Enter");
+  await page.locator("#terminal-organizer").waitFor();
+  await page.keyboard.press("Escape");
+  assert(await organizeEmpty.evaluate((button) => document.activeElement === button));
   await page.locator("#task-tabs").getByText("Review").click();
   await organize(page);
   await select(page, fixture.pane);

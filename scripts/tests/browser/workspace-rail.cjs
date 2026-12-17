@@ -3,6 +3,33 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { poll, spawnedPane, start, userWorkspace, uuid } = require("./fixture.cjs");
 
+test("desktop workspace tools show labels and stay reachable when the rail scrolls", async (t) => {
+  const { page, state } = await start(t, userWorkspace, (page) => page.setViewportSize({ width: 900, height: 720 }),
+    { ignoreDefaultArgs: ["--hide-scrollbars"] });
+  const rail = page.locator("#workspace-rail");
+  await rail.locator("#add-terminal").waitFor();
+  const tools = rail.getByRole("group", { name: "Workspace tools" });
+  const refresh = tools.getByRole("button", { name: "Refresh" });
+  assert.deepEqual(await tools.locator("button").allInnerTexts(), ["Add terminal", "Activity", "Refresh"]);
+  assert.equal(await rail.locator("#open-sharing").innerText(), "Sharing");
+  assert(await page.locator("#workspace-branch").evaluate((node) =>
+    getComputedStyle(node, "::before").maskImage.includes("/workbench-icons/branch.svg")));
+  assert(await tools.evaluate((node) => {
+    const buttons = [...node.querySelectorAll("button")];
+    return node.getBoundingClientRect().bottom === node.parentElement.getBoundingClientRect().bottom &&
+      buttons.every((button) => button.offsetTop === buttons[0].offsetTop && button.scrollWidth <= button.clientWidth);
+  }));
+  state.workspaces = [userWorkspace, ...Array.from({ length: 12 }, (_, i) =>
+    ({ ...userWorkspace, id: crypto.randomUUID(), name: "Project " + i, panes: [] }))];
+  await page.evaluate(() => refreshWorkspace(true));
+  assert(await rail.evaluate((node) => node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth));
+  await tools.getByRole("button", { name: "Activity" }).focus();
+  await page.keyboard.press("Tab");
+  assert(await refresh.evaluate((node) => node === document.activeElement && node.matches(":focus-visible") &&
+    getComputedStyle(node).boxShadow.includes("0px -2px") &&
+    node.getBoundingClientRect().bottom <= document.getElementById("workspace-rail").getBoundingClientRect().bottom));
+});
+
 test("duplicate rail cards show their distinct locations and keep restored focus in view", async (t) => {
   const branch = "feature-" + "long".repeat(26);
   const primary = { ...userWorkspace, name: "API", root_dir: "/fixture/frontend/api", git_branch: branch,

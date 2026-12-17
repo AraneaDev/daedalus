@@ -242,18 +242,16 @@ fn paint_panes(
                 *background += (text - *background) * 0.08;
             }
             quads.push(QuadInstance::new(surface, Rgba(fill)).rounded(5.0 * s, 0.0, 0.0));
-            if state.zoomed() {
-                quads.push(
-                    QuadInstance::from_xywh(
-                        surface.x + 3.0 * s,
-                        tab.bottom() - 2.0 * s,
-                        (surface.width - 6.0 * s).max(0.0),
-                        2.0 * s,
-                        theme.border_focused,
-                    )
-                    .rounded(s, 0.0, 0.0),
-                );
-            }
+            quads.push(
+                QuadInstance::from_xywh(
+                    surface.x + 3.0 * s,
+                    tab.bottom() - 2.0 * s,
+                    (surface.width - 6.0 * s).max(0.0),
+                    2.0 * s,
+                    theme.border_focused,
+                )
+                .rounded(s, 0.0, 0.0),
+            );
         }
     }
 
@@ -556,7 +554,7 @@ fn paint_board_item(
             } else {
                 theme.bg_header
             },
-            theme.text_muted.with_alpha(0.0),
+            theme.border_unfocused,
         ),
         Appearance::Primary => (
             theme.border_focused.with_alpha(0.10),
@@ -589,6 +587,15 @@ fn paint_board_item(
         _ => return,
     };
     push_control(quads, item.rect, fill, stroke, border_w, 6. * s);
+    if item.appearance == Appearance::AttentionSurface {
+        quads.push(QuadInstance::from_xywh(
+            item.rect.x,
+            item.rect.y + 6. * s,
+            (3. * s).min(item.rect.width),
+            (item.rect.height - 12. * s).max(0.),
+            theme.status_busy,
+        ));
+    }
     if focused {
         push_board_focus_ring(quads, item.rect, theme, s);
     }
@@ -634,6 +641,20 @@ fn paint_top_overlays(
     }
 }
 
+fn paint_selected_row(quads: &mut Vec<QuadInstance>, rect: Rect, theme: &Theme, s: f32) {
+    quads.push(QuadInstance::new(rect, super::selection_background(theme)).rounded(4. * s, 0., 0.));
+    quads.push(
+        QuadInstance::from_xywh(
+            rect.x,
+            rect.y + s,
+            2. * s,
+            (rect.height - 2. * s).max(0.),
+            theme.border_focused,
+        )
+        .rounded(s, 0., 0.),
+    );
+}
+
 pub(super) fn collect_sidebar_quads(
     quads: &mut Vec<QuadInstance>,
     state: &AppState,
@@ -658,24 +679,15 @@ pub(super) fn collect_sidebar_quads(
         let ws = &state.workspaces[idx];
         let row_rect = card.rect;
         let is_active = state.active_workspace_id == Some(ws.id);
-        if is_active || card.needs_reply {
-            let fill = if !is_active {
-                theme.status_busy.with_alpha(0.05)
-            } else {
-                super::selection_background(theme)
-            };
-            quads.push(QuadInstance::new(row_rect, fill).rounded(4.0 * s, 0.0, 0.));
-        }
         if is_active {
+            paint_selected_row(quads, row_rect, theme, s);
+        } else if card.needs_reply {
             quads.push(
-                QuadInstance::from_xywh(
-                    row_rect.x,
-                    row_rect.y + 1.0 * s,
-                    2.0 * s,
-                    (row_rect.height - 2.0 * s).max(0.0),
-                    theme.border_focused,
-                )
-                .rounded(s, 0.0, 0.0),
+                QuadInstance::new(row_rect, theme.status_busy.with_alpha(0.05)).rounded(
+                    4.0 * s,
+                    0.0,
+                    0.,
+                ),
             );
         }
 
@@ -699,12 +711,32 @@ pub(super) fn collect_sidebar_quads(
             }
         }
     }
+    use crate::sidebar_content::SidebarRow;
+    let focused = state
+        .focused_pane_id()
+        .filter(|_| !state.image_preview_selected() && !state.agent_board_visible());
     let rows = &cards.list.rows;
     for (row, rect) in rows[cards.list.visible.clone()]
         .iter()
         .zip(&cards.list.rects)
     {
-        if matches!(row, crate::sidebar_content::SidebarRow::Disclosure(..)) {
+        if let SidebarRow::Agent(target, ..) = row {
+            if Some(target.pane) == focused {
+                paint_selected_row(quads, *rect, theme, s);
+            }
+            let size = 6. * s;
+            let center = rect.y + super::text::CHROME_SUB_LINE_HEIGHT_LOGICAL * s * 0.5;
+            quads.push(
+                QuadInstance::from_xywh(
+                    rect.x + 9. * s,
+                    center - size * 0.5,
+                    size,
+                    size,
+                    super::badges::inbox_status_color(target.status, theme),
+                )
+                .rounded(size * 0.5, 0., 0.),
+            );
+        } else if matches!(row, SidebarRow::Disclosure(..)) {
             quads.push(QuadInstance::from_xywh(
                 rect.x,
                 rect.y,
@@ -719,7 +751,7 @@ pub(super) fn collect_sidebar_quads(
         paint_scrollbar(quads, track, thumb, theme, s);
     }
     if let Some(workspace) = state.active_workspace()
-        && !rows.contains(&crate::sidebar_content::SidebarRow::RailActions)
+        && !rows.contains(&SidebarRow::RailActions)
     {
         let sections = sidebar::SidebarSections::new(
             workspace,
@@ -741,4 +773,79 @@ pub(super) fn collect_sidebar_quads(
         }
     }
     card_quads
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::tests::make_state_with_agent_row;
+    use crate::sidebar_content::SidebarContent;
+    use daedalus_proto::{AgentState, PaneId};
+
+    #[test]
+    fn agent_rail_distinguishes_focus_from_attention() {
+        let (mut state, mut layout) = make_state_with_agent_row();
+        let focused = state.focused_pane_id().unwrap();
+        let summary = &mut state.panes.get_mut(&focused).unwrap().summary;
+        summary.agent_state = Some(AgentState::Idle);
+        let mut waiting = summary.clone();
+        waiting.id = PaneId::new();
+        waiting.agent_state = Some(AgentState::WaitingForApproval);
+        state.register_pane_preserving_tab(waiting);
+        layout.sidebar_content =
+            Some(SidebarContent::for_workbench(&state, layout.sidebar.unwrap(), 1., vec![]).into());
+        let targets = layout.agent_rail_targets();
+        assert_eq!(targets.len(), 2);
+        for theme in [
+            Theme::dark(),
+            Theme::from_preset(crate::theme::ThemeName::DaedalusLight),
+        ] {
+            let (quads, _) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
+            for (row, target, _) in &targets {
+                let active = target.pane == focused;
+                let status = if active {
+                    theme.status_ok
+                } else {
+                    theme.status_busy
+                };
+                assert!(
+                    quads
+                        .iter()
+                        .any(|q| q.rect == [row.x + 9., row.y + 5., 6., 6.]
+                            && q.color == status.to_array())
+                );
+                assert_eq!(
+                    quads
+                        .iter()
+                        .any(|q| q.rect == [row.x, row.y + 1., 2., row.height - 2.]
+                            && q.color == theme.border_focused.to_array()),
+                    active
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn split_tabs_underline_only_the_focused_terminal() {
+        let (state, mut layout) = make_state_with_agent_row();
+        assert!(!state.zoomed());
+        let pane = layout
+            .panes
+            .iter_mut()
+            .find(|p| p.role == state.focused_role)
+            .unwrap();
+        pane.has_split_tabs = true;
+        let tabs = crate::layout::session_tabs(pane, 1.);
+        let theme = Theme::dark();
+        let (quads, _) = collect_quads(&state, &layout, &theme, 1200., 800., 1., (8., 19.));
+        for (role, tab) in tabs {
+            assert_eq!(
+                quads.iter().any(
+                    |q| q.rect == [tab.x + 4., tab.bottom() - 2., tab.width - 8., 2.]
+                        && q.color == theme.border_focused.to_array()
+                ),
+                role == state.focused_role
+            );
+        }
+    }
 }

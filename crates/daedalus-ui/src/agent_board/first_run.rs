@@ -59,7 +59,7 @@ pub(super) fn first_run_rows(state: &AppState, fits: impl Fn(&str, &str) -> bool
         rows.push(vec![label("", Appearance::LabelSized), start]);
     }
     for step in 2..=FIRST_RUN_STEPS.len() {
-        rows.push(vec![label(first_run_step(step), Appearance::Muted)]);
+        rows.push(vec![label(first_run_step(step), Appearance::Explanation)]);
     }
     rows.push(vec![label(FIRST_RUN_ALREADY, Appearance::Section)]);
     let open = state

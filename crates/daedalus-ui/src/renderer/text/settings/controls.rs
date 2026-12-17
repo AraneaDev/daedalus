@@ -131,6 +131,18 @@ impl TextRenderer {
             deferred.output_actions.push((c, r, WorkbenchIcon::Close));
             return;
         }
+        if let Some(title) = c.settings_scope_heading() {
+            let mut heading = self.settings_line_spec(
+                cx.scale,
+                title,
+                r,
+                CHROME_SUB_FONT_SIZE_LOGICAL,
+                cx.theme.text_muted,
+            );
+            heading.bold = true;
+            self.push_modal_line(heading);
+            return;
+        }
         if let Some(checked) = dialog.checkbox_checked(c) {
             self.render_checkbox(cx, c, r, checked);
             return;
@@ -474,6 +486,7 @@ impl TextRenderer {
         let placeholder = c.field_placeholder();
         let code = placeholder.is_some() || c == Control::CustomArguments;
         let visible_caption = match c {
+            Control::PreferenceFont => "Terminal font size (px)",
             Control::CustomPaneWidgetPreset(_) => "Custom preset",
             Control::ServiceLabel | Control::RunnerLabel => "Label",
             _ => &caption,
