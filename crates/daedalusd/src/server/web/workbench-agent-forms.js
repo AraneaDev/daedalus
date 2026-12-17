@@ -1,12 +1,13 @@
 import { fillSelect } from "./workbench-agent-picker.js";
 import { requireBoard } from "./workbench-agent-model.js";
-import { byId, labeledArea, labeledInput, selectOptions, valueOf } from "./workbench-ui.js";
+import { byId, labeledArea, labeledInput, selectOptions } from "./workbench-ui.js";
 
 // Required fields shared by the Agent Board operation and plan forms.
 function requiredText(parent, id, label, maximum, value = "", rows = 3) {
   const input = labeledArea(parent, id, label, value, rows);
   input.required = true;
-  input.maxLength = maximum;
+  // HTML maxlength silently drops pasted text and counts UTF-16 units.
+  input.dataset.maxBytes = maximum;
   return input;
 }
 function requiredSelect(parent, id, label, options, preferred) {
@@ -24,10 +25,16 @@ function updateRequiredOptions(id, options, placeholder) {
   }
   fillSelect(control, choices, prior);
 }
+function byteLimitError(label, value, maximum) {
+  return new TextEncoder().encode(value).length > maximum ? label + " must be at most " + maximum + " UTF-8 bytes." : null;
+}
 function readNonEmpty(id, message) {
-  const value = valueOf(id).trim();
+  const input = byId(id);
+  const value = input.value.trim();
   requireBoard(value, message);
+  const error = byteLimitError(input.labels[0].textContent, value, Number(input.dataset.maxBytes));
+  requireBoard(!error, error);
   return value;
 }
 
-export { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions };
+export { byteLimitError, readNonEmpty, requiredSelect, requiredText, updateRequiredOptions };

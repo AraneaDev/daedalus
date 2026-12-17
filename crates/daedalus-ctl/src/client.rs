@@ -104,6 +104,10 @@ impl DaemonClient {
     }
 
     pub(crate) fn local_graphics_import(&self) -> bool {
+        self.shares_local_filesystem()
+    }
+
+    pub(crate) fn shares_local_filesystem(&self) -> bool {
         matches!(self.connection_kind, ConnectionKind::Local)
             && !matches!(self.stream, IpcStream::Tcp(_) | IpcStream::Process(_))
     }

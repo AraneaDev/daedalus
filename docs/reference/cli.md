@@ -86,6 +86,12 @@ Group close stops terminals and teams and forgets the workspace registrations. G
 branches, checkout directories, uncommitted changes and Compose services are kept.
 You cannot combine `--group` with `--compose-down`, `--remove-worktree` or `--force`.
 
+When closing a single workspace with `--remove-worktree`, save any detached commits
+that have no branch first. Run `git branch saved-work HEAD` in the checkout, choosing
+an unused name. The `--force` flag only authorizes discarding local file changes.
+The daemon checks the checkout identity before removal. If an older workspace has no
+recorded identity, close it while keeping the checkout, then reopen it to register it.
+
 ## Shell completions
 
 Generate completions locally with `daedalus-ctl completions <shell>`. This works
@@ -165,7 +171,7 @@ daedalus-ctl agent team remove-clean
 | `start-request ID` | Start the agent a request asks for. |
 | `decline-request ID [--reason TEXT]` | Decline a request. The lead gets a message with your reason. |
 | `worktrees` | List the worktrees the team left behind, with branch, agent, uncommitted changes and commits ahead of the base branch. |
-| `remove-worktree PATH [--confirm-changes] [--close-agent] [--delete-branch] [--confirm-unmerged]` | Remove one team worktree. `PATH` may be relative or end in a slash; it has to name a worktree `worktrees` lists. Ignored files in it, such as `.env` or build output, are deleted with it. See the [removal rules](agent-board.md#team-worktrees). |
+| `remove-worktree PATH [--confirm-changes] [--close-agent] [--delete-branch] [--confirm-unmerged]` | Remove one team worktree. `PATH` must match the listed path exactly over SSH or TCP. Local paths may be relative or end in a slash; it has to name a worktree `worktrees` lists. Ignored files in it, such as `.env` or build output, are deleted with it. See the [removal rules](agent-board.md#team-worktrees). |
 | `remove-clean` | Remove every team worktree whose agent is off the board and that has no uncommitted changes and no commits beyond its base. Branches stay. |
 | `shapes` | List the built-in shapes (`Solo`, `Lead + 2 builders`, `Build + review`) and your saved ones. |
 | `save-shape --file PATH` | Save a shape from a JSON file. |

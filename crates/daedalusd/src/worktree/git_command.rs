@@ -12,6 +12,8 @@ pub(super) const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) struct GitOutput {
     pub(crate) status: ExitStatus,
     pub(crate) stdout: String,
+    /// Replaced bytes are acceptable in diagnostics but cannot identify paths for removal.
+    pub(crate) stdout_was_lossy: bool,
     pub(crate) stderr: String,
 }
 
@@ -25,6 +27,28 @@ pub(super) fn run_git_with_timeout_for(
     timeout: Duration,
 ) -> Result<GitOutput, String> {
     let mut command = crate::background_command("git");
+    // A daemon launched from a Git hook can inherit another checkout's
+    // repository and index even with -C. Match git rev-parse --local-env-vars
+    // while keeping user and system config, authentication and transport.
+    for name in [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_INDEX_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        command.env_remove(name);
+    }
     command
         .arg("-C")
         .arg(repo_dir)
@@ -79,9 +103,14 @@ async fn capture_git_output(mut command: Command, timeout: Duration) -> Result<G
     let error = match tokio::time::timeout(timeout, execution).await {
         Ok(Ok(status)) => {
             tree.complete();
+            let (stdout, stdout_was_lossy) = match String::from_utf8(stdout_bytes) {
+                Ok(text) => (text, false),
+                Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
+            };
             return Ok(GitOutput {
                 status,
-                stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+                stdout,
+                stdout_was_lossy,
                 stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
             });
         }
@@ -96,6 +125,56 @@ async fn capture_git_output(mut command: Command, timeout: Duration) -> Result<G
     // unbounded wait. The pipe reads are already canceled.
     let _ = tokio::time::timeout(Duration::from_millis(100), child.wait()).await;
     Err(error)
+}
+
+#[cfg(test)]
+#[test]
+fn ignores_inherited_repository_environment() {
+    const CHECKOUT: &str = "DAEDALUS_TEST_DETACHED_CHECKOUT";
+    if let Some(path) = std::env::var_os(CHECKOUT) {
+        let result = run_git_with_timeout(
+            Path::new(&path),
+            &["rev-parse", "--abbrev-ref", "HEAD"].map(OsStr::new),
+        )
+        .unwrap();
+        assert!(result.status.success(), "{}", result.stderr);
+        assert_eq!(result.stdout.trim(), "HEAD");
+        let files = run_git_with_timeout(Path::new(&path), &[OsStr::new("ls-files")]).unwrap();
+        assert!(files.status.success(), "{}", files.stderr);
+        assert_eq!(files.stdout.trim(), "README.md");
+        std::fs::write(Path::new(&path).join("checked"), "").unwrap();
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let repo = crate::worktree::tests::init_temp_repo(root.path(), "repo");
+    let checkout = root.path().join("detached");
+    let added = run_git_with_timeout(
+        &repo,
+        &[
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("--detach"),
+            checkout.as_os_str(),
+        ],
+    )
+    .unwrap();
+    assert!(added.status.success(), "{}", added.stderr);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "worktree::git_command::ignores_inherited_repository_environment",
+        ])
+        .env(CHECKOUT, &checkout)
+        .env("GIT_DIR", repo.join(".git"))
+        .env("GIT_WORK_TREE", &repo)
+        .env("GIT_INDEX_FILE", root.path().join("missing-index"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && checkout.join("checked").exists(),
+        "{output:?}"
+    );
 }
 
 #[cfg(all(test, unix))]

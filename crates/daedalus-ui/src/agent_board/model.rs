@@ -117,7 +117,7 @@ pub enum WorktreeAction {
 /// The worktree removal the confirmation shows, with its choices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeRemoval {
-    pub path: PathBuf,
+    pub reviewed: daedalus_proto::agent_team::ReviewedWorktree,
     pub delete_branch: bool,
     pub confirm_unmerged: bool,
 }
@@ -285,6 +285,7 @@ pub struct AgentBoard {
     pub approval_draft: Option<ApprovalDraft>,
     pub pending: Option<Uuid>,
     pub deferred: Option<Request>,
+    pub deferred_message: Option<super::SubmittedMessage>,
     pub refresh_at: Option<Instant>,
     pub error: Option<String>,
     pub notice: Option<(String, bool)>,
@@ -362,6 +363,7 @@ pub struct AgentBoard {
     /// Why the box refused to send, until the draft changes.
     pub conversation_error: Option<String>,
     pub active_request: Option<Request>,
+    pub active_message: Option<super::SubmittedMessage>,
     pub write_view: Option<Option<Details>>,
     pub submitted_editor: Option<Uuid>,
     pub redispatch: Option<Task>,

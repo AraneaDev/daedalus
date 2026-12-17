@@ -2,7 +2,7 @@
 mod identity;
 mod opencode;
 use daedalus_proto::{PaneId, PaneRole};
-pub(crate) use identity::Scope;
+pub(crate) use identity::{Binding, Scope};
 use opencode::OpenCodeId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -82,7 +82,7 @@ pub(crate) struct SavedPane {
     )]
     pub resume: Option<Session>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub binding: Option<identity::Binding>,
+    pub binding: Option<Binding>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub history: String,
     /// Previous daemon's read-only preview. Never sent to a PTY or saved again.

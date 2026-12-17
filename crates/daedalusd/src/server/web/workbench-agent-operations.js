@@ -1,7 +1,7 @@
 import {
   boardActions, boardRegionFocus, currentBoardView, openerFocus, renderDispatchEntry, writeBoard,
 } from "./workbench-agent-board.js";
-import { readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
+import { byteLimitError, readNonEmpty, requiredSelect, requiredText, updateRequiredOptions } from "./workbench-agent-forms.js";
 import {
   activeTask, dispatchLabel, member, onlineMembers, orchestrator, participantOptions, policyDescription,
   proposalById, requireBoard, taskById,
@@ -150,8 +150,8 @@ function openDispatch(view, brief = null, context = "") {
     const artifactText = valueOf("dispatch-artifacts");
     const artifacts = artifactText === initialArtifactText ? originalArtifacts :
       argumentLines(artifactText).map((line) => line.trim()).filter(Boolean);
-    requireBoard(artifacts.length <= 8 && artifacts.every((line) => line.length <= 512),
-      "Use up to eight artifact references of 512 characters each.");
+    requireBoard(artifacts.length <= 8 && artifacts.every((line) => !byteLimitError("Artifact reference", line, 512)),
+      "Use up to eight artifact references of 512 UTF-8 bytes each.");
     return {
       from, to, goal: readNonEmpty("dispatch-goal", "Enter a task goal."),
       done_when: readNonEmpty("dispatch-done", "Enter a completion condition."), artifacts,

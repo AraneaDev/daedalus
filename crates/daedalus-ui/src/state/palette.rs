@@ -114,23 +114,11 @@ impl AppState {
             (ReloadPersonalization, true),
             (TestDesktopNotification, true),
             (ToggleWorkspaceSidebar, true),
-            (ClientUpdate(UpdateCommand::Check), true),
-            (ClientUpdate(UpdateCommand::Stable), true),
-            (ClientUpdate(UpdateCommand::Preview), true),
-            (ClientUpdate(UpdateCommand::Download), true),
-            (ClientUpdate(UpdateCommand::Restart), true),
-            (ClientUpdate(UpdateCommand::Daemon), true),
-            (ClientUpdate(UpdateCommand::StageDaemon), true),
-            (ClientUpdate(UpdateCommand::Notes), true),
-            (ClientUpdate(UpdateCommand::ReplayNotes), true),
-            (ClientUpdate(UpdateCommand::Status), true),
-            (ClientUpdate(UpdateCommand::Manual), true),
-            (ClientUpdate(UpdateCommand::Notify), true),
-            (ClientUpdate(UpdateCommand::Automatic), true),
-            (ClientUpdate(UpdateCommand::PackageManager), true),
         ]
         .into_iter()
-        .filter_map(|(command, enabled)| (enabled && command.matches(&query)).then_some(command))
+        .filter_map(|(command, enabled)| enabled.then_some(command))
+        .chain(UpdateCommand::PALETTE_ORDER.into_iter().map(ClientUpdate))
+        .filter(|command| command.matches(&query))
         .collect();
         if connected
             && let Some(index) = query

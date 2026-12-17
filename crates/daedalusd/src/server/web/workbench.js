@@ -15,7 +15,7 @@ import {
   distinctWorkspacePath, statusScopePrefix, workspaceCheckLabel, workspaceChecks, workspaceLabel, workspaceRunner, workspaceToolRows,
 } from "./workbench-workspace-rail-model.js";
 import { createPickers } from "./workbench-pickers.js";
-import { createSession } from "./workbench-session.js";
+import { createSession, publishWorkspaceList } from "./workbench-session.js";
 import { createReview } from "./workbench-review.js";
 import { startImageUpload } from "./workbench-image-upload.js";
 import { createImagePreview, imageTabId } from "./workbench-image-preview.js";
@@ -23,7 +23,8 @@ import { createTerminalFind } from "./workbench-terminal-find.js";
 import { parseWorkbenchJson, stringifyWorkbenchJson } from "./workbench-json.js";
 import { createTransport } from "./workbench-transport.js";
 import { createTerminalInput } from "./workbench-terminal-input.js";
-import { activityTitle, createTerminalTasks, workspaceTitle } from "./workbench-terminal-tasks.js";
+import { createTerminalTasks } from "./workbench-terminal-tasks.js";
+import { activityTitle, workspaceTitle } from "./workbench-terminal-titles.js";
 import { createTerminalTabs } from "./workbench-terminal-tabs.js";
 import { safeTerminalLink } from "./workbench-terminal-links.js";
 import { refreshAdaptiveTerminalInk } from "./workbench-terminal-render.js";
@@ -52,6 +53,7 @@ const session = createSession({
 const sessionId = crypto.randomUUID();
 let activeWorkspaceEpoch = null;
 let stateFlight;
+let pendingSettingsOpen;
 let workspaceReadSequence = 0;
 let workspacePublishedSequence = 0;
 const {
@@ -367,6 +369,7 @@ async function loadWorkspace(read, { recoveryEpoch, background } = {}) {
   const snapshot = background && selected && selected.id === session.activeWorkspace?.id &&
     list.epoch && list.epoch === activeWorkspaceEpoch ? selected : null;
   workspacePublishedSequence = read.sequence;
+  publishWorkspaceList(entries);
   session.moveDestinations = entries;
   renderWorkspaces(entries, next);
   const state = next && !snapshot ? await execute("workspace.state", { workspace_id: next }, { includeEpoch: true }) : null;
@@ -422,6 +425,9 @@ function refreshWorkspace(force = false, { background = false } = {}) {
     if (stateFlight?.promise !== promise) return;
     stateFlight = null;
     byId("workspaces").setAttribute("aria-busy", "false");
+    const open = pendingSettingsOpen;
+    pendingSettingsOpen = null;
+    if (open && !dialogs.some((dialog) => dialog.open)) open();
   });
   stateFlight = { generation, promise };
   return promise;
@@ -793,6 +799,14 @@ async function refreshAll({ forcePersistence = false, background = false } = {})
   void pollTerminal();
 }
 on("refresh", "click", () => void refreshAll({ forcePersistence: true }));
+// These settings sections capture their target on entry. Keep only the latest
+// request and its focus origin while the initial workspace selection is pending.
+function afterInitialWorkspace(open) {
+  const origin = document.activeElement;
+  if (byId("workspaces").getAttribute("aria-busy") === "true") pendingSettingsOpen = () => open(origin);
+  else open(origin);
+}
+on("open-settings", "click", () => afterInitialWorkspace((origin) => features.settings.showSettings(undefined, origin)));
 on("empty-retry", "click", () => void refreshAll({ forcePersistence: true }));
 on("empty-create-workspace", "click", () => void features.setup.askWorkspace());
 
@@ -816,7 +830,7 @@ const { commandIcons } = createCommandPalette({
   refreshAll,
   runSavedTests,
   selectTerminalTab,
-  showDiagnostics,
+  showDiagnostics: () => afterInitialWorkspace(showDiagnostics),
   showDialog,
   showFailure,
   showTerminalMenu,
@@ -841,7 +855,7 @@ function startWorkbench(services) {
 }
 
 export {
-  actionRpc, announce, captureConnection, captureTerminalHistoryRequest, captureTerminalNavigation,
+  actionRpc, afterInitialWorkspace, announce, captureConnection, captureTerminalHistoryRequest, captureTerminalNavigation,
   chooseWorkspace, selectInboxWorkspace, sidebarWorkspaces, currentTerminalGrid, distinctWorkspacePath,
   dialogOrigin, dialogs, errorLabels, execute, focusTerminalCapture, inDialog, inspectSession, invalidateTerminalNavigation, labeledPanes,
   forgetDialogOrigin, observePersistence, originLabels, paneRequest as currentPaneRequest, paneSessionName, paneSummary, parseEnvironment, parseWorkbenchJson,

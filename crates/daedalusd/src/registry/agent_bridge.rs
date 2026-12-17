@@ -33,6 +33,17 @@ impl Registry {
         expected_mode: Option<ApprovalMode>,
     ) -> Result<(Reply, bool), ProtoError> {
         let lifecycle = self.lock_workspace_lifecycle(id).await?;
+        self.agent_bus_locked(id, request, expected_mode, lifecycle)
+            .await
+    }
+
+    pub(super) async fn agent_bus_locked(
+        &self,
+        id: WorkspaceId,
+        request: Request,
+        expected_mode: Option<ApprovalMode>,
+        lifecycle: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<(Reply, bool), ProtoError> {
         let panes = if matches!(request, Request::Inbox { .. } | Request::Timeline { .. }) {
             // A close may have removed the workspace while this request waited for the guard.
             if !self.workspaces.read().await.contains_key(&id) {
@@ -67,8 +78,8 @@ impl Registry {
             if let Some(feed) = &feed {
                 note(nudges, id, feed);
             }
-            if let Some(name) = &reader {
-                nudges.inbox_read(id, name);
+            if let (Some(name), Reply::Inbox { messages, .. }) = (&reader, &reply) {
+                nudges.inbox_read(id, name, messages.cursor);
             }
             if let (
                 Some((pane, generation)),
@@ -294,14 +305,16 @@ impl Registry {
         Ok((panes, exited))
     }
 
-    pub(super) async fn stop_workspace_pane(&self, pane: &super::PaneHandle) {
+    pub(super) async fn stop_workspace_pane(&self, pane: &super::PaneHandle) -> bool {
         let id = pane.workspace_id();
-        if pane.close_confirmed().await
+        let stopped = pane.close_confirmed().await;
+        if stopped
             && pane.role() == PaneRole::Agent
             && let Err(error) = self.agent_bus.note_pane_stopped(id, pane.id()).await
         {
             tracing::warn!(workspace = %id, pane = %pane.id(), %error, "Could not save stopped agent pane");
         }
+        stopped
     }
 }
 

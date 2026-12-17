@@ -54,17 +54,34 @@ pub(super) async fn close_workspace(
     compose_down: bool,
     remove_worktree: bool,
     force_remove_worktree: bool,
-    remove_clean_team_worktrees: bool,
+    reviewed_team_worktrees: Vec<daedalus_proto::agent_team::ReviewedWorktree>,
 ) -> Result<(), RpcError> {
-    let close = conn
-        .call(ClientMessage::CloseWorkspace {
+    let close = if reviewed_team_worktrees.is_empty() {
+        conn.call(ClientMessage::CloseWorkspace {
             id,
             compose_down,
             remove_worktree,
             force_remove_worktree,
-            remove_clean_team_worktrees,
+            remove_clean_team_worktrees: false,
         })
-        .await;
+        .await
+    } else if conn.supports("workspace.close") {
+        // Legacy close cannot carry a review. Never retry a rejected scoped cleanup without it.
+        conn.action(ActionV2::CloseWorkspace {
+            workspace_id: id,
+            compose_down,
+            remove_worktree,
+            force_remove_worktree,
+            remove_clean_team_worktrees: true,
+            reviewed_team_worktrees: Some(reviewed_team_worktrees),
+        })
+        .await
+        .and_then(typed_actions::rpc_value)
+    } else {
+        Err(RpcError::Proto(ProtoError::InvalidRequest(
+            "Upgrade the daemon or clear the team worktree checkbox.".into(),
+        )))
+    };
     if matches!(close, Err(RpcError::Disconnected | RpcError::TimedOut)) {
         return close.map(|_| ());
     }
@@ -489,17 +506,9 @@ pub(super) async fn create_worktree_and_populate_workspace(
         match create_worktree_workspace(conn, repo_dir, branch, intent, options, preview).await {
             Ok(result) => result,
             Err(RpcError::Proto(error)) => {
-                let message = error.to_string();
-                let message = message
-                    .strip_prefix("invalid request: git worktree add failed (")
-                    .and_then(|detail| detail.split_once("): "))
-                    .and_then(|(_, stderr)| {
-                        stderr.lines().find_map(|line| line.strip_prefix("fatal: "))
-                    })
-                    .unwrap_or(&message);
                 sink.emit(UiEvent::WorktreeSubmission {
                     session,
-                    result: Err(message.to_owned()),
+                    result: Err(worktree_error_message(&error)),
                 });
                 return Ok(());
             }
@@ -559,7 +568,7 @@ async fn create_worktree_workspace(
             })
         };
         let result = match create(intent == BranchIntent::Create).await {
-            Err(ref error) if retry_existing && branch_already_exists(error) => {
+            Err(ref error) if retry_existing && branch_already_exists(error, &branch) => {
                 create(false).await?
             }
             result => result?,
@@ -582,7 +591,7 @@ async fn create_worktree_workspace(
         )
         .await;
         let provisioned = match result {
-            Err(ref error) if retry_existing && branch_already_exists(error) => {
+            Err(ref error) if retry_existing && branch_already_exists(error, &branch) => {
                 provision_result(
                     conn,
                     ActionV2::CreateWorktree {
@@ -609,7 +618,7 @@ async fn create_worktree_workspace(
         .await;
 
     let response = match first_attempt {
-        Err(ref error) if retry_existing && branch_already_exists(error) => {
+        Err(ref error) if retry_existing && branch_already_exists(error, &branch) => {
             conn.call(ClientMessage::CreateWorktreeWorkspace {
                 repo_dir,
                 branch,
@@ -627,9 +636,30 @@ async fn create_worktree_workspace(
     }
 }
 
-fn branch_already_exists(error: &RpcError) -> bool {
-    matches!(error, RpcError::Proto(ProtoError::InvalidRequest(message))
-        if message.contains("git worktree add failed") && message.contains("already exists"))
+fn worktree_git_failure(error: &ProtoError) -> Option<&str> {
+    let ProtoError::InvalidRequest(message) = error else {
+        return None;
+    };
+    let (_, stderr) = message
+        .strip_prefix("git worktree add failed (")?
+        .split_once("): ")?;
+    // Skip Git's progress output but keep the recovery instructions following the fatal line.
+    stderr
+        .strip_prefix("fatal: ")
+        .or_else(|| stderr.split_once("\nfatal: ").map(|(_, detail)| detail))
+}
+
+fn worktree_error_message(error: &ProtoError) -> String {
+    worktree_git_failure(error).map_or_else(|| error.to_string(), str::to_owned)
+}
+
+fn branch_already_exists(error: &RpcError, branch: &str) -> bool {
+    let RpcError::Proto(error) = error else {
+        return false;
+    };
+    worktree_git_failure(error)
+        .and_then(|detail| detail.lines().next())
+        .is_some_and(|line| line == format!("a branch named '{branch}' already exists"))
 }
 
 async fn publish_legacy_workspace_panes(
@@ -1204,6 +1234,39 @@ mod tests {
         );
         assert!(rx.try_recv().is_err());
         conn.close().await;
+    }
+
+    #[test]
+    fn worktree_retry_requires_the_requested_branch_conflict() {
+        let failure = |stderr: &str| {
+            RpcError::Proto(ProtoError::InvalidRequest(format!(
+                "git worktree add failed (exit status: 128): {stderr}"
+            )))
+        };
+        let conflict = failure(
+            "Preparing worktree (new branch 'topic')\nfatal: a branch named 'topic' already exists",
+        );
+        assert!(branch_already_exists(&conflict, "topic"));
+        assert!(!branch_already_exists(&conflict, "other"));
+        assert!(!branch_already_exists(
+            &failure("fatal: '/tmp/topic' already exists"),
+            "topic"
+        ));
+        assert!(!branch_already_exists(
+            &failure("fatal: cannot lock ref\nhint: a branch named 'topic' already exists"),
+            "topic"
+        ));
+    }
+
+    #[test]
+    fn worktree_errors_keep_recovery_instructions() {
+        let detail = "branch is already checked out\nhint: inspect worktrees\nthen retry";
+        let error = ProtoError::InvalidRequest(format!(
+            "git worktree add failed (exit status: 128): Preparing worktree\nfatal: {detail}"
+        ));
+        assert_eq!(worktree_error_message(&error), detail);
+        let other = ProtoError::InvalidRequest("invalid path\nfatal: unrelated".into());
+        assert_eq!(worktree_error_message(&other), other.to_string());
     }
 
     #[test]

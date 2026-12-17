@@ -92,6 +92,18 @@ pub(super) fn goal_summary(plan: &Plan) -> String {
     )
 }
 
+// A blocked attempt released the writer slot. A later task can use the same pane.
+pub(super) fn recovery_hold<'a>(
+    board: &'a agent_plan::Board,
+    task: &agent_plan::Task,
+) -> Option<&'a agent_plan::WriteHold> {
+    if task.status != TaskStatus::Interrupted || task.spec.access != TaskAccess::Write {
+        return None;
+    }
+    let pane = task.attempts.last()?.pane;
+    board.write_holds.iter().find(|hold| hold.pane == pane)
+}
+
 pub fn cancelled_writer_holds(
     board: &agent_plan::Board,
 ) -> impl Iterator<Item = &agent_plan::WriteHold> + Clone {
@@ -153,24 +165,14 @@ pub fn editor_matches(kind: &EditorKind, board: &agent_plan::Board) -> bool {
                     agent_plan::TaskStatus::Blocked | agent_plan::TaskStatus::Interrupted
                 )
             })
-            .and_then(|task| {
+            .filter(|task| {
                 task.attempts
                     .last()
-                    .filter(|attempt| attempt.id == *attempt_id)
-                    .map(|attempt| (task, attempt))
+                    .is_some_and(|attempt| attempt.id == *attempt_id)
             })
-            .is_some_and(|(task, attempt)| {
-                if task.spec.access != agent_plan::TaskAccess::Write {
-                    return true;
-                }
-                match board
-                    .write_holds
-                    .iter()
-                    .find(|hold| hold.pane == attempt.pane)
-                {
-                    Some(hold) => hold.can_confirm && *needs_confirmation,
-                    None => true,
-                }
+            .is_some_and(|task| {
+                recovery_hold(board, task)
+                    .is_none_or(|hold| hold.can_confirm && *needs_confirmation)
             }),
         EditorKind::ConfirmPlanStopped(pane) => {
             cancelled_writer_holds(board).any(|hold| hold.pane == *pane && hold.can_confirm)

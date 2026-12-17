@@ -459,6 +459,37 @@ async function openComposeBoard(t) {
   return { ...started, board, message, send, error: board.locator("#board-compose-error") };
 }
 
+test("Agent Board counts UTF-8 bytes after the recipient and preserves oversized drafts", async (t) => {
+  const { page, calls, board, message, error } = await openComposeBoard(t);
+  const sends = () => calls.filter(({ request }) => request.action === "agent.send");
+  const oversized = "@lead " + "é".repeat(2048) + "!";
+  await message.focus();
+  await page.keyboard.insertText(oversized);
+  await message.press("Enter");
+  await error.filter({ hasText: "4096 UTF-8 bytes" }).waitFor();
+  assert.equal(await message.inputValue(), oversized);
+  assert.equal(sends().length, 0);
+  const exact = "x".repeat(4096);
+  await message.fill("");
+  await page.keyboard.insertText("@lead " + exact);
+  await message.press("Enter");
+  await board.getByText("Message sent to lead.", { exact: true }).waitFor();
+  assert.deepEqual(sends().map(({ request }) => [request.to, request.text]), [["lead", exact]]);
+});
+
+test("Agent Board thread keeps the entire oversized message", async (t) => {
+  const { page, calls, board } = await openComposeBoard(t);
+  await board.getByRole("button", { name: "Details · lead", exact: true }).click();
+  const field = board.locator("#board-thread-text");
+  const draft = "x".repeat(4097);
+  await field.focus();
+  await page.keyboard.insertText(draft);
+  await field.press("Enter");
+  assert.match(await field.evaluate((node) => node.validationMessage), /4096 UTF-8 bytes/);
+  assert.equal(await field.inputValue(), draft);
+  assert(!calls.some(({ request }) => request.action === "agent.send"));
+});
+
 test("Agent Board compose refusals announce late and clear when the draft changes", async (t) => {
   const { page, message, send, error } = await openComposeBoard(t);
   // Item 31: the live region is shown empty first and filled a frame later, so it is announced.
@@ -486,8 +517,9 @@ test("Agent Board compose refusals announce late and clear when the draft change
   await error.waitFor({ state: "hidden" });
 });
 
-test("Agent Board send during another board write waits and then sends once", async (t) => {
-  const { page, board, state, calls, message, send, error } = await openComposeBoard(t);
+async function queueComposeMessage(t) {
+  const started = await openComposeBoard(t);
+  const { board, state, calls, message } = started;
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   t.after(release);
@@ -496,9 +528,15 @@ test("Agent Board send during another board write waits and then sends once", as
   await board.getByRole("button", { name: "Direct dispatch", exact: true }).click();
   await board.getByRole("button", { name: "Save approval mode" }).click();
   await board.getByText("Applying change…", { exact: true }).waitFor();
+  await poll(() => calls.some(({ request }) => request.action === "agent.set_approval_mode"));
   await message.fill("@lead hello");
   // Enter, not a click: a press outside the open popover would dismiss it and move the button.
   await message.press("Enter");
+  return { ...started, release };
+}
+
+test("Agent Board send during another board write waits and then sends once", async (t) => {
+  const { page, calls, message, error, release } = await queueComposeMessage(t);
   await message.press("Enter");
   await page.waitForTimeout(200);
   assert(!calls.some(({ request }) => request.action === "agent.send"), "nothing is sent during the write");
@@ -509,7 +547,38 @@ test("Agent Board send during another board write waits and then sends once", as
   await page.waitForFunction(() => document.getElementById("board-compose-text")?.value === "");
   await page.waitForTimeout(300);
   assert.equal(calls.filter(({ request }) => request.action === "agent.send").length, 1, "queued once, sent once");
-  void send;
+});
+
+test("Agent Board sends only the submitted message and keeps the new draft", async (t) => {
+  const { board, calls, message, release } = await queueComposeMessage(t);
+  await message.fill("unfinished draft");
+  release();
+  await poll(() => calls.some(({ request }) => request.action === "agent.send"));
+  assert.deepEqual(calls.map(({ request }) => request).filter(({ action }) => action === "agent.send"), [
+    { action: "agent.send", workspace_id: fixture.workspace, from: "the person", to: "lead", text: "hello" },
+  ]);
+  await board.getByText("Message sent to lead.", { exact: true }).waitFor();
+  assert.equal(await message.inputValue(), "unfinished draft");
+});
+
+test("Agent Board refuses a queued message if the recipient leaves", async (t) => {
+  const { board, state, calls, message, release } = await queueComposeMessage(t);
+  state.board.participants = state.board.participants.filter(({ name }) => name !== "lead");
+  state.board.orchestrator = "builder";
+  release();
+  await board.getByText("No agent named lead is on the board.", { exact: true }).waitFor();
+  assert(!calls.some(({ request }) => request.action === "agent.send"));
+  assert.equal(await message.inputValue(), "@lead hello");
+});
+
+test("Agent Board drops the queued message on leaving the board", async (t) => {
+  const { page, board, calls, release } = await queueComposeMessage(t);
+  await page.locator("#workspace-views").getByRole("button", { name: "Terminals", exact: true }).click();
+  await board.waitFor({ state: "hidden" });
+  const reply = page.waitForResponse("**/api/v2/actions/agent.set_approval_mode");
+  release();
+  await afterBrowserReply(page, await reply);
+  assert(!calls.some(({ request }) => request.action === "agent.send"));
 });
 
 test("Agent Board shows a team message the Agent filter would hide", async (t) => {

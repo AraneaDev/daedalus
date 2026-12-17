@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 const MAX_UPDATE_FRAMES: usize = 32;
 const MAX_UPDATE_CELLS: usize = 64 * 1024;
-const MAX_DIRECT_TRACE_ROWS: u64 = 200;
+const MAX_DIRECT_TRACE_ROWS: usize = 200;
 /// The wall-clock output time is refreshed at most this often, so busy panes do not churn it.
 const OUTPUT_WALL_THROTTLE_MS: u64 = 5_000;
 /// A pane's last line is read from the screen at most this often.
@@ -607,14 +607,12 @@ impl PaneOutput {
             && self.tracker.last_failure_trace().is_none()
         {
             let engine = self.tracker.engine();
-            let end = engine.current_abs_row();
-            let start = end.saturating_sub(MAX_DIRECT_TRACE_ROWS - 1);
             self.direct_failure = Some(FailureTrace {
                 pane_id: self.pane_id,
                 command: runner.command,
                 exit_code: code,
                 cwd: self.tracker.cwd().cloned().or(runner.cwd),
-                output: engine.failure_output(start, end),
+                output: engine.recent_failure_output(MAX_DIRECT_TRACE_ROWS),
                 captured_at_ms: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_millis() as u64),
@@ -666,6 +664,33 @@ impl PaneOutput {
 mod tests {
     use super::*;
     use tokio::sync::broadcast;
+
+    #[test]
+    fn direct_failure_keeps_primary_output_across_alternate_screen_id_gaps() {
+        let (events, _receiver) = broadcast::channel(4);
+        let mut output = PaneOutput::new(
+            WorkspaceId::new(),
+            PaneId::new(),
+            PaneRole::Runner,
+            12,
+            2,
+            EventPublisher::new(events),
+            Default::default(),
+        );
+        output.direct_runner = Some(DirectRunner {
+            command: None,
+            cwd: None,
+        });
+        output.tracker.start_direct_command();
+        let data = format!(
+            "error\x1b[?1049h{}\x1b[?1049l\r\ndetail\r\n",
+            "alt\r\n".repeat(MAX_DIRECT_TRACE_ROWS + 1)
+        );
+        let (writer, _writes) = mpsc::channel(8);
+        output.feed_at(data.as_bytes(), &writer, Instant::now(), 0);
+        output.finish(Some(1));
+        assert_eq!(output.direct_failure.unwrap().output, "error\ndetail");
+    }
 
     #[test]
     fn runner_snapshot_sequences_elapsed_time_before_periodic_tick() {

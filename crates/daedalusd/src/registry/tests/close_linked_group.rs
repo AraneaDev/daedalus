@@ -69,6 +69,19 @@ async fn close_linked_group_requires_current_review_and_preserves_checkouts() {
         .create_worktree_workspace(repo.clone(), "topic".into(), true, HashMap::new())
         .await
         .unwrap();
+    registry.with_nudges(|nudges| {
+        for id in [primary.id, link.id, unrelated.id] {
+            nudges.seed_idle_task(id);
+        }
+        assert!(nudges.waiting(std::time::Instant::now()).is_empty());
+    });
+    let assert_group_nudges = |present| {
+        registry.with_nudges(|nudges| {
+            nudges.assert_idle_task(primary.id, present);
+            nudges.assert_idle_task(link.id, present);
+            nudges.assert_idle_task(unrelated.id, true);
+        })
+    };
     let dirty = link.root_dir.join("unsaved");
     std::fs::write(&dirty, "keep").unwrap();
     assert!(
@@ -79,7 +92,7 @@ async fn close_linked_group_requires_current_review_and_preserves_checkouts() {
             .is_none()
     );
     let (result, committed) = registry
-        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false)
+        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false, None)
         .await;
     assert!(!committed);
     assert!(
@@ -95,6 +108,7 @@ async fn close_linked_group_requires_current_review_and_preserves_checkouts() {
             .is_err()
     );
 
+    assert_group_nudges(true);
     let review = || async {
         registry
             .preview_close_group(primary.id)
@@ -129,10 +143,13 @@ async fn close_linked_group_requires_current_review_and_preserves_checkouts() {
         .await
         .unwrap();
     assert!(registry.close_workspace_group(&before).await.is_err());
+    registry.with_nudges(|nudges| nudges.seed_idle_task(duplicate.id));
     registry
         .close_workspace(duplicate.id, false, WorktreeRemoval::Keep)
         .await
         .unwrap();
+    registry.with_nudges(|nudges| nudges.assert_idle_task(duplicate.id, false));
+    assert_group_nudges(true);
     let pane = registry
         .spawn_pane(
             link.id,
@@ -166,12 +183,14 @@ async fn close_linked_group_requires_current_review_and_preserves_checkouts() {
     assert_eq!(registry.list_workspaces().await.len(), 3);
     assert_eq!(registry.deferred_workspaces.read().await.len(), 1);
     assert!(registry.get_pane(pane.id).await.is_ok());
+    assert_group_nudges(true);
     std::fs::remove_dir(&state_path).unwrap();
     std::fs::rename(&backup, &state_path).unwrap();
     registry
         .close_workspace_group(&review().await)
         .await
         .unwrap();
+    assert_group_nudges(false);
     assert!(registry.get_pane(pane.id).await.is_err());
     assert!(registry.deferred_workspaces.read().await.is_empty());
     assert_eq!(registry.list_workspaces().await.len(), 1);
@@ -209,7 +228,7 @@ async fn close_linked_group_protects_late_git_init_and_releases_a_redundant_prim
         .unwrap();
     assert!(review.members.iter().any(|member| member.id == linked.id));
     let (result, committed) = registry
-        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false)
+        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false, None)
         .await;
     assert!(!committed);
     assert!(
@@ -227,7 +246,7 @@ async fn close_linked_group_protects_late_git_init_and_releases_a_redundant_prim
     for id in [primary.id, duplicate.id] {
         assert!(registry.preview_close_group(id).await.unwrap().is_none());
         let (result, committed) = registry
-            .close_workspace_with_team(id, false, WorktreeRemoval::Keep, true)
+            .close_workspace_with_team(id, false, WorktreeRemoval::Keep, true, None)
             .await;
         assert!(result.is_err());
         assert!(!committed);
@@ -292,7 +311,7 @@ async fn close_linked_group_reprobes_a_subdirectory_that_became_a_repository() {
         .await
         .unwrap();
     let (result, committed) = registry
-        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false)
+        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false, None)
         .await;
     assert!(!committed);
     assert!(

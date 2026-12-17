@@ -4,6 +4,7 @@ pub mod agent_detector;
 mod agent_nudge;
 mod agent_teams;
 pub mod agent_token;
+mod credential_bytes;
 mod event_broadcast;
 pub mod external_hook;
 mod file_read;

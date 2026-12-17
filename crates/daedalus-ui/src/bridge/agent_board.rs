@@ -158,7 +158,8 @@ impl CloseTeamOperation {
         let token = self.token.as_deref();
         let team_running = read_board(&self.endpoint, token, self.board)
             .await
-            .is_ok_and(|board| board.team.is_some());
+            .ok()
+            .map(|board| board.team.is_some());
         let read = async {
             match background_rpc::request_if(
                 &self.endpoint,

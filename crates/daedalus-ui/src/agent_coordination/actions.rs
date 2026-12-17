@@ -479,7 +479,7 @@ impl DaedalusApp {
         }
         if let Some(request) = panel.thread_request() {
             panel.thread_error = None;
-            self.request_agent_board(request);
+            self.request_message(request, ComposeBox::Thread);
         }
     }
 
@@ -594,7 +594,7 @@ impl DaedalusApp {
             Some(Err(refusal)) => panel.conversation_error = Some(refusal),
             Some(Ok(request)) => {
                 panel.conversation_error = None;
-                self.request_agent_board(request);
+                self.request_message(request, ComposeBox::Conversation);
             }
         }
     }
@@ -871,7 +871,7 @@ fn toggle_popover(
     let opener = panel.popover.take().map(|open| match open {
         Popover::RemoveWorktree => panel.worktree_removal.take().map_or_else(
             || panel.region_focus(),
-            |removal| Action::Worktree(WorktreeAction::Remove(removal.path)),
+            |removal| Action::Worktree(WorktreeAction::Remove(removal.reviewed.path)),
         ),
         _ => Action::Popover(Some(open)),
     });

@@ -1,5 +1,6 @@
 use super::*;
 use crate::host_picker::tests::{fixture, toast};
+use daedalus_proto::{WorkspaceInfo, hosts::HostEdit};
 
 fn probe(
     app: &mut DaedalusApp,

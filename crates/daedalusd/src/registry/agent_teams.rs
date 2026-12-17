@@ -447,12 +447,18 @@ impl Registry {
             .participants
             .iter()
             .any(|member| member.name == *name);
+        // Take registration after the folder lock, like team removal. Until the pane
+        // is published an ordinary close cannot see that the new checkout is in use.
+        let registration = match spec.place {
+            Place::Worktree => Some(self.create_lock.lock().await),
+            Place::Shared => None,
+        };
         let mut worktree = None;
         let cwd = match spec.place {
             Place::Shared => workspace.root.clone(),
             Place::Worktree => {
                 let created = self.create_worktree(&workspace, name).await?;
-                let path = created.info.path.clone();
+                let path = created.canonical_target.clone();
                 worktree = Some(created);
                 #[cfg(test)]
                 {
@@ -482,6 +488,8 @@ impl Registry {
                 return Err(self.undo_start(&workspace, None, worktree, reason).await);
             }
         };
+
+        drop(registration);
 
         // The join-time brief only knows who joined so far, so the planned one is queued instead.
         let joined = self
@@ -607,13 +615,14 @@ impl Registry {
             name.to_owned(),
             self.worktrees_base_dir(),
         );
-        let (created, base_branch) =
+        let (created, base_branch, registration_id) =
             tokio::task::spawn_blocking(move || create_team_worktree(&repo, &agent, &base_dir))
                 .await
                 .map_err(|error| error.to_string())?
                 .map_err(|error| format!("The worktree for {name} was not created: {error}"))?;
         let record = TeamWorktree {
             path: created.info.path.clone(),
+            registration_id: Some(registration_id),
             branch: format!("{BRANCH_PREFIX}{name}"),
             base_branch,
             agent: name.to_owned(),
@@ -622,6 +631,7 @@ impl Registry {
         if let Err(error) = self
             .team_store
             .record_worktree(&workspace.canonical_root, record)
+            .await
         {
             let reason = format!(
                 "The worktree for {name} was not recorded: {}",
@@ -661,6 +671,7 @@ impl Registry {
                 if let Err(error) = self
                     .team_store
                     .forget_worktree(&workspace.canonical_root, &path)
+                    .await
                 {
                     tracing::warn!(path = %path.display(), %error, "Could not forget a removed team worktree");
                 }
@@ -847,6 +858,7 @@ fn now_ms() -> u64 {
 }
 
 mod worktrees;
+pub(crate) use worktrees::Removal;
 
 #[cfg(all(test, unix))]
 mod tests;

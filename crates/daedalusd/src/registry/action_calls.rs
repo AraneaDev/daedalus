@@ -220,6 +220,7 @@ mod tests {
                 remove_worktree: false,
                 force_remove_worktree: false,
                 remove_clean_team_worktrees: false,
+                reviewed_team_worktrees: None,
             },
         }
     }
@@ -518,6 +519,7 @@ mod tests {
                 remove_worktree: false,
                 force_remove_worktree: false,
                 remove_clean_team_worktrees: false,
+                reviewed_team_worktrees: None,
             },
         };
         let executions = AtomicUsize::new(0);

@@ -7,6 +7,7 @@
 //! that outlives a daemon restart keeps working, and the token is useless for any other
 //! workspace or for anything but agent and plan actions.
 
+use crate::credential_bytes::constant_time_eq;
 use daedalus_proto::WorkspaceId;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -64,8 +65,7 @@ impl AgentKey {
             .split_once('.')
             .and_then(|(id, _)| id.parse().ok())
             .map(WorkspaceId)?;
-        crate::server::constant_time_eq(token.as_bytes(), self.token(workspace).as_bytes())
-            .then_some(workspace)
+        constant_time_eq(token.as_bytes(), self.token(workspace).as_bytes()).then_some(workspace)
     }
 
     fn mac(&self, workspace: WorkspaceId) -> [u8; 32] {

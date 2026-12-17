@@ -288,7 +288,7 @@ async fn detector_rule_version_updates_a_running_agent() {
     const CHILD: &str = "DAEDALUS_TEST_DETECTOR_DIR";
     let Some(dir) = std::env::var_os(CHILD) else {
         let dir = TempDir::new().unwrap();
-        let status = Command::new(std::env::current_exe().unwrap())
+        let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "detector_rule_version_updates_a_running_agent",
@@ -296,11 +296,13 @@ async fn detector_rule_version_updates_a_running_agent() {
             ])
             .env(CHILD, dir.path())
             .env("DAEDALUS_CONFIG", dir.path().join("config.toml"))
-            .status()
+            .output()
             .await
             .unwrap();
-        assert!(status.success());
-        assert!(dir.path().join("providers.cache.json").is_file());
+        assert!(
+            output.status.success() && dir.path().join("providers.cache.json").is_file(),
+            "{output:?}"
+        );
         return;
     };
     let dir = PathBuf::from(dir);

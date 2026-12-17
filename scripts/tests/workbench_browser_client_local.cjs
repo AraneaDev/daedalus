@@ -336,6 +336,13 @@ test("feedback_draft_review requires a trusted handoff to the fixed destination"
   assert.deepEqual(await effects(), []);
   assert.equal((await send({ ...request, origin: "person" })).state, "completed");
   assert.match(await dialog.innerText(), /Requester marked this draft as personal/);
+  const oversized = "x".repeat(4097);
+  await input.fill("");
+  await page.keyboard.insertText(oversized);
+  await dialog.getByText("Copy and open GitHub").click();
+  await dialog.locator("#feedback-status").filter({ hasText: "4096 UTF-8 bytes" }).waitFor();
+  assert.equal(await input.inputValue(), oversized);
+  assert.deepEqual(await effects(), []);
   await input.fill("Reviewed");
   await dialog.getByText("Copy and open GitHub").click();
   await dialog.waitFor({ state: "hidden" });

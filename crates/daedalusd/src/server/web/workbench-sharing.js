@@ -6,7 +6,7 @@ import {
 } from "./workbench-settings.js";
 import { byId, downloadToml, element, on, setValue, valueOf } from "./workbench-ui.js";
 import {
-  actionRpc, chooseWorkspace, execute, inDialog, refreshWorkspace, rpc, session,
+  actionRpc, afterInitialWorkspace, chooseWorkspace, execute, inDialog, refreshWorkspace, rpc, session,
 } from "./workbench.js";
 
 let sharingTarget;
@@ -107,7 +107,7 @@ async function refreshRepoStatus(target, isCurrent = captureSharingView(target))
     if (isCurrent()) byId("sharing-repo-status").textContent = "Repository configuration status is unavailable.";
   }
 }
-on("open-sharing", "click", () => showSharing());
+on("open-sharing", "click", () => afterInitialWorkspace(showSharing));
 on("open-settings-sharing", "click", (event) => showSharing(undefined, event.currentTarget));
 on("workspace-menu-sharing", "click", () => showSharing("workspace-menu"));
 on("sharing-back", "click", () => {

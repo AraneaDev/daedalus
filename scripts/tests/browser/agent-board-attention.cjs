@@ -144,6 +144,14 @@ test("Agent Board makes approval explicit and lets the selected participant clai
   }));
   await page.keyboard.press("ArrowLeft");
   assert(await completed.isChecked());
+  for (const overlong of ["x".repeat(4097), "🚀".repeat(1024) + "x"]) {
+    await result.fill("");
+    await page.keyboard.insertText(overlong);
+    await finish.getByRole("button", { name: "Save task outcome" }).click();
+    await finish.getByText("Result must be at most 4096 UTF-8 bytes.").waitFor();
+    assert.equal(await result.inputValue(), overlong);
+    assert(!calls.some(({ request }) => request.action === "agent.finish"));
+  }
   await result.fill("All green");
   await blocked.focus();
   await page.keyboard.press("Enter");
@@ -1094,6 +1102,40 @@ test("Agent Board creates goals and refreshes a stale proposal before approval",
   assert.deepEqual(calls.find(({ request }) => request.action === "agent.send").request, {
     action: "agent.send", workspace_id: fixture.workspace, from: "the person", to: "builder",
     text: "The approved revision is ready",
+  });
+});
+
+test("Agent Board recovers a blocked write while another task uses the same pane", async (t) => {
+  const { page, calls, state } = await start(t, userWorkspace);
+  const { plan } = setupAttentionFixture(state);
+  state.board.proposals = [];
+  state.board.tasks = [];
+  state.board.participants[1].online = true;
+  plan.status = "running";
+  const [blocked, running] = plan.tasks;
+  blocked.status = "blocked";
+  blocked.attempts = [{ id: "10300000-0000-4000-8000-000000000005", assignee: "worker", pane: secondPane,
+    outcome: "blocked", result: { summary: "Missing input", artifacts: [] } }];
+  running.status = "running";
+  running.spec = { ...running.spec, dependencies: [], access: "write", assignee: "worker" };
+  running.attempts = [{ id: "10300000-0000-4000-8000-000000000006", assignee: "worker", pane: secondPane,
+    outcome: null, result: null }];
+  state.plans.write_holds = [{ pane: secondPane, can_confirm: false }];
+  await page.getByRole("button", { name: "Agent Board", exact: true }).click();
+  const attention = page.locator("#board-attention-list");
+  const recovery = attention.getByRole("button", { name: "Review recovery" });
+  await recovery.waitFor();
+  assert.equal(await attention.getByText(/Previous write terminal/).count(), 0);
+  await recovery.click();
+  const drawer = page.getByRole("dialog", { name: "Details", exact: true });
+  assert(await drawer.getByRole("button", { name: "Reassign" }).isEnabled());
+  await drawer.getByRole("button", { name: "Retry" }).click();
+  const retry = page.getByRole("region", { name: "Retry task", exact: true });
+  await retry.getByRole("button", { name: "Retry" }).click();
+  await page.getByText("Task returned to the claim queue.").waitFor();
+  assert.deepEqual(calls.find(({ request }) => request.command?.kind === "recover").request.command, {
+    kind: "recover", plan_id: plan.id, task_id: blocked.spec.id, attempt_id: blocked.attempts[0].id,
+    assignee: null, confirm_stopped: false,
   });
 });
 

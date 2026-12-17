@@ -1,3 +1,4 @@
+import { workspaceCache } from "./workbench-session.js";
 import { renderFirstRun } from "./workbench-agent-first-run.js";
 import { openStartDialog } from "./workbench-agent-team.js";
 import { MODES } from "./workbench-agent-team-model.js";
@@ -12,7 +13,7 @@ import {
   boardActions, boardSetupStep, boardStatus, clearBoardStatus, isCurrentBoard, leaveAgentBoard, openBoardSetup,
   openDrawer, renderGoalLine, writeBoard,
 } from "./workbench-agent-board.js";
-import { requiredSelect, requiredText } from "./workbench-agent-forms.js";
+import { readNonEmpty, requiredSelect, requiredText } from "./workbench-agent-forms.js";
 import { renderAttention } from "./workbench-agent-attention.js";
 import {
   canCreateGoal, reconcileGoalCreate, renderGoalEntry, startGoalDraft,
@@ -34,11 +35,10 @@ const planTaskStatus = {
   waiting_on_prerequisites: "Waiting on prerequisites", waiting_for_assignee: "Waiting for assignee",
   waiting_for_writer: "Waiting for writer", done: "Done", cancelled: "Cancelled",
 };
-const planSelections = new Map();
+const planSelections = workspaceCache();
 
 function planSelection(workspace) {
-  if (!planSelections.has(workspace)) planSelections.set(workspace, {});
-  return planSelections.get(workspace);
+  return planSelections.getOrCreate(workspace, () => ({}));
 }
 
 function renderPlanSurfaces(view) {
@@ -141,6 +141,18 @@ function appendPlanResult(parent, result) {
   parent.append(artifacts);
 }
 
+// A blocked attempt gave up the writer slot. A later task can use the same pane.
+function recoveryHold(holds, task) {
+  if (task.status !== "interrupted" || task.spec.access !== "write") return;
+  const pane = task.attempts.at(-1)?.pane;
+  return holds.find((hold) => hold.pane === pane);
+}
+
+function currentWriter(plan, pane) {
+  return plan?.tasks.some(({ spec, attempts, status }) => spec.access === "write" &&
+    ["running", "interrupted"].includes(status) && attempts.at(-1)?.pane === pane);
+}
+
 function planTaskDetails(view, plan, task, active) {
   const { spec, attempts, recoveries, status } = task;
   const details = element("div");
@@ -190,7 +202,7 @@ function planTaskDetails(view, plan, task, active) {
   }
   if (active && plan.status === "running" && ["blocked", "interrupted"].includes(status) && attempts.length) {
     const attempt = attempts.at(-1);
-    const hold = spec.access === "write" && view.plans.write_holds.find(({ pane }) => pane === attempt.pane);
+    const hold = recoveryHold(view.plans.write_holds, task);
     if (hold) details.append(element("p", hold.can_confirm
       ? "The previous write terminal’s status is uncertain. Confirm that it stopped before recovering this task."
       : "Stop the previous write terminal or let it report a blocker before recovering this task."));
@@ -223,15 +235,12 @@ function planAttentionItems(view, item) {
   }
 
   const holds = plans?.write_holds ?? [];
-  const currentWriterPanes = new Set();
   if (active?.status === "running") {
-    for (const { spec, status, attempts } of active.tasks) {
+    for (const task of active.tasks) {
+      const { spec, status, attempts } = task;
       const attempt = attempts.at(-1);
-      if (!attempt) continue;
-      const recovering = status === "blocked" || status === "interrupted";
-      const hold = spec.access === "write" && holds.find(({ pane }) => pane === attempt.pane);
-      if (hold && (recovering || status === "running")) currentWriterPanes.add(hold.pane);
-      if (!recovering) continue;
+      if (!attempt || !["blocked", "interrupted"].includes(status)) continue;
+      const hold = recoveryHold(holds, task);
       reviews.push(item("recovery", [active.id, spec.id, attempt.id], spec.goal,
         recoveryDetail(status === "interrupted", active.goal, Boolean(hold)), REVIEW_RECOVERY,
         { planId: active.id, taskId: spec.id }));
@@ -240,7 +249,7 @@ function planAttentionItems(view, item) {
 
   const writerHolds = [];
   for (const { pane, can_confirm } of holds) {
-    if (currentWriterPanes.has(pane)) continue;
+    if (currentWriter(active, pane)) continue;
     const terminal = view.panes ? view.panes.find(({ id }) => id === pane) : paneSummary(pane);
     const participant = plans.participants.find((entry) => entry.pane === pane);
     const label = participant ? participant.name + " terminal" : "Terminal " + pane;
@@ -375,7 +384,7 @@ function openSendBack(view, plan) {
       draft.note = note.value;
       view.planFeedback = draft;
     });
-  }, () => planCommand(view, { kind: "send_back", ...update, note: valueOf("plan-feedback").trim() }), () => {
+  }, () => planCommand(view, { kind: "send_back", ...update, note: readNonEmpty("plan-feedback", "Enter feedback.") }), () => {
     if (view.planFeedback === draft) view.planFeedback = null;
     return "Revision sent back to the lead.";
   });
@@ -385,7 +394,7 @@ function cancelPlanButton(view, plan) {
   return button("Cancel plan", () => openPlanOperation(view, "Cancel plan", "Cancel plan", (fields) => {
     fields.append(element("p", "Cancellation stops new claims. Use the terminal controls to stop any running processes."));
     requiredText(fields, "plan-cancel-reason", "Reason", 2048);
-  }, () => ({ kind: "cancel", plan_id: plan.id, revision: plan.revision, reason: valueOf("plan-cancel-reason").trim() }),
+  }, () => ({ kind: "cancel", plan_id: plan.id, revision: plan.revision, reason: readNonEmpty("plan-cancel-reason", "Enter a cancellation reason.") }),
   "Plan cancelled."), "agent.plan.apply");
 }
 
@@ -429,9 +438,7 @@ function renderPlanBoard(view) {
     if (planError) nodes.push(element("p", "Could not refresh goal plans · " + planError));
     if (plans.active) nodes.push(renderPlan(view, plans.active, true));
     for (const hold of plans.write_holds) {
-      const current = plans.active?.tasks.some(({ spec, attempts, status }) => spec.access === "write" &&
-        ["running", "interrupted"].includes(status) && attempts.at(-1)?.pane === hold.pane);
-      if (current) continue;
+      if (currentWriter(plans.active, hold.pane)) continue;
       const notice = element("div");
       notice.className = "plan-overview";
       notice.dataset.focusGroup = hold.pane;
@@ -632,8 +639,7 @@ function planCommand(view, command) {
       requireBoard(task?.attempts.at(-1)?.id === command.attempt_id &&
         ["blocked", "interrupted"].includes(task.status),
         "The task attempt changed. Review the latest plan before continuing.");
-      const pane = task.attempts.at(-1).pane;
-      const hold = task.spec.access === "write" && holds.find((entry) => entry.pane === pane);
+      const hold = recoveryHold(holds, task);
       requireBoard(!hold || (hold.can_confirm && command.confirm_stopped),
         "Check the previous write terminal before recovering this task.");
     } else {

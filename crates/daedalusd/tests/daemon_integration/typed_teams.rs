@@ -371,6 +371,7 @@ async fn typed_team_worktrees_are_listed_and_removed() {
         Action::TeamWorktreeRemove {
             workspace_id,
             path: builder.clone(),
+            reviewed_worktree: Some((&worktrees[0]).into()),
             confirmed_changes: vec!["notes.txt".into()],
             close_agent: true,
             delete_branch: true,
@@ -432,6 +433,7 @@ async fn typed_team_worktrees_are_listed_and_removed() {
                 remove_worktree: false,
                 force_remove_worktree: false,
                 remove_clean_team_worktrees: true,
+                reviewed_team_worktrees: None,
             })
             .await,
         Reply::Ok

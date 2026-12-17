@@ -546,11 +546,31 @@ mod tests {
         let bound_endpoint = listener.local_endpoint();
         assert!(is_endpoint_alive(&bound_endpoint).await);
 
+        if matches!(parse_endpoint(&bound_endpoint), IpcEndpoint::Local(_)) {
+            // Release the probe before opening another local pipe or socket.
+            drop(listener.accept().await.unwrap());
+        }
+        let client = IpcStream::connect(&bound_endpoint).await.unwrap();
+        let stream = if let IpcStream::Tcp(socket) = &client {
+            // The closed TCP probe may never reach accept. Identify the RPC client by peer.
+            let client_addr = socket.local_addr().unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let stream = listener.accept().await.unwrap();
+                    let IpcStream::Tcp(peer) = &stream else {
+                        panic!("expected a TCP connection");
+                    };
+                    if peer.peer_addr().unwrap() == client_addr {
+                        break stream;
+                    }
+                }
+            })
+            .await
+            .expect("timed out accepting the TCP client")
+        } else {
+            listener.accept().await.unwrap()
+        };
         let accept_task = tokio::spawn(async move {
-            // Drain the liveness probe connection first, then accept the RPC client.
-            let probe = listener.accept().await.unwrap();
-            drop(probe);
-            let stream = listener.accept().await.unwrap();
             let (mut reader, mut writer) = stream.into_split();
             let req: Request = read_frame(&mut reader).await.unwrap().unwrap();
             let reply = Request {
@@ -561,7 +581,6 @@ mod tests {
             listener.cleanup();
         });
 
-        let client = IpcStream::connect(&bound_endpoint).await.unwrap();
         let (mut reader, mut writer) = client.into_split();
         let req = Request {
             id: 41,

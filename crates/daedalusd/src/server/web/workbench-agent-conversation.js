@@ -25,7 +25,7 @@ import { button, byId, element, labeledArea, on, stableList } from "./workbench-
 const RESULT_LINES = 3;
 // The filter buttons, in the native board's order.
 const kindLabels = { all: FILTER_ALL, messages: FILTER_MESSAGES, results: FILTER_RESULTS };
-const kindEvents = { messages: "message", results: "task_finished" };
+const kindEvents = { messages: ["message"], results: ["task_finished", "plan_task_reported"] };
 
 for (const control of byId("board-conversation-filters").querySelectorAll("[data-conversation-kind]")) {
   control.textContent = kindLabels[control.dataset.conversationKind];
@@ -453,7 +453,8 @@ function renderConversation(view) {
   const names = pickerNames(view, events);
   const selected = names.includes(state.agent) ? state.agent : null;
   renderFilters(view, names, selected);
-  const visible = events.filter((event) => (!kindEvents[state.kind] || event.kind === kindEvents[state.kind]) &&
+  const kinds = kindEvents[state.kind];
+  const visible = events.filter((event) => (!kinds || kinds.includes(event.kind)) &&
     (!selected || eventParticipants(event).includes(selected)));
   const scroller = conversationScroller();
   renderFeed(byId("board-feed"), feedItems(view, visible, briefs));
@@ -543,8 +544,7 @@ function replyTo(view, name) {
 }
 
 // While another board write is in flight a send waits for it and then goes out, as native
-// queues it. One send waits at a time: a second press before then queues nothing more. The draft
-// stays in the box, and the box is read again when the write settles.
+// queues it. One send waits at a time. Its recipient and text stay fixed while the box is edited.
 function queueBehindWrite(view, send) {
   if (!view.writing) return false;
   const state = conversationState(view);
@@ -557,16 +557,21 @@ function queueBehindWrite(view, send) {
   return true;
 }
 
+function messageError(text) {
+  return new TextEncoder().encode(text).length > 4096 ? "Use a message of at most 4096 UTF-8 bytes." : "";
+}
+
 // Sends what the box holds: to the agent it names first, or to the whole team, from the
 // person. One message at a time: a second Enter or click while one is on its way sends nothing.
 function sendConversation(view) {
   if (!isCurrentBoard(view) || !view.state) return;
   const state = conversationState(view);
   const field = byId("board-compose-text");
-  const address = composeAddress(field.value);
+  const draft = field.value;
+  const address = composeAddress(draft);
   if (!address) {
     // A draft that only names an agent says what is missing, as native.
-    const bare = bareMention(field.value);
+    const bare = bareMention(draft);
     if (bare && !state.sending) {
       state.error = bare;
       renderCompose(view);
@@ -574,20 +579,17 @@ function sendConversation(view) {
     return;
   }
   // A second press while this message is on its way sends nothing.
-  if (state.sending) return;
+  if (state.sending || state.queued) return;
   const { to, text } = address;
-  if (queueBehindWrite(view, () => sendConversation(view))) return;
-  if (to !== TEAM && !member(view, to)) {
-    state.error = unknownAgent(to);
+  state.error = to !== TEAM && !member(view, to) ? unknownAgent(to) : messageError(text);
+  if (state.error) {
     renderCompose(view);
     return;
   }
-  state.error = "";
   renderCompose(view);
   sendToAgent(view, to, text, () => {
     // A sent message leaves the box empty, unless the person already wrote something else.
-    const now = composeAddress(field.value);
-    if (isCurrentBoard(view) && now?.to === to && now.text === text) {
+    if (isCurrentBoard(view) && field.value === draft) {
       field.value = "";
       // A message the Agent filter would hide shows under Everyone instead, as native.
       if (state.agent && state.agent !== to) {
@@ -607,7 +609,11 @@ function sendToAgent(view, to, text, sent) {
   if (state.sending) return;
   if (queueBehindWrite(view, () => sendToAgent(view, to, text, sent))) return;
   state.sending = true;
-  void writeBoard(view, "agent.send", () => ({ from: PERSON, to, text }), () => {
+  void writeBoard(view, "agent.send", () => {
+    // The board refresh before dispatch may have removed the submitted recipient.
+    if (to !== TEAM && !member(view, to)) throw new Error(unknownAgent(to));
+    return { from: PERSON, to, text };
+  }, () => {
     sent();
     return messageSent(to);
   }).finally(() => { state.sending = false; });
@@ -680,5 +686,5 @@ on("refresh-timeline", "click", () => void readTimeline(currentBoardView(), { ex
 
 export {
   closeResultDetails, describeAgentEvent, openResultDetails, readTimeline, renderConversation, renderResultDetails,
-  editBrief, replyTo, sendToAgent, showResults,
+  editBrief, messageError, replyTo, sendToAgent, showResults,
 };

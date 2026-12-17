@@ -349,3 +349,69 @@ test("a deferred Activity jump cannot apply on a later terminal visit", async (t
     await page.unrouteAll({ behavior: "wait" });
   }
 });
+
+test("only a successful list retires workspace caches and preserves pending team requests", async (t) => {
+  const second = { ...userWorkspace, id: "77777777-7777-4777-8777-777777777777", name: "Other workspace", panes: [] };
+  const { page, state, errors } = await start(t, userWorkspace, (_, state) => {
+    state.workspaces = [userWorkspace, second];
+  });
+  const first = fixture.workspace;
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.waitForFunction((id) => recapCursors.get(id) && sharedStates.get(id), first);
+  const saved = await page.evaluate((id) => {
+    planSelection(id).openPlanCli = "first";
+    splitSelections.set(id, { defaults: {}, agent: "first" });
+    window.releaseAnswer = holdRequest(id, "request");
+    return localStorage.getItem("daedalus.browser.recap." + id);
+  }, first);
+  const cached = () => page.evaluate((id) =>
+    [sharedStates, journalReplays, recapCursors, splitSelections, planSelections, flights].map((cache) => Boolean(cache.get(id))), first);
+  const select = async (workspace) => {
+    await page.getByTestId("workspace-" + workspace.id).click();
+    await page.getByRole("heading", { name: workspace.name, exact: true }).waitFor();
+  };
+  await select(second);
+  assert.deepEqual(await cached(), Array(6).fill(true));
+  await select(userWorkspace);
+  assert.equal(await page.evaluate((id) => planSelection(id).openPlanCli, first), "first");
+  await select(second);
+  const list = "**/api/v2/actions/workspace.list";
+  await page.route(list, (route) => route.fulfill({ status: 500, json: { error: { code: "io_error", message: "Failed" } } }));
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.deepEqual(await cached(), Array(6).fill(true));
+  state.workspaces = [second];
+  await page.unroute(list);
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.deepEqual(await cached(), [false, false, false, false, false, true]);
+  await page.evaluate(() => releaseAnswer());
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.deepEqual(await cached(), Array(6).fill(false));
+  assert.equal(await page.evaluate((id) => localStorage.getItem("daedalus.browser.recap." + id), first), saved);
+  assert.deepEqual(errors, []);
+});
+
+test("a widget save arriving after the last workspace closes cannot restore settings", async (t) => {
+  const { page, state, calls, errors } = await start(t, userWorkspace, (_, state) => {
+    state.settings.document.widgets = [{ id: "checks", name: "Checks", pinned: false, definition: { display: { elements: [] } } }];
+  });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  state.beforeActionReply = ({ action }) => action === "widget.update" ? held : undefined;
+  await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  await settings.getByRole("button", { name: "Custom widgets", exact: true }).click();
+  await settings.getByRole("button", { name: "Edit widget", exact: true }).click();
+  await page.getByRole("button", { name: "Save widget", exact: true }).click();
+  await poll(() => calls.some(({ request }) => request.action === "widget.update"));
+  const cached = () => page.evaluate((id) => Boolean(sharedStates.get(id)), fixture.workspace);
+  assert(await cached());
+  state.workspaces = [];
+  await page.evaluate(() => refreshWorkspace(true));
+  assert.equal(await cached(), false);
+  const late = page.waitForResponse("**/api/v2/actions/widget.update");
+  release();
+  await afterBrowserReply(page, await late);
+  assert.equal(await cached(), false);
+  assert.deepEqual(errors, []);
+});

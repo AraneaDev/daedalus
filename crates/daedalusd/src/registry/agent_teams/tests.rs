@@ -1054,31 +1054,38 @@ async fn listed(fixture: &Fixture) -> Vec<agent_team::WorktreeStatus> {
     }
 }
 
-struct Removal<'a> {
-    confirmed: &'a [&'a str],
-    close_agent: bool,
-    delete_branch: bool,
-    confirm_unmerged: bool,
+#[tokio::test]
+async fn listing_worktrees_waits_for_registration_before_pruning() {
+    let fixture = Fixture::new(&[]).await;
+    let guard = fixture.registry.worktree_lock(&fixture.checkout).await;
+    let mut listing = Box::pin(listed(&fixture));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut listing)
+            .await
+            .is_err()
+    );
+    drop(guard);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), listing)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    fixture.close().await;
 }
 
-const PLAIN: Removal<'static> = Removal {
-    confirmed: &[],
+const PLAIN: Removal = Removal {
+    reviewed_worktree: None,
+    confirmed_changes: Vec::new(),
     close_agent: false,
     delete_branch: false,
     confirm_unmerged: false,
 };
 
-async fn remove(fixture: &Fixture, path: &Path, removal: Removal<'_>) -> Result<Reply, ProtoError> {
+async fn remove(fixture: &Fixture, path: &Path, removal: Removal) -> Result<Reply, ProtoError> {
     fixture
         .registry
-        .team_worktree_remove(
-            fixture.workspace,
-            path.to_path_buf(),
-            removal.confirmed.iter().map(|c| (*c).to_owned()).collect(),
-            removal.close_agent,
-            removal.delete_branch,
-            removal.confirm_unmerged,
-        )
+        .team_worktree_remove(fixture.workspace, path.to_path_buf(), removal)
         .await
 }
 
@@ -1091,6 +1098,110 @@ fn removed_only(path: &Path) -> Reply {
 
 fn refused(text: &str) -> Result<Reply, ProtoError> {
     Err(ProtoError::InvalidRequest(text.into()))
+}
+
+/// Poll removal until it queues for registration. Tokio hands the lock to the
+/// first waiter on drop, so try_lock fails before removal can run again.
+async fn wait_for_registration<F: Future>(fixture: &Fixture, mut removal: std::pin::Pin<&mut F>) {
+    let lock = &fixture.registry.create_lock;
+    let mut guard = lock.lock().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut removal => panic!("removal finished before registration"),
+                _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+            }
+            drop(guard);
+            let Ok(next) = lock.try_lock() else { break };
+            guard = next;
+        }
+    })
+    .await
+    .expect("removal never waited for registration");
+}
+
+#[tokio::test]
+async fn forced_removal_rechecks_changes_after_waiting_for_registration() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    stop(&fixture).await;
+    let path = worktree_of(&fixture, "builder");
+    std::fs::write(path.join("known"), "known").unwrap();
+    let request = Removal {
+        confirmed_changes: vec!["known".into()],
+        ..PLAIN
+    };
+    let mut removal = Box::pin(remove(&fixture, &path, request));
+    wait_for_registration(&fixture, removal.as_mut()).await;
+    std::fs::write(path.join("new"), "new").unwrap();
+    assert_eq!(
+        removal.await,
+        refused(
+            "The worktree for builder has uncommitted changes: known, new. Confirm to remove them."
+        )
+    );
+    assert!(path.join("new").exists());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn cleanup_rechecks_detached_commits_after_waiting_for_registration() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    stop(&fixture).await;
+    let path = worktree_of(&fixture, "builder");
+    git(&path, &["checkout", "-q", "--detach"]);
+    let mut cleanup = Box::pin(
+        fixture
+            .registry
+            .team_worktree_remove_clean(fixture.workspace),
+    );
+    wait_for_registration(&fixture, cleanup.as_mut()).await;
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "late"]);
+    let Reply::Removed { removed, kept } = cleanup.await.unwrap() else {
+        panic!("expected cleanup result")
+    };
+    assert!(removed.is_empty());
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].path, path);
+    assert!(kept[0].reason.contains("commits that are not in main"));
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]).trim(), "late");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn stale_registration_refuses_removal_before_closing_the_agent() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    let current = listed(&fixture).await.remove(0);
+    let mut stale = agent_team::ReviewedWorktree::from(&current);
+    stale.registration_id = Some(uuid::Uuid::new_v4());
+    let removal = Removal {
+        reviewed_worktree: Some(stale),
+        close_agent: true,
+        delete_branch: true,
+        ..PLAIN
+    };
+    assert_eq!(
+        remove(&fixture, &current.path, removal).await,
+        refused("The worktree changed. Review it again before removing it.")
+    );
+    assert_eq!(fixture.agent_panes().await.len(), 1);
+    assert!(current.path.exists());
+    fixture.close().await;
 }
 
 #[tokio::test]
@@ -1108,7 +1219,7 @@ async fn removal_refuses_changes_the_confirmation_did_not_name() {
     // The person confirmed a.txt; b.txt appeared after that.
     std::fs::write(path.join("b.txt"), "b").unwrap();
     let only_a = Removal {
-        confirmed: &["a.txt"],
+        confirmed_changes: vec!["a.txt".into()],
         ..PLAIN
     };
     assert_eq!(
@@ -1124,7 +1235,9 @@ async fn removal_refuses_changes_the_confirmation_did_not_name() {
         std::fs::write(path.join(format!("{name}.txt")), name).unwrap();
     }
     let all_but_g = Removal {
-        confirmed: &["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"],
+        confirmed_changes: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]
+            .map(String::from)
+            .into(),
         ..PLAIN
     };
     assert_eq!(
@@ -1136,9 +1249,11 @@ async fn removal_refuses_changes_the_confirmation_did_not_name() {
     assert!(path.exists());
 
     let everything = Removal {
-        confirmed: &[
+        confirmed_changes: [
             "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt",
-        ],
+        ]
+        .map(String::from)
+        .into(),
         ..PLAIN
     };
     assert_eq!(
@@ -1150,6 +1265,145 @@ async fn removal_refuses_changes_the_confirmation_did_not_name() {
     // The branch is kept unless the person asks.
     assert!(fixture.team_branches().contains("team/builder"));
     fixture.close().await;
+}
+
+#[tokio::test]
+async fn leaving_the_board_keeps_the_live_agents_worktree_until_its_pane_closes() {
+    let f = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &f,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    let path = worktree_of(&f, "builder");
+    let pane = f.board().await.participants[0].pane;
+    f.registry
+        .agent_bus(
+            f.workspace,
+            Request::Leave {
+                name: "builder".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let reason = "An active agent uses this worktree. Close its terminal first.";
+    assert_eq!(
+        remove(
+            &f,
+            &path,
+            Removal {
+                close_agent: true,
+                ..PLAIN
+            }
+        )
+        .await,
+        refused(reason)
+    );
+    assert_eq!(
+        f.registry
+            .team_worktree_remove_clean(f.workspace)
+            .await
+            .unwrap(),
+        Reply::Removed {
+            removed: vec![],
+            kept: vec![agent_team::KeptWorktree {
+                path: path.clone(),
+                reason: reason.into()
+            }],
+        }
+    );
+    assert!(path.exists());
+    assert_eq!(f.agent_panes().await, [pane]);
+    f.registry.close_pane(pane).await.unwrap();
+    assert_eq!(remove(&f, &path, PLAIN).await, Ok(removed_only(&path)));
+    f.close().await;
+}
+
+#[tokio::test]
+async fn worktree_removal_keeps_the_terminal_for_proposals_tasks_and_plans() {
+    let f = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &f,
+        vec![
+            lead(),
+            agent("builder", AgentClient::Claude, Place::Worktree),
+        ],
+    )
+    .await;
+    let path = worktree_of(&f, "builder");
+    let close = || Removal {
+        close_agent: true,
+        ..PLAIN
+    };
+    let panes = f.agent_panes().await;
+    let mut removal = Box::pin(remove(&f, &path, close()));
+    wait_for_registration(&f, removal.as_mut()).await;
+    // A proposal arrived after the board was read, before the terminal closed.
+    let BusReply::Proposed { task } = f
+        .registry
+        .agent_bus(
+            f.workspace,
+            Request::Dispatch {
+                from: "lead".into(),
+                to: "builder".into(),
+                goal: "Build".into(),
+                done_when: "Built".into(),
+                artifacts: vec![],
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a proposal")
+    };
+    let busy = "Finish or cancel this participant's tasks and proposals before removing them";
+    assert_eq!(removal.await, refused(busy));
+    assert_eq!(f.agent_panes().await, panes);
+    f.registry
+        .agent_bus(f.workspace, Request::Approve { task: task.id })
+        .await
+        .unwrap();
+    assert_eq!(remove(&f, &path, close()).await, refused(busy));
+    assert_eq!(f.agent_panes().await, panes);
+    f.registry
+        .agent_bus(
+            f.workspace,
+            Request::Cancel {
+                from: "lead".into(),
+                task: task.id,
+            },
+        )
+        .await
+        .unwrap();
+    f.registry
+        .agent_plan(
+            f.workspace,
+            Some((
+                Command::Create {
+                    plan_id: Uuid::new_v4(),
+                    goal: "Ship".into(),
+                    lead: "lead".into(),
+                    team: vec!["builder".into()],
+                },
+                ActionOrigin::HumanAuthenticated,
+            )),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        remove(&f, &path, close()).await,
+        refused("Close the active plan before removing one of its participants")
+    );
+    assert_eq!(f.agent_panes().await, panes);
+    assert!(
+        f.board()
+            .await
+            .participants
+            .iter()
+            .all(|member| member.online)
+    );
+    assert!(path.exists());
+    f.close().await;
 }
 
 #[tokio::test]
@@ -1167,6 +1421,27 @@ async fn removing_a_worktree_of_an_agent_on_the_board_needs_close_agent() {
     let status = &listed(&fixture).await[0];
     assert!(status.agent_on_board);
     assert_eq!(status.error, None);
+    let board = fixture.board().await;
+    let builder = board
+        .participants
+        .iter()
+        .find(|p| p.name == "builder")
+        .unwrap();
+    assert_eq!(status.agent_pane, Some(builder.pane));
+    let mut stale = agent_team::ReviewedWorktree::from(status);
+    stale.agent_pane = Some(daedalus_proto::PaneId::new());
+    let panes = fixture.agent_panes().await;
+    let stale_close = Removal {
+        close_agent: true,
+        reviewed_worktree: Some(stale),
+        ..PLAIN
+    };
+    assert_eq!(
+        remove(&fixture, &path, stale_close).await,
+        refused("The agent's terminal changed. Review it again before removing it.")
+    );
+    assert_eq!(fixture.agent_panes().await, panes);
+    assert!(path.exists());
     assert_eq!(
         remove(&fixture, &path, PLAIN).await,
         refused("builder is still on the board. Confirm closing its terminal first.")
@@ -1199,6 +1474,7 @@ async fn removing_a_worktree_of_an_agent_on_the_board_needs_close_agent() {
 
     let close = Removal {
         close_agent: true,
+        reviewed_worktree: Some(status.into()),
         ..PLAIN
     };
     assert_eq!(
@@ -1279,6 +1555,51 @@ async fn an_unmerged_branch_is_deleted_only_after_confirmation() {
 }
 
 #[tokio::test]
+async fn confirming_branch_deletion_does_not_discard_detached_commits() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    stop(&fixture).await;
+    let builder = worktree_of(&fixture, "builder");
+    git(
+        &builder,
+        &["commit", "-q", "--allow-empty", "-m", "branch work"],
+    );
+    git(&builder, &["checkout", "-q", "--detach"]);
+    git(
+        &builder,
+        &["commit", "-q", "--allow-empty", "-m", "detached work"],
+    );
+    let detached = git(&builder, &["rev-parse", "HEAD"]);
+    let delete = || Removal {
+        delete_branch: true,
+        confirm_unmerged: true,
+        ..PLAIN
+    };
+    assert_eq!(
+        remove(&fixture, &builder, delete()).await,
+        refused(
+            "The worktree for builder has 1 commit on no branch. Run `git branch saved-work HEAD` in the worktree with an unused branch name, then retry."
+        )
+    );
+    assert!(fixture.team_branches().contains("team/builder"));
+    git(&builder, &["branch", "saved-work", "HEAD"]);
+    assert_eq!(
+        remove(&fixture, &builder, delete()).await,
+        Ok(removed_only(&builder))
+    );
+    assert_eq!(
+        git(&fixture.checkout, &["rev-parse", "saved-work"]),
+        detached
+    );
+    assert!(!fixture.team_branches().contains("team/builder"));
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn commits_on_a_detached_head_are_removed_only_after_confirmation() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     crew(
@@ -1299,7 +1620,7 @@ async fn commits_on_a_detached_head_are_removed_only_after_confirmation() {
     assert_eq!(
         remove(&fixture, &builder, PLAIN).await,
         refused(
-            "The worktree for builder has 1 commit on no branch that is not in main. Confirm to remove the worktree anyway."
+            "The worktree for builder has 1 commit on no branch. Run `git branch saved-work HEAD` in the worktree with an unused branch name, then retry."
         )
     );
     assert!(builder.exists());
@@ -1312,6 +1633,7 @@ async fn commits_on_a_detached_head_are_removed_only_after_confirmation() {
         Ok(removed_only(&builder))
     );
     assert!(!builder.exists());
+    assert!(fixture.team_branches().contains("team/builder"));
 
     // Commits on the branch stay with the kept branch, so they need no confirmation.
     let scout = worktree_of(&fixture, "scout");
@@ -1448,7 +1770,7 @@ async fn worktree_records_reappear_when_the_folder_is_opened_again() {
     let path = worktree_of(&fixture, "builder");
     let (result, committed) = fixture
         .registry
-        .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, false)
+        .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, false, None)
         .await;
     assert_eq!((result, committed), (Ok(()), true));
     assert!(path.exists());
@@ -1498,7 +1820,7 @@ async fn close_linked_group_reviews_the_running_team_and_keeps_its_worktree() {
         .unwrap();
     let before = fixture.board().await.team.unwrap();
     let (result, committed) = registry
-        .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, true)
+        .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, true, None)
         .await;
     assert!(result.is_err());
     assert!(!committed);
@@ -1531,6 +1853,50 @@ async fn close_linked_group_reviews_the_running_team_and_keeps_its_worktree() {
 }
 
 #[tokio::test]
+async fn close_workspace_cleanup_requires_a_reviewed_identity_and_current_eligibility() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        ["clean", "dirty", "unseen", "changed"]
+            .map(|name| agent(name, AgentClient::Claude, Place::Worktree))
+            .to_vec(),
+    )
+    .await;
+    let clean = worktree_of(&fixture, "clean");
+    let dirty = worktree_of(&fixture, "dirty");
+    let unseen = worktree_of(&fixture, "unseen");
+    let changed = worktree_of(&fixture, "changed");
+    let mut review: Vec<_> = listed(&fixture)
+        .await
+        .iter()
+        .filter(|status| status.agent != "unseen")
+        .map(agent_team::ReviewedWorktree::from)
+        .collect();
+    review
+        .iter_mut()
+        .find(|item| item.agent == "changed")
+        .unwrap()
+        .created_at_ms = 0;
+    std::fs::write(dirty.join("draft.txt"), "draft").unwrap();
+    let (result, committed) = fixture
+        .registry
+        .close_workspace_with_team(
+            fixture.workspace,
+            false,
+            WorktreeRemoval::Keep,
+            true,
+            Some(&review),
+        )
+        .await;
+    assert_eq!((result, committed), (Ok(()), true));
+    assert!(!clean.exists());
+    assert!(dirty.join("draft.txt").exists());
+    assert!(unseen.exists());
+    assert!(changed.exists());
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn closing_a_workspace_stops_its_team_and_removes_clean_worktrees_when_asked() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     crew(
@@ -1551,7 +1917,7 @@ async fn closing_a_workspace_stops_its_team_and_removes_clean_worktrees_when_ask
     fixture.fail_team_op(|op| matches!(op, TeamOp::End));
     let (result, _) = fixture
         .registry
-        .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, true)
+        .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, true, None)
         .await;
     assert_eq!(result, Ok(()));
     assert!(fixture.team_op_failed(), "the team was stopped to its end");
@@ -1607,7 +1973,7 @@ async fn a_close_that_would_be_refused_leaves_the_team_running() {
 
     let (result, committed) = fixture
         .registry
-        .close_workspace_with_team(workspace, false, WorktreeRemoval::Remove, false)
+        .close_workspace_with_team(workspace, false, WorktreeRemoval::Remove, false, None)
         .await;
     assert!(
         matches!(&result, Err(ProtoError::InvalidRequest(_))),
@@ -1913,6 +2279,75 @@ async fn a_failed_join_takes_a_participant_the_start_created_off_the_board() {
 }
 
 #[tokio::test]
+async fn registered_checkout_blocks_manual_removal_before_the_agent_is_closed() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    let path = worktree_of(&fixture, "builder");
+    fixture
+        .registry
+        .create_workspace("editor".into(), path.clone(), HashMap::new())
+        .await
+        .unwrap();
+    let removal = Removal {
+        close_agent: true,
+        delete_branch: true,
+        ..PLAIN
+    };
+    assert_eq!(
+        remove(&fixture, &path, removal).await,
+        refused("Another workspace uses it.")
+    );
+    assert_eq!(fixture.agent_panes().await.len(), 1);
+    assert!(path.exists());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn registered_subfolder_survives_bulk_and_after_close_cleanup() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    )
+    .await;
+    stop(&fixture).await;
+    let path = worktree_of(&fixture, "builder");
+    let nested = path.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    fixture
+        .registry
+        .create_workspace("editor".into(), nested.clone(), HashMap::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .registry
+            .team_worktree_remove_clean(fixture.workspace)
+            .await
+            .unwrap(),
+        Reply::Removed {
+            removed: vec![],
+            kept: vec![agent_team::KeptWorktree {
+                path: path.clone(),
+                reason: "Another workspace uses it.".into(),
+            }],
+        }
+    );
+    let (result, _) = fixture
+        .registry
+        .close_workspace_with_team(fixture.workspace, false, WorktreeRemoval::Keep, true, None)
+        .await;
+    assert_eq!(result, Ok(()));
+    assert!(nested.is_dir());
+    assert_eq!(worktree_of(&fixture, "builder"), path);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn remove_all_clean_keeps_a_worktree_another_workspace_on_the_same_root_uses() {
     let fixture = Fixture::new(&[AgentClient::Claude]).await;
     let path = format!("{}:/usr/bin:/bin", fixture.bin.display());
@@ -2082,3 +2517,51 @@ async fn remove_all_clean_waits_for_a_start_in_another_workspace_on_the_same_fol
 }
 
 mod helpers;
+
+#[tokio::test]
+async fn ordinary_close_protects_another_workspaces_starting_and_live_agent() {
+    let fixture = Fixture::new(&[AgentClient::Claude]).await;
+    let (reached, paused) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    *fixture.registry.start_pause.lock().unwrap() = Some((reached, released));
+    let start = crew(
+        &fixture,
+        vec![agent("builder", AgentClient::Claude, Place::Worktree)],
+    );
+    let check_registration = async {
+        paused.await.unwrap();
+        // Until the pane is visible, the same lock that serializes ordinary
+        // removal must still protect the newly recorded checkout.
+        assert!(fixture.agent_panes().await.is_empty());
+        assert!(fixture.registry.create_lock.try_lock().is_err());
+        release.send(()).unwrap();
+    };
+    tokio::join!(start, check_registration);
+    let path = worktree_of(&fixture, "builder");
+    let editor = fixture
+        .registry
+        .create_workspace("editor".into(), path.clone(), HashMap::new())
+        .await
+        .unwrap()
+        .id;
+    for removal in [WorktreeRemoval::Remove, WorktreeRemoval::Force] {
+        let (result, committed) = fixture
+            .registry
+            .close_workspace_with_team(editor, false, removal, false, None)
+            .await;
+        assert!(
+            matches!(result, Err(ProtoError::InvalidRequest(reason)) if reason.contains("An agent in another workspace"))
+        );
+        assert!(!committed);
+        assert!(path.exists());
+        assert_eq!(fixture.agent_panes().await.len(), 1);
+    }
+    stop(&fixture).await;
+    fixture
+        .registry
+        .close_workspace(editor, false, WorktreeRemoval::Remove)
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    fixture.close().await;
+}
