@@ -52,6 +52,7 @@ const session = createSession({
 const sessionId = crypto.randomUUID();
 let activeWorkspaceEpoch = null;
 let stateFlight;
+let pendingSettingsOpen = false;
 let workspaceReadSequence = 0;
 let workspacePublishedSequence = 0;
 const {
@@ -422,6 +423,10 @@ function refreshWorkspace(force = false, { background = false } = {}) {
     if (stateFlight?.promise !== promise) return;
     stateFlight = null;
     byId("workspaces").setAttribute("aria-busy", "false");
+    if (pendingSettingsOpen) {
+      pendingSettingsOpen = false;
+      if (!dialogs.some((dialog) => dialog.open)) void features.settings.showSettings();
+    }
   });
   stateFlight = { generation, promise };
   return promise;
@@ -793,6 +798,11 @@ async function refreshAll({ forcePersistence = false, background = false } = {})
   void pollTerminal();
 }
 on("refresh", "click", () => void refreshAll({ forcePersistence: true }));
+on("open-settings", "click", () => {
+  // Settings captures the workspace on open. Wait only for the initial selection.
+  if (byId("workspaces").getAttribute("aria-busy") === "true") pendingSettingsOpen = true;
+  else void features.settings.showSettings();
+});
 on("empty-retry", "click", () => void refreshAll({ forcePersistence: true }));
 on("empty-create-workspace", "click", () => void features.setup.askWorkspace());
 

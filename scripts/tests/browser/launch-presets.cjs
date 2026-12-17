@@ -3,6 +3,23 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { poll, start, userWorkspace } = require("./fixture.cjs");
 
+test("Workspace settings waits for the initial workspace before offering Launch presets", async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  t.after(release);
+  const { page, calls } = await start(t, userWorkspace, (_, state) => {
+    state.beforeWorkspaceState = () => held;
+  });
+  await poll(() => calls.some(({ request }) => request.action === "workspace.state"));
+  const open = page.getByRole("button", { name: "Workspace settings", exact: true });
+  await open.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Workspace settings" });
+  assert(!await settings.isVisible());
+  release();
+  await settings.getByRole("button", { name: "Launch presets", exact: true }).click();
+  await settings.getByRole("button", { name: "Add command", exact: true }).waitFor();
+});
+
 test("saved terminal argument vectors survive browser settings and setup review", async (t) => {
   const assignments = [
     { id: "empty", name: "Empty argument", role: "runner", argv: ["cargo", ""] },

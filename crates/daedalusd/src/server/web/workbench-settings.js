@@ -259,7 +259,6 @@ async function showSettings(section, opener) {
     if (isCurrentSettingsView(view)) settingsStatus(error.message);
   }
 }
-on("open-settings", "click", () => void showSettings());
 
 function openWidgetSettings(widgetId, origin) {
   const opening = showSettings("widgets", origin);
