@@ -29,10 +29,17 @@ record!(Team {
 });
 record!(AgentRequest { id: Uuid, from: String, role: String, client: AgentClient,
     reason: String, requested_at_ms: u64 } optional { model: Option<String> });
+record!(crate::agent_team::ReviewedWorktree {
+    created_at_ms: u64,
+    path: std::path::PathBuf,
+    branch: String,
+    base_branch: String,
+    agent: String
+});
 record!(WorktreeStatus {
     path: std::path::PathBuf, branch: String, base_branch: String, agent: String,
     agent_on_board: bool, uncommitted: u32, changes: Vec<String>, ahead: u32, merged: bool
-} optional { error: Option<String> });
+} defaulted { created_at_ms: u64 } optional { error: Option<String> });
 record!(AgentOutcome { spec: AgentSpec } optional { error: Option<String>, pane: Option<crate::PaneId> });
 record!(StopOutcome { name: String } optional { kept_on_board: Option<String> });
 record!(KeptWorktree {

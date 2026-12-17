@@ -488,8 +488,10 @@ Removing one worktree follows these rules:
 - Uncommitted changes are removed only when you confirm them by name. The CLI lists them and
   sends the list back. If the set has grown since you looked, for instance because the agent
   wrote more before its terminal closed, the removal is refused and names the unconfirmed paths.
-- Commits on a detached HEAD that no branch has are lost with the worktree. That needs
-  `--confirm-unmerged`. Commits a branch has, such as the kept team branch, need no confirmation.
+- If no branch contains the detached HEAD, save it before removing the worktree. Run
+  `git branch saved-work HEAD` in the worktree, choosing an unused branch name. To discard
+  those commits deliberately, use `remove-worktree PATH --confirm-unmerged` without
+  `--delete-branch`. When deleting the team branch, confirmation covers only that branch.
 - The branch is kept unless you pass `--delete-branch`. It is deleted only when it is merged
   into its base branch, or when you also pass `--confirm-unmerged`.
 - Ignored files in the worktree, such as `.env` files or build output, are deleted with it and
@@ -537,10 +539,17 @@ Worktrees are kept.`, plus the active-plan line when a goal runs. **Cancel** sit
 ### Closing a workspace
 
 Closing a workspace stops its team first, but only once the close is allowed: a close the daemon
-would refuse leaves the team running. `workspace.close` takes `remove_clean_team_worktrees`;
-with it, the daemon removes the clean worktrees of the folder once the workspace is gone.
+would refuse leaves the team running. With `remove_clean_team_worktrees` enabled,
+`workspace.close` checks the folder's team worktrees after closing. The optional
+`reviewed_team_worktrees` list limits cleanup to matching `path`, `branch`, `base_branch`,
+`agent` and `created_at_ms` values. An empty list keeps every worktree. Omitting the list preserves
+the folder-wide cleanup available to command-line callers.
 
-The close dialog reads the board and the team worktrees of the workspace it closes. While a team
+Both close dialogs wait for the board and team worktrees before enabling confirmation.
+You can cancel while waiting. If the board cannot be read, a warning says that closing
+stops any running team. Both dialogs send only the clean worktrees reviewed when the
+dialog opened. The daemon checks that each one is still clean and available for removal.
+While a team
 runs it says **Stops the team and closes its terminals first.** With clean team worktrees it adds
 the checkbox **Remove {n} clean worktrees**, ticked, and under it **Ignored files in them are
 deleted too.** (**in it** for one). Each worktree with uncommitted changes gets **{agent}'s

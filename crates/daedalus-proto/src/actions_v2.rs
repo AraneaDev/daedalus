@@ -86,11 +86,11 @@ impl ActionCall {
 macro_rules! define_actions {
     (@shape $field_type:ty) => { <$field_type>::shape() };
     (@shape $field_type:ty => $field_shape:path) => { $field_shape() };
-    ($( $variant:ident $({ $( $field:ident : $field_type:ty $(=> $field_shape:path)? ),* $(,)? })? => $id:literal, $mutates:literal; )*) => {
+    ($( $variant:ident $({ $( $(#[$attr:meta])* $field:ident : $field_type:ty $(=> $field_shape:path)? ),* $(,)? })? => $id:literal, $mutates:literal; )*) => {
         #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(tag = "action", deny_unknown_fields)]
         pub enum ActionRequest {
-            $(#[serde(rename = $id)] $variant $({ $( $field : $field_type ),* })?,)*
+            $(#[serde(rename = $id)] $variant $({ $( $(#[$attr])* $field : $field_type ),* })?,)*
         }
 
         /// Identity of a v2 action independent of its request fields.
@@ -195,7 +195,10 @@ define_actions! {
     CreateManualWorkspace { name: String, root_dir: PathBuf } => "workspace.create_manual", true;
     ProvisionWorkspace { workspace_id: WorkspaceId, options: PaneProvisionOptions } => "workspace.provision", true;
     RecentProjects {} => "workspace.recent", false;
-    CloseWorkspace { workspace_id: WorkspaceId, compose_down: bool, remove_worktree: bool, force_remove_worktree: bool, remove_clean_team_worktrees: bool } => "workspace.close", true;
+    CloseWorkspace { workspace_id: WorkspaceId, compose_down: bool, remove_worktree: bool, force_remove_worktree: bool, remove_clean_team_worktrees: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reviewed_team_worktrees: Option<Vec<crate::agent_team::ReviewedWorktree>>
+    } => "workspace.close", true;
     StopWorkspace { workspace_id: WorkspaceId } => "workspace.stop", true;
     StartWorkspace { workspace_id: WorkspaceId, options: PaneProvisionOptions } => "workspace.start", true;
     SetProjectOrder { repositories: Vec<PathBuf> } => "workspace.set_project_order", true;
@@ -653,6 +656,38 @@ pub enum DiffSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_workspace_review_is_optional_and_strict() {
+        let mut call = json!({
+            "request_id": Uuid::new_v4(),
+            "request": {
+                "action": "workspace.close", "workspace_id": WorkspaceId::new(),
+                "compose_down": false, "remove_worktree": false, "force_remove_worktree": false,
+                "remove_clean_team_worktrees": true
+            }
+        });
+        let decode =
+            |call: &serde_json::Value| ActionCall::from_json(&serde_json::to_vec(call).unwrap());
+        let legacy = serde_json::to_value(decode(&call).unwrap()).unwrap();
+        assert_eq!(legacy["request"], call["request"]);
+        call["request"]["reviewed_team_worktrees"] = json!([]);
+        assert!(
+            matches!(decode(&call).unwrap().request, ActionRequest::CloseWorkspace {
+            reviewed_team_worktrees: Some(rows), ..
+        } if rows.is_empty())
+        );
+        call["request"]["reviewed_team_worktrees"] = json!([{
+            "agent": "builder", "path": "/w", "branch": "team/builder",
+            "base_branch": "main", "created_at_ms": 42
+        }]);
+        assert_eq!(
+            serde_json::to_value(decode(&call).unwrap()).unwrap()["request"],
+            call["request"]
+        );
+        call["request"]["reviewed_team_worktrees"][0]["force"] = json!(true);
+        assert!(decode(&call).is_err());
+    }
 
     fn reply_schema(id: &str) -> &serde_json::Value {
         &definitions()

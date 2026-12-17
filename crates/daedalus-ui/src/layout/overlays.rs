@@ -497,6 +497,7 @@ mod tests {
     fn team_rows_stay_above_the_impact_line_on_a_short_window() {
         use daedalus_proto::agent_team::WorktreeStatus;
         let kept = |n: usize| WorktreeStatus {
+            created_at_ms: 0,
             path: format!("/w/a{n}").into(),
             branch: format!("team/a{n}"),
             base_branch: "master".into(),
@@ -534,6 +535,7 @@ mod tests {
     fn team_state(kept: usize, clean: usize) -> CloseWorkspaceModalState {
         use daedalus_proto::agent_team::WorktreeStatus;
         let status = |n: usize, uncommitted: u32| WorktreeStatus {
+            created_at_ms: 0,
             path: format!("/w/a{n}").into(),
             branch: format!("team/a{n}"),
             base_branch: "master".into(),

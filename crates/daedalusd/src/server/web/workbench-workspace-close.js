@@ -10,9 +10,17 @@ export function createWorkspaceClose({
   // The team of the workspace being closed, read as the dialog opens: whether one runs and the
   // worktrees its teams made. `read` names the read the dialog waits for.
   let team = { read: null, running: false, worktrees: [] };
-  const cleanTeamWorktrees = () => team.worktrees.filter(isClean).length;
+  const cleanTeamWorktrees = () => team.worktrees.filter(isClean);
+  function teamNote() {
+    if (team.read) return "Checking team status…";
+    if (team.unavailable) return "Team status unavailable. Closing stops any running team.";
+    if (team.worktreesUnavailable) return team.running ?
+      "Stops the team. Worktrees could not be checked and will stay." :
+      "Team worktrees could not be checked and will stay.";
+    return team.running ? worktreeLabels.close_stops_team : "";
+  }
   function renderCloseTeam() {
-    const clean = cleanTeamWorktrees();
+    const clean = cleanTeamWorktrees().length;
     const kept = team.worktrees.filter(({ uncommitted, ahead }) => uncommitted > 0 || ahead > 0)
       .map(({ agent, uncommitted, ahead, base_branch: base }) => worktreeKept(agent, uncommitted, ahead, base));
     const show = (id, text) => {
@@ -22,7 +30,8 @@ export function createWorkspaceClose({
     };
     // The team stops first, then the clean worktrees may go, with their ignored files; the
     // ones with changes are kept, each named.
-    show("close-team-note", team.running ? worktreeLabels.close_stops_team : "");
+    show("close-team-note", teamNote());
+    byId("workspace-close-form").querySelector('[type="submit"]').disabled = Boolean(team.read);
     byId("close-team-worktrees-option").hidden = clean === 0;
     show("close-team-worktrees-label", clean ? removeCleanWorktrees(clean) : "");
     show("close-team-ignored", clean ? ignoredFilesDeleted(clean) : "");
@@ -31,7 +40,7 @@ export function createWorkspaceClose({
     if (JSON.stringify([...list.children].map((item) => item.textContent)) !== JSON.stringify(kept)) {
       list.replaceChildren(...kept.map((line) => element("li", line)));
     }
-    byId("close-team").hidden = !team.running && !clean && !kept.length;
+    byId("close-team").hidden = byId("close-team-note").hidden && !clean && !kept.length;
     describeClose();
   }
   // Reads the team of the workspace being closed, not the board's: whether a team runs, and
@@ -45,10 +54,14 @@ export function createWorkspaceClose({
       execute("team.worktrees", { workspace_id: workspace.id }).then((value) => rpc(value, "AgentTeam")),
     ]);
     if (team.read !== read || !byId("workspace-close-dialog").open || closingWorkspace?.id !== workspace.id) return;
+    const listed = worktrees.status === "fulfilled" && worktrees.value?.kind === "worktrees" &&
+      Array.isArray(worktrees.value.worktrees);
     team = {
       read: null,
+      unavailable: board.status !== "fulfilled" || board.value?.kind !== "board",
+      worktreesUnavailable: !listed,
       running: board.status === "fulfilled" && board.value?.team != null,
-      worktrees: worktrees.status === "fulfilled" && worktrees.value?.kind === "worktrees" ? worktrees.value.worktrees : [],
+      worktrees: listed ? worktrees.value.worktrees : [],
     };
     renderCloseTeam();
   }
@@ -160,19 +173,23 @@ export function createWorkspaceClose({
   });
   on("workspace-close-form", "submit", (event) => {
     event.preventDefault();
+    if (team.read) return;
     const target = closingWorkspace;
     void inDialog("workspace-close-dialog", "workspace-close-status", event.submitter, async () => {
       if (!target || !sidebarWorkspaces().has(target.id)) throw new Error("This workspace is no longer available.");
       if (!byId("force-worktree-option").hidden && !byId("force-worktree").checked) {
         throw new Error("Confirm removal of the worktree with local changes before closing.");
       }
+      const reviewed = byId("close-team-worktrees").checked ? cleanTeamWorktrees()
+        .map(({ path, branch, base_branch, agent, created_at_ms = 0 }) => ({ path, branch, base_branch, agent, created_at_ms })) : [];
       const cleanups = {
         compose_down: composeTeardownAvailable(activeWorkspace()?.id === target.id ? activeWorkspace() : target) &&
           !byId("compose-option").hidden && byId("compose-down").checked,
         remove_worktree: byId("remove-worktree").checked,
         force_remove_worktree: !byId("force-worktree-option").hidden && byId("force-worktree").checked,
         // On by default; only when there are clean team worktrees to remove.
-        remove_clean_team_worktrees: cleanTeamWorktrees() > 0 && byId("close-team-worktrees").checked,
+        remove_clean_team_worktrees: reviewed.length > 0,
+        ...(reviewed.length ? { reviewed_team_worktrees: reviewed } : {}),
       };
       const options = byId("workspace-close-options");
       options.disabled = true;

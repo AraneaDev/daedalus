@@ -10,7 +10,9 @@ use crate::agent_teams::worktrees::{
 use crate::registry::{ProtoError, Registry, WorkspaceId, WorktreeRemoval};
 use crate::worktree::remove_worktree;
 use daedalus_proto::agent_bus::Request;
-use daedalus_proto::agent_team::{KeptWorktree, Reply, TeamShape, WorktreeStatus, builtin_shapes};
+use daedalus_proto::agent_team::{
+    KeptWorktree, Reply, ReviewedWorktree, TeamShape, WorktreeStatus, builtin_shapes,
+};
 use daedalus_proto::board_copy::ANOTHER_WORKSPACE_USES_IT;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -23,6 +25,8 @@ impl Registry {
     /// git no longer lists is forgotten; one git cannot read is listed with its error.
     pub(crate) async fn team_worktrees(&self, id: WorkspaceId) -> Result<Reply, ProtoError> {
         let root = self.team_workspace(id).await?.canonical_root;
+        // Reading also prunes missing records. A new registration may reuse the same path.
+        let _worktrees = self.worktree_lock(&root).await;
         let on_board = self.board_names(id).await?;
         let worktrees = self
             .read_worktrees(&root, &on_board)
@@ -149,7 +153,7 @@ impl Registry {
         // worktrees removed.
         let _worktrees = self.worktree_lock(&root).await;
         let on_board = self.board_names(id).await?;
-        self.remove_clean(id, &root, &on_board).await
+        self.remove_clean(id, &root, &on_board, None).await
     }
 
     pub(crate) fn team_shapes(&self) -> Reply {
@@ -177,6 +181,7 @@ impl Registry {
         compose_down: bool,
         worktree: WorktreeRemoval,
         remove_clean: bool,
+        reviewed: Option<&[ReviewedWorktree]>,
     ) -> (Result<(), ProtoError>, bool) {
         // Taken before the close takes the lifecycle lock, and held so no team starts meanwhile.
         let _team = self.team_lock(id).await;
@@ -216,7 +221,10 @@ impl Registry {
         {
             // The board went with the workspace, so no agent of it holds a worktree any more.
             let _worktrees = self.worktree_lock(&root).await;
-            match self.remove_clean(id, &root, &HashSet::new()).await {
+            match self
+                .remove_clean(id, &root, &HashSet::new(), reviewed)
+                .await
+            {
                 Ok(Reply::Removed { kept, .. }) => {
                     for kept in kept {
                         tracing::info!(path = %kept.path.display(), reason = %kept.reason, "Kept a team worktree of a closed workspace");
@@ -247,11 +255,16 @@ impl Registry {
         id: WorkspaceId,
         root: &Path,
         on_board: &HashSet<String>,
+        reviewed: Option<&[ReviewedWorktree]>,
     ) -> Result<Reply, ProtoError> {
         let elsewhere = self.board_names_elsewhere(id, root).await?;
         let mut removed = Vec::new();
         let mut kept = Vec::new();
         for (record, status) in self.read_worktrees(root, on_board).await? {
+            // An omitted review preserves explicit folder-wide cleanup. An empty review removes nothing.
+            if reviewed.is_some_and(|items| !items.contains(&ReviewedWorktree::from(&status))) {
+                continue;
+            }
             let agent = &record.agent;
             let reason = if let Some(error) = status.error {
                 Some(error)
@@ -354,9 +367,10 @@ impl Registry {
         {
             return Err(invalid(refusal));
         }
-        // Commits on a detached HEAD that no branch has are lost with the worktree. Ones a
-        // branch has, such as the kept team branch, survive the removal.
-        if status.ahead > 0 && !removal.confirm_unmerged {
+        // When deleting a branch, the clients confirm only that branch. A
+        // separate request must confirm discarding detached commits.
+        let discard_detached = removal.confirm_unmerged && !removal.delete_branch;
+        if status.ahead > 0 && !discard_detached {
             let path = record.path.clone();
             let unbranched = tokio::task::spawn_blocking(move || unbranched_commits(&path))
                 .await
@@ -372,9 +386,7 @@ impl Registry {
                     count => format!("{count} commits"),
                 };
                 return Err(invalid(format!(
-                    "The worktree for {agent} has {commits} on no branch that {} not in {}. Confirm to remove the worktree anyway.",
-                    if unbranched == 1 { "is" } else { "are" },
-                    status.base_branch
+                    "The worktree for {agent} has {commits} on no branch. Run `git branch saved-work HEAD` in the worktree with an unused branch name, then retry."
                 )));
             }
         }
@@ -477,6 +489,7 @@ fn unconfirmed_changes(agent: &str, changes: &[String], confirmed: &[String]) ->
 /// A listed worktree git could not read: its error, and counts that claim nothing.
 fn unreadable(record: &TeamWorktree, on_board: bool, error: String) -> WorktreeStatus {
     WorktreeStatus {
+        created_at_ms: record.created_at_ms,
         path: record.path.clone(),
         branch: record.branch.clone(),
         base_branch: record.base_branch.clone(),

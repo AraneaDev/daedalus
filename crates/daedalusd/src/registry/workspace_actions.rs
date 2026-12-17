@@ -83,6 +83,7 @@ impl Registry {
                 remove_worktree,
                 force_remove_worktree,
                 remove_clean_team_worktrees,
+                reviewed_team_worktrees,
             } => {
                 let worktree = WorktreeRemoval::from_flags(remove_worktree, force_remove_worktree)?;
                 self.close_workspace_with_team(
@@ -90,6 +91,7 @@ impl Registry {
                     compose_down,
                     worktree,
                     remove_clean_team_worktrees,
+                    reviewed_team_worktrees.as_deref(),
                 )
                 .await
                 .0?;

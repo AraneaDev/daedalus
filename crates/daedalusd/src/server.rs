@@ -1059,6 +1059,7 @@ mod tests {
                     remove_worktree,
                     force_remove_worktree: false,
                     remove_clean_team_worktrees: false,
+                    reviewed_team_worktrees: None,
                 },
             }));
             assert_eq!(must_finish_during_shutdown(&legacy), drain);
@@ -1074,6 +1075,7 @@ mod tests {
                 remove_worktree: false,
                 force_remove_worktree: false,
                 remove_clean_team_worktrees: true,
+                reviewed_team_worktrees: None,
             },
         }));
         assert!(must_finish_during_shutdown(&typed));

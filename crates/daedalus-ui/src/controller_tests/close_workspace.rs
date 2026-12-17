@@ -2,7 +2,7 @@
 //! the workspace.
 
 use super::*;
-use daedalus_proto::agent_team::WorktreeStatus;
+use daedalus_proto::agent_team::{ReviewedWorktree, WorktreeStatus};
 use daedalus_ui::layout::overlays::{
     close_dialog_rect, close_modal_cancel_rect, close_modal_team_rows,
     close_modal_team_worktrees_rect,
@@ -11,6 +11,7 @@ use daedalus_ui::state::CloseWorkspaceControl;
 
 fn status(agent: &str, uncommitted: u32) -> WorktreeStatus {
     WorktreeStatus {
+        created_at_ms: 0,
         path: format!("/w/{agent}").into(),
         branch: format!("team/{agent}"),
         base_branch: "master".into(),
@@ -47,7 +48,7 @@ fn answer(
     w.app.handle_daemon_event(UiEvent::CloseWorkspaceTeam {
         workspace_id: id,
         ticket,
-        team_running,
+        team_running: Some(team_running),
         worktrees: Box::new(Ok(worktrees)),
     });
 }
@@ -71,8 +72,13 @@ fn closing_a_workspace_with_a_team_offers_to_remove_clean_worktrees() {
     while !w.idle() {}
 
     let ticket = open_close_dialog(&mut w, id);
-    // Nothing about the team shows before the read answers.
-    assert_eq!(w.app.state.close_modal.team_rows(), 0);
+    assert_eq!(
+        w.app.state.close_modal.team_note(),
+        Some("Checking team status…")
+    );
+    w.app.handle_ui_action(UiAction::CloseModalConfirm);
+    assert!(w.idle());
+    assert!(CloseWorkspaceControl::Cancel.enabled(&w.app.state.close_modal, true));
     answer(
         &mut w,
         id,
@@ -123,20 +129,53 @@ fn closing_a_workspace_with_a_team_offers_to_remove_clean_worktrees() {
     // Unticked, the close keeps them; ticked again, it removes them.
     w.app
         .handle_ui_action(UiAction::CloseModalToggleTeamWorktrees);
-    assert!(!w.app.state.close_modal.removes_clean_team_worktrees());
+    assert!(w.app.state.close_modal.reviewed_team_worktrees().is_empty());
     w.app
         .handle_ui_action(UiAction::CloseModalToggleTeamWorktrees);
     w.app.handle_ui_action(UiAction::CloseModalConfirm);
     let UiCommand::CloseWorkspace {
         id: closed,
-        remove_clean_team_worktrees,
+        reviewed_team_worktrees,
         ..
     } = close_command(&w)
     else {
         unreachable!()
     };
     assert_eq!(closed, id);
-    assert!(remove_clean_team_worktrees);
+    assert_eq!(
+        reviewed_team_worktrees,
+        vec![
+            ReviewedWorktree::from(&status("builder-1", 0)),
+            ReviewedWorktree::from(&status("builder-2", 0))
+        ]
+    );
+}
+
+#[test]
+fn closing_after_a_failed_team_read_warns_and_ignores_a_cancelled_review() {
+    let mut w = Workbench::new();
+    let ws = workspace("Unavailable");
+    let id = ws.id;
+    w.app.state.set_workspaces(vec![ws]);
+    let old = open_close_dialog(&mut w, id);
+    w.app.handle_ui_action(UiAction::CloseModalCancel);
+    assert!(!w.app.state.close_modal.open);
+    let ticket = open_close_dialog(&mut w, id);
+    answer(&mut w, id, old, false, vec![status("stale", 0)]);
+    assert!(!CloseWorkspaceControl::Confirm.enabled(&w.app.state.close_modal, true));
+    w.app.handle_daemon_event(UiEvent::CloseWorkspaceTeam {
+        workspace_id: id,
+        ticket,
+        team_running: None,
+        worktrees: Box::new(Err("Unavailable".into())),
+    });
+    let modal = &w.app.state.close_modal;
+    assert_eq!(
+        modal.team_note(),
+        Some("Team status unavailable. Closing stops any running team.")
+    );
+    assert!(modal.reviewed_team_worktrees().is_empty());
+    assert!(CloseWorkspaceControl::Confirm.enabled(modal, true));
 }
 
 #[test]
@@ -164,13 +203,13 @@ fn closing_a_workspace_without_clean_team_worktrees_removes_none() {
     // The checkbox is on, but there is nothing clean for it to remove.
     w.app.handle_ui_action(UiAction::CloseModalConfirm);
     let UiCommand::CloseWorkspace {
-        remove_clean_team_worktrees,
+        reviewed_team_worktrees,
         ..
     } = close_command(&w)
     else {
         unreachable!()
     };
-    assert!(!remove_clean_team_worktrees);
+    assert!(reviewed_team_worktrees.is_empty());
 }
 
 #[test]
@@ -380,6 +419,10 @@ fn close_linked_group_failure_cannot_fall_back_to_ordinary_close() {
         ticket,
         result: Ok(None),
     });
+    w.app.handle_ui_action(UiAction::CloseModalConfirm);
+    assert!(w.idle());
+    let modal = &mut w.app.state.close_modal;
+    assert!(modal.receive_team(modal.team_read.unwrap(), Some(false), Ok(vec![])));
     w.app.handle_ui_action(UiAction::CloseModalConfirm);
     close_command(&w);
 }

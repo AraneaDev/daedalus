@@ -100,7 +100,8 @@ pub(super) enum TeamAction {
         /// Delete the team/NAME branch as well.
         #[arg(long)]
         delete_branch: bool,
-        /// Remove it although it has commits that are not merged.
+        /// With --delete-branch, allow deleting the unmerged team branch. Otherwise,
+        /// allow discarding detached commits that no branch contains.
         #[arg(long)]
         confirm_unmerged: bool,
     },
@@ -655,6 +656,7 @@ mod tests {
 
     fn held(branch: &str) -> WorktreeStatus {
         WorktreeStatus {
+            created_at_ms: 0,
             path: PathBuf::from("/worktrees/x"),
             branch: branch.into(),
             base_branch: "main".into(),

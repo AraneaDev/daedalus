@@ -59,19 +59,37 @@ pub(crate) fn branch_exists(repo: &Path, branch: &str) -> Result<bool, String> {
     }
 }
 
+fn canonical_if_present(path: &Path) -> Result<Option<std::path::PathBuf>, String> {
+    match std::fs::canonicalize(path) {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Could not resolve {}: {error}", path.display())),
+    }
+}
+
+fn is_listed(path: &Path) -> Result<bool, String> {
+    let Some(canonical) = canonical_if_present(path)? else {
+        return Ok(false);
+    };
+    // A readable match settles the question even if a sibling checkout is inaccessible.
+    let mut result = Ok(false);
+    for worktree in discover_worktrees(path)? {
+        match canonical_if_present(&worktree.path) {
+            Ok(Some(listed)) if listed == canonical => return Ok(true),
+            Err(error) => result = Err(error),
+            Ok(_) => {}
+        }
+    }
+    result
+}
+
 /// What a team worktree holds now. `None` when git no longer lists it.
 pub(crate) fn status(
     record: &TeamWorktree,
     on_board: bool,
 ) -> Result<Option<WorktreeStatus>, String> {
     let path = &record.path;
-    let Ok(canonical) = std::fs::canonicalize(path) else {
-        return Ok(None);
-    };
-    let listed = discover_worktrees(path)?.into_iter().any(|worktree| {
-        std::fs::canonicalize(&worktree.path).is_ok_and(|listed| listed == canonical)
-    });
-    if !listed {
+    if !is_listed(path)? {
         return Ok(None);
     }
 
@@ -81,6 +99,9 @@ pub(crate) fn status(
     )?;
     if !porcelain.status.success() {
         return Err(format!("git status failed: {}", porcelain.stderr.trim()));
+    }
+    if porcelain.stdout_was_lossy {
+        return Err("git status reported a filename that is not valid UTF-8.".to_owned());
     }
     let changes = changed_paths(&porcelain.stdout);
 
@@ -113,6 +134,7 @@ pub(crate) fn status(
     };
 
     Ok(Some(WorktreeStatus {
+        created_at_ms: record.created_at_ms,
         path: record.path.clone(),
         branch: record.branch.clone(),
         base_branch: record.base_branch.clone(),
@@ -342,6 +364,38 @@ mod tests {
             &["worktree", "remove", "--force", wt.to_str().unwrap()],
         );
         assert_eq!(status(&record, false).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unresolvable_path_is_not_a_missing_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repo(temp.path());
+        let (created, base) =
+            create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
+        let mut record = record(&created, &base);
+        record.path = temp.path().join("loop");
+        std::os::unix::fs::symlink("loop", &record.path).unwrap();
+        assert!(status(&record, false).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_changed_path_must_not_alias_a_confirmed_name_after_decoding() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let repo = repo(temp.path());
+        let (created, base) =
+            create_team_worktree(&repo, "builder-1", &temp.path().join("wt")).unwrap();
+        let record = record(&created, &base);
+        std::fs::write(record.path.join("valid-\u{fffd}"), "first").unwrap();
+        assert_eq!(
+            status(&record, false).unwrap().unwrap().changes,
+            ["valid-\u{fffd}"]
+        );
+        std::fs::write(record.path.join(OsStr::from_bytes(b"valid-\xff")), "second").unwrap();
+        assert!(status(&record, false).unwrap_err().contains("UTF-8"));
     }
 
     #[test]

@@ -12,6 +12,8 @@ pub(super) const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) struct GitOutput {
     pub(crate) status: ExitStatus,
     pub(crate) stdout: String,
+    /// Replaced bytes are acceptable in diagnostics but cannot identify paths for removal.
+    pub(crate) stdout_was_lossy: bool,
     pub(crate) stderr: String,
 }
 
@@ -79,9 +81,14 @@ async fn capture_git_output(mut command: Command, timeout: Duration) -> Result<G
     let error = match tokio::time::timeout(timeout, execution).await {
         Ok(Ok(status)) => {
             tree.complete();
+            let (stdout, stdout_was_lossy) = match String::from_utf8(stdout_bytes) {
+                Ok(text) => (text, false),
+                Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
+            };
             return Ok(GitOutput {
                 status,
-                stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+                stdout,
+                stdout_was_lossy,
                 stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
             });
         }

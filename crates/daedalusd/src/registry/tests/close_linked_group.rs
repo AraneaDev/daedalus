@@ -92,7 +92,7 @@ async fn close_linked_group_requires_current_review_and_preserves_checkouts() {
             .is_none()
     );
     let (result, committed) = registry
-        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false)
+        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false, None)
         .await;
     assert!(!committed);
     assert!(
@@ -228,7 +228,7 @@ async fn close_linked_group_protects_late_git_init_and_releases_a_redundant_prim
         .unwrap();
     assert!(review.members.iter().any(|member| member.id == linked.id));
     let (result, committed) = registry
-        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false)
+        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false, None)
         .await;
     assert!(!committed);
     assert!(
@@ -246,7 +246,7 @@ async fn close_linked_group_protects_late_git_init_and_releases_a_redundant_prim
     for id in [primary.id, duplicate.id] {
         assert!(registry.preview_close_group(id).await.unwrap().is_none());
         let (result, committed) = registry
-            .close_workspace_with_team(id, false, WorktreeRemoval::Keep, true)
+            .close_workspace_with_team(id, false, WorktreeRemoval::Keep, true, None)
             .await;
         assert!(result.is_err());
         assert!(!committed);
@@ -311,7 +311,7 @@ async fn close_linked_group_reprobes_a_subdirectory_that_became_a_repository() {
         .await
         .unwrap();
     let (result, committed) = registry
-        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false)
+        .close_workspace_with_team(primary.id, false, WorktreeRemoval::Keep, false, None)
         .await;
     assert!(!committed);
     assert!(

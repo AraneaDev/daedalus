@@ -54,17 +54,34 @@ pub(super) async fn close_workspace(
     compose_down: bool,
     remove_worktree: bool,
     force_remove_worktree: bool,
-    remove_clean_team_worktrees: bool,
+    reviewed_team_worktrees: Vec<daedalus_proto::agent_team::ReviewedWorktree>,
 ) -> Result<(), RpcError> {
-    let close = conn
-        .call(ClientMessage::CloseWorkspace {
+    let close = if reviewed_team_worktrees.is_empty() {
+        conn.call(ClientMessage::CloseWorkspace {
             id,
             compose_down,
             remove_worktree,
             force_remove_worktree,
-            remove_clean_team_worktrees,
+            remove_clean_team_worktrees: false,
         })
-        .await;
+        .await
+    } else if conn.supports("workspace.close") {
+        // Legacy close cannot carry a review. Never retry a rejected scoped cleanup without it.
+        conn.action(ActionV2::CloseWorkspace {
+            workspace_id: id,
+            compose_down,
+            remove_worktree,
+            force_remove_worktree,
+            remove_clean_team_worktrees: true,
+            reviewed_team_worktrees: Some(reviewed_team_worktrees),
+        })
+        .await
+        .and_then(typed_actions::rpc_value)
+    } else {
+        Err(RpcError::Proto(ProtoError::InvalidRequest(
+            "Upgrade the daemon or clear the team worktree checkbox.".into(),
+        )))
+    };
     if matches!(close, Err(RpcError::Disconnected | RpcError::TimedOut)) {
         return close.map(|_| ());
     }

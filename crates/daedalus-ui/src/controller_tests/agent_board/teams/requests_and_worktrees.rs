@@ -22,6 +22,7 @@ fn request(role: &str, reason: &str) -> AgentRequest {
 
 fn status(agent: &str, on_board: bool, changes: &[&str], ahead: u32) -> WorktreeStatus {
     WorktreeStatus {
+        created_at_ms: 0,
         path: PathBuf::from(format!("/w/{agent}")),
         branch: format!("team/{agent}"),
         base_branch: "master".into(),

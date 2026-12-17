@@ -135,7 +135,32 @@ pub struct AgentRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedWorktree {
+    pub created_at_ms: u64,
+    pub path: PathBuf,
+    pub branch: String,
+    pub base_branch: String,
+    pub agent: String,
+}
+
+impl From<&WorktreeStatus> for ReviewedWorktree {
+    fn from(status: &WorktreeStatus) -> Self {
+        Self {
+            created_at_ms: status.created_at_ms,
+            path: status.path.clone(),
+            branch: status.branch.clone(),
+            base_branch: status.base_branch.clone(),
+            agent: status.agent.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeStatus {
+    /// Distinguishes a new registration at a previously reviewed path.
+    #[serde(default)]
+    pub created_at_ms: u64,
     pub path: PathBuf,
     pub branch: String,
     pub base_branch: String,

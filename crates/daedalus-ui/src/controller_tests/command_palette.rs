@@ -1,5 +1,10 @@
 use super::*;
 
+fn finish_close_review(w: &mut Workbench) {
+    let modal = &mut w.app.state.close_modal;
+    assert!(modal.receive_team(modal.team_read.unwrap(), Some(false), Ok(vec![])));
+}
+
 #[test]
 fn command_palette_context_and_shortcuts_prioritize_the_current_view_and_confirm_closing() {
     let mut w = Workbench::new();
@@ -411,6 +416,7 @@ fn palette_presets_worktrees_and_confirmation_send_the_selected_workspace_ids() 
     w.app.handle_ui_action(UiAction::WorktreeModalCancel);
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
     w.app.handle_ui_action(UiAction::CloseModalToggleCompose);
+    finish_close_review(&mut w);
     w.app.handle_ui_action(UiAction::CloseModalConfirm);
     assert!(
         matches!(w.command(), UiCommand::CloseWorkspace { id: closed, compose_down: true, .. } if closed == id)
@@ -448,6 +454,7 @@ fn workspace_close_keyboard_starts_on_cancel_and_requires_explicit_confirmation(
     );
 
     w.app.handle_ui_action(UiAction::OpenCloseWorkspaceModal);
+    finish_close_review(&mut w);
     w.app
         .key_pressed(KeyCode::Tab.into(), &Key::Named(NamedKey::Tab), None, false);
     w.app.key_pressed(
@@ -559,6 +566,7 @@ fn worktree_intent_and_close_impact() {
         &w.app,
         "Compose unchanged · Removal needs confirmation"
     ));
+    finish_close_review(&mut w);
     w.app.confirm_close_workspace();
     assert!(w.idle());
     w.app.handle_ui_action(UiAction::CloseModalToggleForce);
@@ -566,8 +574,8 @@ fn worktree_intent_and_close_impact() {
     w.app.confirm_close_workspace();
     assert!(matches!(w.command(), UiCommand::CloseWorkspace {
         id: target, compose_down: false, remove_worktree: true, force_remove_worktree: true,
-        remove_clean_team_worktrees: false,
-    } if target == id));
+        reviewed_team_worktrees,
+    } if target == id && reviewed_team_worktrees.is_empty()));
 }
 
 #[test]
@@ -678,6 +686,7 @@ fn close_uses_authoritative_compose_availability_on_open_and_submit() {
 
     ws.compose_teardown_available = Some(false);
     w.app.state.set_workspaces(vec![ws]);
+    finish_close_review(&mut w);
     w.app.confirm_close_workspace();
     assert!(
         matches!(w.command(), UiCommand::CloseWorkspace { id: target, compose_down: false, .. } if target == id)

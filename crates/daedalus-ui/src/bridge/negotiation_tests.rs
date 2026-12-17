@@ -1381,6 +1381,54 @@ async fn automation_bridge_requires_negotiated_actions_and_the_original_connecti
 }
 
 #[tokio::test]
+async fn close_workspace_never_retries_reviewed_cleanup_as_folder_wide() {
+    for typed in [false, true] {
+        let (client, mut server) = ipc_pair().await;
+        let (tx, _events) = mpsc::unbounded_channel();
+        let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+        let mut conn = RpcConnection::new(client, sink.clone());
+        if typed {
+            conn.capabilities.action_v2_ids = vec!["workspace.close".into()];
+        }
+        let review = vec![daedalus_proto::agent_team::ReviewedWorktree {
+            path: "/w".into(),
+            branch: "team/builder".into(),
+            base_branch: "main".into(),
+            agent: "builder".into(),
+            created_at_ms: 42,
+        }];
+        let command = UiCommand::CloseWorkspace {
+            id: WorkspaceId::new(),
+            compose_down: false,
+            remove_worktree: false,
+            force_remove_worktree: false,
+            reviewed_team_worktrees: review.clone(),
+        };
+        tokio::time::timeout(WAIT, async {
+            let (result, ()) = tokio::join!(handle_command(&conn, &sink, command), async {
+                if typed {
+                    let request: Request = read_frame(&mut server).await.unwrap().unwrap();
+                    let ClientMessage::ExecuteActionV2(call) = request.payload else { panic!("expected typed close") };
+                    assert!(matches!(call.request, daedalus_proto::actions_v2::ActionRequest::CloseWorkspace {
+                        remove_clean_team_worktrees: true,
+                        reviewed_team_worktrees: Some(rows), ..
+                    } if rows == review));
+                    write_frame(&mut server, &ServerMessage::Response {
+                        id: request.id, result: Err(daedalus_proto::ProtoError::InvalidRequest("Unsupported review".into())),
+                    }).await.unwrap();
+                }
+                let request: Request = read_frame(&mut server).await.unwrap().unwrap();
+                assert_eq!(request.payload, ClientMessage::ListWorkspaces);
+                write_frame(&mut server, &ServerMessage::Response {
+                    id: request.id, result: Ok(ResponsePayload::Workspaces(vec![])),
+                }).await.unwrap();
+            });
+            assert!(result.is_err());
+        }).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn close_linked_group_refreshes_before_reporting_unverified_stops() {
     let (client, mut server) = ipc_pair().await;
     let (tx, mut events) = mpsc::unbounded_channel();

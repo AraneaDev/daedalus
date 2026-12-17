@@ -56,6 +56,7 @@ pub(super) async fn execute(
                 remove_worktree,
                 force_remove_worktree,
                 remove_clean_team_worktrees,
+                reviewed_team_worktrees,
             } = &call.request
             {
                 return close_workspace(
@@ -66,6 +67,7 @@ pub(super) async fn execute(
                         remove_worktree: *remove_worktree,
                         force_remove_worktree: *force_remove_worktree,
                         remove_clean_team_worktrees: *remove_clean_team_worktrees,
+                        reviewed_team_worktrees: reviewed_team_worktrees.as_deref(),
                     },
                     origin,
                 )
@@ -123,11 +125,12 @@ async fn revalidate_claim(
 }
 
 /// What a close asks for besides closing.
-pub(super) struct CloseFlags {
+pub(super) struct CloseFlags<'a> {
     pub(super) compose_down: bool,
     pub(super) remove_worktree: bool,
     pub(super) force_remove_worktree: bool,
     pub(super) remove_clean_team_worktrees: bool,
+    pub(super) reviewed_team_worktrees: Option<&'a [daedalus_proto::agent_team::ReviewedWorktree]>,
 }
 
 /// Every close, typed or legacy, comes through here, so a running team is always stopped
@@ -135,7 +138,7 @@ pub(super) struct CloseFlags {
 pub(super) async fn close_workspace(
     registry: &Registry,
     workspace_id: WorkspaceId,
-    flags: CloseFlags,
+    flags: CloseFlags<'_>,
     origin: ActionOrigin,
 ) -> Result<ActionReply, ProtoError> {
     let worktree = WorktreeRemoval::from_flags(flags.remove_worktree, flags.force_remove_worktree)?;
@@ -145,6 +148,7 @@ pub(super) async fn close_workspace(
             flags.compose_down,
             worktree,
             flags.remove_clean_team_worktrees,
+            flags.reviewed_team_worktrees,
         )
         .await;
     let cursor = if committed {
@@ -885,6 +889,7 @@ mod tests {
                     remove_worktree: false,
                     force_remove_worktree: true,
                     remove_clean_team_worktrees: false,
+                    reviewed_team_worktrees: None,
                 },
                 ActionOrigin::HumanAuthenticated
             )
