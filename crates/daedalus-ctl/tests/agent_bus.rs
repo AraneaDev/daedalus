@@ -1362,3 +1362,125 @@ async fn helper_wait_watches_the_original_group_and_reports_unfinished_members()
         );
     }
 }
+
+#[tokio::test]
+async fn inbox_history_and_explicit_cursors_leave_all_messages_unread() {
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("daemon.sock");
+    #[cfg(windows)]
+    let isolation = IsolationMode::WindowsProcessTree;
+    #[cfg(not(windows))]
+    let isolation = IsolationMode::PgidFallback;
+    let server = DaemonServer::bind_with_options(
+        socket.clone(),
+        directory.path().join("runtime"),
+        None,
+        Some(directory.path().join("state.json")),
+        Supervisor::with_mode(isolation),
+    )
+    .await
+    .unwrap();
+    let (shutdown, done) = oneshot::channel();
+    let daemon = tokio::spawn(server.serve(async {
+        let _ = done.await;
+    }));
+
+    let workspace = stdout(
+        ctl(&socket)
+            .args(["workspace", "create", "Agent bridge", "--dir"])
+            .arg(directory.path())
+            .output()
+            .await
+            .unwrap(),
+    );
+    let lead = spawn_agent(&socket, &workspace).await;
+    let builder = spawn_agent(&socket, &workspace).await;
+
+    for (name, pane) in [("lead", &lead), ("builder", &builder)] {
+        assert!(matches!(
+            request(&socket, &workspace, &["join", name, pane]).await,
+            Reply::Updated { .. }
+        ));
+    }
+
+    request(&socket, &workspace, &["orchestrator", "lead"]).await;
+    request(&socket, &workspace, &["approval-mode", "auto-start"]).await;
+    let task = dispatch(
+        &socket,
+        &workspace,
+        &[
+            "dispatch",
+            "lead",
+            "builder",
+            "Build",
+            "--done-when",
+            "Built",
+        ],
+    )
+    .await;
+    for i in 1..=65 {
+        request(
+            &socket,
+            &workspace,
+            &["send", "lead", "builder", &i.to_string()],
+        )
+        .await;
+    }
+    let inbox = |args: &[&str]| {
+        agent(&socket, &workspace, &["inbox"])
+            .env("DAEDALUS_PANE_ID", &builder)
+            .args(args)
+            .output()
+    };
+    let Reply::Inbox {
+        tasks,
+        messages,
+        unread,
+    } = request(&socket, &workspace, &["inbox", "builder", "--all"]).await
+    else {
+        panic!("expected one combined inbox");
+    };
+    assert_eq!(tasks, [task]);
+    assert_eq!(unread, None);
+    assert_eq!(messages.events.len(), 65);
+    assert_eq!(messages.cursor, messages.events[64].sequence);
+    let mut expected = vec!["Task (queued) from lead: Build".to_string()];
+    expected.extend((1..=65).map(|i| format!("lead: {i}")));
+    assert_eq!(
+        stdout(inbox(&["--all"]).await.unwrap()),
+        expected.join("\n")
+    );
+
+    let json_inbox = |output| serde_json::from_str::<Reply>(&stdout(output)).unwrap();
+    let Reply::Inbox {
+        messages: first,
+        unread: None,
+        ..
+    } = json_inbox(inbox(&["--json", "--after", "0"]).await.unwrap())
+    else {
+        panic!("explicit zero must preview the first page");
+    };
+    assert_eq!(first.events, messages.events[..64]);
+    let cursor = first.cursor.to_string();
+    let Reply::Inbox {
+        messages: last,
+        unread: None,
+        ..
+    } = json_inbox(inbox(&["--json", "--after", &cursor]).await.unwrap())
+    else {
+        panic!("explicit cursor must preview the next page");
+    };
+    assert_eq!(last.events, messages.events[64..]);
+    for (page, remaining) in [(first, 1), (last, 0)] {
+        let Reply::Inbox {
+            messages, unread, ..
+        } = json_inbox(inbox(&["--json"]).await.unwrap())
+        else {
+            panic!("expected unread messages");
+        };
+        assert_eq!(messages, page);
+        assert_eq!(unread, Some(remaining));
+    }
+    shutdown.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}

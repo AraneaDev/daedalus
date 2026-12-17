@@ -180,9 +180,10 @@ enum Action {
         #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=86400),
             conflicts_with_all = ["name", "all", "after"])]
         wait: Option<u64>,
-        #[arg(long, default_value_t = 0)]
-        after: u64,
-        /// Show the whole history instead of only what is unread.
+        /// Preview messages after this sequence without marking them as read.
+        #[arg(long)]
+        after: Option<u64>,
+        /// Preview all retained messages, starting after the optional cursor.
         #[arg(long)]
         all: bool,
         #[command(flatten)]
@@ -512,12 +513,11 @@ impl Agent {
                     Some(name) => name,
                     None => me(client, workspace).await?,
                 };
-                let request = if filled_in && !all {
-                    Request::ReadInbox { name }
+                let reply = if filled_in && !all && after.is_none() {
+                    request_bus(client, workspace, Request::ReadInbox { name }).await?
                 } else {
-                    Request::Inbox { name, after }
+                    inbox_history(client, workspace, name, after.unwrap_or_default(), all).await?
                 };
-                let reply = request_bus(client, workspace, request).await?;
                 return match (&reply, text(filled_in)) {
                     (
                         Reply::Inbox {
@@ -844,6 +844,42 @@ async fn claim(
 fn print_reply(reply: &Reply) -> Result<(), ClientError> {
     println!("{}", serde_json::to_string_pretty(reply)?);
     Ok(())
+}
+
+async fn inbox_history(
+    client: &mut DaemonClient,
+    workspace: WorkspaceId,
+    name: String,
+    mut after: u64,
+    all: bool,
+) -> Result<Reply, ClientError> {
+    // Match the daemon's retention window and page size. Don't chase new arrivals forever.
+    const PAGE_SIZE: usize = 64;
+    const RETAINED_EVENTS: usize = 512;
+    let mut events = Vec::new();
+    let mut gap = false;
+    loop {
+        let request = Request::Inbox {
+            name: name.clone(),
+            after,
+        };
+        let mut reply = request_bus(client, workspace, request).await?;
+        let Reply::Inbox { messages, .. } = &mut reply else {
+            return Err(unexpected_response(ResponsePayload::AgentBus(reply)));
+        };
+        let full = messages.events.len() == PAGE_SIZE;
+        if !messages.events.is_empty() && messages.cursor <= after {
+            return Err("The inbox cursor did not advance.".into());
+        }
+        after = messages.cursor;
+        gap |= messages.gap;
+        events.append(&mut messages.events);
+        if !all || !full || events.len() >= RETAINED_EVENTS {
+            messages.events = events;
+            messages.gap = gap;
+            return Ok(reply);
+        }
+    }
 }
 
 async fn follow_timeline(
