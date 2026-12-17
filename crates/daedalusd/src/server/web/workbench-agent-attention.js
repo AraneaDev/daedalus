@@ -8,7 +8,8 @@ import {
   openBoardSetup, refreshBoard,
 } from "./workbench-agent-board.js";
 import { boardEvents, boardParticipants, member, orchestrator, proposalById, requireBoard } from "./workbench-agent-model.js";
-import { answeringRequest, holdRequest, openFromRequest, requestWaits, teamRequest } from "./workbench-agent-team.js";
+import { openFromRequest } from "./workbench-agent-team.js";
+import { answeringRequest, holdRequest, requestWaits, teamRequest } from "./workbench-agent-team-requests.js";
 import { dialogLabels, goalNotSent, outcomeLine, requestLabels, requestTitle } from "./workbench-agent-team-model.js";
 import { button, byId, element, stableList, storageGet, storageSet } from "./workbench-ui.js";
 
@@ -233,7 +234,7 @@ function renderAttention(view, actions) {
   const list = byId("board-attention-list");
   // A refresh that drops the request being declined closes its reason field.
   let refocus = null;
-  if (view.declineDraft && !requestWaits(view, view.declineDraft.id)) {
+  if (view.declineDraft && !requestWaits(view.state, view.declineDraft.id)) {
     refocus = rowNeighbours(list, requestKey(view, view.declineDraft.id));
     view.declineDraft = null;
   }
@@ -332,7 +333,7 @@ function forgetRequest(view, request) {
 async function answerRequest(view, request, action, fields) {
   const workspace = view.workspace;
   if (!isCurrentBoard(view) || rowAnswers.has(workspace) || answeringRequest(workspace, request) ||
-      !requestWaits(view, request)) return;
+      !requestWaits(view.state, request)) return;
   rowAnswers.set(workspace, request);
   const release = holdRequest(workspace, request);
   let failure = null;
@@ -365,7 +366,7 @@ async function answerRequest(view, request, action, fields) {
 
 // Decline asks for an optional reason on the row.
 function openDecline(view, request) {
-  if (!isCurrentBoard(view) || answeringRequest(view.workspace, request) || !requestWaits(view, request)) return;
+  if (!isCurrentBoard(view) || answeringRequest(view.workspace, request) || !requestWaits(view.state, request)) return;
   view.declineDraft = { id: request, reason: "" };
   renderAttention(view, boardActions);
   rowOf(byId("board-attention-list"), requestKey(view, request))?.querySelector("input")?.focus();
@@ -374,7 +375,7 @@ function openDecline(view, request) {
 function sendDecline(view) {
   const draft = view.declineDraft;
   if (!draft || !isCurrentBoard(view) || rowAnswers.has(view.workspace) || answeringRequest(view.workspace, draft.id)) return;
-  if (!requestWaits(view, draft.id)) {
+  if (!requestWaits(view.state, draft.id)) {
     view.declineDraft = null;
     renderAttention(view, boardActions);
     boardRegionFocus().focus({ preventScroll: true });

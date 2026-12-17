@@ -6,7 +6,7 @@
 import { boardRegionFocus, boardStatus, currentBoardView, isCurrentBoard, refreshBoard } from "./workbench-agent-board.js";
 import { worktreesKept, worktreesReadFailed } from "./workbench-agent-board-copy.js";
 import { renderFirstRun } from "./workbench-agent-first-run.js";
-import { teamRequest } from "./workbench-agent-team.js";
+import { teamRequest } from "./workbench-agent-team-requests.js";
 import {
   closesAgentTerminal, dialogLabels, ignoredFilesDeleted, isClean, removeCleanWorktrees, removeWorktreeTitle,
   uncommittedLost, unmergedBranch, worktreeDetail, worktreeLabels as labels, worktreePath, worktreesHeading,

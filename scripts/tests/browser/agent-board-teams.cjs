@@ -253,6 +253,32 @@ test("Agent Board palette offers Start a team, Add an agent and Stop team", asyn
   await board.getByRole("dialog", { name: labels.stop_team_title, exact: true }).waitFor();
 });
 
+test("Team shape changes run in order and a refused save leaves later reads available", async () => {
+  const { startTeamRequests, queueShapes, isSaved } =
+    await import("../../../crates/daedalusd/src/server/web/workbench-agent-team-requests.js");
+  const calls = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const shape = { name: "Review pair", rows: teamCopy.builtin_shapes[0].rows };
+  startTeamRequests(async (action, fields) => {
+    calls.push(fields.shape?.name ?? action);
+    if (fields.shape?.name === "Rejected") throw Object.assign(new Error("Refused"), { code: "invalid" });
+    if (action === "team.shape.save") await gate;
+    return { AgentTeam: { kind: "shapes", builtin: teamCopy.builtin_shapes, saved: [shape] } };
+  });
+  const first = queueShapes("team.shape.save", { shape });
+  const second = queueShapes("team.shape.save", { shape: { ...shape, name: "Rejected" } });
+  const read = queueShapes("team.shapes", {});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ["Review pair"]);
+  release();
+  await first;
+  assert(isSaved("Review pair"));
+  await assert.rejects(second, /Refused/);
+  await read;
+  assert.deepEqual(calls, ["Review pair", "Rejected", "team.shapes"]);
+});
+
 test("Agent Board saves and deletes team shapes", async (t) => {
   const { board, header, page, calls } = await openBoard(t);
   await header.getByRole("button", { name: labels.start_a_team, exact: true }).click();

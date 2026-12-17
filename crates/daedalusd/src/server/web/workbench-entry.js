@@ -21,6 +21,7 @@ import * as plans from "./workbench-agent-plans.js";
 import * as team from "./workbench-agent-team-column.js";
 import * as work from "./workbench-agent-work.js";
 import * as addTerminal from "./workbench-agent-add-terminal.js";
+import { startTeamRequests } from "./workbench-agent-team-requests.js";
 import * as teams from "./workbench-agent-team.js";
 import * as firstRun from "./workbench-agent-first-run.js";
 import { startBrowserPreferences } from "./workbench-browser-preferences.js";
@@ -30,7 +31,7 @@ import * as setup from "./workbench-setup.js";
 import { askWorkspace } from "./workbench-recent-projects.js";
 import { startSplitLayout } from "./workbench-split-layout.js";
 import { startWidgetResults } from "./workbench-widget-results.js";
-import { paneSummary, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
+import { execute, paneSummary, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
 
 const coordination = {
   eligibleAgentPanes, fillSelect, paneOptions, resetAgentPicker, syncWorkspaceRecap, updateAgentPicker,
@@ -47,6 +48,7 @@ settings.startSettings({
   resetStatusEditor,
   showAgentBoard,
 }, workspaceSurfaces, templateLibrary);
+startTeamRequests(execute);
 startAgentBoard(plans, operations, conversation, drawer, tasks, attention, team, work, addTerminal, teams, firstRun);
 tasks.startAgentTasks(operations, { paneSummary }, attention);
 attention.startAgentAttention(plans, operations, conversation);

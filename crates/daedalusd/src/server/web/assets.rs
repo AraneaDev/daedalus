@@ -49,6 +49,7 @@ pub(super) fn find(path: &str) -> Option<(&'static str, &'static [u8])> {
         "workbench-agent-tasks.js",
         "workbench-agent-team-column.js",
         "workbench-agent-team-model.js",
+        "workbench-agent-team-requests.js",
         "workbench-agent-team.js",
         "workbench-agent-work.js",
         "workbench-agent-worktrees.js",
