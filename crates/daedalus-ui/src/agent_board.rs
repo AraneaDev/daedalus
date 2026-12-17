@@ -52,7 +52,10 @@ impl ActivityType {
     fn accepts(self, event: &EventKind) -> bool {
         match self {
             Self::All => true,
-            Self::Results => matches!(event, EventKind::TaskFinished { .. }),
+            Self::Results => matches!(
+                event,
+                EventKind::TaskFinished { .. } | EventKind::PlanTaskReported { .. }
+            ),
             Self::Messages => matches!(event, EventKind::Message { .. }),
         }
     }

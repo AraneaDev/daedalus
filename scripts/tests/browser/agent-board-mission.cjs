@@ -672,6 +672,32 @@ test("Agent Board Done shows results with outcomes, opens them and links to the 
     .getByRole("button", { name: copyFixture.conversation_labels.filter_results, exact: true });
   assert.equal(await results.getAttribute("aria-pressed"), "true");
   assert(await results.evaluate((node) => node === document.activeElement));
+  const feed = board.locator("#board-feed");
+  assert.equal(await feed.locator("li").count(), 3);
+  assert.match(await feed.innerText(), /Plan task Completed · lead · gone/);
+});
+
+test("Agent Board Results shows a goal report for the assignee and lead only", async (t) => {
+  const { board, work } = await openTeamBoard(t, (state) => {
+    state.board.participants = [agent("lead", 0), agent("builder", 1), agent("reviewer", 2)];
+    state.board.recent = [
+      { sequence: 1, at_ms: minutesAgo(1), kind: "plan_task_reported", plan: "60800000-0000-4000-8000-0000000000aa",
+        task_id: "patch", assignee: "builder", lead: "lead", outcome: "blocked" },
+    ];
+  });
+  await work.getByRole("button", { name: copyFixture.team_and_work_labels.show_all_in_conversation, exact: true }).click();
+  const feed = board.locator("#board-feed");
+  const choose = async (name) => {
+    await board.locator("#board-conversation-agent").click();
+    await board.locator("#board-conversation-agents").getByRole("button", { name, exact: true }).click();
+  };
+  for (const name of ["builder", "lead"]) {
+    await choose(name);
+    assert.match(await feed.innerText(), /Plan task Blocked · builder · patch/);
+    assert.equal(await feed.getByRole("button").count(), 0);
+  }
+  await choose("reviewer");
+  assert.equal(await feed.locator("li").count(), 0);
 });
 
 test("Agent Board returns focus to the region, not a hidden result row, when its row is not shown", async (t) => {

@@ -25,7 +25,7 @@ import { button, byId, element, labeledArea, on, stableList } from "./workbench-
 const RESULT_LINES = 3;
 // The filter buttons, in the native board's order.
 const kindLabels = { all: FILTER_ALL, messages: FILTER_MESSAGES, results: FILTER_RESULTS };
-const kindEvents = { messages: "message", results: "task_finished" };
+const kindEvents = { messages: ["message"], results: ["task_finished", "plan_task_reported"] };
 
 for (const control of byId("board-conversation-filters").querySelectorAll("[data-conversation-kind]")) {
   control.textContent = kindLabels[control.dataset.conversationKind];
@@ -453,7 +453,8 @@ function renderConversation(view) {
   const names = pickerNames(view, events);
   const selected = names.includes(state.agent) ? state.agent : null;
   renderFilters(view, names, selected);
-  const visible = events.filter((event) => (!kindEvents[state.kind] || event.kind === kindEvents[state.kind]) &&
+  const kinds = kindEvents[state.kind];
+  const visible = events.filter((event) => (!kinds || kinds.includes(event.kind)) &&
     (!selected || eventParticipants(event).includes(selected)));
   const scroller = conversationScroller();
   renderFeed(byId("board-feed"), feedItems(view, visible, briefs));
