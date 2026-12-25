@@ -22,7 +22,7 @@ fn scrollbar_axis_motion(
         }
     });
     let travel = track.end - track.start - thumb_length;
-    let fraction = (travel > 0.).then(|| (position - track.start - grab) / travel);
+    let fraction = (travel > 0.).then_some((position - track.start - grab) / travel);
     (grab, fraction)
 }
 
