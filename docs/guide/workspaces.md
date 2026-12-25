@@ -94,9 +94,9 @@ and configured signing tools on the daemon host. Review all listed paths, includ
 deletions and untracked files. A partially staged file contributes its entire
 working copy. Ignored untracked files stay out.
 
-- **Desktop** — In **Changes**, choose **Commit all…**, enter a message and select
+- **Desktop:** In **Changes**, choose **Commit all…**, enter a message and select
   **Review included files**. Check the list before choosing **Confirm commit all**.
-- **Browser** — In **Changes**, choose **Review commit…**. Check the branch and
+- **Browser:** In **Changes**, choose **Review commit…**. Check the branch and
   paths, enter a message and select **Commit all**.
 
 This creates a local commit on the displayed branch and never pushes. To commit
@@ -379,10 +379,10 @@ viewer changes either layout, reopen the controls to review the move.
 Use task tabs to separate work in the same project. For example, put a test
 runner in **Build** and a shell for inspecting diffs in **Review**.
 
-- **Desktop** — Choose **Tasks ▾ → New task** and name it **Build**. The new tab
+- **Desktop:** Choose **Tasks ▾ → New task** and name it **Build**. The new tab
   starts empty. Return to **Workspace**, focus your runner and choose **Tasks ▾**
   again. Select **Move** with the runner’s name and **Build** as the destination.
-- **Browser** — Choose **Organize**, select the runner, enter **Build** in
+- **Browser:** Choose **Organize**, select the runner, enter **Build** in
   **New task name** and choose **Create task**. This moves the selected terminal
   into the new task. For an existing task, select the destination and choose **Move**.
 
