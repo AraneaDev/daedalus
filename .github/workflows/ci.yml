@@ -46,7 +46,7 @@ jobs:
           [[ -s "$paths" ]] || exit 0
           while IFS= read -r -d '' file; do
             case "$file" in
-              docs/.vitepress/* | docs/index.md | docs/guide/*.md | docs/public/*) ;;
+              website/* | docs/README.md | docs/index.md | docs/guide/*.md | docs/public/*) ;;
               *) exit 0 ;;
             esac
           done < "$paths"
@@ -58,11 +58,12 @@ jobs:
       - name: Build and verify the documentation
         if: steps.classify.outputs.docs_only == 'true'
         run: |
-          npm --prefix docs ci --ignore-scripts
-          npm --prefix docs run build
-          npm --prefix docs run check --if-present
+          node scripts/check-doc-kit.mjs
+          npm --prefix website ci --ignore-scripts
+          npm --prefix website run build
+          npm --prefix website run check --if-present
           python3 scripts/check_docs_screenshots.py docs/screenshots
-          python3 scripts/check_docs_links.py docs/.vitepress/dist
+          python3 scripts/check_docs_links.py website/.vitepress/dist
 
   check:
     needs: [docs-scope, source-quality, test-quality, parity, docs]
@@ -212,6 +213,8 @@ jobs:
           "$RUNNER_TEMP/quality-env/bin/pip" install -r scripts/quality-tools.txt
           npm ci --prefix scripts/source-quality
           echo "$RUNNER_TEMP/quality-env/bin" >> "$GITHUB_PATH"
+      - name: Check that the made parts of the README and the site were not changed here
+        run: node scripts/check-doc-kit.mjs
       - run: scripts/check-sources.sh
       - run: cargo install cargo-audit --version 0.23.0 --locked
       - run: python3 scripts/check_audit.py
