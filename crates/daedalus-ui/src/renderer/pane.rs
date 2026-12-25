@@ -103,10 +103,9 @@ fn collect_pane_chrome(
     }
 
     // Terminal status stays separate from the focus indicator.
-    let dot_color = pane_state.map_or_else(
-        || theme.text_muted,
-        |p| status_dot_color(p.summary.status, theme),
-    );
+    let dot_color = pane_state.map_or(theme.text_muted, |p| {
+        status_dot_color(p.summary.status, theme)
+    });
     let dot_size = 7.0 * scale_factor;
     if !zoomed && !pane_rect.has_split_tabs {
         quads.push(
