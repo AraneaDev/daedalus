@@ -1802,6 +1802,17 @@ fn compact_launch_presets_fit_guidance_and_the_launch_button() {
         .expect("visible named launch action");
     let run = action.buffer.layout_runs().next().unwrap();
     assert_eq!(run.glyphs.last().unwrap().end, label.len());
+
+    // One line of guidance sits in the middle of its band, clear of the rule above it.
+    let dialog = &frame.state.settings;
+    let band = dialog.layout(dialog.modal_rect(816., 560., 1.), 1.).hint;
+    let summary = frame
+        .renderer
+        .modal_items
+        .iter()
+        .find(|item| item.buffer.lines[0].text() == "Reviewer · claude")
+        .expect("visible launch summary");
+    assert!(summary.top - band.y >= 5., "{} {}", summary.top, band.y);
 }
 
 #[test]

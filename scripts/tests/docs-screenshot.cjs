@@ -18,9 +18,16 @@ function setThemePreference(control, { theme, selection = theme, storedTheme }) 
   else if (storedTheme !== undefined) localStorage.setItem("daedalus.theme", storedTheme);
 }
 
-async function captureScreenshot(page, target, options, theme = "dark") {
+// `reveal` is a locator to bring into view at the size of the capture, because a change of size
+// can put a scrolled region back at its start.
+async function captureScreenshot(page, target, { reveal, ...options }, theme = "dark") {
+  const settle = async () => {
+    await reveal?.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    await page.evaluate(() => new Promise((ready) => requestAnimationFrame(() => requestAnimationFrame(ready))));
+  };
   const docs = process.env.DAEDALUS_DOCS_CAPTURE_DIR;
   if (!docs || resolve(dirname(options.path)) !== resolve(docs)) {
+    await settle();
     await target.screenshot(options);
     return;
   }
@@ -36,13 +43,15 @@ async function captureScreenshot(page, target, options, theme = "dark") {
   const viewport = { width: desktop.width / scale, height: desktop.height / scale };
   const session = await page.context().newCDPSession(page);
   try {
+    // The layout moves under the pointer, which would light up whatever ends up below it.
+    await page.mouse.move(0, 0);
     await themeControl.evaluate(setThemePreference, { theme });
     await page.locator(`html[data-theme="${theme}"]`).waitFor({ state: "attached" });
     await page.setViewportSize(viewport);
     await session.send("Emulation.setDeviceMetricsOverride", {
       ...viewport, deviceScaleFactor: scale, mobile: false,
     });
-    await page.evaluate(() => new Promise((ready) => requestAnimationFrame(() => requestAnimationFrame(ready))));
+    await settle();
     const { data } = await session.send("Page.captureScreenshot", { format: "png" });
     await writeFile(options.path, data, "base64");
   } finally {

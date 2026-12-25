@@ -114,7 +114,7 @@ impl SetupReviewLayout {
         let gap = FOOTER_GAP * self.unit;
         let height = BUTTON_HEIGHT * self.unit;
         let footer = self.footer;
-        let preferred = [66., 76., 151., 260.];
+        let preferred = [66., 76., 163., 248.];
         let available = (footer.width - 3. * gap).max(0.);
         let wide_scale = self.unit.min(available / preferred.iter().sum::<f32>());
         let start = footer.right() - 3. * gap - preferred.iter().sum::<f32>() * wide_scale;

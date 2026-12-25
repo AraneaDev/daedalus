@@ -344,6 +344,58 @@ mod tests {
     }
 
     #[test]
+    fn wide_review_names_every_footer_action() {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        let (mut state, layout) = make_state_with_agent_row();
+        state.setup_review.begin(
+            "Orbit".into(),
+            "/repo".into(),
+            SetupInspection {
+                host: "dev".into(),
+                platform: "linux".into(),
+                install_commands: None,
+                guides: None,
+                commands: vec![(PaneRole::Agent, vec!["codex".into()])],
+                available: vec!["codex".into()],
+                dependency_install: None,
+            },
+        );
+        let mut renderer = TextRenderer::new(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            1200,
+            800,
+            1.,
+            14.,
+            None,
+        );
+        renderer.prepare(
+            &device,
+            &queue,
+            &state,
+            &layout,
+            &Theme::dark(),
+            1200.,
+            800.,
+        );
+        for caption in [
+            "Back",
+            "Cancel",
+            "Check executables",
+            "Open and start 1 terminal",
+        ] {
+            assert!(
+                renderer
+                    .modal_items
+                    .iter()
+                    .any(|item| item.buffer.lines[0].text() == caption),
+                "missing {caption}"
+            );
+        }
+    }
+
+    #[test]
     fn windows_review_displays_launch_arguments_and_routes_clicks_at_rendered_bounds() {
         let (device, queue) = wgpu::Device::noop(&Default::default());
         let mut renderer = TextRenderer::new(

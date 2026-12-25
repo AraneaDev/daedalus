@@ -96,7 +96,7 @@ fn picker_hint<'a>(
     ChromeLineSpec {
         text,
         left: header.x,
-        top: layout.title().bottom() + layout.unit,
+        top: layout.title().bottom() + 6. * layout.unit,
         max_w: header.width.max(1.),
         bounds: layout.modal,
         font_size_logical: CHROME_SUB_FONT_SIZE_LOGICAL * font_scale,
@@ -451,7 +451,8 @@ mod picker_tests {
             ] {
                 let (title, hint) = kind.labels(unit < scale);
                 let hint = picker_hint(hint, &layout, scale, &Theme::dark());
-                assert!(layout.title().bottom() <= hint.top);
+                // The hint stands clear of the rule below the title.
+                assert!(hint.top - layout.title().bottom() >= 5. * unit);
                 assert!(hint.top + hint.line_height_logical * scale <= row.y);
                 let content = modal_header_content(layout.title(), scale);
                 let height_scale = scale.min(content.height / MODAL_TITLE_LINE_HEIGHT_LOGICAL);

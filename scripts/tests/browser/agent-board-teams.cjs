@@ -1170,6 +1170,5 @@ test("Agent Board shows a lead's request and the team worktrees as the docs show
   await remove.click();
   await dirty.getByRole("dialog").waitFor();
   assert.equal(await remove.getAttribute("aria-expanded"), "true");
-  await dirty.evaluate((node) => node.scrollIntoView({ block: "center" }));
-  await captureBoardScene(page, "worktrees");
+  await captureBoardScene(page, "worktrees", undefined, dirty);
 });

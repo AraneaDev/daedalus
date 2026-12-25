@@ -455,6 +455,25 @@ def capture_setup_review(ui, directory, name, *, capture_scrolled=False):
     )
 
 
+def capture_docs_setup_review(
+    binaries, ui_args, project, env, screen, directory, project_name_field
+):
+    data = Path(__file__).resolve().parents[1] / "data"
+    manifest = json.loads((data / "docs-screenshots.json").read_text(encoding="utf-8"))
+    name = manifest["desktop"]["desktop-setup-review.png"]
+    # The scale of the other desktop images. At the tests' own scale of 1 the
+    # dialog is too small to read on a screen of this size.
+    env = dict(env, WINIT_X11_SCALE_FACTOR="2.5")
+    with running(binaries / "daedalus-ui", ui_args, project, env) as client:
+        ui = Workbench(screen, client)
+        ui.wait_control(project_name_field)
+        ui.window.configure(x=0, y=0, width=2560, height=1440)
+        ui.screen.sync()
+        ui.key("Return")
+        ui.wait_control("Start coding agent")
+        capture_window(ui, directory, name)
+
+
 def exercise(binaries, scratch, screen):
     project, env = fixture(scratch)
     screenshots = os.environ.get("DAEDALUS_WIDGET_SCREENSHOTS")
@@ -492,6 +511,16 @@ def exercise(binaries, scratch, screen):
         until("daemon", lambda: cli("ping").returncode == 0)
         # The workspace rail button and this dialog share the New workspace name.
         project_name_field = "Name (optional)"
+        if docs_captures:
+            capture_docs_setup_review(
+                binaries,
+                ui_args,
+                project,
+                env,
+                screen,
+                docs_captures,
+                project_name_field,
+            )
         with running(binaries / "daedalus-ui", ui_args, project, env) as client:
             ui = Workbench(screen, client)
             ui.wait_control(project_name_field)
@@ -513,25 +542,7 @@ def exercise(binaries, scratch, screen):
                 lambda: ui.a11y.checked(launch),
             )
             if docs_captures:
-                data = Path(__file__).resolve().parents[1] / "data"
-                manifest = data / "docs-screenshots.json"
-                name = json.loads(manifest.read_text(encoding="utf-8"))["desktop"][
-                    "desktop-setup-review.png"
-                ]
-                original = ui.window.get_geometry()
-                ui.window.configure(x=0, y=0, width=2560, height=1440)
-                ui.screen.sync()
-                try:
-                    capture_window(ui, docs_captures, name)
-                finally:
-                    ui.window.configure(
-                        x=original.x,
-                        y=original.y,
-                        width=original.width,
-                        height=original.height,
-                    )
-                    ui.screen.sync()
-                capture_setup_review(ui, None, name)
+                capture_setup_review(ui, None, None)
             elif desktop_captures:
                 capture_setup_review(
                     ui,

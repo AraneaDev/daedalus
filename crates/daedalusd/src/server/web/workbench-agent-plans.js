@@ -485,8 +485,11 @@ function planTable(view, plan) {
   if (summary) nodes.push(Object.assign(element("p", summary), { className: "board-drawer-note" }));
   const table = element("table");
   table.className = "board-goal-table";
-  const headings = [...GOAL_TABLE, GOAL_MARK_COLUMN].map((text) => Object.assign(element("th", text), { scope: "col" }));
-  headings.at(-1).className = "sr-only";
+  const headings = GOAL_TABLE.map((text) => Object.assign(element("th", text), { scope: "col" }));
+  // Hide the words, not the cell: the rule below the headings runs to the end of the row.
+  const mark = Object.assign(element("th"), { scope: "col" });
+  mark.append(Object.assign(element("span", GOAL_MARK_COLUMN), { className: "sr-only" }));
+  headings.push(mark);
   table.createTHead().insertRow().append(...headings);
   const body = table.createTBody();
   const reviewing = plan.status === "awaiting_approval";

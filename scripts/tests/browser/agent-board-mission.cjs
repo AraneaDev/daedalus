@@ -1782,6 +1782,23 @@ test("Agent Board mission control shows a running team, its decisions, its work 
   await board.locator("#board-goal-line").click();
   await header.getByRole("heading", { name: "Ship 0.0.49", exact: true }).waitFor();
   await drawer.getByText("Changed since revision 1: task 1 changed, task 4 added.", { exact: true }).waitFor();
+  // The words of a row share one line, and the rule below the headings spans every column.
+  const table = await drawer.locator(".board-goal-table").evaluate((node) => {
+    const line = (cell) => {
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      const { top, bottom } = range.getClientRects()[0];
+      return (top + bottom) / 2;
+    };
+    const [number, task, agent] = node.tBodies[0].rows[0].cells;
+    return {
+      lines: [number, task.querySelector("button"), agent].map(line),
+      heading: node.tHead.rows[0].cells[5].getBoundingClientRect().right,
+      right: node.getBoundingClientRect().right,
+    };
+  });
+  assert(Math.max(...table.lines) - Math.min(...table.lines) <= 1.5, JSON.stringify(table));
+  assert(Math.abs(table.heading - table.right) <= 1, JSON.stringify(table));
   await captureBoardScene(page, "goal-drawer");
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });

@@ -736,6 +736,14 @@ mod tests {
         layout.enable_launch_button(1.);
         layout.enable_run_tests(1.);
         renderer.build_sidebar_toggle_text(&state, &layout, &Theme::dark(), None);
+        let launch = renderer
+            .chrome_items
+            .iter()
+            .find(|item| item.buffer.lines[0].text() == "Launch")
+            .unwrap();
+        let end = launch.left + launch.buffer.layout_runs().next().unwrap().line_w;
+        let edge = layout.sidebar_toggle.unwrap().right();
+        assert!(edge - end >= 6., "Launch ends {} from the edge", edge - end);
         for name in ["Workspaces", "Run tests", "Launch"] {
             let item = renderer
                 .chrome_items
