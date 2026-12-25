@@ -955,7 +955,12 @@ test("Preferences keeps labels and controls aligned at phone and desktop widths"
         return { x: field.x, stacked: label.bottom <= field.top, inline: label.right <= field.left };
       })));
     assert(measurements.every(({stacked, inline}) => compact ? stacked : inline), `${width}px`);
-    if (!compact) assert(measurements.every(({x}) => Math.abs(x - measurements[0].x) <= 1));
+    if (!compact) {
+      assert(measurements.every(({x}) => Math.abs(x - measurements[0].x) <= 1));
+      // The row draws the frame, so the exact value needs none that would touch it.
+      assert.equal(await settings.locator("#preference-font-value")
+        .evaluate((input) => getComputedStyle(input).borderTopWidth), "0px", `${width}px`);
+    }
     assert(await font.evaluate((input) => {
       const exact = input.parentElement.querySelector("#preference-font-value");
       const bounds = exact.getBoundingClientRect();

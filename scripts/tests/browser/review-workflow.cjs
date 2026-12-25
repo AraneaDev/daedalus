@@ -54,6 +54,8 @@ test("review a changed file and peek at checks without leaving the active termin
   await page.click("#task-peek");
   await page.getByText(/Ran 3 tests/).waitFor();
   assert.equal(await page.inputValue("#task-panes"), secondPane);
+  // A list shows its rows; only a drop-down needs the caret.
+  assert.equal(await page.locator("#task-panes").evaluate((list) => getComputedStyle(list).backgroundImage), "none");
   const organize = screenshotPath("browser-organize.png");
   if (organize) await captureScreenshot(page, page, { path: organize });
   await page.keyboard.press("Escape");

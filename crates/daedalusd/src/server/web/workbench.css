@@ -210,6 +210,8 @@ select {
   background-size: 4px 4px;
   background-repeat: no-repeat;
 }
+/* A list shows its rows, so it has nothing to open. */
+select[size]:not([size="1"]) { background-image: none; padding-inline-end: var(--space-2); }
 @media (forced-colors: active) {
   :root { --focus: Highlight; }
   select { appearance: auto; background-image: none; }
@@ -1827,6 +1829,8 @@ dialog fieldset > .checkbox, #workspace-close-form > .checkbox { display: flex; 
   :is(#assignment-settings .assignment-field, #settings-content .settings-field) :focus-visible { box-shadow: none; }
   /* The size row has two independent tab stops. Identify which one receives arrow keys. */
   #settings-preference-fields .settings-field:has(.preference-font-control :focus-visible) { box-shadow: none; }
+  /* The row draws the frame. A second one around the value would touch it. */
+  #settings-preference-fields #preference-font-value { border: 0; background-color: transparent; }
   #settings-preference-fields .preference-font-control input:focus-visible {
     outline: 2px solid var(--focus); outline-offset: -2px; border-radius: var(--button-radius);
   }

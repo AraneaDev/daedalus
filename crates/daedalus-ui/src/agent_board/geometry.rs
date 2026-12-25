@@ -231,15 +231,16 @@ fn column_groups(line: &[Cell]) -> Option<Vec<&[Cell]>> {
     })
 }
 
-/// The width of each of `count` columns across `span`, gaps included.
-fn column_width(span: f32, count: usize, scale: f32) -> f32 {
-    (span + BOARD_ITEM_GAP * scale) / count.max(1) as f32
+/// The width of each of `count` columns across `span`, the gap after each included, so the
+/// last column ends where a card across the whole span ends.
+fn column_width(span: f32, count: usize) -> f32 {
+    span / count.max(1) as f32
 }
 
 fn board_body_row_height(line: &[Cell], standard: f32, scale: f32, width: f32) -> f32 {
     let card = (width - BOARD_ITEM_GAP * scale).max(0.);
     if let Some(groups) = column_groups(line) {
-        let column = column_width(width, groups.len(), scale);
+        let column = column_width(width, groups.len());
         return groups
             .iter()
             .filter(|group| !group.is_empty())
@@ -374,7 +375,7 @@ impl LayoutBuilder {
                 })
         };
         if let Some(groups) = column_groups(&line) {
-            let column = column_width(span, groups.len(), scale);
+            let column = column_width(span, groups.len());
             let groups: Vec<Vec<Cell>> = groups.into_iter().map(<[Cell]>::to_vec).collect();
             for (index, group) in groups.into_iter().enumerate() {
                 if !group.is_empty() {
@@ -1083,4 +1084,19 @@ fn layout_board(state: &AppState, bounds: Rect, scale: f32) -> BoardLayout {
     finish_layout();
     layout.items = b.items;
     layout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_work_column_ends_where_the_cards_above_it_end() {
+        for scale in [1., 1.5, 2.] {
+            let (span, gap) = (602. * scale, BOARD_ITEM_GAP * scale);
+            let column = column_width(span, 3);
+            let last_card = 2. * column + (column - gap);
+            assert!((last_card - (span - gap)).abs() < 0.01, "{last_card}");
+        }
+    }
 }

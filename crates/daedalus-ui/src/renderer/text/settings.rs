@@ -467,6 +467,7 @@ impl TextRenderer {
         }
         if show_launch_summary && let Some(summary) = launch_summary {
             let rect = layout.hint;
+            let first = self.modal_items.len();
             self.push_modal_wrapped_text(
                 ChromeLineSpec {
                     text: &summary,
@@ -482,6 +483,11 @@ impl TextRenderer {
                 glyphon::Family::SansSerif,
                 0,
             );
+            // Two lines fill the band. One line goes in the middle, clear of the rule above it.
+            if let Some(item) = self.modal_items.get_mut(first) {
+                let used = item.buffer.layout_runs().count() as f32 * 14. * scale;
+                item.top += ((rect.height - used) * 0.5).max(0.);
+            }
         }
     }
 

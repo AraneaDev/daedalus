@@ -424,7 +424,7 @@ ul.board-drawer-brief { padding-inline-start: var(--space-4); }
 #agent-board .board-drawer-compose > input { flex: 1 1 12rem; min-inline-size: 0; }
 .board-drawer-compose > button { flex: none; margin-inline-start: auto; white-space: nowrap; }
 .board-goal-table { border-collapse: collapse; inline-size: 100%; font-size: 13px; }
-.board-goal-table :is(th, td) { padding: 3px 6px; text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+.board-goal-table :is(th, td) { padding: 3px 6px; text-align: start; vertical-align: baseline; overflow-wrap: anywhere; }
 .board-goal-table th { color: var(--muted); font-weight: 500; border-block-end: 1px solid var(--line); }
 .board-goal-table td > button { max-inline-size: 100%; text-align: start; }
 .board-goal-status > td { padding-block-start: 0; color: var(--muted); font-size: 12px; }

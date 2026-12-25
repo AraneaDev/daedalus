@@ -421,7 +421,13 @@ impl WorkspaceLayout {
         let Some(header) = self.sidebar_toggle else {
             return;
         };
-        let right = self.rail_action_edge(header, scale);
+        let edge = self.rail_action_edge(header, scale);
+        // Nothing stands between the label and the edge of the rail here, so keep a margin.
+        let right = if edge < header.right() {
+            edge
+        } else {
+            edge - 6. * scale
+        };
         let width = (72. * scale).min((right - header.x) * 0.7);
         self.launch_button = Some(button_in(
             Rect::new(right - width, header.y, width, header.height),

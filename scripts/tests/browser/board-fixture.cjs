@@ -224,14 +224,13 @@ const SCENE_SIZES = [["1440", { width: 1440, height: 900 }], ["2560", { width: 2
 
 // Captures `scene` as browser-agent-board-{scene}-{size}.png when a capture directory is set,
 // then puts the viewport back.
-async function captureBoardScene(page, scene, sizes = SCENE_SIZES) {
+async function captureBoardScene(page, scene, sizes = SCENE_SIZES, reveal = undefined) {
   const previous = page.viewportSize();
   for (const [size, viewport] of sizes) {
     const path = screenshotPath(`browser-agent-board-${scene}-${size}.png`);
     if (!path) continue;
     await page.setViewportSize(viewport);
-    await page.evaluate(() => new Promise((ready) => requestAnimationFrame(() => requestAnimationFrame(ready))));
-    await captureScreenshot(page, page, { path });
+    await captureScreenshot(page, page, { path, reveal });
   }
   await page.setViewportSize(previous);
 }

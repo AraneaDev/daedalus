@@ -7,7 +7,7 @@ use crate::agent_preset::AgentPreset;
 use crate::state::{AppState, CommandGroup};
 
 const PICKER_MODAL_LOGICAL_WIDTH: f32 = 380.0;
-const PICKER_HINT_HEADER_HEIGHT: f32 = MODAL_HEADER_HEIGHT + 18.;
+const PICKER_HINT_HEADER_HEIGHT: f32 = MODAL_HEADER_HEIGHT + 24.;
 const PICKER_ITEM_LOGICAL_GAP: f32 = 4.0;
 const PICKER_PAD_LOGICAL: f32 = 12.0;
 
