@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.56](https://github.com/AraneaDev/daedalus/compare/v0.0.55...v0.0.56) (2026-12-25)
+
+
+### Bug Fixes
+
+* keep labels clear of the edges and columns in line ([#221](https://github.com/AraneaDev/daedalus/issues/221)) ([cf63392](https://github.com/AraneaDev/daedalus/commit/cf6339259d54082df71c97f5e26f92ca649e8e18))
+* make the code pass the clippy of Rust 1.101 ([#220](https://github.com/AraneaDev/daedalus/issues/220)) ([9644b93](https://github.com/AraneaDev/daedalus/commit/9644b9370848145e78322525effc9128c041d99d))
+
 ## [0.0.55](https://github.com/AraneaDev/daedalus/compare/v0.0.54...v0.0.55) (2026-12-17)
 
 
