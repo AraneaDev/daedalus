@@ -24,9 +24,9 @@ library and exercises both backends with terminal transcripts.
 Use Node.js 24 for the documentation site. From the repository root, run:
 
 ```sh
-npm --prefix docs ci
-npm --prefix docs run build
-npm --prefix docs run preview
+npm --prefix website ci
+npm --prefix website run build
+npm --prefix website run preview
 ```
 
 The Linux parity job captures the screens used in the README and guides. The
@@ -122,9 +122,9 @@ To check the published documentation locally, build it and validate its rendered
 heading fragments:
 
 ```sh
-npm --prefix docs ci
-npm --prefix docs run build
-python3 scripts/check_docs_links.py docs/.vitepress/dist
+npm --prefix website ci
+npm --prefix website run build
+python3 scripts/check_docs_links.py website/.vitepress/dist
 ```
 
 CI checks the default Rust backend on Linux, macOS and Windows. From a checkout, run:

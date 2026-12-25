@@ -1,5 +1,5 @@
 {
-  "name": "daedalus-docs",
+  "name": "daedalus-docs-site",
   "private": true,
   "type": "module",
   "scripts": {
