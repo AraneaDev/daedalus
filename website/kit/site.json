@@ -4,6 +4,7 @@
   "docs": "https://daedalus.aranea.dev",
   "page": "https://aranea.dev/tools/daedalus",
   "repository": "https://github.com/AraneaDev/daedalus",
+  "branch": "master",
   "folder": "docs",
   "others": [
     {

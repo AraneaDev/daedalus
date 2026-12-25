@@ -10,7 +10,7 @@
 [Install](#install) · [Documentation](https://daedalus.aranea.dev) · [Tool page](https://aranea.dev/tools/daedalus)
 
 [![Release](https://img.shields.io/github/v/release/AraneaDev/daedalus?label=release&labelColor=191d26&color=00744a)](https://github.com/AraneaDev/daedalus/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/AraneaDev/daedalus/ci.yml?branch=main&label=CI&labelColor=191d26)](https://github.com/AraneaDev/daedalus/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/AraneaDev/daedalus/ci.yml?branch=master&label=CI&labelColor=191d26)](https://github.com/AraneaDev/daedalus/actions/workflows/ci.yml)
 [![Tested on Linux, macOS, Windows](https://img.shields.io/badge/tested%20on-Linux%20%7C%20macOS%20%7C%20Windows-5b3fe0?labelColor=191d26)](https://github.com/AraneaDev/daedalus/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/AraneaDev/daedalus?label=license&labelColor=191d26&color=5b3fe0)](LICENSE)
 
