@@ -801,13 +801,11 @@ impl SettingsDialog {
                 "Agent status updates the selected Agent terminal.",
             ],
             Page::CustomWidgets if self.custom.sharing.active => {
-                self.custom.import_review_scope().map_or_else(
-                    || {
-                        [
-                            "Review imports before applying.",
-                            self.sharing_workspace_label.as_str(),
-                        ]
-                    },
+                self.custom.import_review_scope().map_or(
+                    [
+                        "Review imports before applying.",
+                        self.sharing_workspace_label.as_str(),
+                    ],
                     |[source, destination]| [source.as_str(), destination.as_str()],
                 )
             }
