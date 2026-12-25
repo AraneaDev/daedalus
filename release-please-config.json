@@ -30,6 +30,7 @@
     "README.md",
     "CHANGELOG.md",
     "docs/",
+    "website/",
     "tests/",
     ".github/"
   ],
