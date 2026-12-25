@@ -392,32 +392,6 @@ impl ChoiceControls {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn command_palette_query_is_focused_and_has_bounds_inside_its_header() {
-        let mut state = AppState::new();
-        state.action_palette.open();
-        state.action_palette.global = true;
-        state.action_palette.commands = state.global_palette_commands();
-        let tree = crate::accessibility::tree(&state, 320., 460., 1.);
-        let (id, query) = tree
-            .nodes
-            .iter()
-            .find(|(_, node)| node.label() == Some("Search commands"))
-            .unwrap();
-        assert_eq!(tree.focus, *id);
-        let rect = query.bounds().expect("query has physical bounds");
-        let layout = action_palette_choices_layout(320., 460., 1., &state);
-        let first = layout.row(0);
-        assert!(rect.width() > 0. && rect.height() > 0.);
-        assert!(rect.y0 > f64::from(layout.modal.y) && rect.y1 < f64::from(first.y));
-        assert!(query.supports_action(Action::Focus));
-    }
-}
-
 #[derive(Default)]
 pub(super) struct FailureRecipientControls {
     session: Option<uuid::Uuid>,
@@ -510,5 +484,31 @@ impl FailureRecipientControls {
         } else {
             UiAction::Ignore
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_palette_query_is_focused_and_has_bounds_inside_its_header() {
+        let mut state = AppState::new();
+        state.action_palette.open();
+        state.action_palette.global = true;
+        state.action_palette.commands = state.global_palette_commands();
+        let tree = crate::accessibility::tree(&state, 320., 460., 1.);
+        let (id, query) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Search commands"))
+            .unwrap();
+        assert_eq!(tree.focus, *id);
+        let rect = query.bounds().expect("query has physical bounds");
+        let layout = action_palette_choices_layout(320., 460., 1., &state);
+        let first = layout.row(0);
+        assert!(rect.width() > 0. && rect.height() > 0.);
+        assert!(rect.y0 > f64::from(layout.modal.y) && rect.y1 < f64::from(first.y));
+        assert!(query.supports_action(Action::Focus));
     }
 }

@@ -127,10 +127,11 @@ impl SettingsLayout {
             .first_row
             .saturating_add_signed(page.saturating_mul(pages))
             .min(max);
-        self.scroll_offsets.as_ref().map_or_else(
-            || row as f32 / max as f32,
-            |offsets| offsets[row] / offsets[max],
-        )
+        self.scroll_offsets
+            .as_ref()
+            .map_or(row as f32 / max as f32, |offsets| {
+                offsets[row] / offsets[max]
+            })
     }
 
     pub fn scrollbar_hit(&self, x: f32, y: f32) -> bool {

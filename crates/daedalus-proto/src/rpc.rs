@@ -778,6 +778,15 @@ pub enum ProtoError {
     Internal(String),
 }
 
+/// Output observed after a guarded write. Independent of explicit acknowledgement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObservedTurn {
+    Pending,
+    Complete,
+    Blocked,
+    Replaced,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1022,13 +1031,4 @@ mod tests {
         let decoded: Assignment = rmp_serde::from_slice(&bytes).unwrap();
         assert_eq!(decoded, assignment);
     }
-}
-
-/// Output observed after a guarded write. Independent of explicit acknowledgement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ObservedTurn {
-    Pending,
-    Complete,
-    Blocked,
-    Replaced,
 }

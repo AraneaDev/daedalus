@@ -494,10 +494,10 @@ impl CellContent {
                 )
             }
             WidgetElement::Button { action } => {
-                let (text, kind) = widget_footer_action(definition, Some(index)).map_or_else(
-                    || (action.as_str(), Kind::Text),
-                    |(action, _)| (action.label.as_str(), Kind::Button),
-                );
+                let (text, kind) = widget_footer_action(definition, Some(index))
+                    .map_or((action.as_str(), Kind::Text), |(action, _)| {
+                        (action.label.as_str(), Kind::Button)
+                    });
                 (text.to_owned(), kind, text_width(text))
             }
         };
