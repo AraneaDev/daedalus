@@ -15,6 +15,8 @@ hero:
       link: https://github.com/AraneaDev/daedalus/releases/latest
 ---
 
+![A Git diff in the agent terminal, beside a running service and its test results](./screenshots/desktop-workbench.png)
+
 ## Open your first workspace
 
 1. [Install Daedalus](./guide/getting-started.md) and choose a project directory on the daemon host.

@@ -26,6 +26,10 @@ docs/superpowers/
 
 # Documentation tooling
 /dist/screenshots/
+/website/node_modules/
+/website/.vitepress/cache/
+/website/.vitepress/dist/
+# Left behind in checkouts from before the site moved to website/.
 /docs/node_modules/
 /docs/.vitepress/cache/
 /docs/.vitepress/dist/
