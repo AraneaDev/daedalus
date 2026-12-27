@@ -102,6 +102,11 @@ enum Commands {
     },
     /// Review and confirm one command on an enabled daemon as the authenticated owner.
     MachineCommand(commands::machine_command::Options),
+    /// Run and follow commands retained by this daemon.
+    Job {
+        #[command(subcommand)]
+        action: commands::job::JobAction,
+    },
     Ping,
     /// Discover or run typed workbench actions.
     Rpc {
@@ -607,7 +612,7 @@ fn expect_ok(payload: ResponsePayload) -> Result<(), Box<dyn std::error::Error>>
 const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() -> std::process::ExitCode {
-    std::thread::Builder::new()
+    let status = std::thread::Builder::new()
         .name("daedalus-ctl".into())
         .stack_size(CLI_STACK_BYTES)
         .spawn(|| {
@@ -619,10 +624,18 @@ fn main() -> std::process::ExitCode {
         })
         .expect("spawn the CLI thread")
         .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    // Windows can return the full process status. ExitCode only accepts u8.
+    match u8::try_from(status) {
+        Ok(code) => std::process::ExitCode::from(code),
+        #[cfg(windows)]
+        Err(_) => std::process::exit(status),
+        #[cfg(not(windows))]
+        Err(_) => std::process::ExitCode::FAILURE,
+    }
 }
 
-async fn cli_main() -> std::process::ExitCode {
+async fn cli_main() -> i32 {
     let mut args: Vec<_> = std::env::args_os().collect();
     let dae = args
         .first()
@@ -632,23 +645,24 @@ async fn cli_main() -> std::process::ExitCode {
     }
     let cli = Cli::parse_from(args);
     match run(cli, dae).await {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) if error.is::<commands::machine_command::Exit>() => {
-            std::process::ExitCode::from(
-                error
-                    .downcast_ref::<commands::machine_command::Exit>()
-                    .unwrap()
-                    .0,
-            )
+        Ok(()) => 0,
+        Err(error) if error.is::<commands::machine_command::Exit>() => i32::from(
+            error
+                .downcast_ref::<commands::machine_command::Exit>()
+                .unwrap()
+                .0,
+        ),
+        Err(error) if error.is::<commands::job::Exit>() => {
+            error.downcast_ref::<commands::job::Exit>().unwrap().0
         }
         // `dae` is typed by agents, so it prints the message alone, not a Debug dump.
         Err(error) if dae => {
             eprintln!("{error}");
-            std::process::ExitCode::FAILURE
+            1
         }
         Err(error) => {
             eprintln!("Error: {error:?}");
-            std::process::ExitCode::FAILURE
+            1
         }
     }
 }
@@ -824,6 +838,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         Commands::MachineCommand(options) => {
             commands::machine_command::execute(&mut client, options).await?
         }
+        Commands::Job { action } => commands::job::execute(&mut client, action).await?,
         Commands::Ping => match client.request(ClientMessage::Ping).await? {
             ResponsePayload::Pong(daedalus_proto::PongInfo {
                 version,

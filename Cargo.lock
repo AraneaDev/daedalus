@@ -998,6 +998,7 @@ dependencies = [
  "daedalusd",
  "nix 0.32.0",
  "png",
+ "regex",
  "serde",
  "serde_json",
  "shell-words",

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 base64 = "0.23"
 png = "0.18"
+regex = "1"
 clap.workspace = true
 crossterm = { version = "0.29", default-features = false, features = ["windows"] }
 clap_complete = "4"
