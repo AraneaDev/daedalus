@@ -41,6 +41,17 @@ pub use view::{
 
 /// Ordered workspace membership. Pane metadata lives in AppState::panes.
 pub type WorkspaceView = daedalus_proto::types::Workspace<PaneId>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginChoice {
+    Load,
+    Manage,
+    Toggle(crate::plugins::Grant),
+    Run,
+    Reload,
+    Disable,
+}
+
 pub const WIDGET_ACTION_PROGRESS: &str = "Running widget action…";
 pub const FAILURE_FORWARD_SCOPE: &str = "Sends command, output and Git context.";
 
@@ -182,6 +193,7 @@ pub struct AppState {
     pub daemon_features: DaemonFeatures,
     pub(crate) focused_divider: Option<crate::layout::types::Divider>,
     pub focused_output_opener: Option<OutputOpener>,
+    pub plugin_panels: Vec<String>,
     pub machine_rail: Vec<(String, Option<crate::machines::RailTarget>)>,
     pub sidebar: SidebarView,
     zoomed: bool,
@@ -304,6 +316,7 @@ impl AppState {
             daemon_features: DaemonFeatures::default(),
             focused_divider: None,
             focused_output_opener: None,
+            plugin_panels: Vec::new(),
             machine_rail: Vec::new(),
             sidebar: SidebarView::default(),
             workspace_focus: HashMap::new(),

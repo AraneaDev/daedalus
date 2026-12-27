@@ -145,6 +145,7 @@ pub enum UiAction {
     NewWorkspace,
     WorkspaceSettings,
     OpenWorkspaceSharing(WorkspaceId),
+    LocalPlugins,
     ReloadPersonalization,
     TestDesktopNotification,
     ClientUpdate(UpdateCommand),

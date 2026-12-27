@@ -1,7 +1,6 @@
 use super::*;
 use daedalus_proto::actions_v2::RecoveryState;
 
-#[cfg(unix)]
 pub(super) async fn restart(daemon: TypedFixture) -> TypedFixture {
     restart_with_state(daemon, false).await
 }
@@ -572,5 +571,120 @@ async fn recovery_cold_start_missing_directory_keeps_manual_choice() {
         })
         .await;
     assert_eq!(daemon.state(workspace_id).await.panes.len(), 1);
+    daemon.finish().await;
+}
+
+#[tokio::test]
+async fn handoff_refusal_keeps_job_until_explicit_restart_restores_only_shell() {
+    async fn marker(project: &std::path::Path, name: &str) -> Vec<u8> {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Ok(value) = std::fs::read(project.join(name))
+                    && !value.is_empty()
+                {
+                    break value;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("missing marker {name}"))
+    }
+
+    let mut daemon = TypedFixture::start().await;
+    let workspace_id = daemon.workspace().await;
+    let old_shell = daemon.spawn(workspace_id, PaneRole::Service).await.id;
+    // The command reports its own PID on both sides of the refused attempt.
+    #[cfg(unix)]
+    let command = [
+        "/bin/sh",
+        "-c",
+        "echo $$ > started; read line; echo $$ > alive; exec cat",
+    ]
+    .map(String::from);
+    #[cfg(windows)]
+    let command = [
+        "powershell.exe", "-NoProfile", "-Command",
+        "Set-Content started $PID; [Console]::ReadLine(); Set-Content alive $PID; [Console]::ReadLine()",
+    ].map(String::from);
+    let job = spawned(
+        daemon
+            .rpc(Action::SpawnPane {
+                workspace_id,
+                role: PaneRole::Runner,
+                shell: None,
+                cols: 80,
+                rows: 24,
+                env: Default::default(),
+                command: Some(command.into()),
+            })
+            .await,
+    )
+    .id;
+    let pid = marker(&daemon.project, "started").await;
+    assert!(
+        std::str::from_utf8(&pid)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap()
+            > 0
+    );
+    // Unsupported hosts must reject even a valid request. On Linux force the
+    // equivalent refusal by requesting zero panes.
+    let jobs = if cfg!(target_os = "linux") {
+        "[]"
+    } else {
+        r#"[{"role":"runner","argv":["daedalusd","--version"]}]"#
+    };
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_daedalusd"))
+        .arg("--socket")
+        .arg(daemon.directory.path().join("control.sock"))
+        .args(["--live-panes", jobs])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let reason = String::from_utf8_lossy(&output.stderr);
+    if cfg!(target_os = "linux") {
+        assert!(reason.contains("Explicit restart"), "{reason}");
+    } else {
+        assert!(
+            reason.contains("unexpected argument '--live-panes'"),
+            "{reason}"
+        );
+        let local = daedalusd::supervisor::LiveCapabilities::probe();
+        assert!(
+            local
+                .negotiate(local, 2)
+                .unwrap_err()
+                .to_string()
+                .contains("Explicit restart")
+        );
+    }
+    daemon
+        .rpc(Action::TerminalBytes {
+            pane_id: job,
+            data: b"continue\r".to_vec(),
+        })
+        .await;
+    assert_eq!(marker(&daemon.project, "alive").await, pid);
+    std::fs::remove_file(daemon.project.join("started")).unwrap();
+
+    let mut daemon = restart(daemon).await;
+    let panes = daemon.state(workspace_id).await.panes;
+    assert_eq!(panes.len(), 1);
+    assert_eq!(panes[0].role, PaneRole::Service);
+    assert_ne!(panes[0].id, old_shell);
+    daemon
+        .rpc(Action::TerminalBytes {
+            pane_id: panes[0].id,
+            data: b"echo resumed > resumed\r".to_vec(),
+        })
+        .await;
+    marker(&daemon.project, "resumed").await;
+    let manual = recovery(&mut daemon, workspace_id).await.entries;
+    assert_eq!(manual.len(), 1);
+    assert_eq!(manual[0].pane_id, job);
+    assert!(!daemon.project.join("started").exists());
     daemon.finish().await;
 }

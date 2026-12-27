@@ -319,6 +319,7 @@ impl DaedalusApp {
             SessionAction::Machine { .. }
             | SessionAction::ImageReview { .. }
             | SessionAction::Task { .. }
+            | SessionAction::Plugin { .. }
             | SessionAction::Automation { .. }
             | SessionAction::Recovery { .. }
             | SessionAction::Terminal { .. }
@@ -422,6 +423,16 @@ impl DaedalusApp {
                 }
                 self.request_redraw();
             }
+            return;
+        }
+        if let Some(SessionAction::Plugin { choice, target, .. }) = self
+            .state
+            .action_palette
+            .session_actions
+            .as_ref()
+            .and_then(|actions| actions.get(selected))
+        {
+            self.activate_plugin(*choice, target.clone(), selected);
             return;
         }
         if let Some(SessionAction::Automation { choice, .. }) = self

@@ -111,6 +111,7 @@ impl AppState {
             (ForwardControlK, connected && terminal),
             (SwitchTheme(self.theme()), true),
             (Machines, true),
+            (LocalPlugins, true),
             (ReloadPersonalization, true),
             (TestDesktopNotification, true),
             (ToggleWorkspaceSidebar, true),

@@ -15,6 +15,7 @@ pub mod machines;
 pub mod output_opener;
 pub mod pane_view;
 pub mod personalization;
+pub mod plugins;
 pub mod presentation;
 pub mod project_setups;
 pub mod recap;

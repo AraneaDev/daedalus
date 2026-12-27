@@ -150,6 +150,11 @@ pub fn action_palette_choices_layout(
             layout.modal.x = (width - layout.modal.width).max(0.);
             layout.modal.y = 0.;
             layout.modal.height = height.max(0.);
+        } else if palette.is_plugins() {
+            // Leave room for the plugin name after the fingerprint and status.
+            layout.modal.width =
+                (560. * layout.unit).min((width - 24. * layout.unit).max(layout.modal.width));
+            layout.modal.x = (width - layout.modal.width) / 2.;
         }
         return layout;
     }

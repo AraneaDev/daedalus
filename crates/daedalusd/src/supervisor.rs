@@ -656,6 +656,27 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn handoff_incompatible_peer() {
+        let local = LiveCapabilities::probe();
+        let incompatible = LiveCapabilities {
+            protocol: local.protocol + 1,
+            ..local
+        };
+        assert!(local.negotiate(incompatible, 1).is_err());
+        assert!(local.negotiate(local, 65).is_err());
+        #[cfg(target_os = "linux")]
+        assert_eq!(local.negotiate(local, 64).unwrap(), 16);
+        #[cfg(not(target_os = "linux"))]
+        assert!(
+            local
+                .negotiate(local, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("Explicit restart")
+        );
+    }
+
+    #[test]
     fn only_agent_panes_receive_a_token_for_their_own_workspace() {
         use crate::agent_token::AgentKey;
 

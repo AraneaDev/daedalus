@@ -20,6 +20,12 @@ docker run --rm --platform linux/amd64 -v "$stage:/input:ro" -v "$PWD/dist:/outp
     runuser -u builder -- makepkg --nodeps
     pkg="daedalus-$1-1-x86_64.pkg.tar.zst"
     pacman -U --noconfirm "./$pkg"
+    cmp /input/daedalusd /usr/bin/daedalusd
+    # Exercise same-version recovery inside this disposable Arch container.
+    mv /usr/bin/daedalusd ./daemon.before-repair
+    test ! -e /usr/bin/daedalusd
+    pacman -U --noconfirm "./$pkg"
+    cmp /input/daedalusd /usr/bin/daedalusd
     grep -qx "Icon=daedalus" /usr/share/applications/daedalus.desktop
     cmp /input/daedalus.png /usr/share/icons/hicolor/256x256/apps/daedalus.png
     for program in daedalus-ui daedalus-ctl daedalusd; do "/usr/bin/$program" --help >/dev/null; done

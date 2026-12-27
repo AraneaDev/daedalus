@@ -8,7 +8,7 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{fs, path::Path, process::Stdio, time::Duration};
 use tokio::{
     process::Command,
@@ -128,16 +128,7 @@ async fn handoff() {
     screen(&mut client, id, "BEFORE-").await;
     let starts = fs::read_to_string(dir.join("starts")).unwrap();
     let job = starts.trim().parse::<i32>().unwrap();
-    let before = fs::read_to_string(&log).unwrap();
-    let old_daemon = before
-        .lines()
-        .find(|line| line.contains("ready, daemon"))
-        .unwrap()
-        .split_whitespace()
-        .last()
-        .unwrap()
-        .parse::<u32>()
-        .unwrap();
+    let old_daemon = owner(&client);
 
     fs::remove_file(&executable).unwrap();
     kill(pid, Signal::SIGUSR2).unwrap();
@@ -185,13 +176,9 @@ async fn handoff() {
     );
     assert_eq!(fs::read_to_string(dir.join("starts")).unwrap(), starts);
     kill(Pid::from_raw(job), None).unwrap();
-    let worker = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .find_map(|line| line.strip_prefix("Live daemon ready "))
-        .unwrap()
-        .parse::<i32>()
-        .unwrap();
+    // Identify the worker on this connection, independently of interleaved stderr.
+    let worker = owner(&replacement);
+    assert!(worker > 1 && worker != pid.as_raw() && worker != old_daemon);
     kill(Pid::from_raw(worker), Signal::SIGKILL).unwrap();
     until(&log, "Runner retained").await;
     kill(Pid::from_raw(job), None).unwrap();
@@ -274,13 +261,94 @@ async fn handoff_preserves_independent_pty_roles_dimensions_history_and_input() 
 #[tokio::test]
 async fn handoff_full_screen_editor_and_shell_across_batches() {
     for count in [65, 1, 16, 17, 64] {
-        timeout(Duration::from_secs(90), full_screen_session(count))
+        timeout(Duration::from_secs(90), full_screen_session(count, false))
             .await
             .unwrap();
     }
 }
 
-async fn full_screen_session(count: usize) {
+fn owner(client: &IpcStream) -> i32 {
+    let IpcStream::Unix(stream) = client else {
+        panic!("expected Unix socket")
+    };
+    stream.peer_cred().unwrap().pid().unwrap()
+}
+
+#[tokio::test]
+async fn handoff_second_batch_interrupted() {
+    // The supervisor passes a duplex control socket as stdin to its candidate.
+    if std::env::var_os("INTERRUPT_LIVE_BATCH").is_some() {
+        use daedalusd::supervisor::LiveCapabilities;
+        use std::os::fd::AsFd;
+        let fd = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
+        let stream = std::os::unix::net::UnixStream::from(fd);
+        stream.set_nonblocking(true).unwrap();
+        let mut stream = tokio::net::UnixStream::from_std(stream).unwrap();
+        #[derive(serde::Deserialize)]
+        struct Offer {
+            limits: LiveCapabilities,
+            count: usize,
+        }
+        let Offer { limits, count } = read_frame(&mut stream).await.unwrap().unwrap();
+        assert_eq!(count, 17);
+        write_frame(&mut stream, &limits).await.unwrap();
+        let _: serde::de::IgnoredAny = read_frame(&mut stream).await.unwrap().unwrap();
+        let (offset, batch): (usize, Vec<(daedalus_proto::PaneSummary, u32)>) =
+            read_frame(&mut stream).await.unwrap().unwrap();
+        assert_eq!((offset, batch.len()), (0, 16));
+        fs::write("first-batch", std::process::id().to_string()).unwrap();
+        return;
+    }
+    timeout(Duration::from_secs(90), full_screen_session(17, true))
+        .await
+        .unwrap();
+}
+
+async fn reload(dir: &Path, pid: Pid, mut client: IpcStream, interrupt: bool) -> IpcStream {
+    let socket = dir.join("session/daemon.sock");
+    let log = dir.join("output");
+    let old_owner = owner(&client);
+    let inode = socket.metadata().unwrap().ino();
+    if interrupt {
+        let script = dir.join("candidate");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+export INTERRUPT_LIVE_BATCH=1
+exec "$LIVE_TEST_BIN" --nocapture --exact handoff_second_batch_interrupted
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::rename(script, dir.join("daedalusd")).unwrap();
+    }
+    kill(pid, Signal::SIGUSR2).unwrap();
+    if interrupt {
+        until(&log, "Keeping active daemon").await;
+        let candidate = fs::read_to_string(dir.join("first-batch"))
+            .unwrap_or_else(|_| panic!("{}", fs::read_to_string(&log).unwrap()));
+        while Path::new(&format!("/proc/{candidate}")).exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(socket.metadata().unwrap().ino(), inode);
+        assert_eq!(owner(&connect(&socket).await), old_owner);
+    } else {
+        until(&log, "Live daemon ready").await;
+        assert!(
+            read_frame::<_, ServerMessage>(&mut client)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!Path::new(&format!("/proc/{old_owner}")).exists());
+        client = connect(&socket).await;
+        assert_ne!(owner(&client), old_owner);
+        assert_ne!(socket.metadata().unwrap().ino(), inode);
+    }
+    client
+}
+
+async fn full_screen_session(count: usize, interrupt: bool) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     let socket = dir.join("session/daemon.sock");
@@ -297,9 +365,17 @@ async fn full_screen_session(count: usize) {
         let script = format!(r#"echo $$ >> starts; stty -echo; {setup}; while read -r line; do echo "$line" >> input-{i}; echo "saved-$line"; done"#);
         serde_json::json!({"role":if i==0 {"runner"} else {"service"}, "argv":["/bin/sh","-c",script]})
     }).collect();
-    let mut parent = Command::new(env!("CARGO_BIN_EXE_daedalusd"))
-        .current_dir(dir)
+    let mut executable = Path::new(env!("CARGO_BIN_EXE_daedalusd")).to_owned();
+    if interrupt {
+        let copy = dir.join("daedalusd");
+        fs::copy(&executable, &copy).unwrap();
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o700)).unwrap();
+        executable = copy;
+    }
+    let mut parent = Command::new(&executable)
         .env_clear()
+        .env("LIVE_TEST_BIN", std::env::current_exe().unwrap())
+        .current_dir(dir)
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", dir)
         .env("DAEDALUS_AUTH_TOKEN", "test-session-only")
@@ -364,17 +440,30 @@ async fn full_screen_session(count: usize) {
         } else {
             assert!(frame.scrollback_len > 0);
         }
-        frames.push(frame);
+        let history = ClientMessage::GetScrollback {
+            pane_id,
+            offset_from_bottom: 0,
+            count: 100,
+        };
+        let before = request(&mut client, history.clone()).await;
+        if !editor {
+            assert!(
+                matches!(&before, ResponsePayload::ScrollbackRows { rows, .. } if !rows.is_empty())
+            );
+        }
+        frames.push((frame, history, before));
     }
     let starts = fs::read_to_string(dir.join("starts")).unwrap();
     assert_eq!(starts.lines().count(), count);
-    kill(pid, Signal::SIGUSR2).unwrap();
-    until(&log, "Live daemon ready").await;
-    let mut replacement = connect(&socket).await;
-    for frame in frames {
+    client = reload(dir, pid, client, interrupt).await;
+    for job in starts.lines() {
+        kill(Pid::from_raw(job.parse().unwrap()), None).unwrap();
+    }
+    for (frame, history, before) in frames {
+        assert_eq!(request(&mut client, history).await, before);
         let pane_id = frame.pane_id;
         let ResponsePayload::Snapshot(mut after) =
-            request(&mut replacement, ClientMessage::GetSnapshot { pane_id }).await
+            request(&mut client, ClientMessage::GetSnapshot { pane_id }).await
         else {
             panic!("missing replacement screen")
         };
@@ -392,7 +481,7 @@ async fn full_screen_session(count: usize) {
         );
         assert_eq!(
             request(
-                &mut replacement,
+                &mut client,
                 ClientMessage::SendInput {
                     pane_id,
                     data: b"ial\rend\r".to_vec()
@@ -401,7 +490,7 @@ async fn full_screen_session(count: usize) {
             .await,
             ResponsePayload::Ok
         );
-        screen(&mut replacement, pane_id, "saved-end").await;
+        screen(&mut client, pane_id, "saved-end").await;
     }
     for i in 0..count {
         assert_eq!(

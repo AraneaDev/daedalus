@@ -1,0 +1,7 @@
+{
+  "api": 1,
+  "id": "counter",
+  "panel": "Teller",
+  "action": "Verhoog",
+  "shortcut": "Ctrl+Alt+I"
+}

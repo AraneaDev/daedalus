@@ -81,14 +81,29 @@ with that daemon. The desktop and daemon are installed separately.
 Select the local session and choose **Review portable daemon update**. The
 desktop checks the selected channel and stages the verified daemon using
 `/usr/bin/tar`. Review the path, version and terminal count. Confirmation
-allows a compatibility probe and replacement. If the check or handoff
-fails, inspect the supervisor log before retrying. The desktop attempts to
-restore the previous executable and verify the prior session on health
-failure. A terminal command already in flight may have run.
+allows a compatibility probe and replacement. Cancelling discards the
+candidate. If the download stops or verification fails, the installed daemon
+stays in place. Start a fresh review to retry.
 
-Package-manager mode disables staging. For remote machines and unsupported
-platforms, use the machine's installer and restart explicitly after saving
-your work.
+Before replacement, the desktop rechecks your update settings, the
+`daemon-managed-v1` marker and both executables under the update lock.
+It keeps the previous executable as `daedalusd.previous`. After handoff,
+the desktop reconnects and checks the worker version and terminal IDs.
+If this fails, it attempts to restore the previous executable and reconnect
+to the old version. Switching release channels or notification settings
+during the health check still allows recovery. The desktop stops automatic
+recovery and leaves both paths alone if you enable package-manager mode,
+if the management marker is missing or invalid, or if another installer
+replaces or modifies either file. Check the
+supervisor log and the running version, then use the installer that owns
+the files to restore a known working version. Check pending commands before
+retrying them. A command already in flight may have run.
+
+Package-manager mode disables staging. Use the same package manager to
+install or restore a packaged daemon. On macOS and Windows, use the original
+installer or restore the previous release from your saved archive. For a
+remote daemon, perform these steps on its host. Save work and restart the
+daemon explicitly on these installations.
 
 ## Update a local live daemon
 

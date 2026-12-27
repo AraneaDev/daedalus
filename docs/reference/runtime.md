@@ -109,7 +109,8 @@ daedalusd --socket "$session/runner.sock" --live-runner sh -c 'while true; do da
 Run `daedalusd --live-capabilities` to check this build's protocol, session limit
 and transfer size. Protocol 3 negotiates batches of up to 16 terminals and
 switches input ownership once for the whole session. When either peer lacks
-support, save your work and restart explicitly.
+support, save your work and restart explicitly. A request for 65 or more
+jobs is rejected before the first job starts.
 
 For a group of terminals, supply one JSON array with `--live-panes` instead of
 `--live-runner`. Each entry names a role (`agent`, `service` or `runner`) and a
@@ -144,7 +145,8 @@ role credentials, the external status hook or browser access.
    supervisor switch the public socket and retire the old daemon. The desktop
    reconnects. A command in flight can have an unknown outcome. Check its output
    before repeating it.
-4. If the candidate fails startup or verification, the old daemon stays connected.
+4. If the candidate exits between batches or fails verification, the original
+   daemon keeps the public socket and all panes. Continue using the same connection.
    Correct the installation before retrying. If the active daemon crashes, the
    supervisor retains the jobs offline. Send SIGUSR2 again to restore access.
    To finish the session and its jobs,
