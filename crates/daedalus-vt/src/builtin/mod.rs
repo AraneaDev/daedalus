@@ -22,9 +22,14 @@ pub struct BuiltinVt {
 
 struct PerformerState {
     grid: Grid,
-    pending_events: Vec<SemanticEvent>,
     last_graphic: Option<char>,
-    left_alternate: bool,
+}
+
+struct Performer<'a> {
+    grid: &'a mut Grid,
+    graphics: &'a mut crate::graphics::Graphics,
+    last_graphic: &'a mut Option<char>,
+    pending_events: Vec<SemanticEvent>,
 }
 
 impl BuiltinVt {
@@ -34,9 +39,7 @@ impl BuiltinVt {
             parser: Parser::default(),
             state: PerformerState {
                 grid: Grid::new(config.cols, config.rows, config.scrollback_limit),
-                pending_events: Vec::new(),
                 last_graphic: None,
-                left_alternate: false,
             },
         }
     }
@@ -50,16 +53,18 @@ impl BuiltinVt {
         graphics: &mut crate::graphics::Graphics,
         bytes: &[u8],
     ) -> Vec<SemanticEvent> {
-        crate::advance_parser(&mut self.parser, &mut self.state, bytes);
-        // The same parser advance can already have entered a fresh screen.
-        if std::mem::take(&mut self.state.left_alternate) {
-            graphics.leave_alternate();
-        }
-        graphics.evict_before(
-            self.state.grid.oldest_retained(),
-            self.state.grid.terminal_modes.alternate_screen,
+        let mut performer = Performer {
+            grid: &mut self.state.grid,
+            graphics,
+            last_graphic: &mut self.state.last_graphic,
+            pending_events: Vec::new(),
+        };
+        crate::advance_parser(&mut self.parser, &mut performer, bytes);
+        performer.graphics.evict_before(
+            performer.grid.oldest_retained(),
+            performer.grid.terminal_modes.alternate_screen,
         );
-        std::mem::take(&mut self.state.pending_events)
+        performer.pending_events
     }
 }
 
@@ -78,7 +83,9 @@ impl VtEngine for BuiltinVt {
     }
 
     fn resize(&mut self, cols: u16, rows: u16) {
-        self.state.grid.resize(cols, rows);
+        self.state
+            .grid
+            .resize_with_graphics(cols, rows, Some(&self.graphics));
         self.graphics.evict_before(
             self.state.grid.oldest_retained(),
             self.state.grid.terminal_modes.alternate_screen,
@@ -175,10 +182,10 @@ impl VtEngine for BuiltinVt {
     }
 }
 
-impl Perform for PerformerState {
+impl Perform for Performer<'_> {
     fn print(&mut self, c: char) {
         if c.width().is_some_and(|width| width > 0) {
-            self.last_graphic = Some(c);
+            *self.last_graphic = Some(c);
         }
         self.grid.put_char(c);
     }
@@ -250,7 +257,7 @@ impl Perform for PerformerState {
                 .grid
                 .move_backward(flat.first().copied().unwrap_or(1).max(1)),
             (false, 'b') => {
-                if let Some(graphic) = self.last_graphic {
+                if let Some(graphic) = *self.last_graphic {
                     let count = flat.first().copied().unwrap_or(1).max(1);
                     for _ in 0..count {
                         self.grid.put_char(graphic);
@@ -289,9 +296,10 @@ impl Perform for PerformerState {
                 for &p in &flat {
                     match p {
                         25 => self.grid.set_cursor_visible(false),
-                        1049 => {
-                            self.left_alternate |= self.grid.terminal_modes.alternate_screen;
-                            self.grid.leave_alt_screen();
+                        1049 if self.grid.terminal_modes.alternate_screen => {
+                            self.grid
+                                .leave_alt_screen_with_graphics(Some(self.graphics));
+                            self.graphics.leave_alternate();
                         }
                         _ => {}
                     }
@@ -304,7 +312,7 @@ impl Perform for PerformerState {
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
         if crate::terminal_modes::is_full_reset(intermediates, ignore, byte) {
             self.grid.reset();
-            self.last_graphic = None;
+            *self.last_graphic = None;
         } else if !ignore && intermediates.is_empty() {
             match byte {
                 b'7' => self.grid.save_cursor(),
@@ -379,7 +387,7 @@ fn osc_fields_complete(params: &[&[u8]]) -> bool {
         && params.iter().map(|field| field.len()).sum::<usize>() < MAX_OSC_BYTES
 }
 
-impl PerformerState {
+impl Performer<'_> {
     fn apply_sgr(&mut self, params: &Params) {
         if params.is_empty() {
             self.grid.reset_pen();

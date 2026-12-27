@@ -301,7 +301,11 @@ for (const changed of ["preset", "workspace name"]) {
       state.settings.document.assignments = assignments;
       state.launches = 1;
     });
-    const release = await holdSave(t, page, "setup.save_and_launch");
+    // Hold the committed reply at the fixture so the browser can refresh without route interception.
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    t.after(release);
+    state.beforeActionReply = ({ action }) => action === "setup.save_and_launch" ? held : undefined;
     await page.getByRole("button", { name: "Workspace settings", exact: true }).click();
     const settings = page.locator("#settings");
     await settings.getByRole("button", { name: "Launch presets", exact: true }).click();

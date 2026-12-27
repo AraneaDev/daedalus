@@ -179,6 +179,32 @@ impl Supervisor {
         launch: &ShellLaunchSpec,
         env: &HashMap<String, String>,
     ) -> Result<SpawnedPty, String> {
+        self.spawn_pty_with_writer(
+            workspace_id,
+            pane_id,
+            role,
+            cwd,
+            cols,
+            rows,
+            launch,
+            env,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_pty_with_writer(
+        &self,
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        role: PaneRole,
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+        launch: &ShellLaunchSpec,
+        env: &HashMap<String, String>,
+        job: bool,
+    ) -> Result<SpawnedPty, String> {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -203,6 +229,18 @@ impl Supervisor {
             env,
         )?;
 
+        // The Unix interactive writer submits newline and EOF on drop. A
+        // job must never receive input (or its echo) just because it stops.
+        #[cfg(unix)]
+        let job_writer = job
+            .then(|| clone_master(pair.master.as_ref()))
+            .transpose()
+            .map_err(|error| format!("clone job writer failed: {error}"))?;
+        #[cfg(windows)]
+        let job_writer = {
+            let _ = job;
+            None::<std::fs::File>
+        };
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -213,10 +251,13 @@ impl Supervisor {
             .master
             .try_clone_reader()
             .map_err(|e| format!("clone master reader failed: {e}"))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| format!("take master writer failed: {e}"))?;
+        let writer: Box<dyn Write + Send> = match job_writer {
+            Some(file) => Box::new(file),
+            None => pair
+                .master
+                .take_writer()
+                .map_err(|e| format!("take master writer failed: {e}"))?,
+        };
 
         let launch_preset = launch_preset(role, launch);
         Ok(SpawnedPty {
@@ -235,6 +276,17 @@ impl Supervisor {
             },
         })
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn clone_master(master: &dyn MasterPty) -> std::io::Result<std::fs::File> {
+    use std::os::fd::BorrowedFd;
+    let fd = master
+        .as_raw_fd()
+        .ok_or_else(|| std::io::Error::other("Missing PTY descriptor"))?;
+    // SAFETY: the master stays borrowed until its descriptor is duplicated.
+    let fd = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
+    Ok(fd.into())
 }
 
 /// Who a pane is, as its environment tells it.
@@ -374,11 +426,30 @@ impl ProcessHandle {
         self.pid
     }
 
-    pub fn try_wait_exit(&mut self) -> Option<i32> {
-        match self.child.try_wait() {
-            Ok(Some(status)) => Some(status.exit_code() as i32),
-            _ => None,
+    fn try_status(&mut self) -> Option<portable_pty::ExitStatus> {
+        #[cfg(windows)]
+        if let Some(handle) = self.child.as_raw_handle() {
+            use windows_sys::Win32::{
+                Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+            };
+            // GetExitCodeProcess also returns STILL_ACTIVE for a real exit 259.
+            // SAFETY: the child owns the process handle throughout this nonblocking poll.
+            if unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0 {
+                return self.child.wait().ok();
+            }
+            return None;
         }
+        self.child.try_wait().ok().flatten()
+    }
+
+    /// Preserve termination by signal separately from a numeric exit code.
+    pub(crate) fn job_exit(&mut self) -> Option<Option<i32>> {
+        self.try_status()
+            .map(|status| status.signal().is_none().then(|| status.exit_code() as i32))
+    }
+
+    pub fn try_wait_exit(&mut self) -> Option<i32> {
+        self.try_status().map(|status| status.exit_code() as i32)
     }
 
     #[cfg(test)]

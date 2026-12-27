@@ -83,7 +83,66 @@ fn absolute_daemon_directory(path: &Path) -> bool {
             || path.strip_prefix(br"\\").is_some_and(unc_rooted))
 }
 
+/// A selection guard, independent of display names and token values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Destination {
+    host: Option<uuid::Uuid>,
+    digest: [u8; 32],
+}
+
+impl Destination {
+    pub(crate) fn new(
+        host: Option<&daedalus_proto::hosts::SavedHost>,
+        socket: &Path,
+        server: Option<&str>,
+        owner: bool,
+    ) -> Self {
+        use sha2::{Digest, Sha256};
+        let credential = host.and_then(|h| h.token_env.as_deref());
+        let mut hash = Sha256::new();
+        hash.update([u8::from(owner)]);
+        for value in [
+            server.unwrap_or_default().as_bytes(),
+            credential.unwrap_or_default().as_bytes(),
+            socket.as_os_str().as_encoded_bytes(),
+        ] {
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value);
+        }
+        Self {
+            host: host.map(|h| h.id),
+            digest: hash.finalize().into(),
+        }
+    }
+
+    pub(crate) fn parse(host: &str, digest: &str) -> Option<Self> {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        Some(Self {
+            host: if host == "local" {
+                None
+            } else {
+                Some(host.parse().ok()?)
+            },
+            digest: URL_SAFE_NO_PAD.decode(digest).ok()?.try_into().ok()?,
+        })
+    }
+
+    pub(crate) fn host(self) -> String {
+        self.host
+            .map_or_else(|| "local".into(), |id| id.to_string())
+    }
+
+    pub(crate) fn digest(self) -> String {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        URL_SAFE_NO_PAD.encode(self.digest)
+    }
+}
+
 pub struct DaemonClient {
+    /// Shell-quoted, credential-free global flags for the connected target.
+    pub(crate) reconnect_args: Option<String>,
+    pub(crate) destination: Option<Destination>,
+    pub(crate) expected_instance: Option<uuid::Uuid>,
     stream: IpcStream,
     connection_kind: ConnectionKind,
     next_id: u64,
@@ -94,6 +153,9 @@ pub struct DaemonClient {
 impl DaemonClient {
     pub(crate) fn from_ssh_relay(child: tokio::process::Child) -> Self {
         Self {
+            reconnect_args: None,
+            destination: None,
+            expected_instance: None,
             stream: IpcStream::from_process(child),
             connection_kind: ConnectionKind::Ssh,
             // The remote CLI used request 1 to authenticate this stream.
@@ -154,6 +216,9 @@ impl DaemonClient {
         auth_token: Option<&str>,
     ) -> Result<Self, ClientError> {
         let mut client = Self {
+            reconnect_args: None,
+            destination: None,
+            expected_instance: None,
             stream,
             connection_kind,
             next_id: 1,

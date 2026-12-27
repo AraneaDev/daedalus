@@ -1,5 +1,69 @@
 # CLI and HTTP
 
+## Attach to a terminal
+
+Run `daedalus-ctl pane attach "$PANE"` with a terminal on both standard input
+and standard output. Use a running pane UUID or a named agent such as
+`@review`. Press **Ctrl+]** to detach. The process stays in its pane.
+**Ctrl+C** goes to the pane while attached.
+
+By default, you can type and the current size owner keeps control.
+Use `--take-size` to explicitly take over resizing or `--read-only` to discard
+local input and leave the size alone. These options are mutually exclusive.
+After a connection failure, check the last input before resending it. The
+recovery command uses the resolved pane UUID and preserves read-only mode.
+Take over sizing again explicitly if needed.
+
+## Run and collect jobs
+
+Use a workspace UUID and pass the program and arguments after `--`. The
+daemon runs a separate 80×24 terminal in the workspace. Its output can
+contain terminal controls and carriage returns. Use a trusted program.
+For interactive input, attach to a regular pane instead.
+
+```bash
+daedalus-ctl job run "$WORKSPACE" --remove -- cargo test
+job=$(daedalus-ctl job run "$WORKSPACE" --background -- cargo build)
+daedalus-ctl job wait "$job" --timeout-seconds 60
+daedalus-ctl job collect "$job" --remove
+```
+
+- Foreground `run` streams output to stdout and prints the retained job
+  ID to stderr at completion. Save the ID to replay or remove the result.
+  For repeated runs, add `--remove` to free the slot after all output
+  reaches stdout. A gap, write failure or Ctrl+C while streaming leaves
+  the job available for collection.
+- `run --background` prints the job ID to stdout and returns 0 after
+  launch. Save that ID. This option conflicts with `run --remove`.
+- `wait` normally waits for exit without printing output. Choose at most
+  one condition to return 0 earlier. `--text ready` and
+  `--regex 'ready|listening'` search retained and incoming output across
+  block boundaries within a rolling 1 MiB window. `--next-turn` prints the
+  initial turn number plus one once the counter advances, even if several
+  turns finish between readings. A job
+  that ends before the condition is met returns 1.
+- Waiting has no default timeout. `--timeout-seconds N` covers connection,
+  authentication and waiting together. A timeout returns 124 and leaves
+  the job running.
+- `collect` starts at the oldest retained byte and follows to exit.
+  Repeating it can print the same output again. Add `--remove` to forget
+  the finished job after successfully writing its output.
+- Press **Ctrl+C** while following to stop the client with status 130.
+  Use `daedalus-ctl job interrupt "$job"` to stop the process explicitly.
+  You can still collect its output. If launch confirmation was lost,
+  check for side effects before retrying.
+- Foreground runs, unconditional waits and collection return the process
+  exit status. Missing status (including signal termination), a code the
+  client cannot represent, or a CLI error returns 1.
+
+Each daemon holds up to 64 running and retained jobs. It saves the last
+1 MiB per job in memory and expires results 15 minutes after exit.
+A truncation warning on stderr counts missing bytes. Searches start over
+after a gap. Closing the workspace stops running jobs. Restarting the
+daemon loses job records. Use the same unscoped terminal credential for
+every operation. Managed sessions and older daemons without job support
+cannot run jobs. See [remote recovery](../guide/remote.md#reopen-a-terminal-or-job).
+
 ## Command-line tools and status hooks
 
 The NDJSON status hook uses a local Unix socket or Windows named pipe. To publish to a remote

@@ -39,6 +39,7 @@ pub(super) enum WorkspaceChange {
     CloseGroup {
         primary: WorkspaceId,
         ids: Vec<WorkspaceId>,
+        jobs: Vec<super::PaneHandle>,
     },
 }
 
@@ -185,7 +186,8 @@ impl CommitPublication {
                 deferred.retain(|entry| entry.id != id);
             }
             WorkspaceChange::Close(id) => closed.push(id),
-            WorkspaceChange::CloseGroup { ids, .. } => {
+            WorkspaceChange::CloseGroup { ids, jobs, .. } => {
+                stopped.extend(jobs);
                 deferred.retain(|entry| !ids.contains(&entry.id));
                 let mut panes = panes.blocking_write();
                 for id in &ids {

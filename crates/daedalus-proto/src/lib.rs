@@ -7,6 +7,8 @@ pub mod agent_team;
 pub mod board_copy;
 pub mod codec;
 pub mod hosts;
+pub mod job;
+pub use job::{JobKey, JobPage, JobRequest};
 mod launch_presets;
 pub mod machine_file;
 mod paste;

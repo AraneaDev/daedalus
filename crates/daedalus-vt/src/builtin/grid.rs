@@ -646,12 +646,26 @@ impl Grid {
     }
 
     pub fn leave_alt_screen(&mut self) {
+        self.leave_alt_screen_with_graphics(None);
+    }
+
+    pub(super) fn leave_alt_screen_with_graphics(
+        &mut self,
+        graphics: Option<&crate::graphics::Graphics>,
+    ) {
         if let Some(mut main) = self.saved_main.take() {
             self.scrollback = main.scrollback;
             // Keep counting past the alternate rows: new primary rows must not
             // reuse an ID a stale alternate-screen anchor may still hold.
             self.next_abs_row = self.next_abs_row.max(main.next_abs_row);
-            let removed_rows = (main.rows.len() as u16).saturating_sub(self.rows);
+            let removed_rows = Self::trim_blank_tail(
+                &mut main.rows,
+                self.rows,
+                main.cursor_row,
+                main.saved_cursor,
+                graphics,
+                false,
+            );
             if let Some(saved) = &mut main.saved_cursor {
                 saved.resize(self.cols, removed_rows);
             }
@@ -683,9 +697,25 @@ impl Grid {
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.resize_with_graphics(cols, rows, None);
+    }
+
+    pub(super) fn resize_with_graphics(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        graphics: Option<&crate::graphics::Graphics>,
+    ) {
         let cols = cols.max(1);
         let rows = rows.max(1);
-        let removed_rows = self.rows.saturating_sub(rows);
+        let removed_rows = Self::trim_blank_tail(
+            &mut self.viewport,
+            rows,
+            self.cursor_row,
+            self.saved_cursor,
+            graphics,
+            self.saved_main.is_some(),
+        );
         let preserve_wrap =
             self.cursor_col == self.cols && cols == self.cols && self.cursor_row >= removed_rows;
         let push_to_scrollback = self.saved_main.is_none();
@@ -710,6 +740,39 @@ impl Grid {
             saved.resize(cols, removed_rows);
         }
         self.dirty = vec![true; rows as usize];
+    }
+
+    /// Discard unused space below both cursors first. Only the remaining
+    /// overflow scrolls off the top and changes cursor coordinates.
+    fn trim_blank_tail(
+        buf: &mut Vec<StoredRow>,
+        rows: u16,
+        cursor: u16,
+        saved: Option<SavedCursor>,
+        graphics: Option<&crate::graphics::Graphics>,
+        alternate: bool,
+    ) -> u16 {
+        let last_cursor = cursor.max(saved.map_or(0, |saved| saved.row));
+        let mut minimum = usize::from(rows).max(usize::from(last_cursor) + 1);
+        if minimum < buf.len()
+            && let Some(graphics) = graphics
+        {
+            let ids = buf.iter().map(|row| row.abs_row);
+            minimum = minimum.max(graphics.image_extent(ids, alternate));
+        }
+        let blank = Cell::default();
+        while buf.len() > minimum {
+            let row = &buf[buf.len() - 1];
+            if buf[buf.len() - 2].wrap_column.is_some()
+                || row.wrap_column.is_some()
+                || !row.links.is_empty()
+                || row.cells.iter().any(|cell| *cell != blank)
+            {
+                break;
+            }
+            buf.pop();
+        }
+        (buf.len() as u16).saturating_sub(rows)
     }
 
     /// Resize a row buffer to `(cols, rows)`, optionally pushing evicted top rows to scrollback.
@@ -1043,6 +1106,7 @@ mod tests {
         for alternate in [false, true] {
             let mut grid = Grid::new(8, 6, 8);
             grid.viewport[0].cells[0].text = "a".to_owned();
+            grid.move_cursor(0, 5);
             if alternate {
                 grid.enter_alt_screen();
             }

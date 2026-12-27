@@ -42,6 +42,14 @@ pub(crate) trait GraphicsViewport: VtEngine {
     fn viewport_top(&self) -> u64;
 }
 
+impl store::Placement {
+    fn anchor(&self, start: u64, alternate: bool) -> Option<(u64, u16)> {
+        let offset = start.saturating_sub(self.top);
+        (alternate == self.alternate && offset < u64::from(self.rows))
+            .then_some((self.top.max(start), offset as u16))
+    }
+}
+
 impl Graphics {
     pub fn evict_before(&mut self, oldest: u64, alternate: bool) {
         self.dirty |= self.store.evict_before(oldest, alternate);
@@ -52,6 +60,25 @@ impl Graphics {
     }
     pub fn placed(&self) -> bool {
         !self.store.placements.is_empty()
+    }
+
+    /// One past the last occupied viewport row. IDs can have gaps, so
+    /// count the image height in screen positions from its rendered anchor.
+    /// Horizontal clipping hides a placement until the viewport widens again.
+    pub fn image_extent(&self, ids: impl Iterator<Item = u64> + Clone, alternate: bool) -> usize {
+        let Some(start) = ids.clone().next() else {
+            return 0;
+        };
+        self.store
+            .placements
+            .iter()
+            .filter_map(|p| {
+                let (anchor, offset) = p.anchor(start, alternate)?;
+                let index = ids.clone().position(|id| id == anchor)?;
+                Some(index + usize::from(p.rows - offset))
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn leave_alternate(&mut self) {
@@ -68,14 +95,10 @@ impl Graphics {
         let start = first.abs_row;
         let now = std::time::Instant::now();
         for p in &self.store.placements {
-            if alternate != p.alternate {
+            let Some((anchor, offset)) = p.anchor(start, alternate) else {
                 continue;
-            }
-            let offset = start.saturating_sub(p.top);
-            if offset >= u64::from(p.rows) {
-                continue;
-            }
-            let Some(row) = rows.iter_mut().find(|row| row.abs_row == p.top.max(start)) else {
+            };
+            let Some(row) = rows.iter_mut().find(|row| row.abs_row == anchor) else {
                 continue;
             };
             if usize::from(p.col) >= row.cells.len() {
@@ -86,7 +109,7 @@ impl Graphics {
                 col: p.col,
                 cols: p.cols,
                 rows: p.rows,
-                row_offset: offset as u16,
+                row_offset: offset,
                 png: p.view.png.clone(),
                 x_offset: p.control.x_offset,
                 y_offset: p.control.y_offset,

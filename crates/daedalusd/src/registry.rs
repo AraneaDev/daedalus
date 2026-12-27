@@ -7,6 +7,7 @@ mod automation;
 pub(crate) mod client_local;
 mod helpers;
 mod inspection;
+pub(crate) mod jobs;
 mod panes;
 mod persistence;
 mod project_order;
@@ -216,6 +217,7 @@ fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 pub struct Registry {
+    pub(crate) jobs: jobs::Jobs,
     pub(crate) managed_runner: AtomicBool,
     journal_epoch: WorkspaceId,
     action_log: Mutex<action_log::ActionLog>,
@@ -293,6 +295,7 @@ impl Registry {
             crate::agent_bus::Store::new(state_directory.map(|parent| parent.join("agent-bus")));
         Self {
             managed_runner: AtomicBool::new(false),
+            jobs: Default::default(),
             journal_epoch: WorkspaceId::new(),
             action_log: Mutex::default(),
             action_calls: action_calls::ActionCalls::default(),

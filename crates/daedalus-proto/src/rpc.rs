@@ -531,6 +531,7 @@ pub enum ClientMessage {
     GetDetectionWindow {
         pane_id: PaneId,
     },
+    Job(crate::JobRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,6 +661,8 @@ pub struct PongInfo {
     /// Identity of this daemon process, negotiated on the terminal connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_epoch: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jobs_supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -753,6 +756,8 @@ pub enum ResponsePayload {
         pane_id: PaneId,
         text: String,
     },
+    JobStarted(crate::JobKey),
+    JobPage(crate::JobPage),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
