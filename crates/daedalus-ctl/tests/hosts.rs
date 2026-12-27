@@ -203,6 +203,8 @@ async fn fake_ssh() {
     assert_eq!(req.payload, ClientMessage::Ping);
     let pong = PongInfo {
         version: "mock".into(),
+        daemon_epoch: Some(uuid::Uuid::from_u128(1)),
+        jobs_supported: true,
         ..Default::default()
     };
     write_frame(
@@ -215,6 +217,41 @@ async fn fake_ssh() {
     .await
     .unwrap();
 
+    if let Ok(root) = std::env::var("JOB_FIXTURE") {
+        use daedalus_proto::{JobKey, JobPage, JobRequest, PaneId};
+        let root = std::path::Path::new(&root);
+        let req: Request = read_frame(&mut stream).await.unwrap().unwrap();
+        let reply = match req.payload {
+            ClientMessage::Job(JobRequest::Run { .. }) => ResponsePayload::JobStarted(JobKey {
+                instance: uuid::Uuid::from_u128(1),
+                job: uuid::Uuid::new_v4(),
+                pane: PaneId::new(),
+            }),
+            ClientMessage::Job(JobRequest::Read { .. }) => {
+                std::fs::write(root.join("waiting"), "").unwrap();
+                while !root.join("release").exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                ResponsePayload::JobPage(JobPage {
+                    next: 0,
+                    bytes: vec![],
+                    truncated: false,
+                    turn: 0,
+                    exit: Some(Some(0)),
+                })
+            }
+            other => panic!("{other:?}"),
+        };
+        write_frame(
+            &mut stream,
+            &ServerMessage::Response {
+                id: req.id,
+                result: Ok(reply),
+            },
+        )
+        .await
+        .unwrap();
+    }
     // A real SSH tunnel stays alive until the client tears it down. Exiting
     // here races that cleanup and can interrupt the test process's exit hooks.
     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
@@ -346,4 +383,152 @@ exec "$REMOTE_CLI" server relay blue
         std::fs::read_to_string(dir.path().join("logins")).unwrap(),
         "used\n"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn host_rename_pending_wait() {
+    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ssh = root.join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+echo "$*" >> "$JOB_FIXTURE/logins"
+while [ "$#" -gt 0 ] && [ "$1" != "-L" ]; do shift; done
+[ "$4" = worker ] || exit 1
+export MOCK_SSH_FORWARD="$2" MOCK_SSH_ALIAS="$4"
+exec "$TEST_BINARY" --exact fake_ssh --nocapture
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    success(
+        &dir,
+        &[
+            "host",
+            "add",
+            "Lab",
+            "ssh://worker",
+            "--token-env",
+            "DAEDALUS_HOST_TOKEN_LAB",
+        ],
+    );
+    let hosts: serde_json::Value =
+        serde_json::from_str(&success(&dir, &["host", "list", "--json"])).unwrap();
+    let a = hosts[0]["id"].as_str().unwrap();
+    let job = |args: &[&str]| {
+        let mut cmd = cli(&dir);
+        cmd.env("PATH", root)
+            .env("JOB_FIXTURE", root)
+            .env("TEST_BINARY", std::env::current_exe().unwrap())
+            .args(args);
+        cmd
+    };
+    let workspace = uuid::Uuid::new_v4().to_string();
+    let launch = || {
+        let out = job(&[
+            "--host",
+            "Lab",
+            "job",
+            "run",
+            &workspace,
+            "--background",
+            "--",
+            "true",
+        ])
+        .output()
+        .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let parent = launch();
+    let child = launch();
+    let wait_for_read = || {
+        for _ in 0..500 {
+            if root.join("waiting").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(root.join("waiting").exists());
+    };
+    let mut wait = job(&[
+        "--host",
+        "Lab",
+        "job",
+        "wait",
+        &child,
+        "--timeout-seconds",
+        "8",
+    ])
+    .spawn()
+    .unwrap();
+    wait_for_read();
+    success(&dir, &["host", "rename", "Lab", "Renamed"]);
+    success(&dir, &["host", "add", "Lab", "ssh://other"]);
+    fs::write(root.join("release"), "").unwrap();
+    assert!(wait.wait().unwrap().success());
+    for id in [&parent, &child] {
+        assert_eq!(id.split('.').nth(1), Some(a));
+        assert!(!id.contains("secret-"));
+    }
+    fs::remove_file(root.join("release")).unwrap();
+    fs::remove_file(root.join("waiting")).unwrap();
+    let interrupted = job(&[
+        "--host",
+        "Renamed",
+        "job",
+        "wait",
+        &child,
+        "--timeout-seconds",
+        "8",
+    ])
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
+    wait_for_read();
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(interrupted.id() as i32),
+        nix::sys::signal::Signal::SIGINT,
+    )
+    .unwrap();
+    let out = interrupted.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(130));
+    assert!(!format!("{out:?}").contains("secret-"));
+    let hint = String::from_utf8(out.stderr).unwrap();
+    let words = shell_words::split(hint.lines().last().unwrap()).unwrap();
+    let collect: Vec<_> = words[1..].iter().map(String::as_str).collect();
+    assert_eq!(&collect[2..], ["--host-id", a, "job", "collect", &child]);
+    fs::write(root.join("release"), "").unwrap();
+    assert!(
+        job(&collect)
+            .env_remove("DAEDALUS_CONFIG")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let rejected = |args: &[&str]| {
+        let out = job(args).output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert!(!format!("{out:?}").contains("secret-"));
+        assert_eq!(
+            fs::read_to_string(root.join("logins"))
+                .unwrap()
+                .lines()
+                .count(),
+            5
+        );
+    };
+    rejected(&["--host", "Lab", "job", "collect", &child]);
+    rejected(&[
+        "--host", "Renamed", "--server", "blue", "job", "wait", &child,
+    ]);
+    let path = root.join("config.hosts.json");
+    let book = fs::read_to_string(&path).unwrap();
+    fs::write(&path, book.replace("ssh://worker", "ssh://replacement")).unwrap();
+    rejected(&collect);
+    success(&dir, &["host", "remove", "Renamed"]);
+    rejected(&collect);
 }

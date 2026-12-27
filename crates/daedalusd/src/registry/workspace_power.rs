@@ -69,6 +69,7 @@ impl Registry {
             ws.stopped = true;
             handles
         };
+        self.jobs.stop_workspace(workspace_id).await;
         self.notify_membership();
         self.persist_state().await;
         for handle in handles {

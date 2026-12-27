@@ -286,6 +286,7 @@ impl Registry {
             }
             handles
         };
+        self.jobs.stop_workspace(workspace_id).await;
         let had_panes = !handles.is_empty();
         *committed = had_panes;
         if persist && had_panes {

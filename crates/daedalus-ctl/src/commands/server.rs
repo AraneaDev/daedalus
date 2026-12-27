@@ -40,7 +40,10 @@ pub(crate) enum Action {
 }
 
 fn named_target(profile: &Path, alias: &str) -> Result<SshTarget, ClientError> {
-    let host = super::host::lookup(profile, alias)?;
+    saved_target(&super::host::lookup(profile, alias)?)
+}
+
+fn saved_target(host: &daedalus_proto::hosts::SavedHost) -> Result<SshTarget, ClientError> {
     if !host.enabled {
         return Err("enable the saved SSH host before using named servers".into());
     }
@@ -132,16 +135,15 @@ async fn local_client(server: &NamedServer, owner: bool) -> Result<DaemonClient,
 
 pub(crate) async fn connect(
     name: &str,
-    host: Option<&str>,
-    profile: &Path,
+    host: Option<&daedalus_proto::hosts::SavedHost>,
     owner: bool,
 ) -> Result<DaemonClient, ClientError> {
     let server = NamedServer::new(name)?;
     timeout(Duration::from_secs(20), async {
-        let Some(alias) = host else {
+        let Some(host) = host else {
             return local_client(&server, owner).await;
         };
-        let target = named_target(profile, alias)?;
+        let target = saved_target(host)?;
         let action = if owner {
             Action::RelayOwner { name: name.into() }
         } else {

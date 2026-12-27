@@ -724,3 +724,590 @@ async fn interactive_commands_wait_for_the_selected_viewer_and_propagate_cancell
     drop(stream);
     app.finish().await;
 }
+
+mod attach {
+    use super::*;
+    use nix::{
+        fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
+        pty::{Winsize, openpty},
+        sys::termios::{LocalFlags, Termios, cfgetispeed, cfgetospeed, tcgetattr},
+    };
+    use std::{
+        fs::File,
+        io::{Read, Write},
+        time::Duration,
+    };
+    use tokio::{
+        process::Child,
+        time::{sleep, timeout},
+    };
+
+    fn assert_restored(before: Termios, after: Termios) {
+        // macOS may mark pending input for reprocessing when canonical mode
+        // is restored. Mask just that bit on the original flags, before nix
+        // filters unknown bits while accessing speeds.
+        #[cfg(target_os = "macos")]
+        let (before, after) = {
+            let normalize = |tty: Termios| {
+                let mut raw = nix::libc::termios::from(tty);
+                raw.c_lflag &= !nix::libc::PENDIN;
+                Termios::from(raw)
+            };
+            (normalize(before), normalize(after))
+        };
+        assert_eq!(after.input_flags, before.input_flags);
+        assert_eq!(after.output_flags, before.output_flags);
+        assert_eq!(after.local_flags, before.local_flags);
+        assert_eq!(after.control_flags, before.control_flags);
+        assert_eq!(after.control_chars, before.control_chars);
+        // Include platform-specific fields such as the line discipline.
+        assert_eq!(after, before);
+        assert_eq!(cfgetispeed(&after), cfgetispeed(&before));
+        assert_eq!(cfgetospeed(&after), cfgetospeed(&before));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attach_restoration_allows_pending_canonical_input() {
+        let pty = openpty(None, None).unwrap();
+        let before = tcgetattr(&pty.slave).unwrap();
+        let mut pending = nix::libc::termios::from(before.clone());
+        pending.c_lflag ^= nix::libc::PENDIN;
+        assert_restored(before, Termios::from(pending));
+    }
+
+    struct Output {
+        master: File,
+        // Keep pending output readable even after the child closes stdout.
+        _slave: File,
+        bytes: Vec<u8>,
+        matched: usize,
+    }
+
+    impl Output {
+        fn drain(&mut self) {
+            let mut buf = [0; 4096];
+            loop {
+                match self.master.read(&mut buf) {
+                    Ok(0) => panic!("unexpected EOF with output slave open"),
+                    Ok(n) => self.bytes.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => panic!("reading terminal output: {e}"),
+                }
+            }
+        }
+
+        async fn until(&mut self, text: &str) {
+            timeout(Duration::from_secs(8), async {
+                loop {
+                    self.drain();
+                    if let Some(start) = self.bytes[self.matched..]
+                        .windows(text.len())
+                        .position(|window| window == text.as_bytes())
+                    {
+                        self.matched += start + text.len();
+                        return;
+                    }
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "missing {text:?} in {:?}",
+                    String::from_utf8_lossy(&self.bytes)
+                )
+            });
+        }
+    }
+
+    struct Viewer {
+        child: Child,
+        input: File,
+        output: Option<Output>,
+        tty: File,
+        before: Termios,
+        expect_reset: bool,
+    }
+
+    impl Viewer {
+        fn start(app: &App, target: &str, flags: &[&str]) -> Self {
+            let size = Winsize {
+                ws_row: 12,
+                ws_col: 90,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            // Separate output lets us force a write failure and inspect stdin afterwards.
+            let input = openpty(Some(&size), None).unwrap();
+            let output = openpty(Some(&size), None).unwrap();
+            for fd in [&input.master, &input.slave, &output.master, &output.slave] {
+                fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+            }
+            fcntl(&output.master, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+            let tty = File::from(input.slave);
+            let before = tcgetattr(&tty).unwrap();
+            let mut command = app.command(&["pane", "attach", target]);
+            // Ignore the test runner's /dev/tty when measuring the viewer's size.
+            // SAFETY: setsid is async-signal-safe and the closure captures no state.
+            unsafe {
+                command.pre_exec(|| nix::unistd::setsid().map(|_| ()).map_err(Into::into));
+            }
+            let child = command
+                .args(flags)
+                .stdin(tty.try_clone().unwrap())
+                .stdout(File::from(output.slave.try_clone().unwrap()))
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            Self {
+                child,
+                input: input.master.into(),
+                output: Some(Output {
+                    master: output.master.into(),
+                    _slave: output.slave.into(),
+                    bytes: Vec::new(),
+                    matched: 0,
+                }),
+                tty,
+                before,
+                expect_reset: false,
+            }
+        }
+
+        async fn see(&mut self, text: &str) {
+            self.output.as_mut().unwrap().until(text).await;
+            let raw = tcgetattr(&self.tty).unwrap();
+            assert!(
+                !raw.local_flags
+                    .intersects(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG)
+            );
+        }
+
+        async fn finish(mut self, success: bool) -> String {
+            use tokio::io::AsyncReadExt;
+            let status = timeout(Duration::from_secs(5), async {
+                loop {
+                    tokio::select! {
+                        result = self.child.wait() => break result.unwrap(),
+                        _ = sleep(Duration::from_millis(10)), if self.output.is_some() => {
+                            self.output.as_mut().unwrap().drain();
+                        }
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_restored(self.before, tcgetattr(&self.tty).unwrap());
+            let mut stderr = String::new();
+            self.child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut stderr)
+                .await
+                .unwrap();
+            assert_eq!(status.success(), success, "{status} {stderr}");
+            if let Some(mut output) = self.output {
+                output.drain();
+                let screen = String::from_utf8_lossy(&output.bytes);
+                let before_cleanup = screen
+                    .strip_suffix("\x1b[0m\x1b[?25h\x1b[?1049l")
+                    .unwrap_or_else(|| panic!("missing terminal cleanup in {screen:?}"));
+                if self.expect_reset {
+                    assert!(before_cleanup.ends_with("\x1b[?2048l"), "{screen:?}");
+                } else {
+                    assert!(!screen.contains("\x1b[?2048l"), "{screen:?}");
+                }
+            }
+            stderr
+        }
+    }
+
+    #[tokio::test]
+    async fn nested_attach_probe() {
+        let (app, ws) = App::start().await;
+        let script = "stty raw -echo; printf connected; dd bs=1 count=3 of=keys 2>/dev/null; printf received; exec cat";
+        let pane = app
+            .run(&["pane", "spawn", &ws, "--", "sh", "-c", script])
+            .await;
+        let mut viewer = Viewer::start(&app, &pane, &["--take-size"]);
+        viewer.see("\x1b[?2048$p").await;
+        viewer.input.write_all(b"\x1b[?2048;2$y").unwrap();
+        viewer.see("\x1b[?2048h").await;
+        viewer.expect_reset = true;
+        viewer
+            .input
+            .write_all(b"a\x1b[48;40;120;800;960t\x1b[48;4b")
+            .unwrap();
+        viewer.input.write_all(b"\x1b[48;12;").unwrap();
+        sleep(Duration::from_millis(180)).await;
+        viewer.input.write_all(b"c").unwrap();
+        viewer.see("received").await;
+        assert_eq!(std::fs::read(app.dir.path().join("keys")).unwrap(), b"abc");
+        let before = app
+            .rpc(
+                json!({"action":"terminal.updates","pane_id":pane}),
+                Uuid::new_v4(),
+            )
+            .await;
+        assert_eq!(before["snapshot"]["cols"], 120);
+        assert_eq!(before["snapshot"]["rows"], 40);
+        viewer.input.write_all(b"\x1d").unwrap();
+        viewer.finish(true).await;
+        app.finish().await;
+    }
+
+    #[tokio::test]
+    async fn nested_attach_disconnect() {
+        use daedalus_proto::transport::{IpcListener, IpcStream};
+        let (mut app, ws) = App::start().await;
+        let pane = app
+            .run(&[
+                "pane",
+                "spawn",
+                &ws,
+                "--",
+                "sh",
+                "-c",
+                "stty raw -echo; printf connected; tee keys",
+            ])
+            .await;
+        let daemon = std::mem::replace(&mut app.socket, app.dir.path().join("proxy.sock"));
+        let mut listener = IpcListener::bind(&app.socket).await.unwrap();
+        let mut viewer = Viewer::start(&app, &pane, &["--take-size"]);
+        let mut client = listener.accept().await.unwrap();
+        let mut upstream = IpcStream::connect(&daemon).await.unwrap();
+        let relay =
+            tokio::spawn(
+                async move { tokio::io::copy_bidirectional(&mut client, &mut upstream).await },
+            );
+        viewer.see("connected").await;
+        viewer.input.write_all(b"once").unwrap();
+        viewer.see("once").await;
+        relay.abort();
+        let stderr = viewer.finish(false).await;
+        let line = stderr.lines().last().unwrap();
+        let args = shell_words::split(line).unwrap();
+        assert_eq!(args[0], "daedalus-ctl");
+        assert_eq!(args[1], "--socket");
+        assert_eq!(args[2], app.socket.to_str().unwrap());
+        assert_eq!(args[3], "--resume-attachment");
+        assert_eq!(args[5..], ["pane", "attach", &pane]);
+        let pin = &args[4];
+        let instance = pin.split('.').nth(2).unwrap();
+        let stale = pin.replace(instance, &Uuid::new_v4().to_string());
+        assert!(!stderr.contains("--take-size"));
+        let upstream_path = daemon.clone();
+        let proxy = tokio::spawn(async move {
+            for _ in 0..2 {
+                let mut client = listener.accept().await.unwrap();
+                let mut upstream = IpcStream::connect(&upstream_path).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            }
+        });
+        let rejected = Viewer::start(&app, &pane, &["--resume-attachment", &stale]);
+        assert!(
+            rejected
+                .finish(false)
+                .await
+                .contains("another daemon instance")
+        );
+        let mut reopened = Viewer::start(&app, &pane, &["--resume-attachment", pin]);
+        reopened.see("once").await;
+        reopened.input.write_all(b"\x1d").unwrap();
+        reopened.finish(true).await;
+        proxy.abort();
+        app.socket = daemon;
+        assert_eq!(std::fs::read(app.dir.path().join("keys")).unwrap(), b"once");
+        app.run(&["pane", "close", &pane]).await;
+        let mut missing = Viewer::start(&app, &pane, &["--read-only"]);
+        // Consume cleanup before finish to exercise the shared capture buffer.
+        missing.output.as_mut().unwrap().until("\x1b[?1049l").await;
+        let stderr = missing.finish(false).await;
+        assert!(stderr.contains("pane not found"), "{stderr}");
+        assert!(!stderr.contains("Reconnect"), "{stderr}");
+        app.finish().await;
+    }
+
+    #[tokio::test]
+    async fn attach_passive_shrink_clears_obsolete_rows() {
+        let (app, ws) = App::start().await;
+        let pane = app
+            .run(&[
+                "pane",
+                "spawn",
+                &ws,
+                "--",
+                "sh",
+                "-c",
+                r"printf '\033[12;1Hobsolete'; exec cat",
+            ])
+            .await;
+        let mut passive = Viewer::start(&app, &pane, &["--read-only"]);
+        passive.see("obsolete").await;
+        let mut owner = Viewer::start(&app, &pane, &["--take-size"]);
+        owner.see("obsolete").await;
+        owner.input.write_all(b"\x1b[48;10;90;0;0t").unwrap();
+        passive.see("\x1b[11;1H\x1b[J").await;
+        for mut viewer in [owner, passive] {
+            viewer.input.write_all(b"\x1d").unwrap();
+            viewer.finish(true).await;
+        }
+        app.finish().await;
+    }
+
+    async fn stalled_request(
+        stream: &mut daedalus_proto::transport::IpcStream,
+        target: &str,
+        take_size: bool,
+    ) {
+        use daedalus_proto::{
+            ClientMessage, Request, ResponsePayload, ServerMessage, actions_v2::ActionRequest,
+            read_frame, write_frame,
+        };
+        let Request { id, payload } = read_frame(stream).await.unwrap().unwrap();
+        assert!(matches!(payload, ClientMessage::Ping));
+        let info = serde_json::from_value(json!({"version":"1","vt_backend":"test","isolation_mode":"test","daemon_epoch":Uuid::new_v4()})).unwrap();
+        write_frame(
+            stream,
+            &ServerMessage::Response {
+                id,
+                result: Ok(ResponsePayload::Pong(info)),
+            },
+        )
+        .await
+        .unwrap();
+        let Request { payload, .. } = read_frame(stream).await.unwrap().unwrap();
+        if target.starts_with('@') {
+            assert!(matches!(payload, ClientMessage::ResolveShellAgent { .. }));
+        } else {
+            let ClientMessage::ExecuteActionV2(call) = payload else {
+                panic!("expected terminal action")
+            };
+            assert!(matches!(
+                (take_size, call.request),
+                (true, ActionRequest::TakeResizeOwnership { .. })
+                    | (false, ActionRequest::TerminalUpdates { after: None, .. })
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn attach_detaches_during_stalled_requests() {
+        use daedalus_proto::{Request, read_frame, transport::IpcListener};
+        let (mut app, _) = App::start().await;
+        app.socket = app.dir.path().join("stalled.sock");
+        let mut listener = IpcListener::bind(&app.socket).await.unwrap();
+        let id = Uuid::new_v4().to_string();
+        for (target, flags) in [("@review", &[][..]), (&id, &["--take-size"]), (&id, &[])] {
+            let mut viewer = Viewer::start(&app, target, flags);
+            timeout(Duration::from_secs(5), async {
+                let mut stream = listener.accept().await.unwrap();
+                stalled_request(&mut stream, target, flags.contains(&"--take-size")).await;
+                viewer.input.write_all(b"\x1d").unwrap();
+                viewer.finish(true).await;
+                assert!(
+                    read_frame::<_, Request>(&mut stream)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            })
+            .await
+            .expect("detach must not wait for a daemon response");
+        }
+        app.finish().await;
+    }
+
+    #[tokio::test]
+    async fn attach_delayed_peer_reports_only_unconfirmed_input() {
+        use daedalus_proto::{Request, read_frame, transport::IpcListener};
+        let (mut app, _) = App::start().await;
+        app.socket = app.dir.path().join("slow.sock");
+        let mut listener = IpcListener::bind(&app.socket).await.unwrap();
+        let id = Uuid::new_v4().to_string();
+        for (keys, success) in [
+            (b"\x1d".as_slice(), true),
+            (b"a\x1d", false),
+            (b"\x1b[?2048;1$y\x1b[48;40;120;0;0t\x1d", true),
+            (b"\x1b[48;40;120;0;0tx\x1d", false),
+        ] {
+            let mut viewer = Viewer::start(&app, &id, &[]);
+            timeout(Duration::from_secs(5), async {
+                let mut stream = listener.accept().await.unwrap();
+                stalled_request(&mut stream, &id, false).await;
+                viewer.input.write_all(keys).unwrap();
+                // Hold the first update past the 150 ms input drain deadline.
+                sleep(Duration::from_millis(200)).await;
+                let stderr = viewer.finish(success).await;
+                if success {
+                    assert!(stderr.is_empty(), "{stderr}");
+                } else {
+                    assert!(stderr.contains("input delivery is uncertain"), "{stderr}");
+                }
+                assert!(
+                    read_frame::<_, Request>(&mut stream)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            })
+            .await
+            .unwrap();
+        }
+        app.finish().await;
+    }
+
+    #[tokio::test]
+    async fn attach_checks_tty_and_flags_before_connecting() {
+        let dir = TempDir::new().unwrap();
+        for (flags, reason) in [
+            (&[][..], "requires a terminal"),
+            (&["--read-only", "--take-size"], "cannot be used with"),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"))
+                .arg("--socket")
+                .arg(dir.path().join("missing"))
+                .args(["pane", "attach", "@agent"])
+                .args(flags)
+                .output()
+                .await
+                .unwrap();
+            assert!(!output.status.success());
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(reason), "{stderr}");
+        }
+    }
+
+    #[tokio::test]
+    async fn attach_preserves_owner() {
+        let (app, ws) = App::start().await;
+        let pane = app
+            .run(&[
+                "pane",
+                "spawn",
+                &ws,
+                "--",
+                "sh",
+                "-c",
+                "printf ready; exec cat",
+            ])
+            .await;
+        let mut first = Viewer::start(&app, &pane, &["--take-size"]);
+        first.see("ready").await;
+        let query = json!({"action":"terminal.updates","pane_id":pane});
+        let observer = Uuid::new_v4();
+        let before = app.rpc(query.clone(), observer).await;
+        assert!(before["resize_owner"].is_string());
+        assert_eq!(before["snapshot"]["cols"], 90);
+        for flags in [&["--read-only"][..], &[]] {
+            let mut second = Viewer::start(&app, &pane, flags);
+            second.see("ready").await;
+            if !flags.is_empty() {
+                second
+                    .input
+                    .write_all(b"\x1b[?2048;1$y\x1b[48;40;120;0;0tignored\r")
+                    .unwrap();
+            }
+            second.input.write_all(b"\x1d").unwrap();
+            second.finish(true).await;
+            let after = app.rpc(query.clone(), observer).await;
+            assert_eq!(after["resize_owner"], before["resize_owner"]);
+            assert_eq!(after["snapshot"]["cols"], 90);
+            assert!(!app.run(&["pane", "read", &pane]).await.contains("ignored"));
+        }
+        first.input.write_all(b"\x1d").unwrap();
+        first.finish(true).await;
+        app.finish().await;
+    }
+
+    #[tokio::test]
+    async fn attach_detaches() {
+        let (app, ws) = App::start().await;
+        let script = r"stty raw -echo; printf connected; dd bs=1 count=2 of=keys 2>/dev/null; printf received; exec cat";
+        let pane = app
+            .run(&["pane", "spawn", &ws, "--", "sh", "-c", script])
+            .await;
+        let mut viewer = Viewer::start(&app, &pane, &[]);
+        viewer.see("connected").await;
+        viewer.input.write_all(b"a\x03").unwrap();
+        viewer.see("received").await;
+        viewer.input.write_all(b"last\x1dignored").unwrap();
+        viewer.finish(true).await;
+        assert_eq!(
+            std::fs::read(app.dir.path().join("keys")).unwrap(),
+            b"a\x03"
+        );
+        let mut broken = Viewer::start(&app, &pane, &[]);
+        broken.see("receivedlast").await;
+        assert!(!app.run(&["pane", "read", &pane]).await.contains("ignored"));
+        drop(broken.output.take());
+        app.run(&["pane", "send", &pane, "live"]).await;
+        broken.finish(false).await;
+        let mut last = Viewer::start(&app, &pane, &[]);
+        last.see("live").await;
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(last.child.id().unwrap() as i32),
+            nix::sys::signal::Signal::SIGTERM,
+        )
+        .unwrap();
+        last.finish(false).await;
+        app.finish().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn attach_alias() {
+        let (app, ws) = App::start().await;
+        std::fs::write(app.dir.path().join(".bashrc"), "PS1='fixture_ready> '\n").unwrap();
+        let home = format!("HOME={}", app.dir.path().display());
+        let pane = app
+            .run(&[
+                "pane",
+                "spawn",
+                &ws,
+                "--role",
+                "agent",
+                "--shell",
+                "/bin/bash",
+                "--env",
+                &home,
+            ])
+            .await;
+        timeout(Duration::from_secs(5), async {
+            while !app
+                .run(&["pane", "read", &pane])
+                .await
+                .contains("fixture_ready>")
+            {
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        app.run(&[
+            "agent",
+            "start",
+            "review",
+            "--pane",
+            &pane,
+            "--timeout-ms",
+            "3000",
+            "--",
+            "/bin/sh",
+            "-c",
+            r"printf '\033]7501;state=idle\007\nattached\n'; read x; :",
+        ])
+        .await;
+        for flags in [&["--read-only"][..], &[]] {
+            let mut viewer = Viewer::start(&app, "@review", flags);
+            viewer.see("attached").await;
+            viewer.input.write_all(b"\x1d").unwrap();
+            viewer.finish(true).await;
+        }
+        app.finish().await;
+    }
+}

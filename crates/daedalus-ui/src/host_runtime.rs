@@ -601,3 +601,97 @@ impl DaedalusApp {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn host_rename_pending_wait() {
+    use crate::UiCommand;
+    use daedalus_proto::hosts::HostEdit;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    let (_root, mut app, a) = crate::host_picker::tests::fixture();
+    let ws = crate::controller_tests::workspace("Project");
+    let parent = ws.panes[0].id;
+    let child = ws.panes[1].id;
+    // Keep an open controller on B with identical pane IDs.
+    app.edit_machine(HostEdit::Add {
+        name: "Second".into(),
+        endpoint: "ssh://other".into(),
+        token_env: None,
+    })
+    .unwrap();
+    let b = app
+        .machines
+        .book
+        .hosts
+        .iter()
+        .find(|h| h.id != a.id)
+        .unwrap()
+        .id;
+    app.choose_machine(b, None, None, None);
+    let b_generation = app.machines.generation;
+    app.route_machine_event(b_generation, UiEvent::Connected);
+    app.route_machine_event(b_generation, UiEvent::WorkspacesLoaded(vec![ws.clone()]));
+    assert_eq!(app.state.focused_pane_id(), Some(parent));
+    let ticket = app.fixture_monitor(a.id);
+    let connection = Uuid::new_v4();
+    app.machine_update(
+        ticket,
+        HostSnapshot {
+            id: a.id,
+            connection,
+            sequence: 1,
+            version: None,
+            name: a.name.clone(),
+            tasks: Default::default(),
+            result: Ok(vec![ws.clone()]),
+        },
+    );
+    app.choose_machine(a.id, Some(connection), Some(ws.id), Some(child));
+    let a_generation = app.machines.generation;
+    assert_ne!(a_generation, b_generation);
+    let (a_tx, mut a_rx) = unbounded_channel();
+    let (b_tx, mut b_rx) = unbounded_channel();
+    app.bind_machine_queue(a_generation, a_tx);
+    app.bind_machine_queue(b_generation, b_tx);
+    app.route_machine_event(a_generation, UiEvent::Connected);
+    assert_eq!(app.machines.pending, Some((ws.id, Some(child))));
+    let send = || UiCommand::SendInput {
+        pane_id: child,
+        data: b"reply".to_vec(),
+    };
+    assert!(!app.send_command(send()));
+    app.edit_machine(HostEdit::Rename {
+        id: a.id,
+        name: "Renamed".into(),
+    })
+    .unwrap();
+    app.edit_machine(HostEdit::Rename {
+        id: b,
+        name: a.name,
+    })
+    .unwrap();
+    assert_eq!(app.machines.pending, Some((ws.id, Some(child))));
+    app.route_machine_event(a_generation, UiEvent::WorkspacesLoaded(vec![ws]));
+    assert!(app.machines.pending.is_none());
+    assert_eq!(app.state.focused_pane_id(), Some(child));
+    assert_eq!(app.machines.active, a.id);
+    assert_eq!(
+        app.machines.parked[&b].state.focused_pane_id(),
+        Some(parent)
+    );
+    assert!(app.send_command(send()));
+    let mut replies = 0;
+    while let Ok(command) = a_rx.try_recv() {
+        if matches!(command,UiCommand::SendInput{pane_id,..} if pane_id==child) {
+            replies += 1;
+        }
+    }
+    assert_eq!(replies, 1);
+    assert!(b_rx.try_recv().is_err());
+    app.choose_machine(PRIMARY, None, None, None);
+    app.edit_machine(HostEdit::Remove { id: a.id }).unwrap();
+    app.choose_machine(a.id, None, None, None);
+    assert_eq!(app.machines.active, PRIMARY);
+    assert!(app.machines.endpoint(a.id).is_err());
+    assert!(b_rx.try_recv().is_err());
+}

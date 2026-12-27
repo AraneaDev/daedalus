@@ -48,7 +48,7 @@ pub(crate) enum Action {
     },
 }
 
-pub(super) fn lookup(profile: &Path, name: &str) -> Result<SavedHost, ClientError> {
+pub(crate) fn lookup(profile: &Path, name: &str) -> Result<SavedHost, ClientError> {
     let name = name.to_lowercase();
     HostBook::load(profile)?
         .hosts
@@ -57,15 +57,15 @@ pub(super) fn lookup(profile: &Path, name: &str) -> Result<SavedHost, ClientErro
         .ok_or_else(|| "unknown saved host (see host list)".into())
 }
 
-pub(crate) fn resolve(
-    profile: &Path,
-    name: &str,
-) -> Result<(PathBuf, Option<String>), ClientError> {
-    let host = endpoint(lookup(profile, name)?)?;
-    Ok((host.endpoint, host.token))
+pub(crate) fn by_id(profile: &Path, id: uuid::Uuid) -> Result<SavedHost, ClientError> {
+    HostBook::load(profile)?
+        .hosts
+        .into_iter()
+        .find(|h| h.id == id)
+        .ok_or_else(|| "unknown saved host ID (see host list --json)".into())
 }
 
-fn endpoint(host: SavedHost) -> Result<MachineEndpoint, ClientError> {
+pub(crate) fn endpoint(host: SavedHost) -> Result<MachineEndpoint, ClientError> {
     let token = host
         .token_env
         .map(|key| {

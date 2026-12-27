@@ -477,3 +477,64 @@ async fn close_linked_group_reports_unverified_stops_after_commit() {
     assert!(store.load().unwrap().workspaces.is_empty());
     assert!(registry.close_workspace_group(&review).await.is_err());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn job_group_close_stops_both_members_only_after_save() {
+    use crate::registry::jobs::JobOwner;
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("primary");
+    std::fs::create_dir(&repo).unwrap();
+    init_repo(&repo);
+    let state_path = dir.path().join("state.json");
+    let registry = Registry::new_with_state_store(
+        test_supervisor(),
+        ShellIntegration::prepare(dir.path()).unwrap(),
+        broadcast::channel(16).0,
+        Some(StateStore::new(state_path.clone())),
+    );
+    registry.set_worktrees_dir(dir.path().join("worktrees"));
+    let primary = registry
+        .create_workspace("primary".into(), repo.clone(), HashMap::new())
+        .await
+        .unwrap();
+    let link = registry
+        .create_worktree_workspace(repo, "topic".into(), true, HashMap::new())
+        .await
+        .unwrap();
+    let owner = JobOwner::Local;
+    let mut keys = Vec::new();
+    for workspace in [primary.id, link.id] {
+        keys.push(
+            registry
+                .run_job(workspace, vec!["/bin/sleep".into(), "30".into()], || {
+                    Ok(owner)
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    let review = registry
+        .preview_close_group(primary.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let backup = dir.path().join("backup");
+    std::fs::rename(&state_path, &backup).unwrap();
+    std::fs::create_dir(&state_path).unwrap();
+    assert!(matches!(
+        registry.close_workspace_group(&review).await,
+        Err(ProtoError::IoError(_))
+    ));
+    assert_eq!(registry.list_workspaces().await.len(), 2);
+    for &key in &keys {
+        assert_eq!(registry.jobs.read(key, owner, 0).unwrap().exit, None);
+    }
+    std::fs::remove_dir(&state_path).unwrap();
+    std::fs::rename(backup, &state_path).unwrap();
+    registry.close_workspace_group(&review).await.unwrap();
+    assert!(registry.list_workspaces().await.is_empty());
+    for key in keys {
+        assert_eq!(registry.jobs.read(key, owner, 0).unwrap().exit, Some(None));
+    }
+}

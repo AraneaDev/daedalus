@@ -37,6 +37,9 @@ async fn dispatch(
     origin: ActionOrigin,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
+        ClientMessage::Job(_) => Err(ProtoError::Unauthorized(
+            "Jobs require a direct terminal connection.".into(),
+        )),
         ClientMessage::InboxRead { .. } => Err(ProtoError::Unauthorized(
             "Inbox receipts require a direct viewer connection.".into(),
         )),
@@ -122,6 +125,7 @@ async fn dispatch(
                 bounded_scrollback_offsets_supported: true,
                 inbox_reads_supported: standard && registry.state_path().is_some(),
                 daemon_epoch: Some(registry.action_cursor().await.epoch),
+                jobs_supported: false,
                 agent_board_supported: standard,
                 close_group_supported: false,
                 worktree_preview_supported: false,

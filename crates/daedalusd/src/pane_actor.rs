@@ -234,6 +234,145 @@ enum PtyOutput {
     Closed,
 }
 
+// A process outside the job can hold the PTY slave open after teardown.
+// End the drain on idle or after a second of continued writes. Only gate
+// descriptor reads, so a pending channel send is always delivered.
+#[cfg(unix)]
+struct JobReader {
+    file: std::fs::File,
+    job: std::sync::Weak<Mutex<crate::registry::jobs::Log>>,
+    drain_deadline: Option<Instant>,
+}
+
+#[cfg(unix)]
+impl Read for JobReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use nix::libc;
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: self.file.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            let Some(job) = self.job.upgrade() else {
+                return Ok(0);
+            };
+            let draining = job.lock().unwrap().draining;
+            let timeout = if draining {
+                // Start on the first read after teardown. If the reader was
+                // blocked sending to the actor, still admit the buffered tail.
+                let deadline = self
+                    .drain_deadline
+                    .get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(0);
+                }
+                remaining.as_millis().min(250) as i32
+            } else {
+                250
+            };
+            // SAFETY: fd holds one writable pollfd and self owns its file for this call.
+            match unsafe { libc::poll(&mut fd, 1, timeout) } {
+                -1 => return Err(std::io::Error::last_os_error()),
+                0 if draining => return Ok(0),
+                0 => continue,
+                _ => return self.file.read(buf),
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn prepare_job_reader(
+    pty: &mut SpawnedPty,
+    job: &crate::registry::jobs::JobOutput,
+) -> std::io::Result<()> {
+    pty.reader = Box::new(JobReader {
+        file: crate::supervisor::clone_master(pty.master.as_ref())?,
+        job: Arc::downgrade(job),
+        drain_deadline: None,
+    });
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn job_reader_drains_pending_send_then_retires_with_open_peer() {
+    use std::os::fd::OwnedFd;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (input, mut peer) = std::io::pipe().unwrap();
+    let job = crate::registry::jobs::JobOutput::default();
+    let mut reader = JobReader {
+        file: OwnedFd::from(input).into(),
+        job: Arc::downgrade(&job),
+        drain_deadline: None,
+    };
+    let (tx, mut rx) = mpsc::channel(1);
+    let unread = Arc::new(AtomicUsize::new(0));
+    let queued = unread.clone();
+    let worker = std::thread::spawn(move || read_pty_output(&mut reader, tx, queued));
+    for count in 1..=2 {
+        peer.write_all(b"chunk").unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while unread.load(Ordering::Acquire) < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    job.lock().unwrap().draining = true;
+    // Keep a send blocked longer than the old receiver deadline.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    peer.write_all(b"tail").unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(PtyOutput::Bytes(chunk)) = rx.recv().await {
+            bytes.extend(chunk);
+        }
+    })
+    .await
+    .unwrap();
+    worker.join().unwrap();
+    assert_eq!(bytes, b"chunkchunktail");
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn job_reader_retires_even_when_peer_keeps_writing() {
+    use std::os::fd::OwnedFd;
+    let (input, mut peer) = std::io::pipe().unwrap();
+    let job = crate::registry::jobs::JobOutput::default();
+    let mut reader = JobReader {
+        file: OwnedFd::from(input).into(),
+        job: Arc::downgrade(&job),
+        drain_deadline: None,
+    };
+    let (tx, mut rx) = mpsc::channel(1);
+    let worker = std::thread::spawn(move || read_pty_output(&mut reader, tx, Default::default()));
+    peer.write_all(b"tail").unwrap();
+    job.lock().unwrap().draining = true;
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut tick = tokio::time::interval(Duration::from_millis(50));
+        loop {
+            tokio::select! {
+                _ = tick.tick() => { let _ = peer.write_all(b"x"); }
+                message = rx.recv() => match message {
+                    Some(PtyOutput::Bytes(chunk)) => bytes.extend(chunk),
+                    _ => break,
+                }
+            }
+        }
+    })
+    .await
+    .expect("an unrelated peer must not hold the job open");
+    worker.join().unwrap();
+    assert!(bytes.starts_with(b"tail"));
+}
+
 fn read_pty_output(
     reader: &mut impl Read,
     tx: mpsc::Sender<PtyOutput>,
@@ -449,6 +588,7 @@ impl PaneHandle {
             Default::default(),
             None,
             None,
+            None,
         )
     }
 
@@ -464,6 +604,7 @@ impl PaneHandle {
         journal: crate::journal::Journal,
         command_launch: Option<(Vec<String>, PathBuf)>,
         runner_completions: Option<Arc<RunnerCompletions>>,
+        job: Option<crate::registry::jobs::JobOutput>,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel(128);
         let (pty_tx, pty_rx) = mpsc::channel(256);
@@ -512,7 +653,7 @@ impl PaneHandle {
             pixel_width: 0,
             pixel_height: 0,
         };
-        let mut output = PaneOutput::new(
+        let mut output = PaneOutput::with_job(
             workspace_id,
             pane_id,
             role,
@@ -520,6 +661,7 @@ impl PaneHandle {
             size.rows,
             event_tx,
             journal,
+            job,
         );
         output.observations.unread = unread;
         let exit = output.exit.clone();
@@ -1027,6 +1169,9 @@ async fn run_pane_actor(
     if direct && role != PaneRole::Agent {
         output.tracker.start_direct_command();
     }
+    if output.job.is_some() {
+        return run_job_actor(output, commands, writer_handle, proc_handle, pty_rx, cmd_rx).await;
+    }
     let mut pty_open = true;
     let mut delta_tick = tokio::time::interval(Duration::from_millis(16));
     delta_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1100,7 +1245,7 @@ async fn run_pane_actor(
 
     commands.retire_monitor_root();
     pty_rx.close();
-    let stopped = teardown_pane(
+    let (stopped, _) = teardown_pane(
         commands.write_tx,
         commands.master,
         writer_handle,
@@ -1112,12 +1257,70 @@ async fn run_pane_actor(
     }
 }
 
+// A job has no interactive viewers. Drain its PTY concurrently with process
+// teardown so a signal handler can write its last bytes even on a full pipe.
+async fn run_job_actor(
+    mut output: PaneOutput,
+    commands: PaneCommands,
+    writer_handle: std::thread::JoinHandle<()>,
+    mut process: crate::supervisor::ProcessHandle,
+    mut reader: mpsc::Receiver<PtyOutput>,
+    mut control: mpsc::Receiver<PaneCmd>,
+) {
+    let mut open = true;
+    let mut poll = tokio::time::interval(Duration::from_millis(50));
+    let (observed, reply) = loop {
+        tokio::select! {
+            message = reader.recv(), if open => match message {
+                Some(PtyOutput::Bytes(bytes)) => output.feed(&bytes, &commands.write_tx),
+                // Closing stdio alone says nothing about the child exit status.
+                _ => open = false,
+            },
+            _ = poll.tick() => if let Some(code) = process.job_exit() {
+                break (Some(code), None);
+            },
+            command = control.recv() => match command {
+                Some(PaneCmd::Close { reply }) => break (None, Some(reply)),
+                None => break (None, None),
+                _ => continue,
+            }
+        }
+    };
+    commands.retire_monitor_root();
+    #[cfg(unix)]
+    let job = output.job.clone().expect("private job actor");
+    let teardown = async {
+        let status =
+            teardown_pane(commands.write_tx, commands.master, writer_handle, process).await;
+        #[cfg(unix)]
+        {
+            job.lock().unwrap().draining = true;
+        }
+        status
+    };
+    // Closing ConPTY closes its output pipe. Unix bounds the descriptor
+    // drain. Both deliver already-read bytes while teardown runs.
+    let drain = async {
+        let (closed_tx, _) = mpsc::channel(1);
+        if open {
+            while let Some(PtyOutput::Bytes(bytes)) = reader.recv().await {
+                output.feed(&bytes, &closed_tx);
+            }
+        }
+    };
+    let ((stopped, exit), ()) = tokio::join!(teardown, drain);
+    output.finish(observed.or(exit).flatten());
+    if let Some(reply) = reply {
+        let _ = reply.send(stopped);
+    }
+}
+
 async fn teardown_pane(
     write_tx: mpsc::Sender<WriteRequest>,
     master: Box<dyn portable_pty::MasterPty + Send>,
     writer_handle: std::thread::JoinHandle<()>,
     mut proc_handle: crate::supervisor::ProcessHandle,
-) -> bool {
+) -> (bool, Option<Option<i32>>) {
     drop(write_tx);
     tokio::task::spawn_blocking(move || {
         // Give the writer thread a brief window to observe channel closure and drop the writer fd
@@ -1129,10 +1332,13 @@ async fn teardown_pane(
         proc_handle.teardown();
         drop(master);
         let writer_stopped = writer_handle.join().is_ok();
-        writer_stopped && proc_handle.is_stopped()
+        (
+            writer_stopped && proc_handle.is_stopped(),
+            proc_handle.job_exit(),
+        )
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or_default()
 }
 
 #[cfg(test)]
