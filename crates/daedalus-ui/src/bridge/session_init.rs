@@ -102,6 +102,19 @@ pub(super) async fn initialize_session(
             && cfg!(unix)
             && !config.socket_path.to_string_lossy().contains("://"),
     ));
+    if config.socket_path.to_string_lossy().starts_with("ssh://") {
+        let machine = conn.capabilities.machine_commit.clone().filter(|_| {
+            trusted_inbox_endpoint(&config.socket_path)
+                && conn.capabilities.daemon_epoch.is_some()
+                && config
+                    .auth_token
+                    .as_ref()
+                    .is_some_and(|token| !token.is_empty())
+        });
+        sink.emit(UiEvent::MachineCommitCapability(
+            machine.map(|id| (conn.session_id, id)),
+        ));
+    }
     // Only the configured local socket or SSH tunnel is suitable for a
     // personal credential. Never send it over a direct TCP connection.
     let trusted = conn

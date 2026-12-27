@@ -142,7 +142,8 @@ impl ActionPaletteState {
             self.session_actions.as_deref(),
             Some([
                 SessionAction::Files {
-                    choice: super::FileChoice::ReviewCommit,
+                    choice: super::FileChoice::ReviewCommit
+                        | super::FileChoice::ReviewMachineCommit,
                     ..
                 },
                 ..
@@ -263,14 +264,17 @@ impl ActionPaletteState {
         self.query_focused = true;
         self.selected_index = 0;
         if self.is_commit_message() {
-            let prompt = self
-                .commit_message()
-                .err()
-                .unwrap_or("Review included files");
-            if let Some([SessionAction::Files { label, .. }, ..]) =
+            let error = self.commit_message().err();
+            if let Some([SessionAction::Files { label, choice }, ..]) =
                 self.session_actions.as_deref_mut()
             {
-                prompt.clone_into(label);
+                error
+                    .unwrap_or(if *choice == super::FileChoice::ReviewMachineCommit {
+                        "Review machine commit"
+                    } else {
+                        "Review included files"
+                    })
+                    .clone_into(label);
             }
         }
     }

@@ -498,3 +498,274 @@ fn phase_03_commit_confirmation() {
         matches!(request(&w).1,ActionRequest::CommitAll{message,revision,confirmed:true,..} if revision=="abc" && message==format!("{draft}ok"))
     );
 }
+
+fn remote_review_fixture() -> (Workbench, uuid::Uuid, FileReply) {
+    use daedalus_proto::actions_v2::{ChangeSet, ChangedPath, DiffSection::*};
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![workspace("Review")]);
+    w.app.state.remote_host = Some("My host".into());
+    w.app.handle_daemon_event(UiEvent::FilesCapability(true));
+    w.app.handle_daemon_event(UiEvent::ChangesCapability(true));
+    w.app
+        .handle_daemon_event(UiEvent::MachineCommitCapability(Some((
+            uuid::Uuid::new_v4(),
+            "node".into(),
+        ))));
+    let entry = |path: &str, status: &str| ChangedPath {
+        conflicted: false,
+        path: path.into(),
+        old_path: None,
+        index: status.into(),
+        worktree: status.into(),
+        staged: None,
+        unstaged: None,
+    };
+    let changes = ChangeSet {
+        relative: String::new(),
+        branch: Some("topic".into()),
+        head: None,
+        revision: "abc".into(),
+        entries: vec![entry("file", "M"), entry("new", "?")],
+    };
+    w.app.open_review(daedalus_ui::state::FileChoice::Changes);
+    let (ticket, _) = request(&w);
+    reply(&mut w, ticket, FileReply::Changes(changes.clone()));
+    choose(&mut w, "Commit all");
+    w.app
+        .handle_ui_action(UiAction::CommandPaletteSetQuery("summary".into()));
+    choose(&mut w, "Review machine commit");
+    let UiCommand::ReviewMachineCommit { ticket, .. } = w.command() else {
+        panic!()
+    };
+    let patches = [("file", Staged), ("file", Unstaged), ("new", Untracked)]
+        .into_iter()
+        .map(|(path, section)| {
+            (
+                path.into(),
+                section,
+                FilePreview {
+                    text: Some("+line\n".into()),
+                    size: 6,
+                    truncated: false,
+                },
+            )
+        })
+        .collect();
+    (
+        w,
+        ticket,
+        FileReply::MachineReview {
+            checkout: "/repo".into(),
+            changes,
+            patches,
+        },
+    )
+}
+
+#[test]
+fn remote_review_complete_diff() {
+    let (mut w, ticket, result) = remote_review_fixture();
+    reply(&mut w, ticket, result);
+    let rows = labels(&w).join("\n");
+    for expected in [
+        "My host",
+        "node",
+        "/repo",
+        "topic",
+        "abc",
+        "summary",
+        "Staged",
+        "Unstaged",
+        "Untracked",
+    ] {
+        assert!(rows.contains(expected));
+    }
+    assert_eq!(rows.matches("+line").count(), 3);
+    choose(&mut w, "Confirm machine commit");
+    assert!(matches!(w.command(),UiCommand::ConfirmMachineCommit{ticket:t} if t==ticket));
+    assert!(w.idle());
+    for missing in [true, false] {
+        let (mut w, ticket, mut result) = remote_review_fixture();
+        let FileReply::MachineReview { patches, .. } = &mut result else {
+            panic!()
+        };
+        if missing {
+            patches.pop();
+        } else {
+            patches[0].2.truncated = true;
+        }
+        reply(&mut w, ticket, result);
+        assert!(!labels(&w).join("").contains("Confirm"));
+    }
+}
+
+#[test]
+fn remote_review_host_switch() {
+    let (mut w, ticket, result) = remote_review_fixture();
+    w.app
+        .handle_daemon_event(UiEvent::MachineCommitCapability(None));
+    reply(&mut w, ticket, result);
+    assert!(!w.app.state.action_palette.open);
+    assert!(matches!(w.command(),UiCommand::CancelMachineCommit{ticket:t} if t==ticket));
+    assert!(w.idle());
+    let (mut w, ticket, result) = remote_review_fixture();
+    reply(&mut w, ticket, result);
+    choose(&mut w, "Cancel");
+    assert!(matches!(w.command(),UiCommand::CancelMachineCommit{ticket:t} if t==ticket));
+    assert!(matches!(request(&w).1, ActionRequest::ListChanges { .. }));
+    let (mut w, ticket, result) = remote_review_fixture();
+    reply(&mut w, ticket, result);
+    w.app
+        .expire_machine_review(std::time::Instant::now() + std::time::Duration::from_secs(61));
+    assert!(!labels(&w).join("").contains("Confirm"));
+    assert!(matches!(w.command(), UiCommand::CancelMachineCommit { .. }));
+    assert!(w.idle());
+}
+
+#[test]
+fn remote_review_rejects_changed_credential_and_old_daemon() {
+    let (mut w, ticket, result) = remote_review_fixture();
+    reply(&mut w, ticket, result);
+    w.app.config.auth_token = Some(uuid::Uuid::new_v4().to_string());
+    choose(&mut w, "Confirm machine commit");
+    assert!(matches!(w.command(), UiCommand::CancelMachineCommit { .. }));
+    assert!(w.idle());
+
+    let (mut w, _, result) = remote_review_fixture();
+    w.app
+        .handle_daemon_event(UiEvent::MachineCommitCapability(None));
+    let FileReply::MachineReview { changes, .. } = result else {
+        panic!()
+    };
+    w.app.open_review(daedalus_ui::state::FileChoice::Changes);
+    assert!(matches!(w.command(), UiCommand::CancelMachineCommit { .. }));
+    let (ticket, _) = request(&w);
+    reply(&mut w, ticket, FileReply::Changes(changes));
+    assert!(labels(&w).iter().any(|label| label.contains("unavailable")));
+    assert!(!labels(&w).iter().any(|label| label.contains("Commit all")));
+}
+
+#[test]
+fn remote_review_refuses_excessive_or_changed_content() {
+    for changed in [true, false] {
+        let (mut w, ticket, mut result) = remote_review_fixture();
+        let FileReply::MachineReview {
+            changes, patches, ..
+        } = &mut result
+        else {
+            panic!()
+        };
+        if changed {
+            changes.revision.push('x');
+        } else {
+            patches[0].2.text = Some("x".repeat(262144));
+            patches[0].2.size = 262144;
+        }
+        reply(&mut w, ticket, result);
+        assert!(matches!(w.command(), UiCommand::CancelMachineCommit { .. }));
+        assert!(!labels(&w).join("").contains("Confirm"));
+    }
+}
+
+#[test]
+fn remote_review_close_and_resize_release_approval() {
+    for close in [true, false] {
+        let (mut w, ticket, result) = remote_review_fixture();
+        reply(&mut w, ticket, result);
+        if close {
+            w.app.state.action_palette.close();
+            w.app.expire_machine_review(std::time::Instant::now());
+        } else {
+            w.app.reflow_file_preview();
+            assert!(!labels(&w).join("").contains("Confirm"));
+        }
+        assert!(matches!(w.command(), UiCommand::CancelMachineCommit { .. }));
+        assert!(w.idle());
+    }
+}
+
+#[test]
+fn remote_review_late_reply_to_parked_host_is_ignored() {
+    let (mut w, ticket, result) = remote_review_fixture();
+    let app = &mut w.app;
+    let previous = app.machines.generation;
+    app.edit_machine(daedalus_proto::hosts::HostEdit::Add {
+        name: "Other".into(),
+        endpoint: "ssh://other".into(),
+        token_env: None,
+    })
+    .unwrap();
+    let other = app.machine_rows()[1].id;
+    app.choose_machine(other, None, None, None);
+    assert_ne!(app.machines.generation, previous);
+    app.route_machine_event(
+        previous,
+        UiEvent::FilesRead {
+            ticket,
+            result: Ok(result),
+        },
+    );
+    app.choose_machine(uuid::Uuid::nil(), None, None, None);
+    assert_eq!(app.machines.generation, previous);
+    assert!(!app.state.action_palette.open);
+    assert!(matches!(w.command(),UiCommand::CancelMachineCommit{ticket:t} if t==ticket));
+    assert!(w.idle());
+}
+
+#[test]
+fn remote_review_confirm_then_close_warns_before_retry_even_after_a_switch() {
+    for switch in [false, true] {
+        let (mut w, ticket, result) = remote_review_fixture();
+        reply(&mut w, ticket, result);
+        choose(&mut w, "Confirm machine commit");
+        assert!(matches!(w.command(),UiCommand::ConfirmMachineCommit { ticket:t } if t==ticket));
+        let app = &mut w.app;
+        let previous = app.machines.generation;
+        app.state.action_palette.close();
+        app.expire_machine_review(std::time::Instant::now());
+        if switch {
+            app.edit_machine(daedalus_proto::hosts::HostEdit::Add {
+                name: "Other".into(),
+                endpoint: "ssh://other".into(),
+                token_env: None,
+            })
+            .unwrap();
+            let other = app.machine_rows()[1].id;
+            app.choose_machine(other, None, None, None);
+            assert_ne!(app.machines.generation, previous);
+        }
+        let warning = |app: &DaedalusApp| {
+            assert!(
+                matches!(&app.state.toast.current,Some((message,true,_)) if message.contains("Refresh Changes") && message.contains("Git status") && message.contains("locks"))
+            );
+        };
+        warning(app);
+        app.route_machine_event(
+            previous,
+            UiEvent::FilesRead {
+                ticket,
+                result: Ok(FileReply::Committed("abc".into())),
+            },
+        );
+        warning(app);
+        assert!(!app.state.action_palette.open);
+        assert!(w.idle());
+    }
+}
+
+#[test]
+fn remote_review_replacing_pending_commit_warns_and_ignores_late_reply() {
+    let (mut w, ticket, result) = remote_review_fixture();
+    reply(&mut w, ticket, result);
+    choose(&mut w, "Confirm machine commit");
+    assert!(matches!(w.command(),UiCommand::ConfirmMachineCommit { ticket:t } if t==ticket));
+    w.app.open_review(daedalus_ui::state::FileChoice::Changes);
+    let (new_ticket, _) = request(&w);
+    assert_ne!(ticket, new_ticket);
+    assert!(
+        matches!(&w.app.state.toast.current,Some((message,true,_)) if message.contains("Git status"))
+    );
+    reply(&mut w, ticket, FileReply::Committed("abc".into()));
+    assert_eq!(labels(&w), ["Loading…"]);
+    assert!(w.idle());
+}

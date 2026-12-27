@@ -448,6 +448,9 @@ async fn handle_command(
         UiCommand::InspectSetup { .. }
         | UiCommand::InspectDiagnostics { .. }
         | UiCommand::ReadActivity { .. }
+        | UiCommand::ReviewMachineCommit { .. }
+        | UiCommand::ConfirmMachineCommit { .. }
+        | UiCommand::CancelMachineCommit { .. }
         | UiCommand::ReadFiles { .. }
         | UiCommand::ReadWorkspaceActivity { .. }
         | UiCommand::InspectFailureTrace { .. } => {

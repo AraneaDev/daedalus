@@ -58,6 +58,8 @@ pub enum FileChoice {
     CommitMessage,
     ReviewCommit,
     ConfirmCommit,
+    ReviewMachineCommit,
+    ConfirmMachineCommit,
     Diff {
         revision: String,
         path: String,

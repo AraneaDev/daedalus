@@ -100,5 +100,7 @@ pub struct DaemonFeatures {
     pub files: bool,
     pub changes: bool,
     pub commit_all: bool,
+    /// Transport session and machine ID reported by the authenticated daemon.
+    pub machine_commit: Option<(uuid::Uuid, String)>,
     pub workspace_activity: bool,
 }

@@ -354,6 +354,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         }
 
         let now = Instant::now();
+        let review_deadline = self.expire_machine_review(now);
         self.expire_toast_if_due(now);
         self.retarget_header_focus();
         let overlay = self.state.active_overlay();
@@ -425,6 +426,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
         if let Some(deadline) = next_deadline
             .into_iter()
             .chain(image_deadline.filter(|deadline| *deadline > now))
+            .chain(review_deadline)
             .chain(alert_deadline)
             .chain(background_deadline)
             .chain(self.updates.next_poll)
