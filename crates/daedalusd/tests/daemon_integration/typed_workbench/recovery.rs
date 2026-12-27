@@ -1,6 +1,7 @@
 use super::*;
 use daedalus_proto::actions_v2::RecoveryState;
 
+#[cfg(unix)]
 pub(super) async fn restart(daemon: TypedFixture) -> TypedFixture {
     restart_with_state(daemon, false).await
 }
