@@ -730,7 +730,7 @@ mod attach {
     use nix::{
         fcntl::{FcntlArg, FdFlag, OFlag, fcntl},
         pty::{Winsize, openpty},
-        sys::termios::{Termios, tcgetattr},
+        sys::termios::{LocalFlags, Termios, cfgetispeed, cfgetospeed, tcgetattr},
     };
     use std::{
         fs::File,
@@ -742,10 +742,90 @@ mod attach {
         time::{sleep, timeout},
     };
 
+    fn assert_restored(before: Termios, after: Termios) {
+        // macOS may mark pending input for reprocessing when canonical mode
+        // is restored. Mask just that bit on the original flags, before nix
+        // filters unknown bits while accessing speeds.
+        #[cfg(target_os = "macos")]
+        let (before, after) = {
+            let normalize = |tty: Termios| {
+                let mut raw = nix::libc::termios::from(tty);
+                raw.c_lflag &= !nix::libc::PENDIN;
+                Termios::from(raw)
+            };
+            (normalize(before), normalize(after))
+        };
+        assert_eq!(after.input_flags, before.input_flags);
+        assert_eq!(after.output_flags, before.output_flags);
+        assert_eq!(after.local_flags, before.local_flags);
+        assert_eq!(after.control_flags, before.control_flags);
+        assert_eq!(after.control_chars, before.control_chars);
+        // Include platform-specific fields such as the line discipline.
+        assert_eq!(after, before);
+        assert_eq!(cfgetispeed(&after), cfgetispeed(&before));
+        assert_eq!(cfgetospeed(&after), cfgetospeed(&before));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attach_restoration_allows_pending_canonical_input() {
+        let pty = openpty(None, None).unwrap();
+        let before = tcgetattr(&pty.slave).unwrap();
+        let mut pending = nix::libc::termios::from(before.clone());
+        pending.c_lflag ^= nix::libc::PENDIN;
+        assert_restored(before, Termios::from(pending));
+    }
+
+    struct Output {
+        master: File,
+        // Keep pending output readable even after the child closes stdout.
+        _slave: File,
+        bytes: Vec<u8>,
+        matched: usize,
+    }
+
+    impl Output {
+        fn drain(&mut self) {
+            let mut buf = [0; 4096];
+            loop {
+                match self.master.read(&mut buf) {
+                    Ok(0) => panic!("unexpected EOF with output slave open"),
+                    Ok(n) => self.bytes.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => panic!("reading terminal output: {e}"),
+                }
+            }
+        }
+
+        async fn until(&mut self, text: &str) {
+            timeout(Duration::from_secs(8), async {
+                loop {
+                    self.drain();
+                    if let Some(start) = self.bytes[self.matched..]
+                        .windows(text.len())
+                        .position(|window| window == text.as_bytes())
+                    {
+                        self.matched += start + text.len();
+                        return;
+                    }
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "missing {text:?} in {:?}",
+                    String::from_utf8_lossy(&self.bytes)
+                )
+            });
+        }
+    }
+
     struct Viewer {
         child: Child,
         input: File,
-        output: Option<File>,
+        output: Option<Output>,
         tty: File,
         before: Termios,
         expect_reset: bool,
@@ -777,7 +857,7 @@ mod attach {
             let child = command
                 .args(flags)
                 .stdin(tty.try_clone().unwrap())
-                .stdout(File::from(output.slave))
+                .stdout(File::from(output.slave.try_clone().unwrap()))
                 .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
@@ -785,7 +865,12 @@ mod attach {
             Self {
                 child,
                 input: input.master.into(),
-                output: Some(output.master.into()),
+                output: Some(Output {
+                    master: output.master.into(),
+                    _slave: output.slave.into(),
+                    bytes: Vec::new(),
+                    matched: 0,
+                }),
                 tty,
                 before,
                 expect_reset: false,
@@ -793,35 +878,29 @@ mod attach {
         }
 
         async fn see(&mut self, text: &str) {
-            let mut screen = Vec::new();
-            timeout(Duration::from_secs(8), async {
-                let mut buf = [0; 4096];
+            self.output.as_mut().unwrap().until(text).await;
+            let raw = tcgetattr(&self.tty).unwrap();
+            assert!(
+                !raw.local_flags
+                    .intersects(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG)
+            );
+        }
+
+        async fn finish(mut self, success: bool) -> String {
+            use tokio::io::AsyncReadExt;
+            let status = timeout(Duration::from_secs(5), async {
                 loop {
-                    match self.output.as_mut().unwrap().read(&mut buf) {
-                        Ok(0) => panic!("terminal closed before {text}"),
-                        Ok(n) => screen.extend_from_slice(&buf[..n]),
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            sleep(Duration::from_millis(10)).await
+                    tokio::select! {
+                        result = self.child.wait() => break result.unwrap(),
+                        _ = sleep(Duration::from_millis(10)), if self.output.is_some() => {
+                            self.output.as_mut().unwrap().drain();
                         }
-                        Err(e) => panic!("missing {text}: {e} {:?}", self.child.try_wait()),
-                    }
-                    if String::from_utf8_lossy(&screen).contains(text) {
-                        break;
                     }
                 }
             })
             .await
             .unwrap();
-            assert_ne!(tcgetattr(&self.tty).unwrap(), self.before);
-        }
-
-        async fn finish(mut self, success: bool) -> String {
-            use tokio::io::AsyncReadExt;
-            let status = timeout(Duration::from_secs(5), self.child.wait())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(tcgetattr(&self.tty).unwrap(), self.before);
+            assert_restored(self.before, tcgetattr(&self.tty).unwrap());
             let mut stderr = String::new();
             self.child
                 .stderr
@@ -832,17 +911,16 @@ mod attach {
                 .unwrap();
             assert_eq!(status.success(), success, "{status} {stderr}");
             if let Some(mut output) = self.output {
-                let mut tail = Vec::new();
-                // Linux PTY masters report EIO after draining the closed slave.
-                match output.read_to_end(&mut tail) {
-                    Err(e) if e.raw_os_error() == Some(nix::libc::EIO) => (),
-                    result => {
-                        result.unwrap();
-                    }
+                output.drain();
+                let screen = String::from_utf8_lossy(&output.bytes);
+                let before_cleanup = screen
+                    .strip_suffix("\x1b[0m\x1b[?25h\x1b[?1049l")
+                    .unwrap_or_else(|| panic!("missing terminal cleanup in {screen:?}"));
+                if self.expect_reset {
+                    assert!(before_cleanup.ends_with("\x1b[?2048l"), "{screen:?}");
+                } else {
+                    assert!(!screen.contains("\x1b[?2048l"), "{screen:?}");
                 }
-                let tail = String::from_utf8_lossy(&tail);
-                assert_eq!(tail.contains("\x1b[?2048l"), self.expect_reset);
-                assert!(tail.contains("\x1b[0m\x1b[?25h\x1b[?1049l"), "{tail:?}");
             }
             stderr
         }
@@ -945,7 +1023,9 @@ mod attach {
         app.socket = daemon;
         assert_eq!(std::fs::read(app.dir.path().join("keys")).unwrap(), b"once");
         app.run(&["pane", "close", &pane]).await;
-        let missing = Viewer::start(&app, &pane, &["--read-only"]);
+        let mut missing = Viewer::start(&app, &pane, &["--read-only"]);
+        // Consume cleanup before finish to exercise the shared capture buffer.
+        missing.output.as_mut().unwrap().until("\x1b[?1049l").await;
         let stderr = missing.finish(false).await;
         assert!(stderr.contains("pane not found"), "{stderr}");
         assert!(!stderr.contains("Reconnect"), "{stderr}");
