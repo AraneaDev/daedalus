@@ -135,6 +135,84 @@ pub(super) async fn confirm(
         .map_err(|error| ProtoError::IoError(error.to_string()))
 }
 
+/// A stream review lives only on this stack, never in the captured-command
+/// slot. Its only valid continuation is a stream confirmation on this socket.
+pub(super) async fn stream(
+    socket: &mut daedalus_proto::transport::IpcStream,
+    registry: &Registry,
+    credentials: &super::action_auth::Credentials,
+    grant: Grant,
+    id: u64,
+    command: MachineCommand,
+) -> Result<(), daedalus_proto::CodecError> {
+    use daedalus_proto::{
+        ClientMessage, Request, ServerMessage, read_frame_with_limit, write_frame,
+    };
+    let owner = || credentials.revalidate(grant);
+    let review = match owner().and_then(|_| Review::prepare(registry, grant, command)) {
+        Ok(review) => review,
+        Err(error) => {
+            return write_frame(
+                socket,
+                &ServerMessage::Response {
+                    id,
+                    result: Err(error),
+                },
+            )
+            .await;
+        }
+    };
+    let confirmation = async {
+        write_frame(
+            socket,
+            &ServerMessage::Response {
+                id,
+                result: Ok(review.response()),
+            },
+        )
+        .await?;
+        read_frame_with_limit::<_, Request>(socket, 1024).await
+    };
+    let Ok(Ok(Some(Request {
+        id,
+        payload: ClientMessage::ConfirmMachineStream { challenge },
+    }))) = tokio::time::timeout(Duration::from_secs(60), confirmation).await
+    else {
+        return Ok(());
+    };
+    #[cfg(windows)]
+    let Ok(_paths) = pin_command_paths(&review.command) else {
+        return Ok(());
+    };
+    let Ok(command) = owner().and_then(|_| review.consume(registry, grant, challenge)) else {
+        return write_frame(
+            socket,
+            &ServerMessage::Response {
+                id,
+                result: Err(denied()),
+            },
+        )
+        .await;
+    };
+    let machine = command.machine.clone();
+    let revoked = async {
+        loop {
+            if owner().is_err() || authorize(registry, grant, &machine).is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = revoked => Ok(()),
+        result = async {
+            write_frame(socket, &ServerMessage::Response { id, result: Ok(ResponsePayload::Ok) }).await?;
+            crate::process::stream::run(command, socket).await
+        } => result,
+    }
+}
+
 #[cfg(test)]
 mod owner_command_bound {
     #[cfg(windows)]

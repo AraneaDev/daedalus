@@ -160,11 +160,12 @@ async fn dispatch(
                 "Machine commits require private IPC on a Unix host.".into(),
             ))
         }
-        ClientMessage::ReviewMachineCommand(_) | ClientMessage::ConfirmMachineCommand { .. } => {
-            Err(ProtoError::Unauthorized(
-                "Machine commands require direct IPC.".into(),
-            ))
-        }
+        ClientMessage::ReviewMachineStream(_)
+        | ClientMessage::ConfirmMachineStream { .. }
+        | ClientMessage::ReviewMachineCommand(_)
+        | ClientMessage::ConfirmMachineCommand { .. } => Err(ProtoError::Unauthorized(
+            "Machine commands require direct IPC.".into(),
+        )),
         ClientMessage::Authenticate { .. } => Ok(ResponsePayload::Ok),
         ClientMessage::CreateManualWorkspace { name, root_dir } => {
             Ok(ResponsePayload::WorkspaceCreated(

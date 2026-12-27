@@ -956,7 +956,9 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         destination = Some(selected);
     }
     let mut client = if let Some(name) = &cli.server {
-        commands::server::connect(name, saved.as_ref(), cli.owner).await?
+        let binary_stream =
+            matches!(&cli.command, Commands::MachineCommand(options) if options.stream);
+        commands::server::connect(name, saved.as_ref(), cli.owner, binary_stream).await?
     } else {
         DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?
     };

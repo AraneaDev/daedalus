@@ -1,18 +1,9 @@
-use crate::client::{ClientError, DaemonClient, Destination};
+use crate::client::{ClientError, DaemonClient, Destination, Output};
 use daedalus_proto::{
     ClientMessage, JobKey, JobPage, JobRequest, PaneId, ResponsePayload, WorkspaceId,
 };
 use regex::bytes::Regex;
-#[cfg(unix)]
-use std::os::fd::AsFd as OutputHandle;
-#[cfg(windows)]
-use std::os::windows::io::AsHandle as OutputHandle;
-use std::{
-    fmt,
-    io::{self, Write},
-    str::FromStr,
-    time::Duration,
-};
+use std::{fmt, io, str::FromStr, time::Duration};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -335,51 +326,6 @@ async fn diagnostic(message: impl fmt::Display) -> io::Result<()> {
         Output::new(io::stderr()).write(format!("{message}\n").into_bytes()),
     )
     .await?
-}
-
-// A pipe reader may stop consuming at any time. A detached thread using a
-// separate handle keeps both Tokio shutdown and Rust stdout cleanup independent
-// of that reader. Await each write before reading more or removing a job.
-type WriteRequest = (Vec<u8>, tokio::sync::oneshot::Sender<io::Result<()>>);
-struct Output<T> {
-    stream: T,
-    writer: Option<std::sync::mpsc::Sender<WriteRequest>>,
-}
-
-impl<T: OutputHandle> Output<T> {
-    fn new(stream: T) -> Self {
-        Self {
-            stream,
-            writer: None,
-        }
-    }
-
-    async fn write(&mut self, bytes: Vec<u8>) -> io::Result<()> {
-        if self.writer.is_none() {
-            #[cfg(unix)]
-            let handle = self.stream.as_fd().try_clone_to_owned()?;
-            #[cfg(windows)]
-            let handle = self.stream.as_handle().try_clone_to_owned()?;
-            let mut file = std::fs::File::from(handle);
-            let (tx, rx) = std::sync::mpsc::channel::<WriteRequest>();
-            std::thread::Builder::new().spawn(move || {
-                for (bytes, done) in rx {
-                    let result = file.write_all(&bytes).and_then(|_| file.flush());
-                    if done.send(result).is_err() {
-                        break;
-                    }
-                }
-            })?;
-            self.writer = Some(tx);
-        }
-        let (done, result) = tokio::sync::oneshot::channel();
-        self.writer
-            .as_ref()
-            .unwrap()
-            .send((bytes, done))
-            .map_err(|_| io::Error::other("Output writer stopped."))?;
-        result.await.map_err(io::Error::other)?
-    }
 }
 
 async fn follow(

@@ -149,9 +149,32 @@ pub(super) async fn handle_client(
     let local_socket = cfg!(unix) && !matches!(&stream, IpcStream::Tcp(_));
     #[cfg(windows)]
     let named_pipe = matches!(&stream, IpcStream::NamedPipeServer(_));
-    let (reader, writer) = stream.into_split();
-    let (out_tx, out_rx) = Outbound::channel(CLIENT_OUTBOUND_CAPACITY, CLIENT_OUTBOUND_BYTES);
+
     let filter = Arc::new(Subscription::default());
+    let mut state = ConnState {
+        registry: registry.clone(),
+        credentials: credentials.clone(),
+        filter: filter.clone(),
+        grant,
+        local_socket,
+        #[cfg(windows)]
+        named_pipe,
+        local_registration: None,
+        upload: None,
+        pending_command: None,
+        #[cfg(unix)]
+        pending_commit: None,
+    };
+    let first = tokio::select! {
+        biased;
+        _ = wait_until_set(&mut shutdown) => return,
+        request = initial_request(&mut stream, &mut state) => match request {
+            Ok(Some(request)) => request,
+            _ => return,
+        },
+    };
+    let (out_tx, out_rx) = Outbound::channel(CLIENT_OUTBOUND_CAPACITY, CLIENT_OUTBOUND_BYTES);
+    let (reader, writer) = stream.into_split();
     let (done_tx, done_rx) = watch::channel(false);
     let (lag_tx, reader_lag) = watch::channel(false);
     let writer_lag = reader_lag.clone();
@@ -159,7 +182,7 @@ pub(super) async fn handle_client(
     let event_lag = lag_tx.clone();
     let writer_closed = lag_tx.clone();
 
-    let (active_tx, active_rx) = watch::channel(grant);
+    let (active_tx, active_rx) = watch::channel(state.grant);
     let writer_fut = writer_task(
         writer,
         out_rx,
@@ -175,26 +198,13 @@ pub(super) async fn handle_client(
     let event_fut = event_task(event_rx, sub_out_tx, sub_filter, event_lag, done_rx);
 
     let reader_fut = reader_task(
-        reader,
+        (reader, first),
         out_tx,
         done_tx,
         reader_shutdown,
         reader_lag,
         active_tx,
-        ConnState {
-            registry,
-            credentials,
-            filter,
-            grant,
-            local_socket,
-            #[cfg(windows)]
-            named_pipe,
-            local_registration: None,
-            upload: None,
-            pending_command: None,
-            #[cfg(unix)]
-            pending_commit: None,
-        },
+        state,
     );
 
     let output_fut = async move {
@@ -280,8 +290,44 @@ async fn event_task(
     }
 }
 
+// SSH relays verify the authenticated peer with Ping. Allow exclusive
+// protocols here, before subscriptions or another writer can own the socket.
+async fn initial_request(
+    stream: &mut IpcStream,
+    state: &mut ConnState,
+) -> Result<Option<Request>, CodecError> {
+    while let Some(req) = read_frame::<_, Request>(stream).await? {
+        match req.payload {
+            // Daemons with no shared secret accept an optional explicit
+            // owner login after the default local handshake.
+            ClientMessage::Ping | ClientMessage::Authenticate { .. } => {
+                let result = dispatch_connection_message(state, req.payload).await;
+                let failed = result.is_err();
+                write_frame(stream, &ServerMessage::Response { id: req.id, result }).await?;
+                if failed {
+                    return Ok(None);
+                }
+            }
+            ClientMessage::ReviewMachineStream(command) => {
+                super::machine_command::stream(
+                    stream,
+                    &state.registry,
+                    &state.credentials,
+                    state.grant,
+                    req.id,
+                    command,
+                )
+                .await?;
+                return Ok(None);
+            }
+            _ => return Ok(Some(req)),
+        }
+    }
+    Ok(None)
+}
+
 async fn reader_task(
-    reader: IpcReadHalf,
+    (reader, first): (IpcReadHalf, Request),
     out_tx: Outbound,
     done_tx: watch::Sender<bool>,
     mut reader_shutdown: watch::Receiver<bool>,
@@ -289,6 +335,7 @@ async fn reader_task(
     active: watch::Sender<Grant>,
     mut state: ConnState,
 ) {
+    let mut first = Some(first);
     let mut reader = BufReader::with_capacity(1, reader);
     loop {
         // Stop intake on shutdown or subscription lag, including partial frames.
@@ -298,7 +345,13 @@ async fn reader_task(
             _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await } }, if deadline.is_some() => break,
             _ = wait_until_set(&mut reader_shutdown) => break,
             _ = wait_until_set(&mut reader_lag) => break,
-            frame = read_frame::<_, Request>(&mut reader) => frame,
+            frame = async {
+                if let Some(req) = first.take() {
+                    Ok(Some(req))
+                } else {
+                    read_frame::<_, Request>(&mut reader).await
+                }
+            } => frame,
         };
         match frame {
             Ok(Some(req)) => {
@@ -1135,6 +1188,91 @@ pub(super) mod tests {
         state.local_socket = true;
         assert!(dispatch_connection_message(&mut state, run()).await.is_ok());
         state.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_stream_exclusive_review_and_idle_revocation() {
+        use daedalus_proto::{actions::ActionOrigin, rpc::MachineCommand};
+        use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+        let credentials = Arc::new(Credentials::shared(Some("shared".into())));
+        let (root, mut state, _, _) = inbox_viewer(credentials, "shared").await;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = root.path().join("state.commands.json");
+        fs::write(&policy, r#"{"enabled":true,"machine":"lab"}"#).unwrap();
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+        let command = MachineCommand {
+            machine: "lab".into(),
+            directory: root.path().display().to_string(),
+            argv: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "touch started; exec sleep 15".into(),
+            ],
+            timeout_seconds: 10,
+        };
+        let request = Request {
+            id: 1,
+            payload: ClientMessage::ReviewMachineStream(command),
+        };
+        for mode in ["shared", "switch", "revoke"] {
+            let (mut client, peer) = tokio::net::UnixStream::pair().unwrap();
+            let mut socket = IpcStream::Unix(peer);
+            let session = async {
+                initial_request(&mut socket, &mut state).await.unwrap();
+                drop(socket);
+            };
+            let exercise = async {
+                write_frame(&mut client, &request).await.unwrap();
+                let Some(ServerMessage::Response { result, .. }) =
+                    read_frame(&mut client).await.unwrap()
+                else {
+                    panic!()
+                };
+                if mode == "shared" {
+                    assert!(result.is_err());
+                    return;
+                }
+                let ResponsePayload::MachineCommandReview { challenge, .. } = result.unwrap()
+                else {
+                    panic!()
+                };
+                let payload = if mode == "switch" {
+                    ClientMessage::ConfirmMachineCommand { challenge }
+                } else {
+                    ClientMessage::ConfirmMachineStream { challenge }
+                };
+                write_frame(&mut client, &Request { id: 2, payload })
+                    .await
+                    .unwrap();
+                if mode == "revoke" {
+                    assert!(matches!(
+                        read_frame(&mut client).await.unwrap(),
+                        Some(ServerMessage::Response {
+                            result: Ok(ResponsePayload::Ok),
+                            ..
+                        })
+                    ));
+                    while !root.path().join("started").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    fs::remove_file(&policy).unwrap();
+                }
+                assert!(
+                    read_frame::<_, ServerMessage>(&mut client)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(root.path().join("started").exists(), mode == "revoke");
+            };
+            tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(session, exercise);
+            })
+            .await
+            .unwrap();
+            state.grant = Grant::full(ActionOrigin::HumanAuthenticated);
+        }
     }
 
     #[cfg(unix)]

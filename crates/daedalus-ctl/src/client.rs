@@ -4,7 +4,11 @@ use daedalus_proto::{
     ClientMessage, Request, ResponsePayload, ServerEvent, ServerMessage, read_frame, write_frame,
 };
 use std::collections::VecDeque;
-use std::io;
+use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::fd::AsFd as OutputHandle;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle as OutputHandle;
 use std::path::{Path, PathBuf};
 
 pub type ClientError = Box<dyn std::error::Error>;
@@ -138,6 +142,51 @@ impl Destination {
     }
 }
 
+// A pipe reader may stop consuming at any time. A detached thread using a
+// separate handle keeps both Tokio shutdown and Rust stdout cleanup independent
+// of that reader. Await each write before reading more or removing a job.
+type WriteRequest = (Vec<u8>, tokio::sync::oneshot::Sender<io::Result<()>>);
+pub(crate) struct Output<T> {
+    stream: T,
+    writer: Option<std::sync::mpsc::SyncSender<WriteRequest>>,
+}
+
+impl<T: OutputHandle> Output<T> {
+    pub(crate) fn new(stream: T) -> Self {
+        Self {
+            stream,
+            writer: None,
+        }
+    }
+
+    pub(crate) async fn write(&mut self, bytes: Vec<u8>) -> io::Result<()> {
+        if self.writer.is_none() {
+            #[cfg(unix)]
+            let handle = self.stream.as_fd().try_clone_to_owned()?;
+            #[cfg(windows)]
+            let handle = self.stream.as_handle().try_clone_to_owned()?;
+            let mut file = std::fs::File::from(handle);
+            let (tx, rx) = std::sync::mpsc::sync_channel::<WriteRequest>(1);
+            std::thread::Builder::new().spawn(move || {
+                for (bytes, done) in rx {
+                    let result = file.write_all(&bytes).and_then(|_| file.flush());
+                    if done.send(result).is_err() {
+                        break;
+                    }
+                }
+            })?;
+            self.writer = Some(tx);
+        }
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.writer
+            .as_ref()
+            .unwrap()
+            .try_send((bytes, done))
+            .map_err(|_| io::Error::other("Output writer stopped."))?;
+        result.await.map_err(io::Error::other)?
+    }
+}
+
 pub struct DaemonClient {
     /// Shell-quoted, credential-free global flags for the connected target.
     pub(crate) reconnect_args: Option<String>,
@@ -255,6 +304,19 @@ impl DaemonClient {
             Ok(None)
         } else {
             self.resolve_directory(dir).map(Some)
+        }
+    }
+
+    /// Keep the tunnel guard alive for the lifetime of the exclusive protocol.
+    pub(crate) async fn begin_stream(
+        &mut self,
+        confirm: ClientMessage,
+    ) -> Result<&mut IpcStream, ClientError> {
+        match self.request(confirm).await {
+            Ok(ResponsePayload::Ok) => Ok(&mut self.stream),
+            _ => {
+                Err("Daemon declined the stream. Check owner permission and daemon support.".into())
+            }
         }
     }
 

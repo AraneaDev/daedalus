@@ -542,6 +542,50 @@ pub enum ClientMessage {
     ConfirmMachineCommit {
         challenge: uuid::Uuid,
     },
+    ReviewMachineStream(MachineCommand),
+    ConfirmMachineStream {
+        challenge: uuid::Uuid,
+    },
+}
+
+/// Exclusive streams use a MessagePack binary value and a small envelope.
+pub const STREAM_CHUNK: usize = 32 * 1024;
+pub const STREAM_FRAME_LIMIT: usize = STREAM_CHUNK + 64;
+
+mod stream_bytes {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(bytes)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let bytes = <&[u8]>::deserialize(d)?;
+        if bytes.is_empty() || bytes.len() > super::STREAM_CHUNK {
+            return Err(D::Error::custom("Invalid stream chunk length"));
+        }
+        Ok(bytes.to_vec())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum StreamInput {
+    Data(#[serde(with = "stream_bytes")] Vec<u8>),
+    Eof,
+    Cancel,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum StreamOutput {
+    /// One initial Data frame is permitted. Wait for this before the next
+    /// Data or Eof so a blocked child cannot hide a transport disconnect.
+    InputReady,
+    Stdout(#[serde(with = "stream_bytes")] Vec<u8>),
+    Stderr(#[serde(with = "stream_bytes")] Vec<u8>),
+    Exit {
+        code: Option<i32>,
+        timed_out: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
