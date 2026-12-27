@@ -21,10 +21,10 @@ mod tests {
         time::{sleep, timeout},
     };
 
-    fn console(dir: &Path) -> PaneHandle {
+    fn console(dir: &Path, provider: bool) -> PaneHandle {
         let workspace = WorkspaceId::new();
         let id = PaneId::new();
-        let spawned = Supervisor::detect()
+        let mut spawned = Supervisor::detect()
             .spawn_pty(
                 workspace,
                 id,
@@ -33,7 +33,7 @@ mod tests {
                 240,
                 24,
                 &ShellLaunchSpec {
-                    direct: false,
+                    direct: provider,
                     program: std::env::var("ComSpec").unwrap(),
                     args: vec!["/d".into()],
                     extra_env: HashMap::from([("PROMPT".into(), "shell-ready$G".into())]),
@@ -41,6 +41,9 @@ mod tests {
                 &HashMap::new(),
             )
             .unwrap();
+        if provider {
+            spawned.launch_preset = Some("codex".into());
+        }
         PaneHandle::spawn(
             workspace,
             id,
@@ -69,10 +72,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_observed_turn_windows_writer() {
+        use super::super::{Proof, WriteRequest, rejected};
+        use daedalus_proto::{AgentState, programs::SubmitKey};
+        use tokio::sync::{mpsc, oneshot};
+
+        let dir = tempfile::tempdir().unwrap();
+        let pane = console(dir.path(), true);
+        let root = pane.monitor_root().unwrap();
+        wait_for(&pane, "shell-ready>").await;
+        timeout(Duration::from_secs(15), async {
+            while pane.summary().await.unwrap().agent_state != Some(AgentState::Idle) {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(root.is_current());
+        let generation = pane.launch_generation().await.unwrap();
+        assert_eq!(
+            pane.guarded_prompt("echo forbidden".into()).await,
+            Err(rejected())
+        );
+        assert_eq!(
+            pane.launch_prompt(generation, "echo forbidden".into(), None, SubmitKey::Enter)
+                .await,
+            Err(rejected())
+        );
+        for state in [AgentState::Idle, AgentState::Thinking] {
+            assert_eq!(
+                pane.send_observed(state, "echo forbidden".into(), vec![], None)
+                    .await,
+                Err(rejected())
+            );
+        }
+
+        // Real selection fails before queueing on ConPTY. Inject a stale entry
+        // to exercise the writer independently while a child owns the prompt.
+        let proof = Proof {
+            target: Foreground {
+                pid: root.live_pid().unwrap(),
+                start: 1,
+                image: std::env::var("ComSpec").unwrap().into(),
+            },
+            root: root.clone(),
+            unread: Default::default(),
+            sequence: Default::default(),
+            captured: 0,
+        };
+        let (accepted, decision) = oneshot::channel();
+        let (reply, result) = oneshot::channel();
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(WriteRequest {
+            proof: Some((proof, accepted)),
+            data: b"echo forbidden\r".to_vec(),
+            reply,
+            written: None,
+        })
+        .unwrap();
+        manual(&pane, "cmd /d /k prompt child-^ready$G").await;
+        wait_for(&pane, "child-ready>").await;
+        assert!(root.is_current());
+        let request = rx.recv().await.unwrap();
+        let (proof, _) = request.proof.as_ref().unwrap();
+        assert!(proof.verify().is_err());
+        let mut successor_bytes = Vec::new();
+        request.write_to(&mut successor_bytes);
+        assert!(successor_bytes.is_empty());
+        assert!(decision.await.is_err());
+        assert_eq!(result.await.unwrap(), Err(rejected()));
+        manual(&pane, "echo manual-^ok").await;
+        wait_for(&pane, "manual-ok").await;
+        assert!(
+            pane.search("forbidden".into(), true)
+                .await
+                .unwrap()
+                .1
+                .is_empty()
+        );
+        assert!(pane.close_confirmed().await);
+    }
+
+    #[tokio::test]
     async fn windows_foreground_identity() {
         let dir = tempfile::tempdir().unwrap();
-        let pane = console(dir.path());
-        let other = console(dir.path());
+        let pane = console(dir.path(), false);
+        let other = console(dir.path(), false);
         let root = pane.monitor_root().unwrap();
         let parallel = other.monitor_root().unwrap();
         let outcome =

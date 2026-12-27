@@ -222,16 +222,13 @@ impl PaneCommands {
             let _ = reply.send(Err(rejected()));
             return false;
         };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let target = match self.verify_generation(output, None) {
-            Ok(target) => Some(target),
+            Ok(target) => target,
             Err(error) => {
                 let _ = reply.send(Err(error));
                 return false;
             }
         };
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let target = None;
         self.queue_checked(data, reply, Self::proof(output, root, target))
             .await
     }
