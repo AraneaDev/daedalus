@@ -740,3 +740,125 @@ test("agent rail opens a nested task with file review immediately available", as
   assert.equal(await page.locator("#pane-id").textContent(), secondPane);
   assert.deepEqual(errors, []);
 });
+
+test("inbox_reads_window_mode shares explicit completions and isolates independent reads and late replies", async (t) => {
+  const { page, first, state, errors } = await setup(t);
+  state.workspaces = [first];
+  first.panes[0].program_status = { state: "done", revision: 5 };
+  await page.evaluate(() => refreshAll());
+  state.board.recent = [1, 2].map((sequence) => ({ kind: "task_finished", sequence, task: secondPane,
+    name: "Reviewer", outcome: "completed", result: "Result " + sequence, at_ms: Date.now() }));
+  const published = [];
+  const board = { kind: "board", sequence: 1, task_id: secondPane };
+  const receipts = [board];
+  let hold;
+  let offline = false;
+  let reject = false;
+  await page.route("**/api/v2/inbox", async (route) => {
+    const req = route.request();
+    assert.equal(req.method(), "POST");
+    assert.ok(req.headers().authorization?.startsWith("Bearer "));
+    const account = req.headers()["x-daedalus-inbox"];
+    const body = req.postDataJSON();
+    assert.equal(body.workspace_id, first.id);
+    assert.ok(!req.postData().includes(account));
+    if (reject) return route.fulfill({ status: 403 });
+    if (body.action === "inbox.read.mark") {
+      if (offline) return route.abort();
+      published.push(body.receipt);
+      receipts.push(body.receipt);
+      await new Promise((resolve) => { hold = resolve; });
+    } else assert.equal(body.action, "inbox.read.list");
+    return route.fulfill({ json: { revision: receipts.length, receipts: account === "dinbox." + secondPane ? receipts : [] } });
+  });
+  await open(page);
+  const key = page.locator("#inbox-key");
+  assert.equal(await key.count(), 1);
+  const mode = page.locator("#inbox-independent");
+  const signIn = async (id) => {
+    await key.fill("dinbox." + id);
+    await page.locator("#inbox-connect").click();
+    assert.equal(await key.inputValue(), "");
+    await page.locator("#inbox-sync-status").getByText(/Shared/).waitFor({ timeout: 3000 });
+    assert.equal(await mode.isChecked(), false);
+  };
+  const count = (n) => page.waitForFunction((n) => document.querySelectorAll("#inbox-results article").length === n,
+    n, { timeout: 3000 });
+  const mark = (text) => page.locator("#inbox-results article").filter({ hasText: text }).getByText("Mark read").click();
+  await count(3);
+  await signIn(secondPane);
+  await count(2);
+  await mode.check();
+  await count(3);
+  await mark("Result 1");
+  await count(2);
+  await mode.uncheck();
+  await count(2);
+  assert.equal(published.length, 0);
+  offline = true;
+  await mark("Result 2");
+  await page.locator("#inbox-sync-status").getByText(/retry/i).waitFor({ timeout: 3000 });
+  offline = false;
+  await page.evaluate(() => refreshAll());
+  await poll(() => hold);
+  assert.deepEqual(published, [{ ...board, sequence: 2 }]);
+  await mode.check();
+  hold();
+  hold = null;
+  await count(2);
+  await mode.uncheck();
+  await count(1);
+  await mark("Done");
+  await poll(() => hold);
+  assert.deepEqual(published[1], { kind: "done", pane_id: fixture.pane, revision: 5 });
+  await page.locator("#inbox-disconnect").click();
+  await signIn(spawnedPane);
+  hold();
+  await count(3);
+  await mode.check();
+  await count(3);
+  reject = true;
+  await mode.uncheck();
+  await key.waitFor({ timeout: 3000 });
+  await count(3);
+  assert.equal(await page.evaluate(() => [localStorage, sessionStorage].some((s) => JSON.stringify(s).includes("dinbox."))), false);
+  assert.deepEqual(errors, []);
+});
+
+test("inbox_reads_window_mode stays local on old daemons and signs out when the daemon changes", async (t) => {
+  const { page, first, state, errors } = await setup(t);
+  state.workspaces = [first];
+  first.panes[0].program_status = { state: "done", revision: 1 };
+  await page.evaluate(() => refreshAll());
+  let supported = false;
+  const published = [];
+  await page.route("**/api/v2/inbox", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.receipt) published.push(body.receipt);
+    return supported ? route.fulfill({ json: { revision: 0, receipts: [] } }) : route.fulfill({ status: 404 });
+  });
+  await open(page);
+  const connect = async () => {
+    await page.locator("#inbox-key").fill("dinbox." + spawnedPane);
+    await page.locator("#inbox-connect").click();
+  };
+  await connect();
+  const status = page.locator("#inbox-sync-status");
+  await status.getByText(/unavailable/).waitFor({ timeout: 3000 });
+  const button = page.locator("#inbox-results").getByText("Mark read");
+  const stale = await button.elementHandle();
+  await button.click();
+  supported = true;
+  await connect();
+  await status.getByText(/Shared/).waitFor({ timeout: 3000 });
+  await button.waitFor();
+  await stale.evaluate((node) => node.click());
+  assert.equal(await button.count(), 1);
+  state.daemonCursor = { epoch: replacementPane, sequence: 0 };
+  await page.evaluate(() => refreshAll());
+  await page.locator("#inbox-key").waitFor({ timeout: 3000 });
+  await page.locator("#agent-inbox[aria-busy=false]").waitFor();
+  assert.equal(await button.count(), 0);
+  assert.equal(published.length, 0);
+  assert.deepEqual(errors, []);
+});
