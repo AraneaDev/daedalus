@@ -268,7 +268,8 @@ tasks for builder-1** appears above the columns, and **Show all** or a second cl
 
 To bring in an agent that already runs in a terminal of this workspace, choose **Add an open
 terminal** in the Team column, pick the terminal, give it a **Name** and choose **Add to board**.
-The board joins it and types its brief.
+On Linux and macOS, the board tries to type the brief into an eligible terminal once it is quiet.
+On Windows, choose **Copy brief** in Conversation and paste the brief into the terminal yourself.
 
 ### Work
 
@@ -790,8 +791,8 @@ daedalus-ctl agent nudges off builder --workspace WORKSPACE_UUID
 ```
 
 On the board, **Pause nudges** and **Resume nudges** under **More actions** in the agent drawer do
-the same. A brief is still typed when nudges are off. A paused agent shows **Nudges off** on its
-card.
+the same. A paused agent shows **Nudges off** on its card. On Linux and macOS, the daemon can
+still type a brief while nudges are off.
 
 ### Agent identity
 
