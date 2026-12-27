@@ -84,6 +84,32 @@ fn plugins_bound_input_memory_and_instances() {
 }
 
 #[test]
+fn plugins_pending_includes_registration_after_a_full_queue() {
+    let mut host = Host::default();
+    let counter = wat::parse_str(include_str!("../../../../examples/plugins/counter.wat")).unwrap();
+    let key = host.load(MANIFEST, &counter).unwrap();
+    assert!(!host.has_pending());
+    host.set_grant(&key, Grant::Action, true).unwrap();
+    let old = host.set_grant(&key, Grant::Shortcut, true).unwrap();
+    host.invoke(&key, 0).unwrap();
+    for _ in 0..16 {
+        host.dispatch(&key, old).unwrap();
+    }
+    let current = host.set_grant(&key, Grant::Shortcut, false).unwrap();
+    assert!(host.has_pending());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while host.has_pending() {
+        assert!(std::time::Instant::now() < deadline);
+        host.poll();
+        std::thread::yield_now();
+    }
+    assert!(!host.status(&key).unwrap().registered(Grant::Shortcut));
+    assert_eq!(host.dispatch(&key, old), Err(PluginError::Denied));
+    host.dispatch(&key, current).unwrap();
+    assert!(host.has_pending());
+}
+
+#[test]
 fn plugins_revoke_at_capacity_and_reload() {
     let mut host = Host::default();
     let counter = wat::parse_str(include_str!("../../../../examples/plugins/counter.wat")).unwrap();

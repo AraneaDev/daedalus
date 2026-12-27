@@ -325,6 +325,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             event_loop.exit();
             return;
         }
+        self.poll_plugins();
         self.poll_updates();
         self.poll_workbench();
         if self
@@ -429,6 +430,7 @@ impl ApplicationHandler<AppEvent> for DaedalusApp {
             .chain(review_deadline)
             .chain(alert_deadline)
             .chain(background_deadline)
+            .chain(self.plugins.deadline(now))
             .chain(self.updates.next_poll)
             .chain(self.state.task_views.refresh_at)
             .chain(

@@ -84,6 +84,10 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    pub fn id(&self) -> &str {
+        &self.key.id
+    }
+
     pub fn new(manifest: &[u8], wasm: &[u8]) -> Result<Self, PluginError> {
         if manifest.len() > MAX_MANIFEST_BYTES || wasm.len() > MAX_MODULE_BYTES {
             return Err(PluginError::Limit);
@@ -203,6 +207,11 @@ impl Host {
     /// Waits for the worker. Interactive callers use dispatch and poll instead.
     pub fn invoke(&mut self, key: &PluginKey, event: i32) -> Result<i32, PluginError> {
         self.worker(key)?.invoke(event)
+    }
+
+    /// Keep the desktop polling only while work or unpublished results remain.
+    pub fn has_pending(&self) -> bool {
+        self.workers.values().any(Worker::has_pending)
     }
 
     /// Publish all available responses without waiting on any plugin.

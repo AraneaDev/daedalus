@@ -145,6 +145,10 @@ impl Drop for Worker {
 }
 
 impl Worker {
+    pub(super) fn has_pending(&self) -> bool {
+        self.pending != 0 || self.needs_registration
+    }
+
     pub fn spawn(mut runtime: Runtime, status: Status) -> Result<Self, PluginError> {
         let current = runtime.store.data().current.clone();
         current.store(status.generation, Ordering::Release);

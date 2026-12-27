@@ -16,6 +16,7 @@ mod inbox;
 mod keyboard;
 mod local_actions;
 mod notifications;
+mod plugin_controls;
 mod pointer;
 mod preferences;
 mod recap_navigation;
@@ -189,6 +190,7 @@ struct DaedalusApp {
     theme_preference: daedalus_ui::theme::ThemePreference,
     system_theme: Option<winit::window::Theme>,
     project_setups: daedalus_ui::project_setups::ProjectSetups,
+    plugins: plugin_controls::Plugins,
     widget_directory: PathBuf,
     workbench_sync: workbench_sync::WorkbenchSync,
     daemon_home: Option<PathBuf>,
@@ -319,6 +321,7 @@ impl DaedalusApp {
             custom_alerts: notifications::CustomAlerts::default(),
             notify: notifications::delivery(proxy.clone()),
             project_setups: Default::default(),
+            plugins: Default::default(),
             widget_directory,
             workbench_sync: Default::default(),
             daemon_home: None,
@@ -657,6 +660,7 @@ impl DaedalusApp {
             UiAction::ClientUpdate(command) => self.update_command(command),
             UiAction::ReleaseNotes(lines) => self.navigate_release_notes(lines),
             UiAction::TestDesktopNotification => self.test_notification(),
+            UiAction::LocalPlugins => self.open_plugins(),
             UiAction::ReloadPersonalization => self.reload_personalization(),
             UiAction::ToggleStandardTheme => self.toggle_standard_theme(),
             UiAction::NewWorkspace => self.create_new_workspace(),

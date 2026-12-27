@@ -227,6 +227,8 @@ impl ChoiceControls {
                 "Commands"
             } else if state.action_palette.is_replace_agent_picker() {
                 "Agent choices"
+            } else if state.action_palette.is_plugins() {
+                "Local plugins"
             } else if state.action_palette.is_automation() {
                 "Automation and helpers"
             } else if state.action_palette.is_recovery() {

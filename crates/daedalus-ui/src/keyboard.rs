@@ -229,6 +229,14 @@ impl DaedalusApp {
             }
             return;
         }
+        if overlay.is_none()
+            && !repeat
+            && self.composition.is_none()
+            && self.plugin_key(logical_key)
+        {
+            self.key_repeats.suppress(physical_key);
+            return;
+        }
         let terminal_shortcut = if cfg!(target_os = "windows") && overlay.is_none() {
             windows_terminal_shortcut(logical_key, self.modifiers)
         } else {
