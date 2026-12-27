@@ -390,3 +390,39 @@ async fn machine_forward_bounds_unread_rejections() {
     .await
     .unwrap()
 }
+
+#[tokio::test]
+async fn machine_forward_idle_then_silent_relay_loss() {
+    use daedalus_proto::CodecError;
+    let local = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = local.local_addr().unwrap();
+    let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = target.local_addr().unwrap().port();
+    let (client, mut left) = tokio::io::duplex(65536);
+    let (mut right, server) = tokio::io::duplex(65536);
+    let (status, active) = watch::channel(0);
+    let listen = tokio::spawn(forward::listen(client, local, status));
+    let serve = tokio::spawn(forward::serve(server, port, || true));
+    let exercise = async {
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        let (mut peer, _) = target.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        socket.write_all(b"x").await.unwrap();
+        assert_eq!(peer.read_u8().await.unwrap(), b'x');
+        (socket, peer)
+    };
+    let (mut socket, mut peer) = tokio::select! {
+        result = tokio::io::copy_bidirectional(&mut left, &mut right) => panic!("early exit {result:?}"),
+        result = timeout(Duration::from_secs(14), exercise) => result.unwrap(),
+    };
+    // Stop relaying without closing either transport or filling its write buffer.
+    timeout(Duration::from_secs(12), async {
+        for task in [listen, serve] {
+            assert!(matches!(task.await.unwrap(), Err(CodecError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut));
+        }
+        assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+        assert!(active.has_changed().is_err());
+        TcpListener::bind(addr).await.unwrap();
+    }).await.unwrap();
+}

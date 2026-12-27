@@ -565,6 +565,9 @@ pub enum ForwardFrame {
     Stop,
     /// Return one of the eight per-direction credits after a successful TCP write.
     Ready(u32),
+    /// Session-wide round trip, independent of stream activity and credits.
+    Ping(u64),
+    Pong(u64),
 }
 
 /// Exclusive streams use a MessagePack binary value and a small envelope.

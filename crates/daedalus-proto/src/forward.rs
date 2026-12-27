@@ -84,6 +84,37 @@ async fn run(
 ) -> Result<(), CodecError> {
     let (mut reader, mut writer) = tokio::io::split(socket);
     let (tx, mut outgoing) = mpsc::channel::<Frame>(QUEUE);
+    // Keep probes independent of traffic. A silent relay can accept small
+    // writes forever, and one-way traffic does not prove a working return path.
+    let (ping, mut requests) = mpsc::channel(1);
+    let (pong, mut replies) = mpsc::channel(1);
+    let probe = async {
+        for sequence in 1..=u64::MAX {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::timeout(Duration::from_secs(8), async {
+                tx.send(Frame::Ping(sequence))
+                    .await
+                    .map_err(|_| CodecError::Eof)?;
+                if replies.recv().await != Some(sequence) {
+                    return Err(invalid());
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        }
+        Err(invalid())
+    };
+    // Never block the frame reader on outgoing capacity. Each side
+    // waits for a matching reply before sending its next probe.
+    let respond = async {
+        while let Some(sequence) = requests.recv().await {
+            tx.send(Frame::Pong(sequence))
+                .await
+                .map_err(|_| CodecError::Eof)?;
+        }
+        Err(CodecError::Eof)
+    };
     let write = async {
         while let Some(frame) = outgoing.recv().await {
             tokio::time::timeout(Duration::from_secs(10), write_frame(&mut writer, &frame))
@@ -136,6 +167,14 @@ async fn run(
                     }
                     frame = &mut incoming => match frame?.ok_or(CodecError::Eof)? {
                         Frame::Stop => return Ok(()),
+                        Frame::Ping(sequence) => {
+                            ping.try_send(sequence).map_err(|_| invalid())?;
+                            break;
+                        }
+                        Frame::Pong(sequence) => {
+                            pong.try_send(sequence).map_err(|_| invalid())?;
+                            break;
+                        }
                         Frame::Open(id) => {
                             let Side::Target(port, allowed) = side else {
                                 return Err(invalid());
@@ -224,7 +263,12 @@ async fn run(
             }
         }
     };
-    tokio::select! { result = write => result, result = route => result }
+    tokio::select! {
+        result = probe => result,
+        result = respond => result,
+        result = write => result,
+        result = route => result,
+    }
 }
 
 async fn transfer(

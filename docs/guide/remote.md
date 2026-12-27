@@ -187,8 +187,11 @@ can connect at once. Each direction can have eight messages in flight. If a read
 stalls with all eight outstanding for five seconds, only that client
 loses its connection. Press Ctrl+C to stop. Disconnecting or removing the policy,
 disabling it or removing the port closes the listener and active connections.
-The daemon checks permission every half second even while idle. Start a new
-forward and confirm again to reconnect.
+The daemon checks permission every half second even while idle. Both ends
+probe the private connection two seconds after startup and two seconds
+after each reply. A probe that goes unanswered for eight seconds closes
+the forward, even when no clients are connected. Start a new forward
+and confirm again to reconnect.
 
 ## Transfer and edit files over SSH
 

@@ -978,6 +978,46 @@ pub(super) mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn machine_commit_prepared_hook_cannot_change_patches() {
+        use crate::review::{
+            changes,
+            commit::tests::{git, state},
+        };
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let (_runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path().canonicalize().unwrap();
+        git(&root, &["config", "diff.noprefix", "false"]);
+        let hook = root.join(".git/hooks/reference-transaction");
+        fs::write(
+            &hook,
+            r#"#!/bin/sh
+if test "$1" = prepared; then git config diff.noprefix true; fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let before = state(&root);
+        let dispatch = dispatch_connection_message;
+        let ResponsePayload::MachineCommitReview {
+            challenge, changes, ..
+        } = dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        let result = dispatch(
+            &mut owner,
+            ClientMessage::ConfirmMachineCommit { challenge },
+        )
+        .await;
+        assert_eq!(git(&root, &["config", "diff.noprefix"]), "true");
+        assert!(result.is_err());
+        assert_eq!(state(&root), before);
+        assert_eq!(changes, changes::list(&root, Some(&root)).await.unwrap());
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn machine_commit_prepared_hook_revocation_aborts() {
         use crate::review::commit::tests::{git, state};
         use std::{fs, os::unix::fs::PermissionsExt};

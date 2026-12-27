@@ -231,27 +231,30 @@ pub(super) async fn confirm(
     challenge: Uuid,
 ) -> Result<ResponsePayload, ProtoError> {
     let review = review.ok_or_else(stale)?;
-    review
-        .check(registry, credentials, grant, challenge)
-        .await?;
-    if changes::list_checkout(&review.target.0, &review.root).await? != review.changes
-        || render(&review.target, &review.root, &review.changes, challenge)
-            .await?
-            .1
-            != review.digest
-    {
-        return Err(stale());
-    }
-    review
-        .check(registry, credentials, grant, challenge)
-        .await?;
+    // A prepared reference hook can change Git's patch rendering without
+    // changing the revision. Repeat the full review inside the transaction.
+    let recheck = || async {
+        review
+            .check(registry, credentials, grant, challenge)
+            .await?;
+        if changes::list_checkout(&review.target.0, &review.root).await? != review.changes
+            || render(&review.target, &review.root, &review.changes, challenge)
+                .await?
+                .1
+                != review.digest
+        {
+            return Err(stale());
+        }
+        review.check(registry, credentials, grant, challenge).await
+    };
+    recheck().await?;
     let request = &review.request;
     let id = commit::commit_all(
         &review.target.0,
         review.target.1.as_deref(),
         &request.revision,
         commit::Message::Confirmed(&request.message),
-        review.check(registry, credentials, grant, challenge),
+        recheck(),
     )
     .await?;
     Ok(ResponsePayload::MachineCommitted { id })
