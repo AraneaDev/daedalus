@@ -50,8 +50,10 @@ function Read-Stage($stage, $sequence) {
     [IO.File]::WriteAllText($stage, [PasteReceiver]::ReadStage())
 }
 Read-Stage before "`e[?2004h`e[?9001`$p"
-Read-Stage during "`e[?9001h`e[?9001`$p"
-Read-Stage after  "`e[?9001l`e[?9001`$p"
+# Query while enabled, then return to ordinary text before publishing the
+# ready marker. Otherwise the delimiter itself can arrive as a Win32 key event.
+Read-Stage during "`e[?9001h`e[?9001`$p`e[?9001l"
+Read-Stage after  "`e[?9001`$p"
 Read-Stage paste ''
 Read-Stage enter ''
 [Console]::Write("done-ready`r`n")

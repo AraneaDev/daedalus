@@ -147,5 +147,15 @@ async fn paste_after_mode_change() {
     assert_eq!(paste.as_bytes(), wrap_bracketed_paste(expected.as_bytes()));
     assert_eq!(enter, "\r");
     assert_eq!((before_enter, after_enter), (0, 1));
+    // ConPTY can answer DECRQM locally. In that case the receiver sees its
+    // mode transition instead of the outer terminal's unsupported replies.
+    #[cfg(windows)]
+    if reports[0] == "\x1b[?9001;2$y" {
+        assert_eq!(
+            reports,
+            ["\x1b[?9001;2$y", "\x1b[?9001;1$y", "\x1b[?9001;2$y"]
+        );
+        return;
+    }
     assert_eq!(reports, ["\x1b[?9001;0$y"; 3]);
 }
