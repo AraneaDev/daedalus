@@ -1529,3 +1529,86 @@ async fn close_linked_group_preserves_committed_warning_on_refresh_disconnect() 
     );
     conn.close().await;
 }
+
+#[test]
+fn inbox_reads_transport_never_forwards_to_a_third_host() {
+    use super::session_init::trusted_inbox_endpoint;
+    use std::path::Path;
+    assert!(trusted_inbox_endpoint(Path::new("local")));
+    assert!(trusted_inbox_endpoint(Path::new("ssh://build")));
+    assert!(trusted_inbox_endpoint(Path::new(
+        "ssh://build/run/daemon.sock"
+    )));
+    assert!(!trusted_inbox_endpoint(Path::new("tcp://127.0.0.1:7777")));
+    assert!(!trusted_inbox_endpoint(Path::new(
+        "ssh://build?tcp=other:7777"
+    )));
+}
+
+#[tokio::test]
+async fn inbox_reads_private_rpc_honors_connection_and_sign_out() {
+    use daedalus_proto::rpc::{InboxCredential, InboxRead, InboxReads};
+    use uuid::Uuid;
+    let (stream, mut peer) = ipc_pair().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink: Arc<dyn UiEventSink> = Arc::new(ChannelSink(tx));
+    let mut conn = RpcConnection::new(stream, Arc::clone(&sink));
+    let workspace_id = WorkspaceId::new();
+    let ticket = Uuid::new_v4();
+    let connection = Uuid::new_v4();
+    let key = Arc::new(InboxCredential(format!("dinbox.{}", Uuid::new_v4())));
+    let weak = Arc::downgrade(&key);
+    let command = |connection| UiCommand::InboxRead {
+        ticket,
+        connection,
+        credential: weak.clone(),
+        request: InboxRead::List { workspace_id },
+    };
+    tokio::time::timeout(WAIT, async {
+        handle_command(&conn, &sink, command(connection))
+            .await
+            .unwrap();
+        conn.inbox_connection = Some(connection);
+        handle_command(&conn, &sink, command(Uuid::new_v4()))
+            .await
+            .unwrap();
+        let server = async {
+            let frame: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            let ClientMessage::InboxRead {
+                credential,
+                request,
+            } = frame.payload
+            else {
+                panic!("expected a private inbox request");
+            };
+            assert_eq!(credential, *key);
+            assert_eq!(request, InboxRead::List { workspace_id });
+            write_frame(
+                &mut peer,
+                &ServerMessage::Response {
+                    id: frame.id,
+                    result: Ok(ResponsePayload::InboxReads(InboxReads::default())),
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let (result, ()) = tokio::join!(handle_command(&conn, &sink, command(connection)), server);
+        result.unwrap();
+        let UiEvent::InboxReads {
+            ticket: received,
+            result: Ok(_),
+            ..
+        } = events.try_recv().unwrap()
+        else {
+            panic!("expected a private inbox reply");
+        };
+        assert_eq!(received, ticket);
+        let queued = command(connection);
+        drop(key);
+        handle_command(&conn, &sink, queued).await.unwrap();
+    })
+    .await
+    .unwrap();
+    conn.close().await;
+}

@@ -448,3 +448,291 @@ fn an_undelivered_brief_offers_copy_brief_in_the_conversation() {
         None => panic!("copying gave no feedback"),
     }
 }
+
+#[test]
+fn inbox_reads_window_mode() {
+    use daedalus_proto::{
+        agent_bus::{Event, EventKind, Outcome},
+        rpc::{InboxRead, InboxReads, InboxReceipt},
+    };
+    use uuid::Uuid;
+    let mut w = Workbench::new();
+    let ws = workspace("Review");
+    let id = ws.id;
+    let task = Uuid::new_v4();
+    let receipt = InboxReceipt::Board {
+        task_id: task,
+        sequence: 3,
+    };
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.agent_board.supported = true;
+    w.app.handle_daemon_event(UiEvent::InboxCapability(Some(
+        daedalus_ui::state::inbox::InboxConnection {
+            bridge: Uuid::new_v4(),
+            epoch: Uuid::new_v4(),
+            connection: Uuid::new_v4(),
+        },
+    )));
+    w.app.open_inbox();
+    let ticket = board_request(&w, id, Request::Board);
+    board_reply(
+        &mut w,
+        id,
+        ticket,
+        Ok(Board {
+            recent: vec![Event {
+                sequence: 3,
+                at_ms: 0,
+                kind: EventKind::TaskFinished {
+                    name: "reviewer".into(),
+                    task,
+                    outcome: Outcome::Completed,
+                    result: String::new(),
+                },
+            }],
+            ..Default::default()
+        }),
+    );
+    let key = |w: &mut Workbench, key| assert!(w.app.inbox_read_key(&Key::Named(key), None, false));
+    let login = |w: &mut Workbench| {
+        key(w, NamedKey::F2);
+        let secret = format!("dinbox.{}", Uuid::new_v4());
+        w.app.commit_text(secret.clone());
+        assert!(w.app.state.action_palette.query.is_empty());
+        assert!(!format!("{:?}", w.app.state.action_palette).contains(&secret));
+        key(w, NamedKey::Enter);
+        let UiCommand::InboxRead {
+            ticket,
+            request: InboxRead::List { workspace_id },
+            ..
+        } = w.command()
+        else {
+            panic!()
+        };
+        assert_eq!(workspace_id, id);
+        ticket
+    };
+    let reply = |w: &mut Workbench, ticket, receipts| {
+        w.app.handle_daemon_event(UiEvent::InboxReads {
+            workspace_id: id,
+            ticket,
+            result: Ok(InboxReads {
+                revision: 1,
+                receipts,
+            }),
+        })
+    };
+    let first = login(&mut w);
+    let daedalus_ui::state::GlobalCommand::InboxRow(row) = w.app.state.action_palette.commands[0]
+    else {
+        panic!()
+    };
+    w.app.state.inbox.opening = w.app.state.inbox.target(row);
+    assert!(w.app.state.inbox.opening.is_some());
+    reply(&mut w, first, vec![]);
+    assert!(w.app.state.inbox.opening.is_none());
+    w.app.handle_ui_action(UiAction::ReadInbox);
+    w.app.poll_inbox(std::time::Instant::now());
+    let UiCommand::InboxRead {
+        ticket,
+        request: InboxRead::Mark { receipt: sent, .. },
+        ..
+    } = w.command()
+    else {
+        panic!()
+    };
+    assert_eq!(sent, receipt);
+    key(&mut w, NamedKey::F3);
+    reply(&mut w, ticket, vec![receipt]);
+    assert_eq!(w.app.state.action_palette.commands.len(), 1);
+    w.app.handle_ui_action(UiAction::ReadInbox);
+    w.app.poll_inbox(std::time::Instant::now());
+    assert!(w.idle());
+    key(&mut w, NamedKey::F3);
+    let UiCommand::InboxRead {
+        ticket,
+        request: InboxRead::List { .. },
+        ..
+    } = w.command()
+    else {
+        panic!()
+    };
+    reply(&mut w, ticket, vec![]);
+    assert_eq!(w.app.state.action_palette.commands.len(), 1);
+    key(&mut w, NamedKey::F3);
+    assert!(w.app.state.action_palette.commands.is_empty());
+    key(&mut w, NamedKey::F4);
+    let old = login(&mut w);
+    key(&mut w, NamedKey::F4);
+    let current = login(&mut w);
+    reply(&mut w, old, vec![receipt]);
+    reply(&mut w, current, vec![]);
+    assert_eq!(w.app.state.action_palette.commands.len(), 1);
+    key(&mut w, NamedKey::F3);
+    assert_eq!(w.app.state.action_palette.commands.len(), 1);
+    assert!(w.idle());
+}
+
+#[test]
+fn inbox_reads_done_uses_the_visible_revision_and_leaves_alert_preferences_alone() {
+    use daedalus_proto::{
+        ProgramState, ProgramStatus,
+        rpc::{InboxCredential, InboxRead, InboxReads, InboxReceipt},
+    };
+    use uuid::Uuid;
+    let mut w = Workbench::new();
+    let mut ws = workspace("Build");
+    let id = ws.id;
+    let pane = ws.panes[2].id;
+    let report = |revision| {
+        Some(ProgramStatus {
+            state: ProgramState::Done,
+            revision,
+        })
+    };
+    ws.panes[2].program_status = report(5);
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    w.app.ui_config.notify_done = false;
+    w.app.state.agent_board.supported = false;
+    w.app.handle_daemon_event(UiEvent::InboxCapability(Some(
+        daedalus_ui::state::inbox::InboxConnection {
+            bridge: Uuid::new_v4(),
+            epoch: Uuid::new_v4(),
+            connection: Uuid::new_v4(),
+        },
+    )));
+    w.app
+        .state
+        .inbox
+        .reads
+        .sign_in(InboxCredential(format!("dinbox.{}", Uuid::new_v4())));
+    w.app.open_inbox();
+    let UiCommand::InboxRead {
+        ticket,
+        request: InboxRead::List { .. },
+        ..
+    } = w.command()
+    else {
+        panic!()
+    };
+    w.app.handle_daemon_event(UiEvent::InboxReads {
+        workspace_id: id,
+        ticket,
+        result: Ok(InboxReads {
+            revision: 1,
+            receipts: vec![InboxReceipt::Done {
+                pane_id: pane,
+                revision: 5,
+            }],
+        }),
+    });
+    let unseen = |w: &Workbench| {
+        w.app
+            .state
+            .agent_rail()
+            .into_iter()
+            .find(|group| group.root.target.pane == pane)
+            .unwrap()
+            .unseen
+    };
+    assert_eq!(unseen(&w), 0);
+    assert!(w.app.state.action_palette.commands.is_empty());
+    assert!(w.idle());
+    ws.panes[2].program_status = report(6);
+    w.app.state.set_workspaces(vec![ws]);
+    w.app.state.refresh_command_palette();
+    assert_eq!(unseen(&w), 1);
+    w.app.handle_ui_action(UiAction::ActionPaletteDown);
+    w.app.handle_ui_action(UiAction::ReadInbox);
+    w.app.poll_inbox(std::time::Instant::now());
+    assert!(matches!(w.command(),UiCommand::InboxRead {
+        request: InboxRead::Mark { receipt: InboxReceipt::Done {pane_id,revision:6}, .. }, ..
+    } if pane_id == pane));
+    assert_eq!(unseen(&w), 0);
+    assert!(!w.app.ui_config.notify_done);
+    assert!(w.idle());
+}
+
+#[test]
+fn inbox_reads_password_cancellation_never_routes_input_into_search() {
+    use uuid::Uuid;
+    use winit::event::Ime;
+    let mut w = Workbench::new();
+    w.app.state.set_workspaces(vec![workspace("Safe")]);
+    let capability = || {
+        UiEvent::InboxCapability(Some(daedalus_ui::state::inbox::InboxConnection {
+            bridge: Uuid::new_v4(),
+            epoch: Uuid::new_v4(),
+            connection: Uuid::new_v4(),
+        }))
+    };
+    w.app.handle_daemon_event(capability());
+    w.app.open_inbox();
+    let press =
+        |w: &mut Workbench, key| assert!(w.app.inbox_read_key(&Key::Named(key), None, false));
+    press(&mut w, NamedKey::F2);
+    w.app.commit_text("draft".into());
+    w.app.handle_daemon_event(UiEvent::Disconnected);
+    w.app.commit_text("delayed".into());
+    w.app.handle_daemon_event(capability());
+    w.app.handle_daemon_event(UiEvent::Connected);
+    w.app.handle_ime(Ime::Commit("late".into()));
+    assert!(w.app.state.action_palette.query.is_empty());
+    assert!(w.app.state.inbox.query.is_empty());
+    assert!(
+        w.app
+            .state
+            .action_palette
+            .inbox_password
+            .as_ref()
+            .is_some_and(|p| p.0.is_empty())
+    );
+    press(&mut w, NamedKey::Escape);
+    for exit in [NamedKey::Escape, NamedKey::Enter] {
+        press(&mut w, NamedKey::F2);
+        w.app.handle_ime(Ime::Preedit("a".into(), None));
+        press(&mut w, exit);
+        w.app.handle_ime(Ime::Commit("b".into()));
+        assert!(w.app.state.action_palette.query.is_empty());
+        assert!(w.app.state.inbox.query.is_empty());
+    }
+    press(&mut w, NamedKey::F2);
+    w.app.handle_ime(Ime::Preedit("a".into(), None));
+    w.app.handle_ui_action(UiAction::ActionPaletteCancel);
+    w.app.open_inbox();
+    w.app.handle_ime(Ime::Commit("b".into()));
+    assert!(w.app.state.inbox.query.is_empty());
+    assert!(w.idle());
+}
+
+#[test]
+fn inbox_reads_slow_refresh_reaches_later_workspaces() {
+    use daedalus_proto::rpc::{InboxCredential, InboxRead, InboxReads};
+    use uuid::Uuid;
+    let mut w = Workbench::new();
+    let state = &mut w.app.state;
+    state.set_workspaces(vec![workspace("A"), workspace("B"), workspace("C")]);
+    let reads = &mut state.inbox.reads;
+    reads.capability(Some(daedalus_ui::state::inbox::InboxConnection {
+        bridge: Uuid::new_v4(),
+        epoch: Uuid::new_v4(),
+        connection: Uuid::new_v4(),
+    }));
+    reads.sign_in(InboxCredential(format!("dinbox.{}", Uuid::new_v4())));
+    let mut reached = std::collections::HashSet::new();
+    for _ in 0..2 {
+        for command in reads.requests(&state.workspaces, true) {
+            let UiCommand::InboxRead {
+                ticket,
+                request: InboxRead::List { workspace_id },
+                ..
+            } = command
+            else {
+                panic!()
+            };
+            reached.insert(workspace_id);
+            reads.receive(workspace_id, ticket, Ok(InboxReads::default()));
+        }
+    }
+    assert_eq!(reached.len(), 3);
+}

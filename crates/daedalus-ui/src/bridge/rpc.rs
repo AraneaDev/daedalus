@@ -25,6 +25,7 @@ pub(super) type ResizeClaims = Arc<Mutex<HashMap<daedalus_proto::PaneId, Uuid>>>
 pub(super) struct RpcConnection {
     pub(super) capabilities: daedalus_proto::PongInfo,
     pub(super) session_id: Uuid,
+    pub(super) inbox_connection: Option<Uuid>,
     pub(super) resize_claims: ResizeClaims,
     membership: Arc<Notify>,
     write_tx: mpsc::UnboundedSender<Request>,
@@ -62,6 +63,7 @@ impl RpcConnection {
         Self {
             capabilities: Default::default(),
             session_id: Uuid::new_v4(),
+            inbox_connection: None,
             resize_claims: Default::default(),
             membership,
             write_tx,

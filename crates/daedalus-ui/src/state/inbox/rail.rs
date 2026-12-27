@@ -134,7 +134,7 @@ impl AppState {
                     let (name, goal, parent) = self.inbox.agent_info(ws.id, pane);
                     AgentRow {
                         pinned: self.panes[&pane].summary.pinned,
-                        unseen: target.status.rank() <= 2 && !self.inbox.alerts.is_read(&target),
+                        unseen: target.status.rank() <= 2 && !self.inbox.is_read(&target),
                         name: name.unwrap_or(&labels[&pane]).into(),
                         detail: goal.map_or_else(
                             || workspace.clone(),

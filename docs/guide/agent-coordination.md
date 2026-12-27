@@ -33,10 +33,37 @@ Open a waiting agent to answer in its terminal. Open a decision to review it on 
 Opening a decision leaves approval up to you. If another viewer has already handled the
 decision or closed the terminal, refresh the inbox before choosing another item.
 
-A completed task can be unread even when its agent has returned to idle. Marking a result
-read affects only this desktop window or browser tab. Read marks survive reconnecting to
-the daemon. Pinning a live agent makes it easier to find for everyone connected to that
-daemon. The pin lasts until the terminal exits.
+A completed task can be unread even when its agent has returned to idle. Open the
+result or select it and press **Ctrl+R** on desktop to mark it read. Pinning a live
+agent makes it easier to find for everyone connected to that daemon. The pin lasts
+until the terminal exits.
+
+### Share completion reads
+
+In the desktop **Agent inbox**, press **F2** and enter your
+[personal inbox credential](../reference/cli.md#personal-inbox-credentials) in the
+masked field. Press **Enter** to sign in or **Esc** to cancel. Sign in with the same
+credential in each viewer of the same daemon. Keep it private. The desktop holds it
+in memory for this window.
+
+- **Shared** is the default after sign-in. Opening a completed Board result or a
+  terminal reporting **Done** marks that exact completion read. Other viewers
+  pick up changes when the inbox opens, refreshes or reconnects. Browsing the
+  list leaves every item unread until you open it or mark it read.
+- **F3** switches to **Independent**. This window keeps a separate set of marks
+  and stops sending and receiving reads. Press **F3** again to return to the
+  shared list. Independent marks stay available when you switch back and are
+  never uploaded.
+- **F4** signs out and clears this account's marks from the window. Sign out
+  before changing users. Switching machines, restarting the daemon or having
+  your credential rejected also requires a fresh sign-in.
+
+**Local only** uses the window's signed-out marks. This applies before sign-in,
+on older daemons, over direct TCP, and when an SSH tunnel forwards to another
+host. Use a trusted local socket or SSH to the daemon host for sharing. A brief
+disconnection keeps pending shared marks for retry on the same daemon. Switching
+modes or signing out cancels outstanding retries. Each window keeps its own
+alert settings, search and selection.
 
 ### Program status and alerts
 

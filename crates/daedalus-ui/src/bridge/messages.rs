@@ -69,6 +69,12 @@ pub enum TaskSelection {
 /// Commands sent from the UI thread to `DaemonBridge`.
 #[derive(Debug, Clone)]
 pub enum UiCommand {
+    InboxRead {
+        connection: uuid::Uuid,
+        ticket: uuid::Uuid,
+        credential: std::sync::Weak<daedalus_proto::rpc::InboxCredential>,
+        request: daedalus_proto::rpc::InboxRead,
+    },
     PasteImage(std::sync::Arc<crate::state::ImageUpload>),
     TerminalTasks {
         request: Box<daedalus_proto::actions_v2::ActionRequest>,
@@ -481,6 +487,12 @@ pub enum UiEvent {
         notice: Option<String>,
     },
     AgentPlanCapability(bool),
+    InboxCapability(Option<crate::state::inbox::InboxConnection>),
+    InboxReads {
+        workspace_id: WorkspaceId,
+        ticket: uuid::Uuid,
+        result: Result<daedalus_proto::rpc::InboxReads, crate::state::inbox::ReadError>,
+    },
     PinCapability(bool),
     /// An agent terminal's rows, top to bottom, or why they could not be read.
     AgentTerminalTail {

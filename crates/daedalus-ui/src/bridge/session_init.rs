@@ -13,6 +13,17 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
+pub(super) fn trusted_inbox_endpoint(path: &Path) -> bool {
+    if let Some(uri) = path.to_str().filter(|uri| uri.starts_with("ssh://")) {
+        return daedalus_proto::remote::SshTarget::parse(uri)
+            .is_ok_and(|target| target.forwards_to_ssh_host());
+    }
+    matches!(
+        daedalus_proto::transport::parse_endpoint(path),
+        daedalus_proto::transport::IpcEndpoint::Local(_)
+    )
+}
+
 pub(super) async fn initialize_session(
     conn: &mut RpcConnection,
     config: &BridgeConfig,
@@ -91,6 +102,21 @@ pub(super) async fn initialize_session(
             && cfg!(unix)
             && !config.socket_path.to_string_lossy().contains("://"),
     ));
+    // Only the configured local socket or SSH tunnel is suitable for a
+    // personal credential. Never send it over a direct TCP connection.
+    let trusted = conn
+        .capabilities
+        .daemon_epoch
+        .filter(|_| {
+            conn.capabilities.inbox_reads_supported && trusted_inbox_endpoint(&config.socket_path)
+        })
+        .map(|epoch| crate::state::inbox::InboxConnection {
+            bridge: conn.session_id,
+            epoch,
+            connection: uuid::Uuid::new_v4(),
+        });
+    conn.inbox_connection = trusted.map(|t| t.connection);
+    sink.emit(UiEvent::InboxCapability(trusted));
     sink.emit(UiEvent::PinCapability(conn.supports("terminal.set_pinned")));
     sink.emit(UiEvent::AgentPlanCapability(
         conn.supports("agent.plan.get") && conn.supports("agent.plan.apply"),

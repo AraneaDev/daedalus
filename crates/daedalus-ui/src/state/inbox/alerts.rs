@@ -1,6 +1,7 @@
 //! Per-window receipts survive reconnect. A clickable target never does.
 use super::{AppState, ConnectionState, InboxPane, InboxStatus};
 use crate::config::UiConfig;
+use daedalus_proto::rpc::InboxReceipt;
 use daedalus_proto::{AgentState, PaneId, ProgramState, WorkspaceId};
 use std::collections::{HashMap, VecDeque};
 use uuid::Uuid;
@@ -71,6 +72,24 @@ impl AlertReceipts {
 }
 
 impl super::Inbox {
+    pub(super) fn is_read(&self, target: &InboxPane) -> bool {
+        let InboxStatus::Report(report) = target.status else {
+            return false;
+        };
+        report.state == ProgramState::Done
+            && self.reads.contains(
+                target.workspace,
+                InboxReceipt::Done {
+                    pane_id: target.pane,
+                    revision: report.revision,
+                },
+                self.alerts
+                    .receipts
+                    .get(&(target.workspace, target.pane))
+                    .is_some_and(|receipt| receipt.read_done == Some(report.revision)),
+            )
+    }
+
     pub fn take_alert_receipts(&mut self) -> AlertReceipts {
         AlertReceipts(std::mem::take(&mut self.alerts.receipts))
     }
@@ -93,13 +112,6 @@ impl Alerts {
             receipts: std::mem::take(&mut self.receipts),
             ..Self::default()
         }
-    }
-
-    pub(super) fn is_read(&self, target: &InboxPane) -> bool {
-        matches!(target.status, InboxStatus::Report(report)
-            if report.state == ProgramState::Done
-            && self.receipts.get(&(target.workspace, target.pane))
-                .is_some_and(|receipt| receipt.read_done == Some(report.revision)))
     }
 
     fn observe(&mut self, target: InboxPane, config: &UiConfig) -> Option<(Uuid, InboxPane)> {
@@ -227,6 +239,13 @@ impl AppState {
         }
         if let InboxStatus::Report(report) = target.status
             && report.state == ProgramState::Done
+            && !self.inbox.reads.mark(
+                target.workspace,
+                InboxReceipt::Done {
+                    pane_id: target.pane,
+                    revision: report.revision,
+                },
+            )
         {
             self.inbox
                 .alerts
