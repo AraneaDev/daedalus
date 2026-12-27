@@ -209,6 +209,13 @@ impl Perform for Performer<'_> {
             ignore,
             action,
         );
+        // Win32 input records are unsupported. Answer DECRQM without
+        // advertising a mode the clients cannot encode.
+        if !ignore && intermediates == b"?$" && action == 'p' && params.iter().eq([&[9001][..]]) {
+            self.pending_events
+                .push(SemanticEvent::TerminalReply(b"\x1b[?9001;0$y".to_vec()));
+            return;
+        }
         if ignore || !matches!(intermediates, b"" | b"?") {
             return;
         }
