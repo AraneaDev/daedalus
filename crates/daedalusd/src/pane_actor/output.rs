@@ -351,9 +351,6 @@ impl PaneOutput {
         wall_ms: u64,
     ) {
         if !bytes.is_empty() {
-            if let Some(job) = &self.job {
-                job.lock().unwrap().append(bytes);
-            }
             self.note_output(now, wall_ms);
         }
         self.observations.advance();
@@ -362,12 +359,13 @@ impl PaneOutput {
             .detector
             .as_ref()
             .is_some_and(AgentStateDetector::overridden);
+        let mut completed_turns = 0;
         for status in outcome.program_changes {
-            if self.observations.program(status, overridden)
-                && let Some(job) = &self.job
-            {
-                job.lock().unwrap().complete_turn();
-            }
+            completed_turns += u64::from(self.observations.program(status, overridden));
+        }
+        // A reader taking a turn baseline must see the markers and their count together.
+        if let Some(job) = &self.job {
+            job.lock().unwrap().append(bytes, completed_turns);
         }
         if self.job.is_none() && !bytes.is_empty() {
             self.last_line_stale = true;

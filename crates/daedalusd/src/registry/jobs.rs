@@ -36,16 +36,13 @@ pub(crate) struct Log {
 pub(crate) type JobOutput = Arc<Mutex<Log>>;
 
 impl Log {
-    pub(crate) fn append(&mut self, bytes: &[u8]) {
+    pub(crate) fn append(&mut self, bytes: &[u8], completed_turns: u64) {
+        self.turn += completed_turns;
         self.end += bytes.len() as u64;
         let keep = &bytes[bytes.len().saturating_sub(HISTORY)..];
         let discard = (self.bytes.len() + keep.len()).saturating_sub(HISTORY);
         self.bytes.drain(..discard);
         self.bytes.extend(keep);
-    }
-
-    pub(crate) fn complete_turn(&mut self) {
-        self.turn += 1;
     }
 
     pub(crate) fn finish(&mut self, code: Option<i32>) {
@@ -428,10 +425,11 @@ mod tests {
         r.jobs.remove(key, OWNER).unwrap();
         assert!(r.jobs.read(key, OWNER, 0).is_err());
         let mut log = Log::default();
-        log.append(&vec![1; 1_048_584]);
+        log.append(&vec![1; 1_048_584], 2);
         log.finish(Some(17));
         let overflow = log.page(0).unwrap();
         assert!(overflow.truncated && log.bytes.len() <= 1_048_576);
+        assert_eq!(overflow.turn, 2);
         assert_eq!(overflow.next, 65_544);
         assert_eq!(overflow.exit, None);
         assert_eq!(log.page(1_048_584).unwrap().exit, Some(Some(17)));

@@ -650,7 +650,28 @@ async fn cli_main() -> i32 {
         args = commands::agent_bus::dae_args(args);
     }
     let cli = Cli::parse_from(args);
-    match run(cli, dae).await {
+    let result = if let Commands::Job {
+        action:
+            commands::job::JobAction::Wait {
+                timeout_seconds: Some(seconds),
+                ..
+            },
+    } = cli.command
+    {
+        // One deadline covers destination resolution, connection, authentication and polling.
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(seconds.into()),
+            run(cli, dae),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => return commands::job::timed_out().await,
+        }
+    } else {
+        run(cli, dae).await
+    };
+    match result {
         Ok(()) => 0,
         Err(error) if error.is::<commands::machine_command::Exit>() => i32::from(
             error

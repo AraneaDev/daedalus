@@ -61,6 +61,53 @@ async fn job_foreground_background() {
     .await;
     let script = r"printf 'a\000b\377'; exit 17";
     let foreground = run(socket, &["job", "run", &ws, "--", "sh", "-c", script], 17).await;
+    let retained = std::str::from_utf8(&foreground.stderr).unwrap().trim();
+    assert!(retained.starts_with("v1.local."));
+    assert_eq!(
+        run(socket, &["job", "collect", retained, "--remove"], 17)
+            .await
+            .stdout,
+        foreground.stdout
+    );
+    run(
+        socket,
+        &["job", "run", &ws, "--background", "--remove", "--", "true"],
+        2,
+    )
+    .await;
+    for _ in 0..65 {
+        let removed = run(socket, &["job", "run", &ws, "--remove", "--", "true"], 0).await;
+        assert!(removed.stderr.is_empty());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let failed = command(
+            socket,
+            &["job", "run", &ws, "--remove", "--", "sh", "-c", script],
+        )
+        .stdout(std::fs::File::create("/dev/full").unwrap())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .await
+        .unwrap();
+        assert_eq!(failed.status.code(), Some(1));
+        let hint = String::from_utf8(failed.stderr).unwrap();
+        let id = hint
+            .split_once(" job collect ")
+            .unwrap()
+            .1
+            .lines()
+            .next()
+            .unwrap();
+        assert_eq!(
+            run(socket, &["job", "collect", id, "--remove"], 17)
+                .await
+                .stdout,
+            foreground.stdout
+        );
+    }
     let id = value(
         socket,
         &["job", "run", &ws, "--background", "--", "sh", "-c", script],
@@ -93,6 +140,7 @@ async fn job_foreground_background() {
             "job",
             "run",
             &ws,
+            "--remove",
             "--",
             "sh",
             "-c",
@@ -250,7 +298,7 @@ async fn job_wait_boundaries() {
                         let (bytes, turn) = match after {
                             0 => (b"ab".to_vec(), 5),
                             2 => (b"cd".to_vec(), 5),
-                            4 => (b"ef".to_vec(), 6),
+                            4 => (b"ef".to_vec(), 7),
                             _ => panic!("read past match"),
                         };
                         let truncated = after == 4;
@@ -307,6 +355,19 @@ async fn job_wait_boundaries() {
     );
     let gap = run(socket, &["job", "wait", &id, "--text", "de"], 1).await;
     assert!(String::from_utf8_lossy(&gap.stderr).contains("truncated"));
+    // The peer rejects Remove. A foreground gap must keep the ID available.
+    let incomplete = run(
+        socket,
+        &["job", "run", &workspace, "--remove", "--", "true"],
+        if cfg!(windows) { 513 } else { 1 },
+    )
+    .await;
+    assert_eq!(incomplete.stdout, b"abcdef");
+    assert!(
+        String::from_utf8_lossy(&incomplete.stderr)
+            .lines()
+            .any(|line| line == id)
+    );
     let wide = run(
         socket,
         &["job", "wait", &id],
@@ -447,6 +508,23 @@ async fn job_interrupt_stalled_rpc() {
                 .is_none()
         );
     }
+    timeout(Duration::from_secs(3), async {
+        let cli = command(socket, &["job", "wait", &token, "--timeout-seconds", "1"])
+            .env("DAEDALUS_AUTH_TOKEN", "test")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = listener.accept().await.unwrap();
+        let request: Request = read_frame(&mut stream).await.unwrap().unwrap();
+        assert!(matches!(
+            request.payload,
+            ClientMessage::Authenticate { .. }
+        ));
+        let out = cli.wait_with_output().await.unwrap();
+        assert_eq!(out.status.code(), Some(124));
+    })
+    .await
+    .expect("wait must time out during authentication");
 }
 
 #[cfg(unix)]

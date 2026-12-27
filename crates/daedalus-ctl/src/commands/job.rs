@@ -34,6 +34,9 @@ pub(crate) enum JobAction {
         /// Print a job ID and disconnect immediately.
         #[arg(long)]
         background: bool,
+        /// Forget a foreground job after streaming all its output.
+        #[arg(long, conflicts_with = "background")]
+        remove: bool,
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
@@ -44,7 +47,7 @@ pub(crate) enum JobAction {
         text: Option<String>,
         #[arg(long, group = "condition")]
         regex: Option<String>,
-        /// Print the first observed turn newer than the initial reading.
+        /// Print the next turn number after the initial reading.
         #[arg(long, group = "condition")]
         next_turn: bool,
         #[arg(long)]
@@ -94,7 +97,7 @@ impl FromStr for JobId {
     type Err = &'static str;
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         let mut parts = raw.split('.');
-        let invalid = "expected a v1 job ID from job run --background";
+        let invalid = "expected a v1 job ID from job run";
         if parts.next() != Some("v1") {
             return Err(invalid);
         }
@@ -130,33 +133,18 @@ pub(crate) async fn execute(
     client: &mut DaemonClient,
     action: JobAction,
 ) -> Result<(), ClientError> {
-    let result = if let JobAction::Wait {
-        timeout_seconds: Some(seconds),
-        ..
-    } = action
-    {
-        match tokio::time::timeout(
-            Duration::from_secs(seconds.into()),
-            dispatch(client, action),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => {
-                let _ = diagnostic("Timed out waiting for the job.").await;
-                Err(Exit(124).into())
-            }
-        }
-    } else {
-        dispatch(client, action).await
-    };
-    match result {
+    match dispatch(client, action).await {
         Err(err) if !err.is::<Exit>() => {
             let _ = diagnostic(format!("Error: {err}")).await;
             Err(Exit(1).into())
         }
         other => other,
     }
+}
+
+pub(crate) async fn timed_out() -> i32 {
+    let _ = diagnostic("Timed out waiting for the job.").await;
+    124
 }
 
 async fn dispatch(client: &mut DaemonClient, action: JobAction) -> Result<(), ClientError> {
@@ -179,11 +167,19 @@ async fn dispatch(client: &mut DaemonClient, action: JobAction) -> Result<(), Cl
         return Err("This daemon does not support jobs on this connection.".into());
     };
     let destination = client.destination.ok_or("Missing job destination.")?;
+    let foreground = matches!(
+        action,
+        JobAction::Run {
+            background: false,
+            ..
+        }
+    );
     let (id, mode, remove) = match action {
         JobAction::Run {
             workspace,
             argv,
             background,
+            remove,
         } => {
             let run = JobRequest::Run {
                 workspace: WorkspaceId(workspace),
@@ -228,7 +224,7 @@ async fn dispatch(client: &mut DaemonClient, action: JobAction) -> Result<(), Cl
                 } else {
                     Mode::Stream
                 },
-                false,
+                remove,
             )
         }
         JobAction::Collect { id, remove } => (id, Mode::Stream, remove),
@@ -270,9 +266,16 @@ async fn dispatch(client: &mut DaemonClient, action: JobAction) -> Result<(), Cl
     if result.is_err() {
         recover(client, id).await;
     }
-    let code = result?;
-    if remove {
-        acknowledge(client, JobRequest::Remove(id.0), &mut interrupted).await?
+    let (code, complete) = result?;
+    if remove && (!foreground || complete) {
+        if let Err(error) = acknowledge(client, JobRequest::Remove(id.0), &mut interrupted).await {
+            if foreground {
+                let _ = diagnostic(id).await;
+            }
+            return Err(error);
+        }
+    } else if foreground {
+        let _ = diagnostic(id).await;
     }
     #[cfg(not(windows))]
     if u8::try_from(code).is_err() {
@@ -379,17 +382,22 @@ impl<T: OutputHandle> Output<T> {
     }
 }
 
-async fn follow(client: &mut DaemonClient, id: JobId, mode: Mode) -> Result<i32, ClientError> {
+async fn follow(
+    client: &mut DaemonClient,
+    id: JobId,
+    mode: Mode,
+) -> Result<(i32, bool), ClientError> {
     let mut output = Output::new(io::stdout());
     if matches!(mode, Mode::PrintId) {
         output.write(format!("{id}\n").into_bytes()).await?;
-        return Ok(0);
+        return Ok((0, true));
     }
     let key = id.0;
     const WINDOW: usize = 1 << 20;
     let mut window = Vec::new();
     let mut initial_turn = None;
     let mut after = 0;
+    let mut complete = true;
     loop {
         let reply = client
             .request(ClientMessage::Job(JobRequest::Read { key, after }))
@@ -411,6 +419,7 @@ async fn follow(client: &mut DaemonClient, id: JobId, mode: Mode) -> Result<i32,
             return Err("Invalid job offset.".into());
         }
         if truncated {
+            complete = false;
             diagnostic(format!(
                 "Job output truncated. Missing {} bytes.",
                 next - expected
@@ -427,12 +436,13 @@ async fn follow(client: &mut DaemonClient, id: JobId, mode: Mode) -> Result<i32,
                 window.extend_from_slice(&bytes);
                 window.drain(..window.len().saturating_sub(WINDOW));
                 if pattern.is_match(&window) {
-                    return Ok(0);
+                    return Ok((0, true));
                 }
             }
             Mode::NextTurn if turn > *initial_turn.get_or_insert(turn) => {
-                output.write(format!("{turn}\n").into_bytes()).await?;
-                return Ok(0);
+                let next_turn = initial_turn.unwrap() + 1;
+                output.write(format!("{next_turn}\n").into_bytes()).await?;
+                return Ok((0, true));
             }
             _ => {}
         }
@@ -440,7 +450,7 @@ async fn follow(client: &mut DaemonClient, id: JobId, mode: Mode) -> Result<i32,
             if matches!(mode, Mode::NextTurn | Mode::Pattern(_)) {
                 return Err("Job ended before the wait condition was met.".into());
             }
-            return Ok(status.unwrap_or(1));
+            return Ok((status.unwrap_or(1), complete));
         }
         after = next;
         if empty {

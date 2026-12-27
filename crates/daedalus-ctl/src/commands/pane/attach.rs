@@ -400,6 +400,15 @@ fn draw(
         if delta.pane_id != pane_id || seq.and_then(|n| n.checked_add(1)) != Some(delta.seq) {
             return Err("Unexpected pane delta.".into());
         }
+        // A different viewer may resize the pane without changing our viewport.
+        // Deleted rows are absent from dirty_rows.
+        if delta.rows < viewport.1 {
+            queue!(
+                output,
+                MoveTo(0, delta.rows),
+                Clear(ClearType::FromCursorDown)
+            )?;
+        }
         paint(&mut output, viewport, delta.dirty_rows, delta.cursor)?;
         seq = Some(delta.seq);
     }

@@ -953,6 +953,69 @@ mod attach {
     }
 
     #[tokio::test]
+    async fn attach_passive_shrink_clears_obsolete_rows() {
+        let (app, ws) = App::start().await;
+        let pane = app
+            .run(&[
+                "pane",
+                "spawn",
+                &ws,
+                "--",
+                "sh",
+                "-c",
+                r"printf '\033[12;1Hobsolete'; exec cat",
+            ])
+            .await;
+        let mut passive = Viewer::start(&app, &pane, &["--read-only"]);
+        passive.see("obsolete").await;
+        let mut owner = Viewer::start(&app, &pane, &["--take-size"]);
+        owner.see("obsolete").await;
+        owner.input.write_all(b"\x1b[48;10;90;0;0t").unwrap();
+        passive.see("\x1b[11;1H\x1b[J").await;
+        for mut viewer in [owner, passive] {
+            viewer.input.write_all(b"\x1d").unwrap();
+            viewer.finish(true).await;
+        }
+        app.finish().await;
+    }
+
+    async fn stalled_request(
+        stream: &mut daedalus_proto::transport::IpcStream,
+        target: &str,
+        take_size: bool,
+    ) {
+        use daedalus_proto::{
+            ClientMessage, Request, ResponsePayload, ServerMessage, actions_v2::ActionRequest,
+            read_frame, write_frame,
+        };
+        let Request { id, payload } = read_frame(stream).await.unwrap().unwrap();
+        assert!(matches!(payload, ClientMessage::Ping));
+        let info = serde_json::from_value(json!({"version":"1","vt_backend":"test","isolation_mode":"test","daemon_epoch":Uuid::new_v4()})).unwrap();
+        write_frame(
+            stream,
+            &ServerMessage::Response {
+                id,
+                result: Ok(ResponsePayload::Pong(info)),
+            },
+        )
+        .await
+        .unwrap();
+        let Request { payload, .. } = read_frame(stream).await.unwrap().unwrap();
+        if target.starts_with('@') {
+            assert!(matches!(payload, ClientMessage::ResolveShellAgent { .. }));
+        } else {
+            let ClientMessage::ExecuteActionV2(call) = payload else {
+                panic!("expected terminal action")
+            };
+            assert!(matches!(
+                (take_size, call.request),
+                (true, ActionRequest::TakeResizeOwnership { .. })
+                    | (false, ActionRequest::TerminalUpdates { after: None, .. })
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn attach_detaches_during_stalled_requests() {
         use daedalus_proto::{Request, read_frame, transport::IpcListener};
         let (mut app, _) = App::start().await;
@@ -963,12 +1026,7 @@ mod attach {
             let mut viewer = Viewer::start(&app, target, flags);
             timeout(Duration::from_secs(5), async {
                 let mut stream = listener.accept().await.unwrap();
-                assert!(
-                    read_frame::<_, Request>(&mut stream)
-                        .await
-                        .unwrap()
-                        .is_some()
-                );
+                stalled_request(&mut stream, target, flags.contains(&"--take-size")).await;
                 viewer.input.write_all(b"\x1d").unwrap();
                 viewer.finish(true).await;
                 assert!(
@@ -1000,12 +1058,7 @@ mod attach {
             let mut viewer = Viewer::start(&app, &id, &[]);
             timeout(Duration::from_secs(5), async {
                 let mut stream = listener.accept().await.unwrap();
-                assert!(
-                    read_frame::<_, Request>(&mut stream)
-                        .await
-                        .unwrap()
-                        .is_some()
-                );
+                stalled_request(&mut stream, &id, false).await;
                 viewer.input.write_all(keys).unwrap();
                 // Hold the first update past the 150 ms input drain deadline.
                 sleep(Duration::from_millis(200)).await;

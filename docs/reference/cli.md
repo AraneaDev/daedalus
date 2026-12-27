@@ -22,22 +22,29 @@ contain terminal controls and carriage returns. Use a trusted program.
 For interactive input, attach to a regular pane instead.
 
 ```bash
-daedalus-ctl job run "$WORKSPACE" -- cargo test
+daedalus-ctl job run "$WORKSPACE" --remove -- cargo test
 job=$(daedalus-ctl job run "$WORKSPACE" --background -- cargo build)
 daedalus-ctl job wait "$job" --timeout-seconds 60
 daedalus-ctl job collect "$job" --remove
 ```
 
-- Foreground `run` streams output to completion. With `--background` it
-  prints the job ID and returns 0 after launch. Save that ID.
+- Foreground `run` streams output to stdout and prints the retained job
+  ID to stderr at completion. Save the ID to replay or remove the result.
+  For repeated runs, add `--remove` to free the slot after all output
+  reaches stdout. A gap, write failure or Ctrl+C while streaming leaves
+  the job available for collection.
+- `run --background` prints the job ID to stdout and returns 0 after
+  launch. Save that ID. This option conflicts with `run --remove`.
 - `wait` normally waits for exit without printing output. Choose at most
   one condition to return 0 earlier. `--text ready` and
   `--regex 'ready|listening'` search retained and incoming output across
   block boundaries within a rolling 1 MiB window. `--next-turn` prints the
-  first observed agent turn number newer than the initial reading. A job
+  initial turn number plus one once the counter advances, even if several
+  turns finish between readings. A job
   that ends before the condition is met returns 1.
-- Waiting has no default timeout. `--timeout-seconds N` returns 124 on
-  timeout and leaves the job running.
+- Waiting has no default timeout. `--timeout-seconds N` covers connection,
+  authentication and waiting together. A timeout returns 124 and leaves
+  the job running.
 - `collect` starts at the oldest retained byte and follows to exit.
   Repeating it can print the same output again. Add `--remove` to forget
   the finished job after successfully writing its output.
