@@ -469,7 +469,7 @@ prompt | Out-Null
                 Some(r"C:\Windows\System32\cmd.exe"),
                 Some(ps_dir.as_os_str()),
             ),
-            "powershell.exe"
+            ps_dir.join("powershell.exe").to_string_lossy()
         );
 
         fs::write(ps_dir.join("pwsh.exe"), b"").unwrap();
@@ -479,7 +479,7 @@ prompt | Out-Null
                 Some(r"C:\Windows\System32\cmd.exe"),
                 Some(ps_dir.as_os_str()),
             ),
-            "pwsh.exe"
+            ps_dir.join("pwsh.exe").to_string_lossy()
         );
     }
 

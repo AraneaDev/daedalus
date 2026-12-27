@@ -1,9 +1,13 @@
-use super::{PaneHandle, Registry};
-use daedalus_proto::{
-    AgentState, PaneId, ProgramState, ProtoError, ResponsePayload, agent_launch_preset,
-};
+#[cfg(unix)]
+use super::PaneHandle;
+use super::Registry;
+#[cfg(unix)]
+use daedalus_proto::{AgentState, ProgramState};
+use daedalus_proto::{PaneId, ProtoError, ResponsePayload};
 use std::sync::{Arc, Weak};
-use tokio::time::{Duration, sleep, timeout};
+#[cfg(any(test, unix))]
+use tokio::time::sleep;
+use tokio::time::{Duration, timeout};
 use uuid::Uuid;
 
 pub(super) struct Entry {
@@ -38,14 +42,6 @@ impl Binding {
 
 fn invalid(message: &str) -> ProtoError {
     ProtoError::InvalidRequest(message.into())
-}
-
-#[cfg(windows)]
-fn command_line(_argv: &[String]) -> Result<String, ProtoError> {
-    // Even an integrated PowerShell prompt cannot identify the next ConPTY reader.
-    Err(invalid(
-        "The Windows daemon cannot verify which process will receive input. Start the program manually in the pane without an alias.",
-    ))
 }
 
 #[cfg(unix)]
@@ -109,8 +105,15 @@ impl Registry {
                 "Choose a non-UUID alias of up to 64 letters, digits, dots, underscores or hyphens.",
             ));
         }
+        #[cfg(windows)]
+        if !matches!(argv.as_slice(), [name] if name == "codex") {
+            return Err(invalid(
+                "Windows supports only an explicitly linked Codex session. Start other programs manually.",
+            ));
+        }
+        #[cfg(unix)]
         let command = command_line(&argv)?;
-        let preset = agent_launch_preset(&argv[0]).map(str::to_owned);
+
         // Keep reservation and command submission atomic. Release both locks
         // before waiting so other panes can start or move during initialization.
         let owner = Arc::new(());
@@ -133,7 +136,27 @@ impl Registry {
                 .get(&pane_id)
                 .cloned()
                 .ok_or(ProtoError::PaneNotFound(pane_id))?;
-            let generation = pane.shell_start(command, preset, argv[0].clone()).await?;
+            #[cfg(windows)]
+            for entry in aliases.values().filter(|e| e.binding.pane_id == pane_id) {
+                if entry.startup.is_some()
+                    || pane
+                        .shell_generation(entry.binding.generation)
+                        .await
+                        .is_ok()
+                {
+                    return Err(invalid("This pane already has a linked session."));
+                }
+            }
+            #[cfg(windows)]
+            let generation = Uuid::new_v4();
+            #[cfg(unix)]
+            let generation = pane
+                .shell_start(
+                    command,
+                    daedalus_proto::agent_launch_preset(&argv[0]).map(str::to_owned),
+                    argv[0].clone(),
+                )
+                .await?;
             let binding = Binding {
                 pane_id,
                 generation,
@@ -148,6 +171,12 @@ impl Registry {
             );
             (pane, binding)
         };
+        #[cfg(windows)]
+        let result = pane
+            .connect_codex(binding.generation)
+            .await
+            .map(|()| binding.response());
+        #[cfg(unix)]
         let result = wait_ready(&pane, binding).await;
         let mut aliases = self.shell_aliases.lock().await;
         let Some(entry) = aliases
@@ -192,6 +221,7 @@ impl Registry {
     }
 }
 
+#[cfg(unix)]
 async fn wait_ready(pane: &PaneHandle, binding: Binding) -> Result<ResponsePayload, ProtoError> {
     loop {
         if pane.shell_generation(binding.generation).await? {
