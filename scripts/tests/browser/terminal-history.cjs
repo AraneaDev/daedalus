@@ -982,6 +982,8 @@ test("keyboard copy mode keeps pinned words and never joins uncaptured history a
   state.copySnapshot = { seq: 10, cols: 40, history_generation: 1,
     rows_data: [row("new text", 0, 12), ...snapshot.rows_data.slice(1)] };
   await page.evaluate(() => window.pollTerminal());
+  // An in-flight poll can finish with the snapshot from before the resize.
+  await page.waitForFunction(() => terminal.grid?.history_generation === 1);
   await page.keyboard.press("w");
   await copyAndCheck(page, "Initial t");
   await page.keyboard.press("PageUp");
