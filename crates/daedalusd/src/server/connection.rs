@@ -708,7 +708,7 @@ pub(super) mod tests {
         let run = || {
             ClientMessage::Job(JobRequest::Run {
                 workspace,
-                argv: vec!["/bin/true".into()],
+                argv: vec!["/bin/sh".into(), "-c".into(), ":".into()],
             })
         };
         let ResponsePayload::Pong(info) =
