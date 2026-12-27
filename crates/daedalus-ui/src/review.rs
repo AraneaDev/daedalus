@@ -20,7 +20,7 @@ struct Approval {
 }
 
 const PAGE: usize = 200;
-pub(super) const UNKNOWN_COMMIT: &str = "Commit outcome unknown. Refresh Changes on the original machine. Check Git status and locks before retrying.";
+pub(super) const UNKNOWN_COMMIT: &str = "Commit uncertain. Check Git status on target.";
 
 pub(super) struct Read {
     ticket: Option<Uuid>,

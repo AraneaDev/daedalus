@@ -736,7 +736,7 @@ fn remote_review_confirm_then_close_warns_before_retry_even_after_a_switch() {
         }
         let warning = |app: &DaedalusApp| {
             assert!(
-                matches!(&app.state.toast.current,Some((message,true,_)) if message.contains("Refresh Changes") && message.contains("Git status") && message.contains("locks"))
+                matches!(&app.state.toast.current,Some((message,true,_)) if message == "Commit uncertain. Check Git status on target.")
             );
         };
         warning(app);
