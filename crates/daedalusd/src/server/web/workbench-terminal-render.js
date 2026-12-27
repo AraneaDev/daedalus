@@ -172,9 +172,9 @@ function imagePixels(png) {
 
 const uint = (value) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 
-function remainingAnimationBytes({ frames, current, loops, playing, revision, elapsed_ms = 0 }, png, bytes) {
+function remainingAnimationBytes({ frames, current, loops, playing, loading = false, revision, elapsed_ms = 0 }, png, bytes) {
   if (!Array.isArray(frames) || !frames.length || frames.length > 64 || frames[0]?.png !== png
-    || !uint(current) || current >= frames.length || !uint(loops) || typeof playing !== "boolean"
+    || !uint(current) || current >= frames.length || !uint(loops) || typeof playing !== "boolean" || typeof loading !== "boolean"
     || !Number.isSafeInteger(revision) || revision < 0 || !Number.isSafeInteger(elapsed_ms) || elapsed_ms < 0) return -1;
   for (const frame of frames) {
     if (!uint(frame?.duration_ms) || typeof frame.png !== "string"
@@ -261,7 +261,15 @@ async function decodeTerminalImages() {
 }
 
 // The final visible frame needs no wake-up, even during its own duration.
-export function animationFrame({ frames, current, loops, playing }, elapsed) {
+export function animationFrame({ frames, current, loops, playing, loading = false }, elapsed) {
+  if (playing && loading) {
+    let boundary = 0;
+    for (let index = current; index < frames.length - 1; index++) {
+      boundary += frames[index].duration_ms;
+      if (elapsed < boundary) return [index, boundary];
+    }
+    return [frames.length - 1, null];
+  }
   const cycle = frames.reduce((sum, frame) => sum + frame.duration_ms, 0);
   if (!playing || !cycle) return [current, null];
   const end = loops ? cycle * loops : Infinity;

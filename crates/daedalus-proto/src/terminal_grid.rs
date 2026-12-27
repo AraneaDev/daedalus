@@ -104,6 +104,9 @@ pub struct ImageFrame {
 pub struct ImageAnimation {
     pub frames: Vec<ImageFrame>,
     pub playing: bool,
+    /// Play forward once, holding the last frame until more data arrives.
+    #[serde(default)]
+    pub loading: bool,
     /// Zero repeats indefinitely.
     pub loops: u32,
     pub current: u32,
@@ -119,6 +122,17 @@ impl ImageAnimation {
     pub fn frame_at(&self, elapsed_ms: u64) -> Option<(usize, Option<u64>)> {
         let current = self.current as usize;
         self.frames.get(current)?;
+        if self.playing && self.loading {
+            let last = self.frames.len() - 1;
+            let mut boundary = 0;
+            for index in current..last {
+                boundary += u64::from(self.frames[index].duration_ms);
+                if elapsed_ms < boundary {
+                    return Some((index, Some(boundary)));
+                }
+            }
+            return Some((last, None));
+        }
         let period: u64 = self.frames.iter().map(|f| u64::from(f.duration_ms)).sum();
         if !self.playing || period == 0 {
             return Some((current, None));

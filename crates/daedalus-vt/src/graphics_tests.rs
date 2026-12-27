@@ -320,7 +320,7 @@ fn graphics_animation_lifetime_cropped_views_share_the_timeline() {
             ("a=f,i=3,s=1,v=1,c=9;AAAAAA==", "ENOENT"),
             ("a=f,i=3,s=1,v=1,x=2;AAAAAA==", "EINVAL"),
             ("a=f,i=3,s=1,v=1,X=2;AAAAAA==", "ENOTSUP"),
-            ("a=a,i=3,s=2", "ENOTSUP"),
+            ("a=a,i=3,s=4", "ENOTSUP"),
             ("a=c,i=3,r=1,c=1", "EINVAL"),
             ("a=d,d=F,i=3,r=3", "ENOENT"),
         ] {
@@ -680,6 +680,15 @@ fn graphics_virtual_erase_reuse_and_animated_fragments() {
         assert_eq!((a.revision, a.elapsed_ms), (b.revision, b.elapsed_ms));
         assert_eq!(rgba(&a.frames[1].png), [0, 1, 2, 255]);
         assert_eq!(rgba(&b.frames[1].png), [255, 0, 0, 255]);
+        vt.feed(b"\x1b_Ga=a,i=42,s=2\x1b\\");
+        vt.feed(b"\x1b_Ga=f,i=42,c=1,x=1,f=24,s=1,v=1,z=75;AP8A\x1b\\");
+        let updated = vt.snapshot(pane, 1);
+        assert_eq!(updated.rows_data[0].images.len(), 2);
+        for image in &updated.rows_data[0].images {
+            let loading = image.animation.as_ref().unwrap();
+            assert!(loading.loading && loading.revision > a.revision);
+            assert_eq!(loading.frame_at(500), Some((2, None)));
+        }
         vt.feed(b"\x1b[1;1H    ");
         assert!(vt.snapshot(pane, 1).rows_data[0].images.is_empty());
     });
@@ -810,4 +819,35 @@ fn graphics_virtual_last_slot_prioritizes_parent() {
     test(&mut BuiltinVt::new(config));
     #[cfg(feature = "ghostty-vt")]
     test(&mut ghostty::GhosttyVt::new(config));
+}
+
+#[test]
+fn graphics_loading_waits_for_next_frame() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/graphics.json")).unwrap();
+    let legacy: daedalus_proto::ImageAnimation =
+        serde_json::from_value(fixture["animation"].clone()).unwrap();
+    assert!(!legacy.loading);
+    let samples: Vec<(u64, usize, Option<u64>)> =
+        serde_json::from_value(fixture["loading_samples"].clone()).unwrap();
+    exercise(|vt| {
+        let pane = PaneId::new();
+        let animation = |vt: &dyn VtEngine| {
+            vt.snapshot(pane, 0).rows_data[0].images[0]
+                .animation
+                .clone()
+                .unwrap()
+        };
+        vt.feed(b"\x1b_Ga=T,i=3,f=24,s=2,v=1,C=1;/wAAAP8A\x1b\\");
+        vt.feed(b"\x1b_Ga=f,i=3,c=1,x=1,f=32,s=1,v=1,z=100;AAD/gA==\x1b\\");
+        vt.feed(b"\x1b_Ga=a,i=3,s=2,r=1,z=100\x1b\\");
+        let loading = animation(vt);
+        for &(time, index, next) in &samples {
+            assert_eq!(loading.frame_at(time), Some((index, next)));
+        }
+        vt.feed(b"\x1b_Ga=a,i=3,s=3\x1b\\");
+        assert_eq!(animation(vt).frame_at(200), Some((0, Some(300))));
+        vt.feed(b"\x1b_Ga=a,i=3,s=1,c=2\x1b\\");
+        assert_eq!(animation(vt).frame_at(200), Some((1, None)));
+    });
 }

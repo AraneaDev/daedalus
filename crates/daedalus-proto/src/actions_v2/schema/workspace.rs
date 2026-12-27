@@ -303,6 +303,7 @@ record!(ImageAnimation {
     current: u32,
     revision: u64,
 } defaulted {
+    loading: bool,
     elapsed_ms: u64,
 });
 record!(InlineImage {
