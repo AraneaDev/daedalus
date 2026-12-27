@@ -116,12 +116,62 @@ pub(crate) async fn run(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use daedalus_proto::read_frame;
+    use std::{env, fs, path::Path};
     use tokio::io::duplex;
 
+    const FIXTURE: &str = "process::stream::tests::fixture";
+    const READY: &[u8] = b"\0\xffready";
+
+    #[test]
+    #[ignore = "subprocess fixture for command streaming"]
+    fn fixture() {
+        use std::io::{IsTerminal, Read, Write};
+        if env::var_os("DAEDALUS_STREAM_TEST_DESCENDANT").is_some() {
+            let lock = fs::File::create_new("child.lock").unwrap();
+            lock.try_lock().unwrap();
+            io::stderr().write_all(READY).unwrap();
+            std::thread::sleep(Duration::from_secs(20));
+        } else if Path::new("spawn-child").exists() {
+            std::process::Command::new(env::current_exe().unwrap())
+                .args(["--ignored", "--exact", FIXTURE])
+                .env("DAEDALUS_STREAM_TEST_DESCENDANT", "1")
+                .status()
+                .unwrap();
+        } else if Path::new("marker").exists() {
+            assert!(!io::stdin().is_terminal());
+            assert!(!io::stdout().is_terminal());
+            assert!(!io::stderr().is_terminal());
+            let mut out = io::stdout().lock();
+            out.write_all(READY).unwrap();
+            out.flush().unwrap();
+            let mut input = Vec::new();
+            io::stdin().read_to_end(&mut input).unwrap();
+            io::stderr().write_all(&input).unwrap();
+            out.write_all(&input).unwrap();
+            out.flush().unwrap();
+            std::process::exit(17);
+        }
+    }
+
+    fn fixture_command(root: &Path, timeout_seconds: u32) -> MachineCommand {
+        MachineCommand {
+            machine: "test".into(),
+            directory: root.to_str().unwrap().into(),
+            argv: vec![
+                env::current_exe().unwrap().to_str().unwrap().into(),
+                "--ignored".into(),
+                "--exact".into(),
+                FIXTURE.into(),
+            ],
+            timeout_seconds,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn shell(root: &std::path::Path, script: &str) -> MachineCommand {
         MachineCommand {
             machine: "test".into(),
@@ -132,31 +182,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn machine_stream_binary() {
+    async fn machine_stream_binary_portable() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("marker"), b"").unwrap();
-        let cmd = shell(
-            root.path(),
-            "test -e marker && ! test -t 0 && ! test -t 1 && ! test -t 2 || exit 3; printf ready; cat >data; cat data >&2; cat data; exit 17",
-        );
+        fs::write(root.path().join("marker"), b"").unwrap();
+        let cmd = fixture_command(root.path(), 10);
         let (mut client, mut server) = duplex(1024);
         let task = tokio::spawn(async move { run(cmd, &mut server).await });
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let sent = [0, 255, 13, 10].repeat(32768);
         let mut chunks = sent.chunks(STREAM_CHUNK);
+        let mut started = false;
         loop {
             match read_frame::<_, StreamOutput>(&mut client)
                 .await
                 .unwrap()
                 .unwrap()
             {
-                StreamOutput::Stdout(data) if stdout.len() < 5 => {
+                StreamOutput::Stdout(data) if !started => {
+                    // Ignore the test harness header, then send the first
+                    // input chunk only once we see the fixture's marker.
                     stdout.extend(data);
-                    if stdout.len() < 5 {
+                    if !stdout.ends_with(READY) {
                         continue;
                     }
-                    assert_eq!(stdout, b"ready");
+                    stdout.clear();
+                    started = true;
                 }
                 StreamOutput::InputReady => (),
                 StreamOutput::Stdout(data) => {
@@ -177,7 +228,8 @@ mod tests {
                 .map_or(StreamInput::Eof, |data| StreamInput::Data(data.to_vec()));
             write_frame(&mut client, &frame).await.unwrap();
         }
-        assert_eq!(&stdout[5..], sent);
+        assert!(started);
+        assert_eq!(stdout, sent);
         assert_eq!(stderr, sent);
         task.await.unwrap().unwrap();
     }
@@ -199,23 +251,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn machine_stream_timeout_drains_then_exits_once() {
+    async fn machine_stream_timeout_drains_then_exits_once_portable() {
         let root = tempfile::tempdir().unwrap();
-        let mut cmd = shell(root.path(), "printf partial >&2; exec sleep 15");
-        cmd.timeout_seconds = 1;
+        fs::write(root.path().join("spawn-child"), b"").unwrap();
+        let cmd = fixture_command(root.path(), 3);
         let (mut client, mut server) = duplex(1024);
         let task = tokio::spawn(async move { run(cmd, &mut server).await });
-        assert!(matches!(
-            read_frame::<_, StreamOutput>(&mut client).await.unwrap(),
-            Some(StreamOutput::Stderr(data)) if data == b"partial"
-        ));
-        assert!(matches!(
-            read_frame::<_, StreamOutput>(&mut client).await.unwrap(),
-            Some(StreamOutput::Exit {
-                code: None,
-                timed_out: true
-            })
-        ));
+        let mut stderr = Vec::new();
+        let mut lock = None;
+        loop {
+            match read_frame::<_, StreamOutput>(&mut client)
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                StreamOutput::Stdout(_) => {} // Test harness headers.
+                StreamOutput::Stderr(data) => {
+                    stderr.extend(data);
+                    if stderr == READY {
+                        let file = fs::File::options()
+                            .read(true)
+                            .write(true)
+                            .open(root.path().join("child.lock"))
+                            .unwrap();
+                        assert!(file.try_lock().is_err());
+                        lock = Some(file);
+                    }
+                }
+                StreamOutput::Exit {
+                    code: None,
+                    timed_out: true,
+                } => break,
+                _ => panic!("unexpected stream response"),
+            }
+        }
+        assert_eq!(stderr, READY);
         assert!(
             read_frame::<_, StreamOutput>(&mut client)
                 .await
@@ -223,6 +293,14 @@ mod tests {
                 .is_none()
         );
         task.await.unwrap().unwrap();
+        let lock = lock.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while lock.try_lock().is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[cfg(target_os = "linux")]
