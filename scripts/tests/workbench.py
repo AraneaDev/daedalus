@@ -1573,7 +1573,9 @@ def exercise_agent_board(ui, cli, desktop_captures):
     # the whole team.
     ui.key("End")
     edit(CONVERSATION["compose_label"], "the approved revision is ready")
-    ui.click_control(CONVERSATION["send_message"])
+    # In the compact column the feed can move the composer during a refresh.
+    # Address Send directly here. The earlier direct message exercises the mouse.
+    ui.activate_button(CONVERSATION["send_message"])
     until(
         "the person's message to the team",
         lambda: person_sent("the team", "the approved revision is ready"),

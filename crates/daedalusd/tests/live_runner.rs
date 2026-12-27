@@ -128,16 +128,7 @@ async fn handoff() {
     screen(&mut client, id, "BEFORE-").await;
     let starts = fs::read_to_string(dir.join("starts")).unwrap();
     let job = starts.trim().parse::<i32>().unwrap();
-    let before = fs::read_to_string(&log).unwrap();
-    let old_daemon = before
-        .lines()
-        .find(|line| line.contains("ready, daemon"))
-        .unwrap()
-        .split_whitespace()
-        .last()
-        .unwrap()
-        .parse::<u32>()
-        .unwrap();
+    let old_daemon = owner(&client);
 
     fs::remove_file(&executable).unwrap();
     kill(pid, Signal::SIGUSR2).unwrap();
@@ -185,13 +176,9 @@ async fn handoff() {
     );
     assert_eq!(fs::read_to_string(dir.join("starts")).unwrap(), starts);
     kill(Pid::from_raw(job), None).unwrap();
-    let worker = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .find_map(|line| line.strip_prefix("Live daemon ready "))
-        .unwrap()
-        .parse::<i32>()
-        .unwrap();
+    // Identify the worker on this connection, independently of interleaved stderr.
+    let worker = owner(&replacement);
+    assert!(worker > 1 && worker != pid.as_raw() && worker != old_daemon);
     kill(Pid::from_raw(worker), Signal::SIGKILL).unwrap();
     until(&log, "Runner retained").await;
     kill(Pid::from_raw(job), None).unwrap();

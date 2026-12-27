@@ -2217,7 +2217,24 @@ if test "$1" = prepared; then git config diff.noprefix true; fi
         assert!(dispatch(&mut moved, commit.clone()).await.is_err());
         assert!(dispatch(&mut owner, append.clone()).await.is_err());
         assert!(owner.upload.is_none());
+        #[cfg(unix)]
         fs::remove_file(other.join("moved")).unwrap();
+        // cmd.exe can expose the marker before closing its redirection handle.
+        // Only retry that sharing violation, never the upload or its assertions.
+        #[cfg(windows)]
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match fs::remove_file(other.join("moved")) {
+                    Ok(()) => break,
+                    Err(error) if error.raw_os_error() == Some(32) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("cannot remove shell marker: {error}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!((entries(&allowed), entries(&other)), before);
 
         dispatch(&mut owner, begin).await.unwrap();
