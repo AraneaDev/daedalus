@@ -180,15 +180,18 @@ Inspect the saved directory and any recorded output before deciding. Opening a
 terminal consumes its saved entry. Recorded output remains available in **Recovery**
 under **Previous output**, above the **Terminal restarted** divider.
 
-- **Open fresh shell** starts a new shell in the saved directory with the original role.
+- **Open fresh shell** asks you to confirm the terminal and directory, even with
+  recording off. The new shell keeps the original role.
   Previously running commands, services and agents stay stopped. A missing directory
   must be restored before opening the shell. Refresh the list after restoring it.
 - **Review task** lists the saved terminals in a task, including parked terminals
   and unavailable directories. Choose **Open task shells** to start a fresh shell
   for each listed terminal. This keeps the task layout and parking and leaves
-  services and agents stopped. Check the
-  result beside each terminal ID. If a folder is missing, restore it, refresh and
-  review the task again. Only the remaining entries appear for retry.
+  services and agents stopped. To run a task again, review and start it separately.
+  Check the result beside each terminal ID. If another window already opened one
+  terminal, the others can still open. Daedalus never retries the group automatically.
+  If a folder is missing, restore it, refresh and review the task again. Only the
+  remaining entries appear for retry.
 - **Resume** appears for a recognized agent session. Check the provider and session ID
   and confirm that conversation, even with recording off. Daedalus recognizes
   direct launches with a specific UUID, such as `codex resume <uuid>`,

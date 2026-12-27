@@ -670,6 +670,30 @@ async fn phase_07_group_missing_directory() {
 }
 
 #[tokio::test]
+async fn recovery_group_confirmation_reports_only_the_stale_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, id, ids) = group_fixture(dir.path()).await;
+    let other = registry
+        .recovery_open(id, ids[0], false, 80, 24)
+        .await
+        .unwrap();
+    let results = group(&registry, id, ids.clone()).await;
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].pane_id, ids[0]);
+    assert!(results[0].error.is_some() && results[0].pane.is_none());
+    assert_eq!(results[1].pane_id, ids[1]);
+    assert!(results[1].error.is_none());
+    let opened = results[1].pane.as_ref().unwrap();
+    assert_eq!(
+        registry.terminal_tasks(id).await.unwrap().tabs[0].panes,
+        [other.id, opened.id]
+    );
+    assert!(list(&registry, id).await.entries.is_empty());
+    assert_eq!(registry.list_workspaces().await[0].panes.len(), 2);
+    registry.close_all().await;
+}
+
+#[tokio::test]
 async fn phase_07_group_concurrent_viewers() {
     let dir = tempfile::tempdir().unwrap();
     let (registry, id, ids) = group_fixture(dir.path()).await;

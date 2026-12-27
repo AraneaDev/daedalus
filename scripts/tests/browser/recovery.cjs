@@ -29,6 +29,7 @@ async function recovery(t, enabled = true, tasks) {
         return send({ type: "recovery", value: saved });
       }
       if (data.action === "recovery.group") {
+        const stale = !saved.entries.some((entry) => entry.pane_id === service.pane_id);
         const pane = { ...userWorkspace.panes[0], id: spawnedPane, cwd: agent.cwd };
         state.workspace = { ...state.workspace, panes: [pane] };
         saved.entries = saved.entries.filter((entry) => entry.pane_id !== agent.pane_id);
@@ -40,7 +41,7 @@ async function recovery(t, enabled = true, tasks) {
         }
         return send({ type: "recovered", value: [
           { pane_id: agent.pane_id, pane, error: null },
-          { pane_id: service.pane_id, pane: null, error: "Directory unavailable." },
+          { pane_id: service.pane_id, pane: null, error: stale ? "Already recovered" : "Directory unavailable." },
         ] });
       }
       if (data.action === "recovery.history") saved.history_enabled = data.enabled;
@@ -189,6 +190,7 @@ test("a failed agent resume still offers an explicit fresh shell", async (t) => 
   await dialog.getByText("Resume failed").waitFor();
   assert.deepEqual(state.workspace.panes, []);
   await control(review, "Open fresh shell").click();
+  await control(review, "Confirm").click();
   await dialog.getByText("Terminal opened.").waitFor();
   assert.deepEqual(requests[3].request, target("recovery.open", { pane_id: agent.pane_id, resume: false, cols: 120, rows: 40 }));
 });
@@ -248,4 +250,54 @@ test("recovery.group waits for task membership before selecting a newly parked s
   await page.evaluate(() => refreshWorkspace(true));
   await page.locator("#empty-state").getByText("No visible terminals").waitFor();
   await assertParked();
+});
+
+test("recovery_group_confirmation ignores stale controls and reports only the replaced row", async (t) => {
+  const selected = [agent.pane_id, service.pane_id];
+  const tasks = { revision: 1, names: {}, parked: [],
+    tabs: [{ id: secondPane, name: "Build", panes: selected }] };
+  const { page, requests, calls, saved, dialog, review, errors } = await recovery(t, false, tasks);
+  saved.entries[1] = { ...service, cwd: "/service", available: true };
+  await page.locator("#empty-recovery").click();
+  await control(dialog, "Review task · Build").click();
+  const old = await control(dialog, "Open task shells").elementHandle();
+  const cancel = await control(dialog, "Cancel").elementHandle();
+  const writes = () => requests.filter(({ request_id }) => request_id);
+  assert.equal(writes().length, 0);
+  await cancel.click();
+  await old.evaluate((node) => node.click());
+  assert.equal(writes().length, 0);
+  await control(review, "Resume session").click();
+  const resume = await control(review, "Confirm").elementHandle();
+  await control(review, "Open fresh shell").click();
+  assert.equal(await control(review, "Confirm").count(), 1);
+  await resume.evaluate((node) => node.click());
+  await control(review, "Cancel").click();
+  assert.equal(writes().length, 0);
+  await control(dialog, "Review task · Build").click();
+  await cancel.evaluate((node) => node.click());
+  assert.equal(await control(dialog, "Open task shells").count(), 1);
+  assert(!calls.some(({ request }) => ["terminal.input", "terminal.spawn", "setup.launch_runner"].includes(request.action)));
+  saved.entries.pop(); // Another viewer consumed the service offer after review.
+  await control(dialog, "Open task shells").evaluate((node) => { node.click(); node.click(); });
+  await dialog.getByText(/Shell opened/).waitFor();
+  assert.deepEqual(writes().map(({ request }) => request), [target("recovery.group", { selected, cols: 120, rows: 40 })]);
+  assert.equal(await dialog.locator("#recovery-status").textContent(),
+    "#" + agent.pane_id.slice(0, 8) + " · Shell opened\n#" + service.pane_id.slice(0, 8) + " · Already recovered");
+  assert.deepEqual(errors, []);
+});
+
+test("recovery_group_confirmation expires when the workspace changes", async (t) => {
+  const tasks = { revision: 1, names: {}, parked: [],
+    tabs: [{ id: secondPane, name: "Build", panes: [agent.pane_id] }] };
+  const { page, state, requests, dialog, errors } = await recovery(t, false, tasks);
+  await page.locator("#empty-recovery").click();
+  await control(dialog, "Review task · Build").click();
+  const confirm = await control(dialog, "Open task shells").elementHandle();
+  state.workspace = { ...state.workspace, id: spawnedPane, name: "Other" };
+  await page.evaluate(() => refreshWorkspace(true));
+  await dialog.waitFor({ state: "hidden" });
+  await confirm.evaluate((node) => node.click());
+  assert.deepEqual(requests.map(({ request }) => request), [target("recovery.list")]);
+  assert.deepEqual(errors, []);
 });
