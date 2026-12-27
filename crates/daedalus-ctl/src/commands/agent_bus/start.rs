@@ -1,6 +1,9 @@
 use super::*;
 
 #[derive(Debug, Args)]
+#[command(
+    after_help = "On a Windows daemon, start the program manually in the pane. Automatic startup by alias is unavailable because the daemon cannot verify which process will receive input."
+)]
 pub(super) struct Start {
     /// Temporary name for this program while it runs.
     alias: String,
@@ -55,10 +58,19 @@ mod tests {
     use super::*;
     use clap::Parser;
 
-    #[derive(Parser)]
+    #[derive(Debug, Parser)]
     struct Cli {
         #[command(flatten)]
         start: Start,
+    }
+
+    #[test]
+    fn shell_agent_alias_windows_help_explains_manual_start() {
+        let help = Cli::try_parse_from(["start", "--help"])
+            .unwrap_err()
+            .to_string();
+        assert!(help.contains("Windows daemon"));
+        assert!(help.contains("manually"));
     }
 
     #[test]
