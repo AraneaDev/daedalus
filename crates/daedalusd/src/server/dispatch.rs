@@ -160,6 +160,9 @@ async fn dispatch(
                 "Machine commits require private IPC on a Unix host.".into(),
             ))
         }
+        ClientMessage::ReviewForward { .. } | ClientMessage::ConfirmForward { .. } => Err(
+            ProtoError::Unauthorized("Port forwarding requires private IPC.".into()),
+        ),
         ClientMessage::ReviewMachineStream(_)
         | ClientMessage::ConfirmMachineStream { .. }
         | ClientMessage::ReviewMachineCommand(_)

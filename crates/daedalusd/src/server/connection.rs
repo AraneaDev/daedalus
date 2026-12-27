@@ -308,6 +308,23 @@ async fn initial_request(
                     return Ok(None);
                 }
             }
+            ClientMessage::ReviewForward {
+                machine,
+                local,
+                remote,
+            } => {
+                super::forward::stream(
+                    stream,
+                    &state.registry,
+                    &state.credentials,
+                    state.grant,
+                    req.id,
+                    machine,
+                    (local, remote),
+                )
+                .await?;
+                return Ok(None);
+            }
             ClientMessage::ReviewMachineStream(command) => {
                 super::machine_command::stream(
                     stream,
@@ -1188,6 +1205,99 @@ pub(super) mod tests {
         state.local_socket = true;
         assert!(dispatch_connection_message(&mut state, run()).await.is_ok());
         state.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_forward_revoke_idle() {
+        use daedalus_proto::{actions::ActionOrigin, rpc::ForwardFrame};
+        use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+        use tokio::{io::AsyncReadExt, net::TcpListener};
+        let credentials = Arc::new(Credentials::shared(Some("shared".into())));
+        let (root, mut state, _, _) = inbox_viewer(credentials, "shared").await;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = root.path().join("state.forwards.json");
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = target.local_addr().unwrap().port();
+        for mode in ["shared", "denied", "switch", "revoke"] {
+            let allowed = if mode == "denied" { port - 1 } else { port };
+            fs::write(
+                &policy,
+                format!(r#"{{"enabled":true,"machine":"lab","ports":[{allowed}]}}"#),
+            )
+            .unwrap();
+            fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+            let (mut client, peer) = tokio::net::UnixStream::pair().unwrap();
+            let mut socket = IpcStream::Unix(peer);
+            let session = async {
+                initial_request(&mut socket, &mut state).await.unwrap();
+                drop(socket);
+            };
+            let exercise = async {
+                let request = Request {
+                    id: 1,
+                    payload: ClientMessage::ReviewForward {
+                        machine: "lab".into(),
+                        local: 8000,
+                        remote: port,
+                    },
+                };
+                write_frame(&mut client, &request).await.unwrap();
+                let Some(ServerMessage::Response { result, .. }) =
+                    read_frame(&mut client).await.unwrap()
+                else {
+                    panic!()
+                };
+                if matches!(mode, "shared" | "denied") {
+                    assert!(result.is_err());
+                    return;
+                }
+                let ResponsePayload::ForwardReview {
+                    challenge,
+                    local,
+                    remote,
+                } = result.unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!((local, remote), (8000, port));
+                let payload = if mode == "switch" {
+                    ClientMessage::ConfirmMachineStream { challenge }
+                } else {
+                    ClientMessage::ConfirmForward { challenge }
+                };
+                write_frame(&mut client, &Request { id: 2, payload })
+                    .await
+                    .unwrap();
+                if mode == "revoke" {
+                    assert!(matches!(
+                        read_frame(&mut client).await.unwrap(),
+                        Some(ServerMessage::Response {
+                            result: Ok(ResponsePayload::Ok),
+                            ..
+                        })
+                    ));
+                    write_frame(&mut client, &ForwardFrame::Open(1))
+                        .await
+                        .unwrap();
+                    let (mut idle, _) = target.accept().await.unwrap();
+                    fs::remove_file(&policy).unwrap();
+                    assert_eq!(idle.read(&mut [0]).await.unwrap(), 0);
+                }
+                assert!(
+                    read_frame::<_, ServerMessage>(&mut client)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            };
+            tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(session, exercise);
+            })
+            .await
+            .unwrap();
+            state.grant = Grant::full(ActionOrigin::HumanAuthenticated);
+        }
     }
 
     #[cfg(unix)]

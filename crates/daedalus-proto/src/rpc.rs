@@ -546,6 +546,25 @@ pub enum ClientMessage {
     ConfirmMachineStream {
         challenge: uuid::Uuid,
     },
+    ReviewForward {
+        machine: String,
+        local: u16,
+        remote: u16,
+    },
+    ConfirmForward {
+        challenge: uuid::Uuid,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum ForwardFrame {
+    Open(u32),
+    Data(u32, #[serde(with = "stream_bytes")] Vec<u8>),
+    Eof(u32),
+    Close(u32),
+    Stop,
+    /// Return one of the eight per-direction credits after a successful TCP write.
+    Ready(u32),
 }
 
 /// Exclusive streams use a MessagePack binary value and a small envelope.
@@ -827,6 +846,11 @@ pub enum ResponsePayload {
     },
     MachineCommitted {
         id: String,
+    },
+    ForwardReview {
+        challenge: uuid::Uuid,
+        local: u16,
+        remote: u16,
     },
 }
 

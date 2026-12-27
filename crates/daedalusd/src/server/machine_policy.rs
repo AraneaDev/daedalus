@@ -15,7 +15,6 @@ pub(super) enum Permission {
     #[cfg(any(unix, test))]
     Commit,
     Command,
-    #[cfg_attr(not(test), allow(dead_code))]
     Forward(u16),
 }
 

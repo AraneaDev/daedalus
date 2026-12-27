@@ -2,6 +2,7 @@ mod action_auth;
 mod actions;
 mod connection;
 mod dispatch;
+mod forward;
 mod inbox_reads;
 mod legacy_actions;
 #[cfg(target_os = "linux")]

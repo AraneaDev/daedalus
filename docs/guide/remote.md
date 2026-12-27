@@ -152,6 +152,44 @@ exit. Only the most recent 1 MiB is retained and gaps are reported.
 Use `job interrupt` to stop a job and `job collect --remove` to free the
 record after reading it. See [job options and statuses](../reference/cli.md#run-and-collect-jobs).
 
+## Forward a local port over SSH
+
+Forwarding is off by default. On the destination daemon, configure a distinct
+[owner credential](../machine-commands.md) and append `.forwards.json` to
+the state file path. For example, create `state.json.forwards.json` next
+to `state.json`. On Unix the daemon account must own both the file (mode
+0600) and its directory (0700). On Windows disable inheritance and grant
+only the daemon account access to both. List only the destination TCP ports
+the owner may reach.
+
+```json
+{"enabled":true,"machine":"build-01","ports":[5432]}
+```
+
+File, command and commit permissions are separate from forwarding.
+[Commands](../machine-commands.md) run with the daemon account's access,
+including files outside the granted folders. Keep the owner credential
+private. Use a saved SSH host configured with that credential, for example
+
+```sh
+daedalus-ctl --host build machine-forward --machine build-01 --local 15432 --remote 5432
+```
+
+Check the machine and both endpoints on the controlling terminal. Type
+`build-01` there within 60 seconds to confirm once. Piped input cannot
+approve a forward. The CLI listens on `127.0.0.1:15432` and the target
+connects to `127.0.0.1:5432`. A busy local port causes an error. **Other
+local processes can connect to the forwarded port** while it is open.
+Use a trusted computer and a service that requires authentication.
+
+The CLI reports the endpoints and active connection count. Up to 16 clients
+can connect at once. Each direction can have eight messages in flight. If a reader
+stalls with all eight outstanding for five seconds, only that client
+loses its connection. Press Ctrl+C to stop. Disconnecting or removing the policy,
+disabling it or removing the port closes the listener and active connections.
+The daemon checks permission every half second even while idle. Start a new
+forward and confirm again to reconnect.
+
 ## Transfer and edit files over SSH
 
 Set up a distinct owner credential and [folder grants](../reference/cli.md#machine-files) on the
