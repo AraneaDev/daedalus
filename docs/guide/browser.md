@@ -95,7 +95,11 @@ shows the current daemon session and recent workbench actions.
 Open **Agent inbox** and enter your [personal inbox key](../reference/cli.md#personal-inbox-credentials)
 in **Personal inbox key**. Choose **Share reads** and wait for **Shared reads**.
 Use the same key on your other devices connected to this daemon. Keep the key
-private and enter it only in the trusted loopback workbench.
+private and enter it only in the trusted loopback workbench. Keep that port
+connected to the same daemon throughout the session. **Sign out before changing
+or restarting an SSH tunnel or reusing its port.** The browser checks the daemon
+before each request, but cannot detect a port switch between the check and the
+request.
 
 Opening a completed Board result or a **Done** pane from the inbox, or choosing
 **Mark read**, removes that completion from your other shared inboxes on refresh.
@@ -105,7 +109,7 @@ Select **Independent** to keep a separate read history for this tab. Clear the
 checkbox to return to shared reads. Switching back never uploads independent
 reads. Without a key or on an older daemon, reads stay local to the tab.
 
-If the connection drops, keep the tab open in shared mode. The browser retries
+For a brief interruption on the same trusted link, keep the tab open in shared mode. The browser retries
 pending reads when the same daemon responds. Changing modes cancels pending
 retries. **Sign out**, a page reload or a daemon change clears the key and the
 signed-in tab’s independent history. Sign in again to see saved shared reads.

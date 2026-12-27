@@ -2810,7 +2810,8 @@ body:has(#terminals-view[hidden]) #workbench-footer { display: none; }
 
 #inbox-reads { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 #inbox-key { flex: 1 1 12em; min-width: 0; }
-#inbox-sync-status { color: var(--muted); }
+#inbox-sync-status, #inbox-trust { color: var(--muted); }
+#inbox-trust { flex-basis: 100%; }
 #inbox-preferences { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
 #inbox-alerts:empty { display: none; }
 #inbox-alerts {

@@ -333,9 +333,11 @@ impl Routes {
         {
             Ok(reads) => json_response(StatusCode::OK, json!(reads)),
             Err(ProtoError::Unauthorized(_)) => forbidden(),
-            Err(ProtoError::WorkspaceNotFound(_)) => {
-                error(StatusCode::NOT_FOUND, "not_found", "Workspace unavailable.")
-            }
+            Err(ProtoError::WorkspaceNotFound(_)) => error(
+                StatusCode::NOT_FOUND,
+                "workspace_not_found",
+                "Workspace unavailable.",
+            ),
             Err(ProtoError::InvalidRequest(_)) => invalid_action(),
             Err(_) => error(
                 StatusCode::INTERNAL_SERVER_ERROR,

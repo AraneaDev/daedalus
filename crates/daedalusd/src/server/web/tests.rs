@@ -2833,12 +2833,12 @@ async fn inbox_reads_require_both_web_and_personal_authentication() {
     );
     let mut foreign = list.clone();
     foreign["workspace_id"] = json!(WorkspaceId::new());
+    let response = router.handle(request("launch", &key, foreign)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(
-        router
-            .handle(request("launch", &key, foreign))
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
+        serde_json::from_slice::<Value>(&bytes).unwrap()["error"]["code"],
+        "workspace_not_found"
     );
     write_json_atomic(&policy, &json!({})).unwrap();
     assert_eq!(

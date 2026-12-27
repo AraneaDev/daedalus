@@ -71,10 +71,10 @@ function changeMode(message) {
   sharing = null;
   viewed = personalKey ? privateReads : localReads;
   if (personalKey && !independent.checked) {
-    viewed = new Map();
-    sharing = { connection: captureConnection(), controller: new AbortController(), authenticated: false,
+    sharing = { connection: captureConnection(), epoch: session.daemonEpoch, controller: new AbortController(), authenticated: false,
       pending: new Map(), reads: new Map(), busy: false, again: false };
-    syncReads();
+    viewed = sharing.reads;
+    void syncReads();
   }
   keyField.hidden = byId("inbox-connect").hidden = !!personalKey || !loopback;
   byId("inbox-disconnect").hidden = !personalKey;
@@ -120,10 +120,27 @@ function receiptKeyFor(workspace, receipt) {
 }
 
 function currentSync(sync) {
-  return sync === sharing && sync.connection === captureConnection();
+  return sync === sharing && sync.connection === captureConnection() && sync.epoch === session.daemonEpoch;
 }
 
+// An event poll cannot authorize later requests in a batch. Verify the
+// current daemon immediately before each POST, even when retrying a mark.
+// Separate HTTP requests still require a stable trusted loopback listener.
 async function exchange(sync, workspace_id, mark, signal) {
+  const cursor = session.eventCursor;
+  const after = cursor ? "?epoch=" + cursor.epoch + "&after=" + cursor.sequence : "";
+  const check = await fetch("/api/v2/events" + after, {
+    mode: "same-origin", redirect: "error", cache: "no-store", signal,
+    headers: { Authorization: "Bearer " + session.token },
+  });
+  if (!currentSync(sync) || signal.aborted) return;
+  if ([401, 403].includes(check.status)) return signOut("Local reads only. Reopen the daemon link.");
+  if (!check.ok) throw new Error("Unavailable");
+  const page = await check.json();
+  if (!currentSync(sync) || signal.aborted || !sidebarWorkspaces().has(workspace_id)) return;
+  if (page.cursor?.epoch !== sync.epoch) return signOut("Daemon changed. Sign in again to share reads.");
+  if (!navigator.onLine) throw new Error("Offline");
+
   const body = mark ? { action: "inbox.read.mark", workspace_id, receipt: mark.receipt }
     : { action: "inbox.read.list", workspace_id };
   const response = await fetch("/api/v2/inbox", {
@@ -131,9 +148,18 @@ async function exchange(sync, workspace_id, mark, signal) {
     headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json", "X-Daedalus-Inbox": personalKey },
     body: JSON.stringify(body),
   });
-  if (!currentSync(sync)) return;
+  if (!currentSync(sync) || signal.aborted) return;
   if ([401, 403].includes(response.status)) return signOut("Local reads only. Check your personal inbox key.");
-  if ([404, 405].includes(response.status)) return signOut("Local reads only. Shared reads unavailable on this daemon.");
+  if ([404, 405].includes(response.status)) {
+    const { error } = await response.json().catch(() => ({}));
+    if (!currentSync(sync) || signal.aborted) return;
+    if (error?.code === "workspace_not_found" ||
+        (error?.code === "not_found" && error.message === "Workspace unavailable.")) {
+      if (mark) sync.pending.delete(mark.key);
+      return;
+    }
+    return signOut("Local reads only. Shared reads unavailable on this daemon.");
+  }
   if (mark && response.status === 400) {
     sync.pending.delete(mark.key);
     sync.again = true;
@@ -141,7 +167,7 @@ async function exchange(sync, workspace_id, mark, signal) {
   }
   if (!response.ok) throw new Error("Unavailable");
   const { receipts, revision } = await response.json();
-  if (!currentSync(sync) || !sidebarWorkspaces().has(workspace_id)) return;
+  if (!currentSync(sync) || signal.aborted || !sidebarWorkspaces().has(workspace_id)) return;
   if (!Number.isSafeInteger(revision) || !Array.isArray(receipts)) {
     return signOut("Local reads only. Shared reads unavailable on this daemon.");
   }
@@ -152,53 +178,50 @@ async function exchange(sync, workspace_id, mark, signal) {
   for (const key of keys) sync.reads.set(key, workspace_id);
   if (mark) sync.pending.delete(mark.key);
   sync.authenticated = true;
-  viewed = sync.reads;
 }
 
-async function syncReads(verified = false) {
+async function syncReads(background = false) {
   const sync = sharing;
   if (!sync || membership === null) return;
   if (sync.busy) {
-    if (!verified) sync.again = true;
+    if (!background) sync.again = true;
     return;
   }
   sync.busy = true;
-  const signal = AbortSignal.any([sync.controller.signal, AbortSignal.timeout(6000)]);
+  const batch = new AbortController();
+  const signal = AbortSignal.any([sync.controller.signal, batch.signal, AbortSignal.timeout(6000)]);
+  const disconnect = () => batch.abort();
+  window.addEventListener("offline", disconnect);
   try {
-    // Background event polls already proved the launch credential and epoch.
-    // Recheck before explicit requests, including after a tunnel disconnect.
-    if (!verified) {
-      const cursor = session.eventCursor;
-      const after = cursor ? "?epoch=" + cursor.epoch + "&after=" + cursor.sequence : "";
-      const response = await fetch("/api/v2/events" + after, { mode: "same-origin", redirect: "error", signal,
-        headers: { Authorization: "Bearer " + session.token } });
-      if (!currentSync(sync)) return;
-      if ([401, 403].includes(response.status)) return signOut("Local reads only. Reopen the daemon link.");
-      if (!response.ok) throw new Error("Unavailable");
-      const page = await response.json();
-      if (!currentSync(sync)) return;
-      if (page.cursor?.epoch !== session.daemonEpoch) return signOut("Daemon changed. Sign in again to share reads.");
-    }
+    if (!navigator.onLine) throw new Error("Offline");
     const workspaces = [...sidebarWorkspaces().keys()];
     for (const [key, mark] of sync.pending) if (!sidebarWorkspaces().has(mark.workspace)) sync.pending.delete(key);
     for (const [key, workspace] of sync.reads) if (!sidebarWorkspaces().has(workspace)) sync.reads.delete(key);
     async function worker() {
-      while (currentSync(sync) && workspaces.length) {
+      while (currentSync(sync) && !signal.aborted && workspaces.length) {
         const workspace = workspaces.shift();
-        const marks = [...sync.pending.values()].filter((mark) => mark.workspace === workspace);
+        // Only a successful list authenticates this generation. Queue explicit
+        // reads made while checking access until that first list completes.
+        const marks = sync.authenticated ? [...sync.pending.values()].filter((mark) => mark.workspace === workspace) : [];
         for (const mark of marks.length ? marks : [null]) {
-          if (!currentSync(sync)) return;
+          if (!currentSync(sync) || signal.aborted) return;
           await exchange(sync, workspace, mark, signal);
         }
       }
     }
-    const results = await Promise.allSettled([worker(), worker(), worker()]);
+    await Promise.all([worker(), worker(), worker()]);
     if (!currentSync(sync)) return;
-    if (results.some(({ status }) => status === "rejected")) throw new Error("Unavailable");
+    if (signal.aborted) throw new Error("Unavailable");
+    if (sync.authenticated && sync.pending.size) sync.again = true;
     syncStatus.textContent = sync.authenticated ? "Shared reads" : "Waiting for a workspace";
   } catch {
+    // Retire concurrent preflights too. A failed connection must never
+    // release a key based on a delayed reply from this batch.
+    batch.abort();
+    sync.again = false;
     if (currentSync(sync)) syncStatus.textContent = "Cannot sync reads. Will retry on refresh.";
   } finally {
+    window.removeEventListener("offline", disconnect);
     if (currentSync(sync)) {
       sync.busy = false;
       render();
@@ -242,7 +265,7 @@ function markRead(item) {
     selected = null;
   }
   dismissAlert(item.key);
-  if (sharing?.authenticated && (item.kind === "completion" || Number.isSafeInteger(item.revision))) {
+  if (sharing && (item.kind === "completion" || Number.isSafeInteger(item.revision))) {
     const receipt = item.kind === "completion" ? { kind: "board", task_id: item.task, sequence: item.sequence }
       : { kind: "done", pane_id: item.pane, revision: item.revision };
     sharing.pending.set(item.key, { key: item.key, workspace: item.workspace, receipt });
