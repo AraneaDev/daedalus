@@ -168,7 +168,10 @@ and recent workspace actions with their actors. **Copy diagnostics** copies the 
 
 After a daemon restart, Daedalus opens fresh shells in their saved positions
 and last recorded directories. This applies to recognized default shells in
-active workspaces. A crash can leave a recent directory change unsaved.
+active workspaces. On Linux and macOS, the daemon checks the shell process
+for directory changes. On Windows or if verification fails, it keeps the last
+verified directory, usually the launch directory. Terminal output cannot change
+the directory used for automatic recovery. A crash can leave a recent change unsaved.
 Shell startup files run as usual. Daedalus does not replay terminal input,
 restart previous commands or resume agents automatically. Rules linked to an
 automatically restored shell are disabled. Review them before enabling them again.
@@ -345,7 +348,7 @@ History recording is off by default. Enable it in **Recovery** for each workspac
 want to keep output. Terminal output can contain secrets. Anyone with access to the
 daemon's state files may be able to read it.
 
-The daemon saves recent rendered text about every 15 seconds and on normal shutdown.
+The daemon saves recent rendered text about every 2 seconds and on normal shutdown.
 It keeps up to 256 rows and 16 KiB per terminal, with a 256 KiB limit across workspaces.
 After a crash the latest output or directory change may be missing.
 Saved history is read-only. Opening a shell or agent never sends the saved text to it.

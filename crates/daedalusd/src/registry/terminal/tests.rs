@@ -220,6 +220,60 @@ async fn image_transfer_pastes_only_the_path_and_never_submits() {
 }
 
 #[tokio::test]
+async fn automatic_shell_recovery_ignores_local_osc7_even_without_a_live_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (reg, id, _) = fixture(&root).await;
+    let reported = root.join("reported");
+    let actual = root.join("actual");
+    fs::create_dir(&reported).unwrap();
+    fs::create_dir(&actual).unwrap();
+    let pane = process(
+        &reg,
+        id,
+        &format!(
+            r"cd actual && printf '\033]7;file://{}\007'; exec /bin/cat",
+            reported.display()
+        ),
+    )
+    .await;
+    let handle = reg.get_pane(pane).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.summary().await.unwrap().cwd.as_ref() != Some(&reported) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Exercise automatic recovery without depending on the user's shell startup files.
+    reg.workspaces
+        .write()
+        .await
+        .get_mut(&id)
+        .unwrap()
+        .recovery
+        .panes[0]
+        .auto_shell = true;
+    let expected = if cfg!(any(target_os = "linux", target_os = "macos")) {
+        actual
+    } else {
+        root
+    };
+    reg.refresh_recovery().await;
+    assert_eq!(
+        reg.workspaces.read().await[&id].recovery.panes[0].cwd,
+        expected
+    );
+    handle.monitor_root().unwrap().retire();
+    reg.refresh_recovery().await;
+    assert_eq!(
+        reg.workspaces.read().await[&id].recovery.panes[0].cwd,
+        expected
+    );
+    reg.close_all().await;
+}
+
+#[tokio::test]
 async fn foreign_osc7_is_not_a_local_shell_or_recovery_directory() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

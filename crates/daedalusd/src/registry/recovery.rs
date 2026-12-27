@@ -370,11 +370,9 @@ impl Registry {
             let Some(update) = pane.recovery(record, captured).await else {
                 continue;
             };
-            // Prefer the shell's own directory on Linux. Foreground programs
-            // can emit OSC 7 for a different directory or host.
-            // If the process path cannot be verified, keep the last reliable
-            // directory instead of accepting an unverified terminal report.
-            let cwd = if cfg!(target_os = "linux") && auto_shell {
+            // Any program can emit OSC 7. Only a verified process directory
+            // may replace the saved launch path for an automatic shell.
+            let cwd = if auto_shell {
                 super::terminal::terminal_cwd(pane.clone(), None)
                     .await
                     .ok()

@@ -563,7 +563,7 @@ test("browser split header and workspace rail prefer program reports over inferr
   assert.deepEqual(errors, []);
 });
 
-test("browser Done reads survive an inbox scan under an override and expire on revision or removal", async (t) => {
+test("browser Done reads survive newer overrides and expire on pane removal", async (t) => {
   const { page, second, errors } = await setup(t);
   const pane = second.panes[0];
   const refresh = async () => {
@@ -594,11 +594,30 @@ test("browser Done reads survive an inbox scan under an override and expire on r
   pane.program_status = { state: "done", revision: 5 };
   await refresh();
   assert.match(await row.innerText(), /Done/);
-  assert.deepEqual(await receipts(), []);
   await row.getByRole("button", { name: "Mark read" }).click();
+  pane.program_status = done;
+  await refresh();
+  assert.equal(await row.count(), 0);
+  assert.deepEqual((await receipts()).map(([key]) => JSON.parse(key)[4]), [3, 5]);
   second.panes = [];
   await refresh();
   assert.deepEqual(await receipts(), []);
+  assert.deepEqual(errors, []);
+});
+
+test("browser Done reads keep the last 256 marks per live pane", async (t) => {
+  const { page, first, second, errors } = await setup(t);
+  const mark = (workspace, revision) =>
+    [JSON.stringify([workspace.id, "pane", workspace.panes[0].id, "done", revision]), workspace.id];
+  const saved = [mark(first, 1), ...Array.from({ length: 256 }, (_, i) => mark(second, i + 1))];
+  await page.evaluate((saved) => sessionStorage.setItem("daedalus.inbox.viewed", JSON.stringify(saved)), saved);
+  second.panes[0].program_status = { state: "done", revision: 257 };
+  await page.reload();
+  await open(page);
+  const row = page.locator("#inbox-results article").filter({ hasText: "Venus" });
+  await row.getByRole("button", { name: "Mark read" }).click();
+  const receipts = await page.evaluate(() => JSON.parse(sessionStorage.getItem("daedalus.inbox.viewed")));
+  assert.deepEqual(receipts, [saved[0], ...saved.slice(2), mark(second, 257)]);
   assert.deepEqual(errors, []);
 });
 
@@ -792,6 +811,16 @@ test("inbox_reads_window_mode shares explicit completions and isolates independe
   await count(3);
   await mark("Result 1");
   await count(2);
+  await mark("Done");
+  await count(1);
+  first.panes[0].program_status = { state: "done", revision: 6 };
+  await page.evaluate(() => refreshAll());
+  await count(2);
+  await mark("Done");
+  await count(1);
+  first.panes[0].program_status = { state: "done", revision: 5 };
+  await page.evaluate(() => refreshAll());
+  await count(1);
   await mode.uncheck();
   await count(2);
   assert.equal(published.length, 0);
@@ -805,7 +834,8 @@ test("inbox_reads_window_mode shares explicit completions and isolates independe
   await mode.check();
   hold();
   hold = null;
-  await count(2);
+  await count(1);
+  assert.match(await page.locator("#inbox-results article").innerText(), /Result 2/);
   await mode.uncheck();
   await count(1);
   await mark("Done");

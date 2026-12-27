@@ -298,32 +298,16 @@ pub(super) async fn terminal_cwd(
     cwd: Option<PathBuf>,
 ) -> Result<Option<PathBuf>, ProtoError> {
     // Direct processes and shells without integration may not report OSC 7.
-    #[cfg(target_os = "linux")]
     if cwd.is_none()
         && let Some(root) = handle.monitor_root()
     {
         return tokio::task::spawn_blocking(move || {
-            let pid = root.live_pid()?;
-            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-            let link = format!("/proc/{pid}/cwd");
-            let directory = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(nix::libc::O_PATH | nix::libc::O_DIRECTORY)
-                .open(&link)
-                .ok()?;
-            let held = directory.metadata().ok()?;
-            let path = std::fs::read_link(link).ok()?;
-            // Linux appends " (deleted)" to an unlinked cwd. A real sibling
-            // may have that exact name. Check identity against the pinned cwd.
-            let named = std::fs::metadata(&path).ok()?;
-            (held.dev() == named.dev() && held.ino() == named.ino() && root.is_current())
-                .then_some(path)
+            let path = crate::process::process_directory(root.live_pid()?)?;
+            root.is_current().then_some(path)
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()));
     }
-    #[cfg(not(target_os = "linux"))]
-    drop(handle);
 
     Ok(cwd)
 }

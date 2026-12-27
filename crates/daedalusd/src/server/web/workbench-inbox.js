@@ -237,11 +237,12 @@ function hasRead(key) {
   return viewed.has(key) || Boolean(sharing?.pending.has(key));
 }
 
-// A manual override can hide a report without superseding it. Pane receipts
-// follow the live pane and revision, independently of Board history scans.
+// Clearing a newer report can reveal an older Done revision in the same pane.
+// Keep the last 256 reads per live pane, matching the terminal report limit.
 function pruneReceipts(entries, retainedBoardKeys = null) {
   if (sharing || !viewed.size) return;
   const workspaces = new Map(entries.map((workspace) => [workspace.id, workspace]));
+  const perPane = new Map();
   const before = viewed.size;
   for (const [key, workspace] of viewed) {
     const entry = workspaces.get(workspace);
@@ -251,7 +252,14 @@ function pruneReceipts(entries, retainedBoardKeys = null) {
       viewed.delete(key);
     } else if (target[1] === "pane") {
       const pane = entry.panes.find(({ id }) => id === target[2]);
-      if (!pane || (pane.program_status?.state === "done" && pane.program_status.revision > target[4])) viewed.delete(key);
+      if (!pane) {
+        viewed.delete(key);
+        continue;
+      }
+      if (!perPane.has(pane)) perPane.set(pane, []);
+      const keys = perPane.get(pane);
+      keys.push(key);
+      if (keys.length > 256) viewed.delete(keys.shift());
     } else if (retainedBoardKeys && boards.get(workspace)?.historyLoaded && !retainedBoardKeys.has(key)) {
       viewed.delete(key);
     }
@@ -273,6 +281,7 @@ function markRead(item) {
     return;
   }
   viewed.set(item.key, item.workspace);
+  if (item.kind === "pane") pruneReceipts(inboxWorkspaces());
   saveReceipts();
 }
 
