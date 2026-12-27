@@ -800,7 +800,7 @@ fn split_launch_keeps_owner() {
         cell: (9.5, 19.25),
     };
     assert!(w.app.layout_for(metrics).sidebar.is_some());
-    let launch = w.app.task_shell_size(metrics).unwrap();
+    let launch = w.app.task_shell_size(Some(metrics)).unwrap();
     // Complete the same append, save and selection path as a successful spawn.
     let shell = ws.panes.last().unwrap().id;
     assert!(!task.panes.contains(&shell));
@@ -1642,4 +1642,63 @@ fn peek_addresses_require_a_live_daemon_workspace_and_pane() {
         SessionAction::Task { choice: TaskChoice::CopyAddress(id), .. } if *id == target))
     );
     assert_eq!(w.app.state.focused_pane_id(), original);
+}
+
+#[test]
+fn task_shell_depth_limit_blocks_launch_before_layout() {
+    use daedalus_proto::task_tree::{Axis, MAX_DEPTH, SplitNode, TaskLayout};
+    let (mut w, mut ws, mut tasks) = fixture();
+    let mut last = ws.panes[0].id;
+    let mut tree = SplitNode::Leaf(last);
+    for _ in 0..MAX_DEPTH {
+        let id = PaneId::new();
+        ws.panes.push(PaneSummary {
+            id,
+            ..ws.panes[0].clone()
+        });
+        tree.split_after(last, id, Axis::Horizontal);
+        last = id;
+    }
+    let tab = &mut tasks.tabs[0];
+    let task = tab.id;
+    tree.project(tab);
+    assert!(tree.matches(tab));
+    let deepest = tab.panes[MAX_DEPTH - 1..].to_vec();
+    tasks.revision += 1;
+    w.app.state.set_workspaces(vec![ws.clone()]);
+    w.app
+        .handle_daemon_event(UiEvent::TaskTreesCapability(true));
+    let layout = TaskLayout {
+        tasks,
+        trees: [(task.to_string(), tree)].into_iter().collect(),
+    };
+    w.app.receive_layout(ws.id, 0, None, Ok(layout));
+    w.app.state.switch_task(Some(task));
+    w.app.state.select_session(ws.id, PaneRole::Agent, last);
+    assert!(w.app.state.task_positions().ends_with(&deepest));
+    let metrics = ViewportMetrics {
+        size: (1531, 909).into(),
+        scale_factor: 1.25,
+        cell: (9.5, 19.25),
+    };
+    assert!(w.app.task_shell_size(Some(metrics)).is_err());
+    for zoomed in [false, true] {
+        assert_eq!(w.app.state.zoomed(), zoomed);
+        choose(&mut w, TaskChoice::Shell);
+        assert!(
+            w.app
+                .state
+                .toast
+                .current
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("Flatten")
+        );
+        assert!(!w.commands.try_iter().any(|cmd| matches!(
+            cmd, UiCommand::TerminalTasks { request, .. }
+            if matches!(*request, ActionRequest::TerminalNewShell { .. })
+        )));
+        w.app.state.toggle_zoom();
+    }
 }

@@ -830,6 +830,14 @@ export function createTerminalTasks({
     }, true);
   }
   change("flatten", (_, tab, id, trees) => { delete trees[tab.id]; });
+  function canAppendShell() {
+    // The new split wraps the entire saved tree, including parked panes.
+    function fits(node, depth) {
+      return !node?.split || (depth < 16 &&
+        fits(node.split.first, depth + 1) && fits(node.split.second, depth + 1));
+    }
+    return fits(tree(), 1);
+  }
   function appendTree(root, id) {
     return { split: { axis: "horizontal", ratio: 50, first: root, second: { leaf: id } } };
   }
@@ -877,7 +885,7 @@ export function createTerminalTasks({
 
   return { applyView, placement, projectPane, prepare, forSelection, installSelection, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
     resizeTree,
-    visibleTree, appendTree,
+    visibleTree, appendTree, canAppendShell,
     supportsImage: () => current(view) && view.image,
     supportsCommit: () => current(view) && view.commit,
     supportsChanges: () => current(view) && view.changes,

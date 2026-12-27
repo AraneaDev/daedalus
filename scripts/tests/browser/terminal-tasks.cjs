@@ -906,3 +906,28 @@ test("terminal addresses peek by live identity and ignore stale or disconnected 
   assert(!calls.some(({ request }) => request.action === "terminal.input"));
   assert.deepEqual(errors, []);
 });
+
+test("task shell depth limit blocks launch even when zoomed", async (t) => {
+  const ids = [fixture.pane, ...Array.from({ length: 16 }, () => crypto.randomUUID())];
+  const tab = task(ids);
+  const tree = ids.map((leaf) => ({ leaf })).reduceRight((second, first) =>
+    ({ split: { axis: "horizontal", ratio: 50, first, second } }));
+  const { page, calls, errors } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [tab] };
+      state.trees = { [tab.id]: tree };
+    });
+  await page.locator("#terminal-layout[data-tree] .tree-divider").first().waitFor();
+  await page.getByTestId("terminal-" + ids.at(-1)).click();
+  await active(page, ids.at(-1));
+  for (const zoomed of [false, true]) {
+    if (zoomed) await page.click("#toggle-split");
+    await page.click("#task-shell");
+    await page.click("#start-terminal");
+    await page.locator("#pane-status").filter({ hasText: "Flatten" }).waitFor();
+    assert(!calls.some(({ request }) => request.action === "terminal.new_shell"));
+    await page.keyboard.press("Escape");
+  }
+  assert.deepEqual(errors, []);
+});

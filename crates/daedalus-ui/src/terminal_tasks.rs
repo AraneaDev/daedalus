@@ -1038,12 +1038,12 @@ impl DaedalusApp {
 
     pub(super) fn task_shell_size(
         &self,
-        metrics: super::viewport::ViewportMetrics,
-    ) -> Option<(u16, u16)> {
-        let mut tab = self.state.task()?.clone();
-        if self.state.zoomed() {
-            return None;
-        }
+        metrics: Option<super::viewport::ViewportMetrics>,
+    ) -> Result<(u16, u16), &'static str> {
+        let fallback = || self.terminal_pane_size(self.state.focused_role);
+        let Some(mut tab) = self.state.task().cloned() else {
+            return Ok(fallback());
+        };
         let key = tab.id.to_string();
         let mut trees = self
             .state
@@ -1051,13 +1051,21 @@ impl DaedalusApp {
             .map(|tree| Trees::from([(key.clone(), tree.clone())]));
         let shell = PaneId::new();
         append_pane(&mut tab, shell, &mut trees);
+        // Validate the full save before projecting visible panes, even when zoomed.
+        let root = trees.and_then(|mut trees| trees.remove(&key));
+        if root.as_ref().is_some_and(|tree| !tree.matches(&tab)) {
+            return Err("Split depth limit reached. Flatten task splits before opening a shell.");
+        }
+        let Some(metrics) = metrics.filter(|_| !self.state.zoomed()) else {
+            return Ok(fallback());
+        };
         // Selecting the appended shell reveals the final three unparked members.
         tab.panes = self.state.task_positions_after_append(shell);
-        let root = trees
-            .and_then(|mut trees| trees.remove(&key))
-            .or_else(|| from_flat(&tab))?;
         let (_, input) = self.workbench_geometry(metrics);
-        input.last_task_pane_size(&tab, &root)
+        Ok(root
+            .or_else(|| from_flat(&tab))
+            .and_then(|root| input.last_task_pane_size(&tab, &root))
+            .unwrap_or_else(fallback))
     }
 
     fn request_task_shell(
@@ -1077,10 +1085,13 @@ impl DaedalusApp {
             return;
         }
 
-        let (cols, rows) = self
-            .viewport_metrics()
-            .and_then(|metrics| self.task_shell_size(metrics))
-            .unwrap_or_else(|| self.terminal_pane_size(self.state.focused_role));
+        let (cols, rows) = match self.task_shell_size(self.viewport_metrics()) {
+            Ok(size) => size,
+            Err(message) => {
+                self.show_toast(message, true);
+                return;
+            }
+        };
         self.state.advance_terminal_navigation();
         if !self.task_request(
             ActionRequest::TerminalNewShell {

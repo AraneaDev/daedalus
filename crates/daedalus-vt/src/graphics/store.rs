@@ -118,7 +118,7 @@ impl Store {
         Ok(())
     }
 
-    fn parent(&self, c: Control) -> Option<usize> {
+    pub(super) fn parent(&self, c: Control) -> Option<usize> {
         self.placements.iter().position(|p| {
             p.key == ImageKey::Named(c.parent) && p.control.placement == c.parent_placement
         })

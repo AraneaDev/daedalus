@@ -851,3 +851,39 @@ fn graphics_loading_waits_for_next_frame() {
         assert_eq!(animation(vt).frame_at(200), Some((1, None)));
     });
 }
+
+#[test]
+fn graphics_virtual_chain_prioritizes_ancestors_over_z() {
+    let test = |vt: &mut dyn VtEngine| {
+        vt.feed(b"\x1b_Ga=T,U=1,i=42,p=7,f=24,s=1,v=1,c=1,r=1;/wAA\x1b\\");
+        vt.feed(b"\x1b_Ga=T,i=3,p=5,P=42,Q=7,H=1,z=1,f=24,s=1,v=1;/wAA\x1b\\");
+        vt.feed(b"\x1b_Ga=T,i=4,p=6,P=3,Q=5,H=1,z=0,f=24,s=1,v=1;/wAA\x1b\\");
+        vt.feed(format!("\x1b[38;5;42m{}", format!("{PLACEHOLDER} ").repeat(63)).as_bytes());
+        let pane = PaneId::new();
+        let snapshot = vt.snapshot(pane, 0);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 64);
+        assert_eq!(images.last().unwrap().id, 3);
+        assert!(!images.iter().any(|i| i.id == 4));
+        vt.feed(b"\x1b[1;125H ");
+        let snapshot = vt.snapshot(pane, 1);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 64);
+        assert_eq!((images[62].id, images[63].id), (4, 3));
+
+        // The intermediate image can move offscreen without hiding its visible child.
+        vt.feed(b"\x1b_Ga=p,i=3,p=5,P=42,Q=7,H=-1,z=1\x1b\\");
+        let snapshot = vt.snapshot(pane, 2);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 63);
+        assert_eq!((images[62].id, images[62].col), (4, 0));
+    };
+    let config = VtConfig {
+        cols: 144,
+        rows: 3,
+        scrollback_limit: 0,
+    };
+    #[cfg(feature = "ghostty-vt")]
+    test(&mut ghostty::GhosttyVt::new(config));
+    test(&mut BuiltinVt::new(config));
+}

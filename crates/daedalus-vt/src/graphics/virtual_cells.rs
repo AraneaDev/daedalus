@@ -244,27 +244,56 @@ impl Budget {
     }
 }
 
+// Walk the acyclic placement chain before charging a visible descendant.
+// Offscreen ancestors still provide coordinates, but use no render budget.
+fn admit_chain(
+    index: usize,
+    store: &Store,
+    positions: &[Option<(usize, u16, u16)>],
+    budget: &mut Budget,
+    decisions: &mut [Option<bool>],
+) -> bool {
+    if let Some(admitted) = decisions[index] {
+        return admitted;
+    }
+    let p = &store.placements[index];
+    let parent_ok = p.virtual_parent.is_none()
+        || store.parent(p.control).is_some_and(|parent| {
+            store.placements[parent].control.virtual_placement
+                || admit_chain(parent, store, positions, budget, decisions)
+        });
+    let admitted = parent_ok && (positions[index].is_none() || budget.admit(&p.view));
+    decisions[index] = Some(admitted);
+    admitted
+}
+
 pub(super) fn resolve(rows: &mut [GridRow], store: &Store, alternate: bool) {
     let parts = fragments(rows, store, alternate);
     let now = Instant::now();
     let mut budget = Budget::default();
     let positioned = |rows: &mut [GridRow], budget: &mut Budget, parents: Option<&[Fragment]>| {
-        for p in &store.placements {
-            if p.alternate != alternate
-                || p.control.virtual_placement
-                || p.virtual_parent.is_some() != parents.is_some()
+        let mut positions = [None; MAX_COUNT];
+        let mut decisions = [None; MAX_COUNT];
+        for (i, p) in store.placements.iter().enumerate() {
+            if p.alternate == alternate
+                && !p.control.virtual_placement
+                && p.virtual_parent.is_some() == parents.is_some()
             {
-                continue;
+                positions[i] = p.position(rows, parents.unwrap_or_default(), store).filter(
+                    |&(index, col, _)| {
+                        rows.get(index)
+                            .is_some_and(|row| usize::from(col) < row.cells.len())
+                    },
+                );
             }
-            let Some((index, col, offset)) = p.position(rows, parents.unwrap_or_default(), store)
-            else {
-                continue;
-            };
-            let Some(row) = rows.get_mut(index) else {
-                continue;
-            };
-            if usize::from(col) < row.cells.len() && budget.admit(&p.view) {
-                row.images
+        }
+        // Keep stable paint order independent of the order of budget reservations.
+        for (i, p) in store.placements.iter().enumerate() {
+            if let Some((index, col, offset)) = positions[i]
+                && admit_chain(i, store, &positions, budget, &mut decisions)
+            {
+                rows[index]
+                    .images
                     .push(p.inline(&p.view, now, col, p.cols, p.rows, offset));
             }
         }

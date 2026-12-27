@@ -166,6 +166,9 @@ export function createPaneForm({
           saved.tasks !== terminalTasks.layout() || saved.tab !== terminalTasks.active()?.id)) {
         throw new Error("Terminal tasks changed. Reopen the terminal dialog to review the selection.");
       }
+      if (adjacent && saved.tab && !terminalTasks.canAppendShell()) {
+        throw new Error("Split depth limit reached. Flatten task splits before opening a shell.");
+      }
       const size = adjacent && saved.tab ? features().taskShellSize(terminalSize) : terminalSize();
       const target = { workspace_id: saved.workspace, ...size };
       const fields = { ...target, command };
