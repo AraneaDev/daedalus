@@ -1,4 +1,4 @@
-use crate::client::{ClientError, DaemonClient};
+use crate::client::{ClientError, DaemonClient, Destination};
 use daedalus_proto::{
     ClientMessage, JobKey, JobPage, JobRequest, PaneId, ResponsePayload, WorkspaceId,
 };
@@ -62,7 +62,16 @@ pub(crate) enum JobAction {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct JobId(JobKey);
+pub(crate) struct JobId(JobKey, Destination);
+
+impl JobAction {
+    pub(crate) fn destination(&self) -> Option<Destination> {
+        match self {
+            Self::Run { .. } => None,
+            Self::Wait { id, .. } | Self::Collect { id, .. } | Self::Interrupt { id } => Some(id.1),
+        }
+    }
+}
 
 impl fmt::Display for JobId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -71,7 +80,13 @@ impl fmt::Display for JobId {
             job,
             pane,
         } = self.0;
-        write!(f, "v1.{instance}.{job}.{}", pane.0)
+        write!(
+            f,
+            "v1.{}.{instance}.{job}.{}.{}",
+            self.1.host(),
+            pane.0,
+            self.1.digest()
+        )
     }
 }
 
@@ -83,6 +98,7 @@ impl FromStr for JobId {
         if parts.next() != Some("v1") {
             return Err(invalid);
         }
+        let host = parts.next().ok_or(invalid)?;
         let mut uuid = || {
             parts
                 .next()
@@ -94,10 +110,11 @@ impl FromStr for JobId {
             job: uuid()?,
             pane: PaneId(uuid()?),
         };
+        let destination = Destination::parse(host, parts.next().ok_or(invalid)?).ok_or(invalid)?;
         if parts.next().is_some() {
             return Err(invalid);
         }
-        Ok(Self(key))
+        Ok(Self(key, destination))
     }
 }
 
@@ -161,6 +178,7 @@ async fn dispatch(client: &mut DaemonClient, action: JobAction) -> Result<(), Cl
     let Some(instance) = info.daemon_epoch.filter(|_| info.jobs_supported) else {
         return Err("This daemon does not support jobs on this connection.".into());
     };
+    let destination = client.destination.ok_or("Missing job destination.")?;
     let (id, mode, remove) = match action {
         JobAction::Run {
             workspace,
@@ -187,7 +205,7 @@ async fn dispatch(client: &mut DaemonClient, action: JobAction) -> Result<(), Cl
                 if let Some(Ok(ResponsePayload::JobStarted(key))) = reply
                     && key.instance == instance
                 {
-                    recover(client, JobId(key)).await;
+                    recover(client, JobId(key, destination)).await;
                 } else {
                     let _ = diagnostic("Job start outcome unknown. Verify before retrying.").await;
                 }
@@ -199,7 +217,7 @@ async fn dispatch(client: &mut DaemonClient, action: JobAction) -> Result<(), Cl
             let ResponsePayload::JobStarted(key) = reply else {
                 return Err("Job start unconfirmed. Verify before retrying.".into());
             };
-            let id = JobId(key);
+            let id = JobId(key, destination);
             if key.instance != instance {
                 return Err("Job started on an unexpected daemon instance.".into());
             }
@@ -247,7 +265,7 @@ async fn dispatch(client: &mut DaemonClient, action: JobAction) -> Result<(), Cl
             recover(client, id).await;
             return Err(Exit(130).into());
         }
-        result = follow(client, id.0, mode) => result,
+        result = follow(client, id, mode) => result,
     };
     if result.is_err() {
         recover(client, id).await;
@@ -361,14 +379,13 @@ impl<T: OutputHandle> Output<T> {
     }
 }
 
-async fn follow(client: &mut DaemonClient, key: JobKey, mode: Mode) -> Result<i32, ClientError> {
+async fn follow(client: &mut DaemonClient, id: JobId, mode: Mode) -> Result<i32, ClientError> {
     let mut output = Output::new(io::stdout());
     if matches!(mode, Mode::PrintId) {
-        output
-            .write(format!("{}\n", JobId(key)).into_bytes())
-            .await?;
+        output.write(format!("{id}\n").into_bytes()).await?;
         return Ok(0);
     }
+    let key = id.0;
     const WINDOW: usize = 1 << 20;
     let mut window = Vec::new();
     let mut initial_turn = None;

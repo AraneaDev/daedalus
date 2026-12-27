@@ -29,6 +29,12 @@ struct Cli {
     /// Saved SSH host to use instead of the default socket and auth token.
     #[arg(long, global = true)]
     host: Option<String>,
+    /// Select a saved host by immutable ID for a job or pane attachment.
+    #[arg(long, global = true, conflicts_with = "host")]
+    host_id: Option<Uuid>,
+    /// Check the saved destination and daemon instance before reopening a pane.
+    #[arg(long, global = true)]
+    resume_attachment: Option<String>,
     /// UI config profile used to find the saved host directory.
     #[arg(long, global = true, env = "DAEDALUS_CONFIG")]
     config: Option<PathBuf>,
@@ -673,13 +679,93 @@ fn has_ambient_agent_identity() -> bool {
         .any(|key| std::env::var_os(key).is_some())
 }
 
+fn reconnect_args(
+    profile: &std::path::Path,
+    host: Option<Uuid>,
+    socket: &std::path::Path,
+    server: Option<&str>,
+    owner: bool,
+) -> Option<String> {
+    fn quote(path: &std::path::Path) -> Option<String> {
+        let s = path.to_str().filter(|s| !s.chars().any(char::is_control))?;
+        #[cfg(not(windows))]
+        return Some(shell_words::quote(s).into_owned());
+        #[cfg(windows)]
+        return Some(format!("'{}'", s.replace('\'', "''")));
+    }
+    let mut args = Vec::new();
+    if let Some(id) = host {
+        args.push(format!(
+            "--config {} --host-id {id}",
+            quote(&std::path::absolute(profile).ok()?)?
+        ));
+    } else if server.is_none() {
+        args.push(format!("--socket {}", quote(socket)?));
+    }
+    if let Some(name) = server {
+        args.push(format!("--server {name}"));
+        if owner {
+            args.push("--owner".into());
+        }
+    }
+    Some(args.join(" "))
+}
+
+/// Check the destination before SSH or authentication. An attachment also
+/// needs to check the returned instance in its cancellable terminal session.
+fn verify_destination(
+    command: &Commands,
+    resume: Option<&str>,
+    selected: client::Destination,
+) -> Result<Option<Uuid>, client::ClientError> {
+    let (expected, instance) = match (command, resume) {
+        (Commands::Job { action }, None) => (action.destination(), None),
+        (_, None) => return Ok(None),
+        (
+            Commands::Pane {
+                action:
+                    PaneAction::Attach {
+                        pane_id: commands::pane::Address::Pane(id),
+                        ..
+                    },
+            },
+            Some(pin),
+        ) => {
+            let parts: Vec<_> = pin.split('.').collect();
+            let ["v1", host, instance, pane, digest] = parts.as_slice() else {
+                return Err("invalid attachment ID".into());
+            };
+            if id.0 != pane.parse::<Uuid>()? {
+                return Err("Wrong pane for attachment recovery.".into());
+            }
+            let target = client::Destination::parse(host, digest).ok_or("invalid attachment ID")?;
+            (Some(target), Some(instance.parse()?))
+        }
+        _ => return Err("Attachment recovery requires the original pane UUID.".into()),
+    };
+    if expected.is_some_and(|target| target != selected) {
+        return Err(
+            "Wrong host or changed destination. Select the original host and server.".into(),
+        );
+    }
+    Ok(instance)
+}
+
 async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> {
-    if matches!(
+    let attaching = matches!(
         cli.command,
         Commands::Pane {
             action: PaneAction::Attach { .. }
         }
-    ) {
+    );
+    let tracked = attaching || matches!(cli.command, Commands::Job { .. });
+    if cli.host_id.is_some() && !tracked {
+        return Err("--host-id requires job or pane attach".into());
+    }
+    if cli.resume_attachment.is_some() && !attaching {
+        return Err("--resume-attachment requires pane attach".into());
+    }
+    if attaching {
         commands::pane::check_tty()?;
     }
     if dae {
@@ -770,7 +856,7 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
             return Err("agent --server requires an unscoped shell".into());
         }
         cli.auth_token = None;
-    } else if let Some(name) = &cli.host {
+    } else if cli.host.is_some() || cli.host_id.is_some() {
         if dae || matches!(cli.command, Commands::Service { .. }) {
             return Err("this command does not accept --host".into());
         }
@@ -783,9 +869,20 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
                     .into(),
             );
         }
-        let (endpoint, token) = commands::host::resolve(&profile, name)?;
-        cli.socket = Some(endpoint);
-        cli.auth_token = token;
+    }
+    // Resolve only once, including for named servers. A catalog edit during
+    // connection must never redirect a validated operation by display name.
+    let saved = match (cli.host_id, cli.host.as_deref()) {
+        (Some(id), _) => Some(commands::host::by_id(&profile, id)?),
+        (_, Some(name)) => Some(commands::host::lookup(&profile, name)?),
+        _ => None,
+    };
+    if cli.server.is_none()
+        && let Some(host) = &saved
+    {
+        let endpoint = commands::host::endpoint(host.clone())?;
+        cli.socket = Some(endpoint.endpoint);
+        cli.auth_token = endpoint.token;
     }
     let caller = commands::agent_bus::Caller {
         dae,
@@ -808,11 +905,51 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         return commands::rpc_actions::print_catalog(version);
     }
 
-    let mut client = if let Some(name) = cli.server {
-        commands::server::connect(&name, cli.host.as_deref(), &profile, cli.owner).await?
+    let mut expected_instance = None;
+    let mut destination = None;
+    if tracked {
+        // Keep relative Unix sockets short for connect and recovery. Only
+        // their identity includes the original working directory.
+        let identity_path = if let Some(host) = &saved {
+            PathBuf::from(&host.endpoint)
+        } else if let Some(name) = &cli.server {
+            daedalus_proto::NamedServer::new(name)?.socket_path()
+        } else if cfg!(unix)
+            && !socket
+                .to_str()
+                .is_some_and(|p| p.starts_with("ssh://") || p.starts_with("tcp://"))
+            && socket.is_relative()
+        {
+            std::path::absolute(&socket)?
+        } else {
+            socket.clone()
+        };
+        let selected = client::Destination::new(
+            saved.as_ref(),
+            &identity_path,
+            cli.server.as_deref(),
+            cli.owner,
+        );
+        expected_instance =
+            verify_destination(&cli.command, cli.resume_attachment.as_deref(), selected)?;
+        destination = Some(selected);
+    }
+    let mut client = if let Some(name) = &cli.server {
+        commands::server::connect(name, saved.as_ref(), cli.owner).await?
     } else {
         DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?
     };
+    if tracked {
+        client.destination = destination;
+        client.expected_instance = expected_instance;
+        client.reconnect_args = reconnect_args(
+            &profile,
+            saved.as_ref().map(|h| h.id),
+            &socket,
+            cli.server.as_deref(),
+            cli.owner,
+        );
+    }
 
     match cli.command {
         Commands::Rpc {
@@ -918,6 +1055,39 @@ mod tests {
     use super::*;
     use crate::commands::service::{render_launchd_plist, resolve_daedalusd_binary};
     use std::path::Path;
+
+    #[cfg(unix)]
+    #[test]
+    fn attachment_recovery_keeps_named_server_and_owner() {
+        let host = daedalus_proto::hosts::SavedHost {
+            id: Uuid::new_v4(),
+            name: "Lab".into(),
+            endpoint: "ssh://worker".into(),
+            enabled: true,
+            token_env: Some("DAEDALUS_HOST_TOKEN_LAB".into()),
+        };
+        let profile = Path::new("/tmp/a b's profile.toml");
+        let socket = Path::new(&host.endpoint);
+        let target = |name, owner| client::Destination::new(Some(&host), socket, Some(name), owner);
+        let original = target("blue", true);
+        let pane = Uuid::new_v4();
+        let epoch = Uuid::new_v4();
+        let flags = reconnect_args(profile, Some(host.id), socket, Some("blue"), true).unwrap();
+        let pin = format!("v1.{}.{epoch}.{pane}.{}", host.id, original.digest());
+        let line = format!(
+            "daedalus-ctl {flags} --resume-attachment {pin} pane attach {pane} --read-only"
+        );
+        let cli = Cli::try_parse_from(shell_words::split(&line).unwrap()).unwrap();
+        assert_eq!(cli.config.as_deref(), Some(profile));
+        assert_eq!(cli.host_id, Some(host.id));
+        assert_eq!(cli.server.as_deref(), Some("blue"));
+        assert!(cli.owner);
+        let verify =
+            |selected| verify_destination(&cli.command, cli.resume_attachment.as_deref(), selected);
+        assert_eq!(verify(original).unwrap(), Some(epoch));
+        assert!(verify(target("green", true)).is_err());
+        assert!(verify(target("blue", false)).is_err());
+    }
 
     #[test]
     fn close_linked_group_disallows_cleanup() {

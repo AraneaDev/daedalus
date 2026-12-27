@@ -911,20 +911,38 @@ mod attach {
         viewer.see("once").await;
         relay.abort();
         let stderr = viewer.finish(false).await;
-        assert_eq!(
-            stderr.lines().last().unwrap(),
-            format!(
-                "daedalus-ctl --socket {} pane attach {pane}",
-                shell_words::quote(app.socket.to_str().unwrap())
-            )
-        );
-
+        let line = stderr.lines().last().unwrap();
+        let args = shell_words::split(line).unwrap();
+        assert_eq!(args[0], "daedalus-ctl");
+        assert_eq!(args[1], "--socket");
+        assert_eq!(args[2], app.socket.to_str().unwrap());
+        assert_eq!(args[3], "--resume-attachment");
+        assert_eq!(args[5..], ["pane", "attach", &pane]);
+        let pin = &args[4];
+        let instance = pin.split('.').nth(2).unwrap();
+        let stale = pin.replace(instance, &Uuid::new_v4().to_string());
         assert!(!stderr.contains("--take-size"));
-        app.socket = daemon;
-        let mut reopened = Viewer::start(&app, &pane, &[]);
+        let upstream_path = daemon.clone();
+        let proxy = tokio::spawn(async move {
+            for _ in 0..2 {
+                let mut client = listener.accept().await.unwrap();
+                let mut upstream = IpcStream::connect(&upstream_path).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            }
+        });
+        let rejected = Viewer::start(&app, &pane, &["--resume-attachment", &stale]);
+        assert!(
+            rejected
+                .finish(false)
+                .await
+                .contains("another daemon instance")
+        );
+        let mut reopened = Viewer::start(&app, &pane, &["--resume-attachment", pin]);
         reopened.see("once").await;
         reopened.input.write_all(b"\x1d").unwrap();
         reopened.finish(true).await;
+        proxy.abort();
+        app.socket = daemon;
         assert_eq!(std::fs::read(app.dir.path().join("keys")).unwrap(), b"once");
         app.run(&["pane", "close", &pane]).await;
         let missing = Viewer::start(&app, &pane, &["--read-only"]);

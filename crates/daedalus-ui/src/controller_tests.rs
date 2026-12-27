@@ -156,7 +156,7 @@ fn inspection() -> SetupInspection {
     }
 }
 
-fn workspace(name: &str) -> WorkspaceInfo {
+pub(crate) fn workspace(name: &str) -> WorkspaceInfo {
     let id = WorkspaceId::new();
     let panes = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
         .into_iter()

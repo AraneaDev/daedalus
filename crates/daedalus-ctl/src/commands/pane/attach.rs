@@ -52,10 +52,13 @@ pub(super) async fn execute(
         if let Some(id) = state.pane.get()
             && !err.is::<daedalus_proto::ProtoError>()
             && let Some(args) = &client.reconnect_args
+            && let Some(destination) = client.destination
+            && let Some(instance) = client.expected_instance
         {
             let mode = if read_only { " --read-only" } else { "" };
+            let pin = format!("v1.{}.{instance}.{}.{}", destination.host(), id.0, destination.digest());
             message.push_str(&format!(
-                "\nReconnect with\ndaedalus-ctl {args} pane attach {}{mode}",
+                "\nReconnect with\ndaedalus-ctl {args} --resume-attachment {pin} pane attach {}{mode}",
                 id.0
             ));
         }
@@ -111,6 +114,21 @@ async fn session(
         Ok::<_, ClientError>(())
     };
     let connection = async {
+        let ResponsePayload::Pong(info) =
+            client.request(daedalus_proto::ClientMessage::Ping).await?
+        else {
+            return Err("Daemon did not answer the attachment check.".into());
+        };
+        let instance = info
+            .daemon_epoch
+            .ok_or("This daemon cannot verify attachment identity.")?;
+        if client
+            .expected_instance
+            .is_some_and(|expected| expected != instance)
+        {
+            return Err("This pane belongs to another daemon instance.".into());
+        }
+        client.expected_instance = Some(instance);
         let (pane_id, _) = address.resolve(client).await?;
         state.pane.set(Some(pane_id));
         run(client, pane_id, take_size && !read_only, input, state).await

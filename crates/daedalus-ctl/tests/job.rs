@@ -286,6 +286,17 @@ async fn job_wait_boundaries() {
     let unsupported = run(socket, &launch, 1).await;
     assert!(String::from_utf8_lossy(&unsupported.stderr).contains("does not support jobs"));
     let id = value(socket, &launch).await;
+    assert!(id.starts_with("v1.local."));
+    let stale = id.replace(&key.instance.to_string(), &Uuid::new_v4().to_string());
+    let rejected = run(socket, &["job", "interrupt", &stale], 1).await;
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("another daemon instance"));
+    let rejected = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"))
+        .args(["job", "collect", &id])
+        .env("DAEDALUS_SOCKET", "tcp://127.0.0.1:1")
+        .output()
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("changed destination"));
     let error = run(socket, &["job", "wait", &id, "--regex", "["], 1).await;
     assert!(String::from_utf8_lossy(&error.stderr).contains("regex"));
     run(socket, &["job", "wait", &id, "--text", "bc"], 0).await;
@@ -436,4 +447,82 @@ async fn job_interrupt_stalled_rpc() {
                 .is_none()
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn job_recovery_from_deep_directory_uses_relative_socket() {
+    use daedalusd::{
+        server::DaemonServer,
+        supervisor::{IsolationMode, Supervisor},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("cli.sock");
+    let daemon = DaemonServer::bind_with_supervisor(
+        socket.clone(),
+        dir.path().join("runtime"),
+        Supervisor::with_mode(IsolationMode::PgidFallback),
+    )
+    .await
+    .unwrap();
+    let (stop, done) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(daemon.serve(async {
+        let _ = done.await;
+    }));
+    let ws = value(
+        &socket,
+        &[
+            "workspace",
+            "create",
+            "Depth",
+            "--dir",
+            dir.path().to_str().unwrap(),
+        ],
+    )
+    .await;
+    let deep = dir.path().join("d".repeat(130));
+    std::fs::create_dir(&deep).unwrap();
+    std::os::unix::fs::symlink(&socket, deep.join("rpc.sock")).unwrap();
+    let output = command(
+        Path::new("rpc.sock"),
+        &["job", "run", &ws, "--background", "--", "printf", "hello"],
+    )
+    .current_dir(&deep)
+    .output()
+    .await
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let id = String::from_utf8(output.stdout).unwrap();
+    let collect = ["job", "collect", id.trim()];
+    let wrong = command(Path::new("rpc.sock"), &collect)
+        .current_dir(dir.path())
+        .output()
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("changed destination"));
+    let failed = command(
+        Path::new("rpc.sock"),
+        &["job", "wait", id.trim(), "--text", "missing"],
+    )
+    .current_dir(&deep)
+    .output()
+    .await
+    .unwrap();
+    let error = String::from_utf8(failed.stderr).unwrap();
+    let hint = error
+        .lines()
+        .find(|line| line.starts_with("daedalus-ctl "))
+        .unwrap();
+    let words = shell_words::split(hint).unwrap();
+    assert_eq!(&words[1..3], ["--socket", "rpc.sock"]);
+    let recovered = Command::new(env!("CARGO_BIN_EXE_daedalus-ctl"))
+        .env_remove("DAEDALUS_AUTH_TOKEN")
+        .args(&words[1..])
+        .current_dir(&deep)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(recovered.stdout, b"hello", "{recovered:?}");
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
 }

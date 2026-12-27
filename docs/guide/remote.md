@@ -119,6 +119,39 @@ PNG previews, the daemon reads the file from the workspace on its host and sends
 the client. See [terminal links and image previews](workspaces.md#terminal-links-and-image-previews)
 for details.
 
+## Reopen a terminal or job
+
+Use the saved host for each command. For example, attach to an existing
+pane on `Lab` or run a command there and keep its job ID.
+
+```bash
+daedalus-ctl --host Lab pane attach "$PANE" --read-only
+job=$(daedalus-ctl --host Lab job run "$WORKSPACE" --background -- cargo test)
+daedalus-ctl --host Lab job wait "$job" --timeout-seconds 60
+daedalus-ctl --host Lab job collect "$job" --remove
+```
+
+Press **Ctrl+]** to leave an attachment or **Ctrl+C** to stop following a
+job. Both leave the remote process alone. To reopen a pane, run the attach
+command again. After a disconnect, prefer the printed recovery command.
+It uses the original profile, saved host UUID, named server and owner mode
+when applicable. It never includes a token. Keep the saved token variable
+available or supply your direct socket credential again. For a relative Unix
+socket, run the recovery command in the original directory. If job stderr is
+blocked for 250 ms, the recovery hint may be lost.
+
+A rename does not move an active wait. Use the host’s new name or
+`--host-id UUID` from `daedalus-ctl host list --json` on subsequent job and
+attachment commands. Job IDs and `--resume-attachment` check the saved
+identity and configured destination before connecting, then verify the
+daemon instance. A removed host, reused name, changed destination or
+restarted daemon prevents recovery. Keep SSH host key checks enabled.
+
+A wait timeout leaves the job available. Collect within 15 minutes of
+exit. Only the most recent 1 MiB is retained and gaps are reported.
+Use `job interrupt` to stop a job and `job collect --remove` to free the
+record after reading it. See [job options and statuses](../reference/cli.md#run-and-collect-jobs).
+
 ## Transfer and edit files over SSH
 
 Set up a distinct owner credential and [folder grants](../reference/cli.md#machine-files) on the
