@@ -1,3 +1,4 @@
+import { drawBranch } from "./workbench-terminal-branches.js";
 import { filePngLink, peekTarget, safeTerminalLink } from "./workbench-terminal-links.js";
 import { element } from "./workbench-ui.js";
 
@@ -89,12 +90,13 @@ export function cellRuns(row, cursor, highlights = [], printedLinks = []) {
       if (active) break;
     }
     const key = JSON.stringify([cell.flags, fg, bg, url, imagePath, Boolean(printedLink), isCursor, highlighted, cell.width]);
+    const branch = cell.width === 1 && /^[\uf5d0-\uf60d]$/u.test(cell.text);
     const previous = runs.at(-1);
-    if (previous?.key === key && cell.width === 1) {
+    if (previous?.key === key && cell.width === 1 && !branch && !previous.branch) {
       previous.text += cell.text || " ";
     } else {
       runs.push({
-        key, col, fg, bg, flags, url, imagePath, printedLink, isCursor, highlighted,
+        key, col, fg, bg, flags, branch, url, imagePath, printedLink, isCursor, highlighted,
         background: inverse ? cell.fg : cell.bg, width: cell.width, text: cell.text || " ",
       });
     }
@@ -126,10 +128,11 @@ function runElement(run) {
     part.title = peek ? run.url : run.imagePath || href;
     if (run.printedLink) part.draggable = false;
   }
-  if (run.width > 1) {
+  if (run.width > 1 || run.branch) {
     part.classList.add("fixed-cell");
     part.style.setProperty("--cells", run.width);
   }
+  if (run.branch) drawBranch(part, run);
   if (run.isCursor) part.classList.add("terminal-cursor");
   if (run.highlighted) part.classList.add("terminal-match");
   if (run.highlighted === 2) part.classList.add("terminal-match-active");

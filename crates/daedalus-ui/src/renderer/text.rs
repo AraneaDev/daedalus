@@ -1,4 +1,5 @@
 mod agent_board;
+mod branch;
 mod chrome;
 mod file_preview;
 pub use file_preview::file_preview_rows;
@@ -198,6 +199,7 @@ pub fn measure_cell_size(
 
 struct CachedPaneRows {
     rows: Vec<Buffer>,
+    branches: Vec<Vec<glyphon::CustomGlyph>>,
     scale_factor: f32,
     viewport_width: f32,
     theme: Theme,
@@ -568,6 +570,7 @@ impl TextRenderer {
                 .entry(pane_id)
                 .or_insert_with(|| CachedPaneRows {
                     rows: Vec::new(),
+                    branches: Vec::new(),
                     scale_factor: 0.0,
                     viewport_width: 0.0,
                     theme: *theme,
@@ -588,6 +591,7 @@ impl TextRenderer {
             } else if entry.rows.len() > row_count {
                 entry.rows.truncate(row_count);
             }
+            entry.branches.resize_with(row_count, Vec::new);
             entry.scale_factor = self.scale_factor;
             entry.viewport_width = viewport_width;
             entry.theme = *theme;
@@ -601,35 +605,33 @@ impl TextRenderer {
             // aligned with the adjusted grid used for selection and hit-testing.
             let extra = (self.cell_w - self.cell_w / self.spacing.0) / self.font_size_px;
             let attrs = Attrs::new().family(family).letter_spacing(extra);
+            let mut shape = |index: usize| {
+                entry.branches[index] = shape_terminal_row(
+                    &mut self.font_system,
+                    &mut entry.rows[index],
+                    &visible_rows[index],
+                    metrics,
+                    (viewport_width, self.cell_w, self.cell_h),
+                    &attrs,
+                    theme,
+                );
+            };
             if needs_full_rebuild {
-                for (row_idx, grid_row) in visible_rows.iter().take(row_count).enumerate() {
-                    shape_terminal_row(
-                        &mut self.font_system,
-                        &mut entry.rows[row_idx],
-                        grid_row,
-                        metrics,
-                        viewport_width,
-                        &attrs,
-                        theme,
-                    );
+                for index in 0..row_count {
+                    shape(index);
                 }
             } else if !dirty_indices.is_empty() {
                 let mut seen = HashSet::with_capacity(dirty_indices.len());
-                for row_idx in dirty_indices {
-                    if row_idx < row_count && seen.insert(row_idx) {
-                        shape_terminal_row(
-                            &mut self.font_system,
-                            &mut entry.rows[row_idx],
-                            &visible_rows[row_idx],
-                            metrics,
-                            viewport_width,
-                            &attrs,
-                            theme,
-                        );
+                for index in dirty_indices {
+                    if index < row_count && seen.insert(index) {
+                        shape(index);
                     }
                 }
             }
 
+            // The viewport can move even when the row text stays cached.
+            // Match glyphon’s rounded origin at both edges of each row.
+            branch::align_rows(&mut entry.branches, pane_rect.viewport.y, self.cell_h);
             visible_panes.push(VisiblePaneDraw {
                 pane_id,
                 viewport: pane_rect.viewport,
@@ -663,7 +665,7 @@ impl TextRenderer {
                     scale: 1.0,
                     bounds,
                     default_color: default_fg,
-                    custom_glyphs: &[],
+                    custom_glyphs: &cached.branches[row_idx],
                 });
             }
         }
@@ -723,7 +725,7 @@ impl TextRenderer {
             &self.viewport,
             base_areas,
             &mut self.swash_cache,
-            super::workbench_icons::rasterize,
+            branch::rasterize,
         ) {
             self.recap_drawn = false;
             self.recap_targets.clear();
@@ -1180,10 +1182,10 @@ fn shape_terminal_row(
     buffer: &mut Buffer,
     row: &GridRow,
     metrics: Metrics,
-    viewport_width: f32,
+    (viewport_width, cell_width, cell_height): (f32, f32, f32),
     attrs: &Attrs<'_>,
     theme: &Theme,
-) {
+) -> Vec<glyphon::CustomGlyph> {
     buffer.set_metrics(metrics);
     buffer.set_wrap(Wrap::None);
     buffer.set_size(
@@ -1191,29 +1193,37 @@ fn shape_terminal_row(
         Some(metrics.line_height * 2.0),
     );
 
-    let spans = build_row_spans(row, theme);
+    let mut spans = build_row_spans(row, theme);
     let default_attrs = attrs.clone().color(theme.text_primary.to_glyphon_color());
 
-    if spans.is_empty() {
-        buffer.set_text("", &default_attrs, Shaping::Advanced, None);
-    } else {
-        buffer.set_rich_text(
-            spans.iter().map(|span| {
-                let mut attrs = attrs.clone().color(span.color);
-                if span.bold {
-                    attrs = attrs.weight(Weight::BOLD);
-                }
-                if span.italic {
-                    attrs = attrs.style(Style::Italic);
-                }
-                (span.text.as_str(), attrs)
-            }),
-            &default_attrs,
-            Shaping::Advanced,
-            None,
-        );
+    let mut shape = |buffer: &mut Buffer, spans: &[RowSpan]| {
+        if spans.is_empty() {
+            buffer.set_text("", &default_attrs, Shaping::Advanced, None);
+        } else {
+            buffer.set_rich_text(
+                spans.iter().map(|span| {
+                    let mut attrs = attrs.clone().color(span.color);
+                    if span.bold {
+                        attrs = attrs.weight(Weight::BOLD);
+                    }
+                    if span.italic {
+                        attrs = attrs.style(Style::Italic);
+                    }
+                    (span.text.as_str(), attrs)
+                }),
+                &default_attrs,
+                Shaping::Advanced,
+                None,
+            );
+        }
+        buffer.shape_until_scroll(font_system, false);
+    };
+    shape(buffer, &spans);
+    let branches = branch::fallback(&mut spans, buffer, (cell_width, cell_height));
+    if !branches.is_empty() {
+        shape(buffer, &spans);
     }
-    buffer.shape_until_scroll(font_system, false);
+    branches
 }
 
 #[cfg(test)]
