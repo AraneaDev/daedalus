@@ -107,6 +107,11 @@ daemon explicitly on these installations.
 
 ## Update a local live daemon
 
+For a dedicated [Windows live Runner](../reference/runtime.md#windows-live-runner-upgrades),
+use the supervisor console to select a trusted replacement. The supervisor
+keeps the previous worker if verification fails. This leaves the installed
+version unchanged.
+
 For a [managed live session](../reference/runtime.md#live-runner-upgrades-on-linux-and-macos)
 on macOS, use the supervisor signal described in the runtime guide. This
 requires a session started with a compatible supervisor. Ordinary sessions

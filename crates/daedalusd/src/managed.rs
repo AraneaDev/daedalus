@@ -11,24 +11,33 @@ use daedalusd::{
     supervisor::{LiveCapabilities, Supervisor},
 };
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::fs;
+#[cfg(unix)]
+use std::os::{
+    fd::{AsFd, OwnedFd},
+    unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+};
 use std::{
-    fs, io,
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
-    },
+    io,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
+#[cfg(unix)]
 use tokio::{
     net::UnixStream,
-    process::{Child, Command},
     signal::unix::{SignalKind, signal},
+    time::sleep,
+};
+use tokio::{
+    process::{Child, Command},
     sync::broadcast,
-    time::{sleep, timeout},
+    time::timeout,
 };
 use uuid::Uuid;
+#[cfg(windows)]
+mod windows;
 
 #[derive(Serialize, Deserialize)]
 struct Offer {
@@ -37,7 +46,7 @@ struct Offer {
     parent: u32,
 }
 
-async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> io::Result<T> {
+async fn receive<T: serde::de::DeserializeOwned>(stream: &mut impl live::Bridge) -> io::Result<T> {
     match read_frame(stream).await {
         Ok(Some(value)) => Ok(value),
         Err(daedalus_proto::CodecError::Decode(_)) => Err(io::Error::other(
@@ -51,7 +60,7 @@ async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> io:
 }
 
 async fn receive_batches(
-    stream: &mut UnixStream,
+    stream: &mut impl live::Bridge,
     count: usize,
     batch: usize,
 ) -> io::Result<Vec<(PaneSummary, u32)>> {
@@ -87,6 +96,7 @@ fn staging(socket: &Path) -> PathBuf {
     ))
 }
 
+#[cfg(unix)]
 fn owned_socket(path: &Path) -> io::Result<(u64, u64)> {
     let meta = path.symlink_metadata()?;
     if !meta.file_type().is_socket() || meta.uid() != nix::unistd::Uid::effective().as_raw() {
@@ -99,7 +109,10 @@ struct Generation {
     id: Uuid,
     child: Child,
     relay: tokio::task::JoinHandle<io::Result<()>>,
+    #[cfg(unix)]
     identity: (u64, u64),
+    #[cfg(windows)]
+    path: PathBuf,
 }
 impl Drop for Generation {
     fn drop(&mut self) {
@@ -107,6 +120,13 @@ impl Drop for Generation {
     }
 }
 impl Generation {
+    async fn connect(&self, path: &Path) -> io::Result<IpcStream> {
+        let stream = IpcStream::connect(path).await?;
+        #[cfg(windows)]
+        windows::check_server(&stream, self.child.id())?;
+        Ok(stream)
+    }
+
     async fn stop(&mut self) {
         self.relay.abort();
         let _ = self.child.kill().await;
@@ -144,22 +164,28 @@ fn screen_continues(mut before: GridSnapshot, mut frame: GridSnapshot) -> bool {
 }
 
 impl Keeper {
-    async fn stage(&self, candidate: &Path) -> io::Result<Generation> {
-        let meta = self.binary.metadata()?;
-        if !meta.is_file()
-            || meta.mode() & 0o022 != 0
-            || ![0, nix::unistd::Uid::effective().as_raw()].contains(&meta.uid())
-        {
-            return Err(io::Error::other("Replacement must be a trusted executable"));
-        }
-        let (endpoint, peer) = std::os::unix::net::UnixStream::pair()?;
-        endpoint.set_nonblocking(true)?;
-        let mut endpoint = UnixStream::from_std(endpoint)?;
-        let child = Command::new(&self.binary)
-            .arg("--live-worker")
-            .stdin(Stdio::from(OwnedFd::from(peer)))
-            .kill_on_drop(true)
-            .spawn()?;
+    async fn stage(&self, candidate: &Path, binary: &Path) -> io::Result<Generation> {
+        #[cfg(unix)]
+        let (child, mut endpoint) = {
+            let meta = binary.metadata()?;
+            if !meta.is_file()
+                || meta.mode() & 0o022 != 0
+                || ![0, nix::unistd::Uid::effective().as_raw()].contains(&meta.uid())
+            {
+                return Err(io::Error::other("Replacement must be a trusted executable"));
+            }
+            let (endpoint, peer) = std::os::unix::net::UnixStream::pair()?;
+            endpoint.set_nonblocking(true)?;
+            let endpoint = UnixStream::from_std(endpoint)?;
+            let child = Command::new(binary)
+                .arg("--live-worker")
+                .stdin(Stdio::from(OwnedFd::from(peer)))
+                .kill_on_drop(true)
+                .spawn()?;
+            (child, endpoint)
+        };
+        #[cfg(windows)]
+        let (child, mut endpoint) = windows::spawn_worker(binary)?;
         let offer = Offer {
             limits: LiveCapabilities::probe(),
             count: self.panes.len(),
@@ -194,6 +220,7 @@ impl Keeper {
             return Err(io::Error::other("Incomplete live handoff"));
         }
         let id = Uuid::new_v4();
+        #[cfg(unix)]
         let identity = owned_socket(candidate)?;
         let relay = tokio::spawn(live::serve(
             endpoint,
@@ -206,17 +233,20 @@ impl Keeper {
             id,
             child,
             relay,
+            #[cfg(unix)]
             identity,
+            #[cfg(windows)]
+            path: candidate.to_owned(),
         };
         for (pane, _) in &self.panes {
-            self.probe(candidate, pane).await?;
+            self.probe(candidate, pane, &generation).await?;
         }
         Ok(generation)
     }
-    async fn probe(&self, socket: &Path, pane: &PaneHandle) -> io::Result<()> {
+    async fn probe(&self, socket: &Path, pane: &PaneHandle, worker: &Generation) -> io::Result<()> {
         let before = pane.snapshot().await.map_err(io::Error::other)?;
         if self.token.is_some() {
-            let mut anonymous = IpcStream::connect(socket).await?;
+            let mut anonymous = worker.connect(socket).await?;
             write_frame(
                 &mut anonymous,
                 &Request {
@@ -242,7 +272,7 @@ impl Keeper {
                 ));
             }
         }
-        let mut client = IpcStream::connect(socket).await?;
+        let mut client = worker.connect(socket).await?;
         if let Some(token) = &self.token
             && !matches!(
                 call(
@@ -274,10 +304,11 @@ impl Keeper {
         }
         Ok(())
     }
+    #[cfg(unix)]
     async fn launch(&self, old: Option<&Generation>) -> io::Result<Generation> {
         let path = staging(&self.socket);
         let result = timeout(Duration::from_secs(10), async {
-            let mut next = self.stage(&path).await?;
+            let mut next = self.stage(&path, &self.binary).await?;
             // Serialize publication with the last input enqueue of the old worker.
             let mut active = self.active.write().await;
             if next.child.try_wait()?.is_some() || next.relay.is_finished() {
@@ -308,6 +339,7 @@ impl Keeper {
         }
         result
     }
+    #[cfg(unix)]
     async fn run(&self) -> io::Result<()> {
         let mut reload = signal(SignalKind::user_defined2())?;
         let mut term = signal(SignalKind::terminate())?;
@@ -367,6 +399,7 @@ async fn call(
     }
 }
 
+#[cfg(unix)]
 fn check_directory(socket: &Path) -> io::Result<&Path> {
     let dir = socket
         .parent()
@@ -395,31 +428,38 @@ pub struct Job {
 }
 
 pub async fn start(socket: PathBuf, token: Option<String>, jobs: Vec<Job>) -> io::Result<()> {
-    use std::os::unix::{fs::OpenOptionsExt, net::SocketAddr};
-    SocketAddr::from_pathname(&socket)?;
-    SocketAddr::from_pathname(staging(&socket))?;
     let limits = LiveCapabilities::probe();
     limits.negotiate(limits, jobs.len())?;
-    check_directory(&socket)?;
-    let session_lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(socket.with_added_extension("lock"))?;
-    session_lock.try_lock().map_err(io::Error::other)?;
-    if socket.try_exists()?
-        || socket.is_symlink()
-        || jobs.iter().any(|j| {
-            j.argv.first().is_none_or(|s| s.is_empty())
-                || j.argv.iter().any(|arg| arg.contains('\0'))
-        })
-    {
-        return Err(io::Error::other(
-            "Live Runner needs a command and an unused socket path",
-        ));
-    }
+    #[cfg(unix)]
+    let _lock = {
+        use std::os::unix::{fs::OpenOptionsExt, net::SocketAddr};
+        SocketAddr::from_pathname(&socket)?;
+        SocketAddr::from_pathname(staging(&socket))?;
+
+        check_directory(&socket)?;
+        let session_lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(socket.with_added_extension("lock"))?;
+        session_lock.try_lock().map_err(io::Error::other)?;
+        if socket.try_exists()?
+            || socket.is_symlink()
+            || jobs.iter().any(|j| {
+                j.argv.first().is_none_or(|s| s.is_empty())
+                    || j.argv.iter().any(|arg| arg.contains('\0'))
+            })
+        {
+            return Err(io::Error::other(
+                "Live Runner needs a command and an unused socket path",
+            ));
+        }
+        session_lock
+    };
+    #[cfg(windows)]
+    let listener = windows::bind(&socket, token.as_deref(), &jobs).await?;
     let binary = std::env::current_exe()?;
     let cwd = std::env::current_dir()?;
     let id = WorkspaceId::new();
@@ -475,7 +515,10 @@ pub async fn start(socket: PathBuf, token: Option<String>, jobs: Vec<Job>) -> io
         panes,
         events,
     };
+    #[cfg(unix)]
     let result = keeper.run().await;
+    #[cfg(windows)]
+    let result = windows::run(&keeper, listener).await;
     for (pane, _) in keeper.panes {
         pane.close().await;
     }
@@ -483,12 +526,18 @@ pub async fn start(socket: PathBuf, token: Option<String>, jobs: Vec<Job>) -> io
 }
 
 pub async fn worker() -> io::Result<()> {
-    let inherited = std::io::stdin().as_fd().try_clone_to_owned()?;
-    let socket = std::os::unix::net::UnixStream::from(inherited);
-    socket.set_nonblocking(true)?;
-    let mut stream = UnixStream::from_std(socket)?;
+    #[cfg(unix)]
+    let mut stream = {
+        let inherited = std::io::stdin().as_fd().try_clone_to_owned()?;
+        let socket = std::os::unix::net::UnixStream::from(inherited);
+        socket.set_nonblocking(true)?;
+        UnixStream::from_std(socket)?
+    };
+    #[cfg(windows)]
+    let mut stream = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
     let offer: Offer = receive(&mut stream).await?;
     let parent = offer.parent;
+    #[cfg(unix)]
     if nix::unistd::getppid().as_raw() as u32 != parent {
         return Err(io::Error::other("Invalid live handoff"));
     }
@@ -499,6 +548,9 @@ pub async fn worker() -> io::Result<()> {
     let batch = limits.negotiate(offer.limits, offer.count)?;
     let init: Init = receive(&mut stream).await?;
     let panes = receive_batches(&mut stream, offer.count, batch).await?;
+    #[cfg(windows)]
+    let runtime = windows::runtime(&init, parent)?;
+    #[cfg(unix)]
     let runtime = check_directory(&init.socket)?.to_owned();
     let server = DaemonServer::bind_with_auth(
         init.socket,
@@ -516,13 +568,16 @@ pub async fn worker() -> io::Result<()> {
     for pane in live::attach(stream, panes, tx) {
         server.attach_runner(init.cwd.clone(), pane).await?;
     }
+    #[cfg(windows)]
+    return server.serve_runner(&mut rx).await;
+    #[cfg(unix)]
     tokio::select! {
         result=server.serve_runner(&mut rx)=>result,
         _=async {while nix::unistd::getppid().as_raw() as u32==parent {sleep(Duration::from_secs(1)).await;}}=>Ok(()),
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
