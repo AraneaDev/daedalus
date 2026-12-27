@@ -1,0 +1,27 @@
+Linux accessibility adapter • temporary zbus 5.19.0 backport
+
+Origin: https://crates.io/crates/zbus/5.19.0 (MIT, see LICENSE).
+The original archive checksum is recorded in upstream.lock. Only the library
+sources, license and README are included. The normalized manifest omits
+standalone tests, examples, benches and dev dependencies. README.md was
+renamed README.txt and the library documentation include was adjusted.
+
+AccessKit Unix and AT-SPI require the 5.x API. Daedalus itself uses 6.9+.
+For RUSTSEC-2026-0724, decode unknown nonzero field codes as extensions,
+consume the complete variant, and retain known flag bits. Reserved field
+code zero and mistyped known fields are still errors. This is a local fix
+for the 5.x parser, not a release of zbus.
+See https://github.com/z-galaxy/zbus/issues/2264
+and https://github.com/z-galaxy/zbus/pull/2251.
+
+Run cargo test --locked -p daedalus-ui --test accessibility_bus on Linux.
+Run python3 scripts/check_audit.py for the project audit and the additional
+check of the unmodified upstream release for new advisories.
+
+Remove the patch, this directory, the supplemental audit and its unit test,
+and the accessibility_bus test dependency and test when the adapter permits
+a patched release. Update the lockfile. Confirm with cargo tree and run
+the full desktop accessibility and audit checks before removing this copy.
+
+Full removal checklist: docs/reference/development.md
+Section: Retiring the Linux screen reader backport

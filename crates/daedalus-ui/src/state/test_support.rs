@@ -16,6 +16,7 @@ pub(crate) fn make_row(row_index: u16, abs_row: u64, text: &str) -> GridRow {
             .chars()
             .map(|ch| Cell {
                 text: ch.to_string(),
+                underline: Default::default(),
                 fg: Color::Default,
                 bg: Color::Default,
                 flags: CellFlags::empty(),

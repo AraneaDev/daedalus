@@ -29,6 +29,9 @@ bitflags! {
 pub struct Cell {
     pub text: String,
     pub fg: Color,
+    /// Terminal-local placement selector, consumed before serialization.
+    #[serde(skip)]
+    pub underline: Color,
     pub bg: Color,
     pub flags: CellFlags,
     pub width: u8,
@@ -44,6 +47,7 @@ impl Serialize for Cell {
         let Cell {
             text,
             fg,
+            underline: _,
             bg,
             flags,
             width,
@@ -68,6 +72,7 @@ impl Default for Cell {
         Self {
             text: " ".to_string(),
             fg: Color::Default,
+            underline: Color::Default,
             bg: Color::Default,
             flags: CellFlags::empty(),
             width: 1,
@@ -99,6 +104,9 @@ pub struct ImageFrame {
 pub struct ImageAnimation {
     pub frames: Vec<ImageFrame>,
     pub playing: bool,
+    /// Play forward once, holding the last frame until more data arrives.
+    #[serde(default)]
+    pub loading: bool,
     /// Zero repeats indefinitely.
     pub loops: u32,
     pub current: u32,
@@ -114,6 +122,17 @@ impl ImageAnimation {
     pub fn frame_at(&self, elapsed_ms: u64) -> Option<(usize, Option<u64>)> {
         let current = self.current as usize;
         self.frames.get(current)?;
+        if self.playing && self.loading {
+            let last = self.frames.len() - 1;
+            let mut boundary = 0;
+            for (index, frame) in self.frames.iter().enumerate().take(last).skip(current) {
+                boundary += u64::from(frame.duration_ms);
+                if elapsed_ms < boundary {
+                    return Some((index, Some(boundary)));
+                }
+            }
+            return Some((last, None));
+        }
         let period: u64 = self.frames.iter().map(|f| u64::from(f.duration_ms)).sum();
         if !self.playing || period == 0 {
             return Some((current, None));

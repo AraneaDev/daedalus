@@ -242,6 +242,7 @@ mod tests {
     struct Fixture {
         placement: InlineImage,
         animation: ImageAnimation,
+        loading_samples: Vec<(u64, usize, Option<u64>)>,
         samples: Vec<(u64, usize, Option<u64>)>,
     }
 
@@ -377,11 +378,60 @@ mod tests {
     }
 
     #[test]
+    fn graphics_loading_hidden_reconnect_and_late_frame() {
+        let Fixture {
+            mut placement,
+            mut animation,
+            loading_samples,
+            ..
+        } = fixture();
+        animation.loading = true;
+        animation.loops = 0;
+        for frame in &mut animation.frames {
+            frame.duration_ms = 100;
+        }
+        let mut pane = pane();
+        let mut images = Images::default();
+        for (elapsed, index, next) in loading_samples.into_iter().chain([(200, 2, None)]) {
+            if index == 2 {
+                update(&mut pane, Vec::new());
+                assert!(pane.image_start(placement.id, animation.revision).is_none());
+                animation.revision += 1;
+                animation.elapsed_ms = elapsed;
+                // Red and blue, distinct from both preceding frames.
+                animation.frames.push(daedalus_proto::ImageFrame {
+                    png: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQv8BD/kD/YURmXYAAAAASUVORK5CYII=".into(),
+                    duration_ms: 100,
+                });
+            }
+            placement.animation = Some(animation.clone());
+            update(&mut pane, vec![placement.clone()]);
+            let (start, seed) = pane.image_start(placement.id, animation.revision).unwrap();
+            let at = |ms| start + Duration::from_millis(ms - seed);
+            let mut quads = Vec::new();
+            images.begin();
+            Frame {
+                images: &mut images,
+                now: at(elapsed),
+                cell: CELL,
+            }
+            .draw(&mut quads, &pane, pane.visible_rows(), VIEW, |_| {});
+            images.finish(&mut quads);
+            assert_eq!(images.deadline, next.map(at));
+            assert_eq!(images.cache[0].0, animation.frames[index].png);
+            images.begin();
+            images.finish(&mut quads);
+            assert!(images.deadline.is_none() && images.cache.is_empty());
+        }
+    }
+
+    #[test]
     fn graphics_animation_lifetime() {
         let Fixture {
             mut placement,
             mut animation,
             samples,
+            ..
         } = fixture();
         let mut pane = pane();
         placement.animation = Some(animation.clone());

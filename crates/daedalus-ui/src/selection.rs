@@ -425,6 +425,7 @@ mod tests {
             .chars()
             .map(|ch| Cell {
                 text: ch.to_string(),
+                underline: Default::default(),
                 fg: Color::Default,
                 bg: Color::Default,
                 flags: CellFlags::empty(),

@@ -112,6 +112,42 @@ impl WorkspaceLayout {
     }
 }
 
+impl LayoutInput {
+    /// Measure the new Agent shell with the same canvas, gutters and footer as the live view.
+    pub fn last_task_pane_size(
+        &self,
+        tab: &daedalus_proto::actions_v2::TerminalTask,
+        root: &SplitNode,
+    ) -> Option<(u16, u16)> {
+        let metrics = LayoutMetrics::for_scale(self.scale_factor);
+        let bounds = resolve_workbench_canvas(self, &metrics).bounds;
+        let mut regions = Vec::new();
+        Placement {
+            task: tab.id,
+            visible: &tab.panes,
+            regions: &mut regions,
+            handles: &mut Vec::new(),
+            preview: None,
+            reach: 0.,
+            enabled: false,
+            root_only: false,
+        }
+        .visit(root, bounds, SplitPath::default());
+        let position = [PaneRole::Agent, PaneRole::Service, PaneRole::Runner]
+            .get(regions.len().checked_sub(1)?)?;
+        let mut pane = build_pane_rect(
+            *position,
+            regions.pop()?,
+            &metrics,
+            self,
+            PaneRole::Agent,
+            false,
+        );
+        pane.reserve_terminal_footer(self.scale_factor, (self.cell_w, self.cell_h));
+        Some((pane.cols, pane.rows))
+    }
+}
+
 struct Placement<'a> {
     task: uuid::Uuid,
     visible: &'a [daedalus_proto::PaneId],

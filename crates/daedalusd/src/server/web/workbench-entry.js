@@ -29,7 +29,7 @@ import * as clipboard from "./workbench-client-local.js";
 import * as settings from "./workbench-settings.js";
 import * as setup from "./workbench-setup.js";
 import { askWorkspace } from "./workbench-recent-projects.js";
-import { startSplitLayout } from "./workbench-split-layout.js";
+import { startSplitLayout, taskShellSize } from "./workbench-split-layout.js";
 import { startWidgetResults } from "./workbench-widget-results.js";
 import { execute, paneSummary, scheduleResize, session, setTheme, startWorkbench } from "./workbench.js";
 
@@ -62,5 +62,5 @@ teams.startAgentTeam(attention.forgetRequest);
 team.startTeamColumn(operations, drawer, addTerminal);
 operations.startAgentOperations(plans, conversation, attention.focusAttention);
 clipboard.startLocalClient();
-startWorkbench({ jumpAgent, openInbox, board: { captureBoardVisit, leaveAgentBoard, teamCommands: teams.teamCommands }, clipboard, coordination, settings,
+startWorkbench({ jumpAgent, openInbox, taskShellSize, board: { captureBoardVisit, leaveAgentBoard, teamCommands: teams.teamCommands }, clipboard, coordination, settings,
   setup: { ...setup, askWorkspace } });

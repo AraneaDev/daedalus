@@ -180,6 +180,7 @@ mod tests {
                 Cell {
                     text: "界".into(),
                     width: 2,
+                    underline: Default::default(),
                     fg: Color::Indexed(3),
                     bg: Color::Rgb(1, 2, 3),
                     flags: CellFlags::BOLD,

@@ -33,6 +33,13 @@ pub(super) struct Placement {
     pub cols: u16,
     pub rows: u16,
     pub alternate: bool,
+    pub virtual_parent: Option<(u32, u32, i64, i64)>,
+}
+
+impl Placement {
+    pub fn follows_cells(&self) -> bool {
+        self.control.virtual_placement || self.virtual_parent.is_some()
+    }
 }
 
 fn decode(c: Control, data: &[u8]) -> Result<Vec<u8>> {
@@ -111,7 +118,7 @@ impl Store {
         Ok(())
     }
 
-    fn parent(&self, c: Control) -> Option<usize> {
+    pub(super) fn parent(&self, c: Control) -> Option<usize> {
         self.placements.iter().position(|p| {
             p.key == ImageKey::Named(c.parent) && p.control.placement == c.parent_placement
         })
@@ -119,7 +126,9 @@ impl Store {
 
     pub fn evict_before(&mut self, oldest: u64, alternate: bool) -> bool {
         let expired = |p: &Placement| {
-            p.alternate == alternate && p.top.saturating_add(u64::from(p.rows)) <= oldest
+            !p.follows_cells()
+                && p.alternate == alternate
+                && p.top.saturating_add(u64::from(p.rows)) <= oldest
         };
         if !self.placements.iter().any(expired) {
             return false;
@@ -168,6 +177,9 @@ impl Store {
     }
 
     fn resolve(&mut self) -> Result<()> {
+        // Default placement IDs can repeat. Resolve the first match in the
+        // same stable layer order used by eviction and rendering.
+        self.placements.sort_by_key(|p| p.control.z);
         // Recompute absolute coordinates when a named parent is moved.
         // Following more edges than there are nodes implies a cycle.
         for index in 0..self.placements.len() {
@@ -188,15 +200,20 @@ impl Store {
                 dy += i64::from(c.vertical);
             }
             let root = &self.placements[cursor];
-            let top = root.top.checked_add_signed(dy).ok_or(INVALID)?;
-            let col = u16::try_from(i64::from(root.col) + dx).map_err(|_| INVALID)?;
             if self.placements[index].alternate != root.alternate {
                 return Err(INVALID);
             }
+            if root.control.virtual_placement && cursor != index {
+                self.placements[index].virtual_parent =
+                    Some((root.control.id, root.control.placement, dx, dy));
+                continue;
+            }
+            let top = root.top.checked_add_signed(dy).ok_or(INVALID)?;
+            let col = u16::try_from(i64::from(root.col) + dx).map_err(|_| INVALID)?;
+            self.placements[index].virtual_parent = None;
             self.placements[index].top = top;
             self.placements[index].col = col;
         }
-        self.placements.sort_by_key(|p| p.control.z);
         Ok(())
     }
 
@@ -217,11 +234,14 @@ impl Store {
                     return Err(INVALID);
                 }
                 self.placements.retain(|p| {
-                    !all && (p.key != key || c.placement != 0 && p.control.placement != c.placement)
+                    (all && p.control.virtual_placement)
+                        || !all
+                            && (p.key != key
+                                || c.placement != 0 && p.control.placement != c.placement)
                 });
                 if c.delete.is_ascii_uppercase() {
                     self.images.retain(|&id, _| {
-                        !all && (id != key || self.placements.iter().any(|p| p.key == id))
+                        (!all && id != key) || self.placements.iter().any(|p| p.key == id)
                     });
                 }
                 self.prune();
@@ -294,10 +314,11 @@ impl Store {
             col: vt.cursor().col,
             cols,
             rows,
+            virtual_parent: None,
             alternate: vt.terminal_modes().alternate_screen,
         });
         self.resolve()?;
-        Ok((!c.still && c.parent == 0).then_some((cols, rows)))
+        Ok((!c.still && !c.virtual_placement && c.parent == 0).then_some((cols, rows)))
     }
 }
 
@@ -326,6 +347,7 @@ fn repeated_placements_charge_full_encoded_and_decoded_sizes() {
         col: 0,
         cols: 1,
         rows: 1,
+        virtual_parent: None,
         alternate: false,
     };
     let mut store = Store {
@@ -339,4 +361,54 @@ fn repeated_placements_charge_full_encoded_and_decoded_sizes() {
     assert!(store.check_limits().is_ok());
     store.placements.push(p);
     assert_eq!(store.check_limits(), Err(TOO_BIG));
+}
+
+#[test]
+fn graphics_virtual_output_respects_bytes_and_pixels() {
+    use daedalus_proto::{Cell, Color, GridRow};
+    let control = Control {
+        id: 1,
+        virtual_placement: true,
+        width: 1024,
+        height: 1024,
+        format: 32,
+        ..Control::default()
+    };
+    let mut image = pixels::normalize(control, &vec![0; 1024 * 1024 * 4]).unwrap();
+    let mut store = Store::default();
+    let render = |store: &Store| {
+        let mut row = GridRow {
+            abs_row: 0,
+            row_index: 0,
+            cells: vec![
+                Cell {
+                    text: "\u{10eeee}\u{305}\u{305}".into(),
+                    fg: Color::Indexed(1),
+                    ..Cell::default()
+                };
+                8
+            ],
+            images: vec![],
+            links: vec![],
+            wraps: false,
+            wrap_column: None,
+        };
+        super::virtual_cells::resolve(std::slice::from_mut(&mut row), store, false);
+        row.images.len()
+    };
+    store.placements.push(Placement {
+        key: ImageKey::Named(1),
+        control,
+        view: Arc::new(image.clone()),
+        top: 0,
+        col: 0,
+        cols: 1,
+        rows: 1,
+        alternate: false,
+        virtual_parent: None,
+    });
+    assert_eq!(render(&store), 4);
+    image.png = "x".repeat(MAX_BYTES / 3);
+    store.placements[0].view = Arc::new(image);
+    assert_eq!(render(&store), 2);
 }

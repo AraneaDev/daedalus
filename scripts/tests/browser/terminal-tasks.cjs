@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { fixture, poll, secondPane, spawnedPane, replacementPane, installerPane, start, userWorkspace } = require("./fixture.cjs");
+const { fixture, poll, row, secondPane, spawnedPane, replacementPane, installerPane, start, userWorkspace } = require("./fixture.cjs");
 
 const task = (panes) => ({ id: crypto.randomUUID(), name: "Review", panes, vertical: false, ratio: 50 });
 const empty = () => ({ revision: 1, tabs: [], names: {}, parked: [] });
@@ -89,13 +89,95 @@ test("terminal tasks preserve independent focus and zoom across viewers", async 
   assert.deepEqual(errors, []);
 });
 
+async function assertShellFits(page, calls) {
+  await active(page, spawnedPane);
+  const { request } = calls.find(({ request }) => request.action === "terminal.new_shell");
+  const measured = await page.locator("#terminal-viewport").evaluate((surface) => {
+    const css = getComputedStyle(surface);
+    const cell = document.getElementById("terminal-measure").getBoundingClientRect();
+    return [
+      Math.floor((surface.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)) / cell.width),
+      Math.floor((surface.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / cell.height),
+    ];
+  });
+  assert.deepEqual([request.cols, request.rows], measured);
+}
+
+test("split_launch_keeps_owner sizes a new shell for the joined nested task", async (t) => {
+  const { page, calls, ids, errors, state } = await nestedTask(t, 63);
+  await page.getByTestId("terminal-" + ids[1]).click();
+  await active(page, ids[1]);
+  await page.click("#task-shell");
+  await page.click("#start-terminal");
+  await page.locator('[data-task-count="4"]').waitFor();
+  await assertShellFits(page, calls);
+  const launcher = calls.find(({ request }) => request.action === "terminal.new_shell").session_id;
+  state.owner = launcher;
+  for (const reopen of [false, true]) {
+    const viewer = await page.context().browser().newPage({ viewport: { width: 1880, height: 1100 } });
+    viewer.setDefaultTimeout(5000);
+    await viewer.goto(page.url() + "#" + "b".repeat(32));
+    await viewer.getByTestId("terminal-" + spawnedPane).click();
+    await active(viewer, spawnedPane);
+    await viewer.waitForFunction((owner) => terminal.owner === owner, launcher);
+    await viewer.evaluate(() => resizeOwnedTerminal());
+    assert.equal(state.owner, launcher);
+    assert(!calls.some(({ request, session_id }) => session_id !== launcher &&
+      ["terminal.take_resize_ownership", "terminal.resize"].includes(request.action)));
+    if (reopen) {
+      await viewer.click("#take-size");
+      await poll(() => calls.some(({ request, session_id }) => session_id !== launcher &&
+        request.action === "terminal.resize" && request.pane_id === spawnedPane));
+      assert.notEqual(state.owner, launcher);
+    }
+    await viewer.close();
+  }
+  assert.deepEqual(errors, []);
+});
+
+for (const zoom of [false, true]) {
+  test("task shell launched from an image preview fits its " + (zoom ? "zoomed pane" : "unequal split"), async (t) => {
+    const tab = { ...task([fixture.pane, secondPane]), ratio: 37 };
+    const { page, calls, errors } = await start(t, userWorkspace, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [tab] };
+      state.copyRows = [row("reports/plot.png", 0, 12)];
+    });
+    await page.locator('[data-task-count="2"]').waitFor();
+    if (zoom) await page.click("#toggle-split");
+    await page.locator('#screen a[data-preview-image="reports/plot.png"]').first().press("Enter");
+    await page.locator("#image-peek").waitFor();
+    let previewRestored;
+    await page.route("**/api/v2/actions/terminal.new_shell", async (route) => {
+      previewRestored = await page.locator("#image-peek").isVisible();
+      await route.continue();
+    });
+    await page.click("#task-shell");
+    await page.click("#start-terminal");
+    await page.locator("#image-peek").waitFor({ state: "hidden" });
+    assert.equal(previewRestored, true);
+    await assertShellFits(page, calls);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test("adjacent shells fit the last track of an unequal vertical task", async (t) => {
+  const tab = { ...task([fixture.pane, secondPane]), vertical: true, ratio: 38 };
+  const { page, calls, errors } = await launch(t, { ...empty(), tabs: [tab] });
+  await page.click("#task-shell");
+  await page.click("#start-terminal");
+  await page.locator('[data-task-count="3"]').waitFor();
+  await assertShellFits(page, calls);
+  assert.deepEqual(errors, []);
+});
+
 for (const cwd of [null, "/tmp/test workspace "]) {
   test(cwd ? "adjacent shells honor absolute paths on the host" : "adjacent shells inherit a sibling or use the chosen directory", async (t) => {
     const { page, state, calls, errors } = await launch(t, { ...empty(), tabs: [task([fixture.pane])] });
     await page.click("#task-shell");
     if (cwd) await page.fill("#pane-cwd", cwd);
     await page.click("#start-terminal");
-    await active(page, spawnedPane);
+    await assertShellFits(page, calls);
     assert.deepEqual(state.tasks.tabs[0].panes, [fixture.pane, spawnedPane]);
     const { request } = calls.find(({ request }) => request.action === "terminal.new_shell");
     assert.equal(request.sibling, fixture.pane);
@@ -822,5 +904,30 @@ test("terminal addresses peek by live identity and ignore stale or disconnected 
   await page.click("#task-copy-address");
   assert.equal(await page.evaluate(() => window.copied), address);
   assert(!calls.some(({ request }) => request.action === "terminal.input"));
+  assert.deepEqual(errors, []);
+});
+
+test("task shell depth limit blocks launch even when zoomed", async (t) => {
+  const ids = [fixture.pane, ...Array.from({ length: 16 }, () => crypto.randomUUID())];
+  const tab = task(ids);
+  const tree = ids.map((leaf) => ({ leaf })).reduceRight((second, first) =>
+    ({ split: { axis: "horizontal", ratio: 50, first, second } }));
+  const { page, calls, errors } = await start(t,
+    { ...userWorkspace, panes: ids.map((id) => ({ ...userWorkspace.panes[0], id })) }, async (page, state) => {
+      await page.setViewportSize({ width: 1400, height: 900 });
+      state.tasks = { ...empty(), tabs: [tab] };
+      state.trees = { [tab.id]: tree };
+    });
+  await page.locator("#terminal-layout[data-tree] .tree-divider").first().waitFor();
+  await page.getByTestId("terminal-" + ids.at(-1)).click();
+  await active(page, ids.at(-1));
+  for (const zoomed of [false, true]) {
+    if (zoomed) await page.click("#toggle-split");
+    await page.click("#task-shell");
+    await page.click("#start-terminal");
+    await page.locator("#pane-status").filter({ hasText: "Flatten" }).waitFor();
+    assert(!calls.some(({ request }) => request.action === "terminal.new_shell"));
+    await page.keyboard.press("Escape");
+  }
   assert.deepEqual(errors, []);
 });

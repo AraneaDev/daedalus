@@ -201,3 +201,48 @@ jobs. If a job fails, rerun the failed jobs. To recover the same draft in a new 
 **Release Please** workflow on `master` and enter the existing version tag in `draft_tag`.
 
 See [runtime behavior](runtime.md) for transport, persistence, and cache behavior.
+
+## Retiring the Linux screen reader backport
+
+The Linux desktop uses two D-Bus clients. Desktop preferences use zbus 6.9 or later. Screen readers
+reach the desktop through AccessKit and AT-SPI. The current adapter still requires zbus 5.19.0. The
+workspace patch in `Cargo.toml` selects a temporary MIT-licensed copy in `vendor/zbus` that accepts
+unknown D-Bus header extensions while preserving validation of known fields. See
+[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) and
+`vendor/zbus/BACKPORT.txt` for the upstream checksum and local changes.
+
+**When to remove it.** Check
+[AccessKit’s migration](https://github.com/AccessKit/accesskit/issues/881),
+[AT-SPI’s migration](https://github.com/odilia-app/atspi/pull/391) and the
+[zbus 5 backport request](https://github.com/z-galaxy/zbus/issues/2264).
+An AccessKit release alone is insufficient. Remove the local copy once the complete
+Linux dependency tree resolves to official patched versions. This can be zbus 6.9+
+or a future 5.x release explicitly listed as fixed by RustSec.
+
+1. On a working branch, record the current Linux dependency tree with the commands below.
+   Update `accesskit` and `accesskit_winit` in `crates/daedalus-ui/Cargo.toml` as needed.
+   Keep the desktop preferences dependency on a patched release.
+2. Remove the root `[patch.crates-io]` entry for zbus and the `vendor/zbus` workspace
+   exclusion. Remove the Linux-only `accessibility_bus` development dependency and
+   `crates/daedalus-ui/tests/accessibility_bus.rs`. That test dependency would otherwise
+   keep zbus 5 in the lockfile. Regenerate the affected entries with
+   `cargo update -p accesskit_winit` and review `Cargo.lock`.
+3. Repeat the tree checks. Confirm the adapter is still present, every zbus entry has
+   a patched registry release, and no local copy is selected. If an affected version
+   remains, keep the backport and wait for the remaining upstream dependency.
+4. Delete `vendor/zbus`. Remove only the supplemental upstream archive check
+   (`audit_accessibility_source`, `matches_backport` and their call and imports) from
+   `scripts/check_audit.py` and its matching test in `scripts/test_quality.py`.
+   Keep the project audit and its failure policy. Retire reviewed transitive warnings
+   only for packages that have actually left the lockfile.
+5. On Linux, run the checks below. Confirm both desktop scenarios pass with AT-SPI
+   enabled, including focus and control discovery. Verify a screen reader can navigate
+   the workspace and settings, then remove this checklist in the same PR.
+
+```sh
+cargo tree --locked -p daedalus-ui --target x86_64-unknown-linux-gnu -e normal | grep -E 'accesskit_unix|atspi|zbus v'
+cargo tree --locked --target all | grep 'zbus v' | sort -u
+python3 scripts/check_audit.py
+scripts/check-sources.sh
+scripts/check-workbench-parity.sh
+```

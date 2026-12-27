@@ -161,7 +161,16 @@ export function createPaneForm({
       const preset = byId("pane-preset").value;
       const assignment = saved.assignments.get(preset);
       const command = launchCommand(preset, assignment);
-      const target = { workspace_id: saved.workspace, ...terminalSize() };
+      const adjacent = !byId("pane-directory").hidden;
+      if (adjacent && (saved.selection !== terminal.paneSelection || saved.sibling !== paneId() ||
+          saved.tasks !== terminalTasks.layout() || saved.tab !== terminalTasks.active()?.id)) {
+        throw new Error("Terminal tasks changed. Reopen the terminal dialog to review the selection.");
+      }
+      if (adjacent && saved.tab && !terminalTasks.canAppendShell()) {
+        throw new Error("Split depth limit reached. Flatten task splits before opening a shell.");
+      }
+      const size = adjacent && saved.tab ? features().taskShellSize(terminalSize) : terminalSize();
+      const target = { workspace_id: saved.workspace, ...size };
       const fields = { ...target, command };
       if (saved.replace) fields.old_pane_id = saved.oldPane ?? null;
       else Object.assign(fields, {
@@ -170,11 +179,6 @@ export function createPaneForm({
         env: parseEnvironment(byId("pane-env").value),
       });
       const plainSavedLaunch = assignment && !saved.replace && !fields.shell && !Object.keys(fields.env).length;
-      const adjacent = !byId("pane-directory").hidden;
-      if (adjacent && (saved.selection !== terminal.paneSelection || saved.sibling !== paneId() ||
-          saved.tasks !== terminalTasks.layout() || saved.tab !== terminalTasks.active()?.id)) {
-        throw new Error("Terminal tasks changed. Reopen the terminal dialog to review the selection.");
-      }
       const cwd = byId("pane-cwd").value || null;
       if (cwd && !adjacent && !assignment) throw new Error("Clear the directory or choose a default Agent shell.");
       const action = adjacent ? "terminal.new_shell" : plainSavedLaunch ? (assignment.role === "runner" ? "setup.launch_runner" : "setup.launch_assignment")
