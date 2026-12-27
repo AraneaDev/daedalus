@@ -91,4 +91,14 @@ try {
 if ($CiNative -and $env:GITHUB_ACTIONS -eq 'true') {
     Remove-Item Function:Start-Process
     & $installer -Quiet
+    $daemon = Join-Path $env:ProgramFiles 'Daedalus\daedalusd.exe'
+    $expected = (Get-FileHash 'target/release/daedalusd.exe').Hash
+    if ((Get-FileHash $daemon).Hash -ne $expected) { throw 'Wrong installed daemon' }
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Repair test requires a hosted runner' }
+    Move-Item -LiteralPath $daemon -Destination (Join-Path $env:RUNNER_TEMP 'daemon.before-repair')
+    if (Test-Path -LiteralPath $daemon) { throw 'Expected a missing daemon before repair' }
+    $msi = (Resolve-Path "dist/daedalus-$env:VERSION-x64.msi").Path
+    $repair = Start-Process msiexec -ArgumentList "/fa `"$msi`" /qn /norestart" -Wait -PassThru
+    if ($repair.ExitCode -ne 0) { throw "MSI repair failed with $($repair.ExitCode)" }
+    if ((Get-FileHash $daemon).Hash -ne $expected) { throw 'Wrong repaired daemon' }
 }

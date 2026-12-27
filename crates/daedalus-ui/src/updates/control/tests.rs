@@ -112,6 +112,9 @@ fn preferences_and_checks_use_an_isolated_user_directory() {
     app.update_command(PackageManager);
     app.update_command(Check);
     toast(&app, "checks disabled", false);
+    app.update_command(Download);
+    toast(&app, "checks disabled", false);
+    assert!(app.updates.ready.is_none());
     app.update_command(Manual);
     app.update_command(Automatic);
     toast(&app, "managed portable", true);
@@ -135,4 +138,20 @@ fn preferences_and_checks_use_an_isolated_user_directory() {
     app.update_command(Status);
     toast(&app, "Updates ·", true);
     std::fs::write(root.join("finished"), "").unwrap();
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn daemon_commands_require_explicit_platform_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = desktop(root.path());
+    app.update_command(UpdateCommand::StageDaemon);
+    toast(
+        &app,
+        "Use the platform installer and restart the daemon explicitly",
+        true,
+    );
+    app.update_command(UpdateCommand::Daemon);
+    toast(&app, "Live daemon updates require Linux", true);
+    assert!(!app.updates.busy && !app.updates.restarting);
 }

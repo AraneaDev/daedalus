@@ -3,7 +3,7 @@ use super::{Channel, DOWNLOAD, LATEST, PREVIEW, Policy, Request, fetch, newer, p
 use semver::Version;
 use std::fs;
 use std::io::{self, Read, Seek};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tempfile::{NamedTempFile, TempPath};
@@ -14,9 +14,55 @@ pub(super) struct Staged {
     pub(super) exe: PathBuf,
     dir: PathBuf,
     candidate: TempPath,
-    original: [u8; 32],
-    digest: [u8; 32],
+    images: ReviewedImages,
     policy: Policy,
+}
+
+// Hold both inodes across the review, publication and health check. An installer
+// outside the update lock may change either path, even to identical bytes.
+#[derive(Debug)]
+struct ReviewedImages {
+    prior: fs::File,
+    prior_hash: [u8; 32],
+    next: fs::File,
+    next_hash: [u8; 32],
+}
+
+fn hash(mut file: &fs::File) -> io::Result<[u8; 32]> {
+    file.rewind()?;
+    portable::copy_and_hash(file, io::sink())
+}
+
+fn check_identity(path: &Path, file: &fs::File) -> io::Result<fs::Metadata> {
+    let meta = path.symlink_metadata()?;
+    let pinned = file.metadata()?;
+    if !meta.is_file()
+        || (meta.dev(), meta.ino()) != (pinned.dev(), pinned.ino())
+        || meta.uid() != nix::unistd::Uid::effective().as_raw()
+        || meta.mode() & 0o022 != 0
+        || meta.mode() & 0o100 == 0
+    {
+        return Err(io::Error::other(format!(
+            "Daemon file changed: {}",
+            path.display()
+        )));
+    }
+    Ok(meta)
+}
+
+impl ReviewedImages {
+    fn check(&self, prior: &Path, next: &Path) -> io::Result<()> {
+        // Check the names last, after both potentially long reads.
+        if hash(&self.prior)? != self.prior_hash || hash(&self.next)? != self.next_hash {
+            return Err(io::Error::other("Daemon contents changed since review"));
+        }
+        check_identity(prior, &self.prior)?;
+        let meta = check_identity(next, &self.next)?;
+        if meta.nlink() != 1 || meta.mode() & 0o7777 != 0o700 {
+            return Err(io::Error::other("Daemon candidate changed since review"));
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn eligible(dir: &Path, exe: &Path, policy: Policy) -> io::Result<()> {
@@ -65,7 +111,8 @@ pub(super) fn prepare_with<R: Read>(
     get: impl Fn(&str) -> io::Result<R>,
 ) -> io::Result<Option<Staged>> {
     eligible(dir, exe, policy)?;
-    let original = portable::installed_hash(exe)?;
+    let prior = fs::File::open(exe)?;
+    let prior_hash = hash(&prior)?;
     let mut metadata = Vec::new();
     get(match policy.channel {
         Channel::Stable => LATEST,
@@ -107,9 +154,13 @@ pub(super) fn prepare_with<R: Read>(
         version,
         exe: exe.to_owned(),
         dir: dir.to_owned(),
+        images: ReviewedImages {
+            prior,
+            prior_hash,
+            next: fs::File::open(stage.path())?,
+            next_hash: digest,
+        },
         candidate: stage.into_temp_path(),
-        original,
-        digest,
         policy,
     }))
 }
@@ -148,6 +199,12 @@ impl Staged {
         self.apply_checked(|_, _| Ok(()), health, || Ok(()))
     }
 
+    fn recheck(&self) -> io::Result<()> {
+        eligible(&self.dir, &self.exe, self.policy)?;
+        self.images.check(&self.exe, &self.candidate)?;
+        eligible(&self.dir, &self.exe, self.policy)
+    }
+
     pub(super) fn apply_checked(
         self,
         verify: impl FnOnce(&Path, &Version) -> io::Result<()>,
@@ -156,29 +213,22 @@ impl Staged {
     ) -> io::Result<()> {
         eligible(&self.dir, &self.exe, self.policy)?;
         let _lock = portable::update_lock(&self.dir.join("portable"))?;
-        let meta = self.candidate.symlink_metadata()?;
-        if !meta.is_file()
-            || meta.permissions().mode() & 0o7777 != 0o700
-            || portable::installed_hash(&self.candidate)? != self.digest
-            || portable::installed_hash(&self.exe)? != self.original
-        {
-            return Err(io::Error::other("Daemon changed since review"));
-        }
-        eligible(&self.dir, &self.exe, self.policy)?;
+        self.recheck()?;
         verify(&self.candidate, &self.version)?;
-        eligible(&self.dir, &self.exe, self.policy)?;
-        let meta = self.candidate.symlink_metadata()?;
-        if !meta.is_file()
-            || meta.permissions().mode() & 0o7777 != 0o700
-            || portable::installed_hash(&self.candidate)? != self.digest
-            || portable::installed_hash(&self.exe)? != self.original
-        {
-            return Err(io::Error::other("Daemon changed during verification"));
-        }
+        self.recheck()?;
         let backup = self.exe.with_file_name("daedalusd.previous");
         portable::backup_image(&self.exe, &backup)?;
         self.candidate.persist(&self.exe).map_err(|e| e.error)?;
         if let Err(error) = health(&self.exe, &self.version) {
+            eligible(&self.dir, &self.exe, self.policy)
+                .and_then(|()| self.images.check(&backup, &self.exe))
+                .map_err(|why| {
+                    io::Error::other(format!(
+                        "{error} · Rollback stopped: {why}. Check {} and {} for manual recovery.",
+                        self.exe.display(),
+                        backup.display()
+                    ))
+                })?;
             fs::rename(&backup, &self.exe).map_err(|rollback| {
                 io::Error::other(format!(
                     "{error} · Could not restore {}: {rollback}",

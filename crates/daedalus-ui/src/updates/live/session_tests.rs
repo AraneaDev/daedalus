@@ -123,10 +123,12 @@ fn rejects_remote_hosts_and_invalid_capability_probes() {
         token: None,
     };
     assert!(handoff(&host).is_err());
-    assert!(stage(&host).is_err());
+    let root = tempfile::tempdir().unwrap();
+    let result = stage_with(&host, root.path(), |_, _, _, _| panic!("remote download"));
+    assert_eq!(result.err().unwrap().to_string(), unsupported().to_string());
+    assert!(fs::read_dir(root.path()).unwrap().next().is_none());
     assert!(daemon(std::process::id() as i32).is_err());
     assert!(field("Name: process", "PPid:").is_err());
-    let root = tempfile::tempdir().unwrap();
     let exe = root.path().join("probe");
     for script in ["exit 1", "echo invalid", "/usr/bin/head -c 4097 /dev/zero"] {
         fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();

@@ -140,4 +140,18 @@ if [[ ${1:-} == --ci-native && ${GITHUB_ACTIONS:-} == true ]]; then
     bash "$installer" --portable
     cmp "$fixture/daedalus-ui-$release-$target" "$dir/daedalus-ui"
     bash "$installer"
+    # Repair through the original package channel on this disposable runner.
+    [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+    daemon=/usr/bin/daedalusd
+    [[ $target != macos-* ]] || daemon=/Applications/Daedalus.app/Contents/MacOS/daedalusd
+    cmp target/release/daedalusd "$daemon"
+    sudo mv "$daemon" "$root/daemon.before-repair"
+    [[ ! -e $daemon ]]
+    if [[ $package == *.deb ]]; then
+        sudo apt-get install -y --reinstall "$fixture/daedalus-$release-$package"
+    else
+        bash "$installer"
+    fi
+    cmp target/release/daedalusd "$daemon"
+    cmp "$fixture/daedalus-ui-$release-$target" "$dir/daedalus-ui"
 fi
