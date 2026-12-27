@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Detector {
+    /// List this CLI version's built-in provider support offline.
+    Providers,
     /// Explain an Agent pane without printing screen text.
     Explain { pane_id: Uuid },
     /// Re-read overrides and the verified cache.
@@ -14,12 +16,50 @@ pub(crate) enum Detector {
     Fetch,
 }
 
+pub(crate) fn print_providers() {
+    use daedalus_proto::{ProviderRecovery, provider_executables, provider_support};
+
+    println!("Built-in provider support (local CLI version)");
+    println!(
+        "{:<14} {:<12} {:<14} Confirmed recovery",
+        "Command", "Detection", "Managed hook"
+    );
+    for program in provider_executables() {
+        let support = provider_support(program).expect("catalog command");
+        let prompts = if support.specific_prompts {
+            "specific"
+        } else {
+            "shared"
+        };
+        let hook = if support.managed_hooks {
+            "SessionStart"
+        } else {
+            "none"
+        };
+        let resume = match support.recovery {
+            ProviderRecovery::ExplicitOrReported => "explicit or reported UUID",
+            ProviderRecovery::Explicit => "explicit conversation UUID",
+            ProviderRecovery::LinuxPure => "--pure --session <id> (Linux only)",
+            ProviderRecovery::Manual => "manual",
+        };
+        println!("{program:<14} {prompts:<12} {hook:<14} {resume}");
+    }
+    println!(
+        "Managed hooks on POSIX and Windows require provider_hooks.py install and provider approval."
+    );
+    println!("Only verified launches and sessions qualify for recovery.");
+    println!(
+        "For manual recovery, open a fresh shell in the original folder, check the account and select the session in the provider's history."
+    );
+}
+
 impl Detector {
     pub(crate) async fn run(
         self,
         client: &mut DaemonClient,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let request = match self {
+            Self::Providers => unreachable!("provider catalog exits before daemon connect"),
             Self::Explain { pane_id } => ClientMessage::ExplainDetection {
                 pane_id: PaneId(pane_id),
             },

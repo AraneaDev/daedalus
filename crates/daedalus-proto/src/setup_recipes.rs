@@ -48,6 +48,51 @@ pub fn diagnostic_executables() -> impl Iterator<Item = &'static str> {
     DIAGNOSTIC_PROVIDERS.iter().map(|(name, _)| *name)
 }
 
+/// Direct provider commands in launch-editor order, then diagnostic commands.
+pub fn provider_executables() -> impl Iterator<Item = &'static str> {
+    use crate::actions::DefaultAgent;
+    DefaultAgent::PROGRAMS
+        .into_iter()
+        .map(DefaultAgent::id)
+        .chain(diagnostic_executables())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderRecovery {
+    ExplicitOrReported,
+    Explicit,
+    LinuxPure,
+    Manual,
+}
+
+/// Built-in capabilities, independent of installed tools and local prompt rules.
+/// Never use these hints to authorize a reporter or resume a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderSupport {
+    pub specific_prompts: bool,
+    pub managed_hooks: bool,
+    pub recovery: ProviderRecovery,
+}
+
+pub fn provider_support(program: &str) -> Option<ProviderSupport> {
+    let name = diagnostic_provider(program)?;
+    // Only canonical commands advertise session support. Paths may need
+    // additional verification against the launch environment in the daemon.
+    let (managed_hooks, recovery) = match program {
+        "codex" | "claude" | "codex.exe" | "claude.exe" => {
+            (true, ProviderRecovery::ExplicitOrReported)
+        }
+        "agy" | "agy.exe" => (false, ProviderRecovery::Explicit),
+        "opencode" => (false, ProviderRecovery::LinuxPure),
+        _ => (false, ProviderRecovery::Manual),
+    };
+    Some(ProviderSupport {
+        specific_prompts: crate::agent_launch_preset(name).is_some(),
+        managed_hooks,
+        recovery,
+    })
+}
+
 /// Recognize a direct launch for prompt diagnostics without granting a preset.
 pub fn diagnostic_provider(program: &str) -> Option<&'static str> {
     if let Some(name) = crate::agent_launch_preset(program) {
@@ -64,6 +109,42 @@ pub fn diagnostic_provider(program: &str) -> Option<&'static str> {
         .iter()
         .find(|(id, _)| id.eq_ignore_ascii_case(name))
         .map(|(id, _)| *id)
+}
+
+#[test]
+fn provider_hook_roundtrip_catalog() {
+    let mut unique = std::collections::BTreeSet::new();
+    let mut managed = Vec::new();
+    for program in provider_executables() {
+        assert!(unique.insert(program));
+        let support = provider_support(program).unwrap();
+        if support.managed_hooks {
+            managed.push(program);
+        }
+        assert_eq!(
+            support.specific_prompts,
+            matches!(program, "codex" | "claude" | "agy")
+        );
+        assert_eq!(
+            support.recovery,
+            match program {
+                "codex" | "claude" => ProviderRecovery::ExplicitOrReported,
+                "agy" => ProviderRecovery::Explicit,
+                "opencode" => ProviderRecovery::LinuxPure,
+                _ => ProviderRecovery::Manual,
+            }
+        );
+    }
+    assert_eq!(unique.len(), 18);
+    managed.sort_unstable();
+    assert_eq!(managed, ["claude", "codex"]);
+    for program in ["agent", "codex-wrapper", "shell"] {
+        assert!(provider_support(program).is_none());
+    }
+    for program in ["/other/codex", r"C:\other\claude.exe", "codex.cmd"] {
+        assert!(provider_support(program).unwrap().specific_prompts);
+        assert!(!provider_support(program).unwrap().managed_hooks);
+    }
 }
 
 #[test]
