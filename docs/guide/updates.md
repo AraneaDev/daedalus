@@ -90,8 +90,11 @@ Before replacement, the desktop rechecks your update settings, the
 It keeps the previous executable as `daedalusd.previous`. After handoff,
 the desktop reconnects and checks the worker version and terminal IDs.
 If this fails, it attempts to restore the previous executable and reconnect
-to the old version. If another installer replaced or modified either file,
-the desktop stops automatic recovery and leaves both paths alone. Check the
+to the old version. Switching release channels or notification settings
+during the health check still allows recovery. The desktop stops automatic
+recovery and leaves both paths alone if you enable package-manager mode,
+if the management marker is missing or invalid, or if another installer
+replaces or modifies either file. Check the
 supervisor log and the running version, then use the installer that owns
 the files to restore a known working version. Check pending commands before
 retrying them. A command already in flight may have run.

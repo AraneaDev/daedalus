@@ -71,6 +71,10 @@ pub(super) fn eligible(dir: &Path, exe: &Path, policy: Policy) -> io::Result<()>
             "Daemon update disabled or preferences changed",
         ));
     }
+    managed_daemon(dir, exe)
+}
+
+fn managed_daemon(dir: &Path, exe: &Path) -> io::Result<()> {
     portable::managed_image(
         dir,
         exe,
@@ -82,6 +86,14 @@ pub(super) fn eligible(dir: &Path, exe: &Path, policy: Policy) -> io::Result<()>
         return Err(io::Error::other("Expected a managed daemon executable"));
     }
     Ok(())
+}
+
+fn rollback_allowed(dir: &Path, exe: &Path) -> io::Result<()> {
+    // Download preferences can change after publication without transferring ownership.
+    if super::Mode::load(dir)? == super::Mode::PackageManager {
+        return Err(io::Error::other("Package manager mode enabled"));
+    }
+    managed_daemon(dir, exe)
 }
 
 pub(super) fn prepare(
@@ -220,8 +232,9 @@ impl Staged {
         portable::backup_image(&self.exe, &backup)?;
         self.candidate.persist(&self.exe).map_err(|e| e.error)?;
         if let Err(error) = health(&self.exe, &self.version) {
-            eligible(&self.dir, &self.exe, self.policy)
+            rollback_allowed(&self.dir, &self.exe)
                 .and_then(|()| self.images.check(&backup, &self.exe))
+                .and_then(|()| rollback_allowed(&self.dir, &self.exe))
                 .map_err(|why| {
                     io::Error::other(format!(
                         "{error} · Rollback stopped: {why}. Check {} and {} for manual recovery.",

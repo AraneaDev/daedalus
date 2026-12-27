@@ -86,12 +86,23 @@ fn plugins_bound_input_memory_and_instances() {
 #[test]
 fn plugins_pending_includes_registration_after_a_full_queue() {
     let mut host = Host::default();
-    let counter = wat::parse_str(include_str!("../../../../examples/plugins/counter.wat")).unwrap();
-    let key = host.load(MANIFEST, &counter).unwrap();
+    let registration = wat::parse_str(
+        r#"(module
+            (import "dd_v1" "register_action" (func $action (result i32)))
+            (import "dd_v1" "register_shortcut" (func $shortcut (result i32)))
+            (func (export "on_event") (param $event i32) (result i32)
+                (if (result i32) (i32.eqz (local.get $event))
+                    (then
+                        (drop (call $action))
+                        (i32.mul (i32.const 42) (call $shortcut)))
+                    (else (i32.const 1)))))"#,
+    )
+    .unwrap();
+    let key = host.load(MANIFEST, &registration).unwrap();
     assert!(!host.has_pending());
     host.set_grant(&key, Grant::Action, true).unwrap();
     let old = host.set_grant(&key, Grant::Shortcut, true).unwrap();
-    host.invoke(&key, 0).unwrap();
+    assert_eq!(host.invoke(&key, 0), Ok(0));
     for _ in 0..16 {
         host.dispatch(&key, old).unwrap();
     }
@@ -103,6 +114,7 @@ fn plugins_pending_includes_registration_after_a_full_queue() {
         host.poll();
         std::thread::yield_now();
     }
+    assert_eq!(host.status(&key).unwrap().value, 42);
     assert!(!host.status(&key).unwrap().registered(Grant::Shortcut));
     assert_eq!(host.dispatch(&key, old), Err(PluginError::Denied));
     host.dispatch(&key, current).unwrap();

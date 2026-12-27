@@ -384,3 +384,46 @@ fn verified_daemon_stage_rollback_preserves_intervening_installation() {
         assert!(error.to_string().contains("manual recovery"), "{error}");
     }
 }
+
+#[test]
+fn verified_daemon_stage_rollback_checks_ownership_after_health_failure() {
+    if nix::unistd::Uid::effective().is_root() {
+        return;
+    }
+    for change in ["channel", "notify", "package", "opt-out"] {
+        let (dir, exe) = fixture();
+        let mut recovered = false;
+        let error = reviewed(dir.path(), &exe)
+            .apply_checked(
+                |_, _| Ok(()),
+                |published, _| {
+                    assert_eq!(fs::read(published)?, image());
+                    match change {
+                        "channel" => Channel::Stable.save(dir.path())?,
+                        "notify" => Mode::Notify.save(dir.path())?,
+                        "package" => Mode::PackageManager.save(dir.path())?,
+                        _ => fs::remove_file(exe.with_file_name("daemon-managed-v1"))?,
+                    }
+                    Err(io::Error::other("unhealthy"))
+                },
+                || {
+                    assert_eq!(fs::read(&exe)?, b"working");
+                    recovered = true;
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+        let restore = matches!(change, "channel" | "notify");
+        assert_eq!(recovered, restore, "{change}: {error}");
+        if restore {
+            assert_clean(&exe);
+        } else {
+            assert!(error.to_string().contains("manual recovery"), "{error}");
+            assert_eq!(fs::read(&exe).unwrap(), image());
+            assert_eq!(
+                fs::read(exe.with_file_name("daedalusd.previous")).unwrap(),
+                b"working"
+            );
+        }
+    }
+}
