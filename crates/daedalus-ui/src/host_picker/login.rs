@@ -1,16 +1,27 @@
 //! The terminal and OpenSSH own the entire conversation. The picker holds
-//! only a temporary control socket and a nonce binding its package review.
+//! a private connection and a nonce binding its package review.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::terminal;
+#[cfg(any(windows, all(test, target_os = "linux")))]
+mod windows;
+#[cfg(windows)]
+use windows::terminal;
+#[cfg(not(windows))]
 mod probe;
 use super::ssh_package;
 use daedalus_proto::{
     hosts::{SavedHost, login_command, scrub_credentials},
     remote::SshTarget,
 };
+#[cfg(not(windows))]
+use std::time::Instant;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -19,13 +30,18 @@ const CANCELLED: &str = "SSH sign-in cancelled or timed out.";
 const MANUAL: &str = "Sign in manually in a trusted terminal, then test the connection.";
 
 pub(crate) struct Session {
+    #[cfg(not(windows))]
     directory: tempfile::TempDir,
+    #[cfg(windows)]
+    connection: windows::Connection,
     host: SavedHost,
     nonce: Arc<Uuid>,
 }
 
 pub(crate) struct Worker {
     socket: PathBuf,
+    #[cfg(windows)]
+    connection: windows::Connection,
     host: SavedHost,
     nonce: Weak<Uuid>,
 }
@@ -35,17 +51,28 @@ impl Session {
         if !host.enabled || login_command(&host.endpoint).is_none() {
             return Err(CHANGED.into());
         }
-        if !cfg!(target_os = "linux") {
+        if !SshTarget::parse(&host.endpoint)?.forwards_to_ssh_host() {
+            return Err(ssh_package::GATEWAY.into());
+        }
+        if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
             return Err(MANUAL.into());
         }
+        #[cfg(not(windows))]
         let builder = &mut tempfile::Builder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
+        #[cfg(target_os = "macos")]
+        let parent = macos::private_parent(Path::new("/private/tmp"), 0)?;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let parent = Path::new("/tmp");
         Ok(Self {
-            directory: builder.tempdir_in("/tmp").map_err(|_| MANUAL)?,
+            #[cfg(windows)]
+            connection: Default::default(),
+            #[cfg(not(windows))]
+            directory: builder.tempdir_in(parent).map_err(|_| MANUAL)?,
             host: host.clone(),
             nonce: Arc::new(Uuid::new_v4()),
         })
@@ -53,6 +80,11 @@ impl Session {
 
     pub(crate) fn worker(&self) -> Worker {
         Worker {
+            #[cfg(windows)]
+            connection: self.connection.clone(),
+            #[cfg(windows)]
+            socket: PathBuf::new(),
+            #[cfg(not(windows))]
             socket: self.directory.path().join("master"),
             host: self.host.clone(),
             nonce: Arc::downgrade(&self.nonce),
@@ -69,6 +101,7 @@ fn isolated(cmd: &mut Command) {
         .stderr(Stdio::null());
 }
 
+#[cfg(not(windows))]
 impl Drop for Session {
     fn drop(&mut self) {
         let socket = self.directory.path().join("master");
@@ -84,6 +117,7 @@ impl Drop for Session {
     }
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
 fn terminal(host: &SavedHost, socket: &Path) -> Result<Command, String> {
     let (program, flags) = [
         ("/usr/bin/xterm", &["-e"][..]),
@@ -99,6 +133,7 @@ fn terminal(host: &SavedHost, socket: &Path) -> Result<Command, String> {
     Ok(cmd)
 }
 
+#[cfg(not(windows))]
 fn configure(cmd: &mut Command, host: &SavedHost, socket: &Path) -> Result<(), String> {
     login_command(&host.endpoint).ok_or(CHANGED)?;
     let target = SshTarget::parse(&host.endpoint)?;
@@ -134,6 +169,7 @@ impl Worker {
         Ok(self.nonce.upgrade().ok_or(CANCELLED)?.to_string())
     }
 
+    #[cfg(not(windows))]
     fn wait(&self, mut cmd: Command) -> Result<(), String> {
         let mut child = cmd.spawn().map_err(|_| MANUAL)?;
         let started = Instant::now();
@@ -144,6 +180,10 @@ impl Worker {
                 return Err(CANCELLED.into());
             }
             if let Some(status) = child.try_wait().map_err(|_| MANUAL)? {
+                #[cfg(target_os = "macos")]
+                if status.success() {
+                    return macos::wait_for_login(self, started);
+                }
                 return if status.success() && self.socket.exists() {
                     Ok(())
                 } else {
@@ -178,13 +218,19 @@ pub(super) fn run(
         Some(w) => w.binding(host)?,
         None => "batch".into(),
     };
-    let socket = worker.map(|w| w.socket.as_path());
+    let package_check = |proposal: Option<&str>| {
+        #[cfg(windows)]
+        if let Some(w) = worker {
+            return w.connection.package(&w.nonce, proposal);
+        }
+        ssh_package::run(&host.endpoint, proposal, worker.map(|w| w.socket.as_path()))
+    };
     if let Some(review) = proposal {
         let (package, expected) = review.rsplit_once(' ').ok_or(CHANGED)?;
         if binding != expected {
             return Err(CHANGED.into());
         }
-        let installed = ssh_package::run(&host.endpoint, Some(package), socket)?;
+        let installed = package_check(Some(package))?;
         if let Some(w) = worker {
             *daemon = Some(w.probe(token));
         }
@@ -198,8 +244,48 @@ pub(super) fn run(
         *daemon = Some(w.probe(token));
         w.binding(host)?;
     }
-    let package = ssh_package::run(&host.endpoint, None, socket)?;
+    let package = package_check(None)?;
     Ok(format!("{package} {binding}"))
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+#[test]
+fn ssh_login_reprobe_platform_rejects_another_port_or_session() {
+    let host = SavedHost {
+        id: Uuid::new_v4(),
+        name: "build".into(),
+        endpoint: "ssh://dev@build:2222/socket".into(),
+        enabled: true,
+        token_env: None,
+    };
+    let session = Session::new(&host).unwrap();
+    let worker = session.worker();
+    let review = format!(
+        "absent amd64 {} {} {}",
+        "a".repeat(64),
+        "b".repeat(64),
+        worker.binding(&host).unwrap()
+    );
+    for destination in ["ssh://dev@other:2222/socket", "ssh://dev@build:22/socket"] {
+        let changed = SavedHost {
+            endpoint: destination.into(),
+            ..host.clone()
+        };
+        assert_eq!(
+            run(&changed, Some(&review), Some(&worker), None, &mut None).unwrap_err(),
+            CHANGED
+        );
+    }
+    let fresh = Session::new(&host).unwrap();
+    assert_eq!(
+        run(&host, Some(&review), Some(&fresh.worker()), None, &mut None).unwrap_err(),
+        CHANGED
+    );
+    drop(session);
+    assert_eq!(
+        run(&host, Some(&review), Some(&worker), None, &mut None).unwrap_err(),
+        CANCELLED
+    );
 }
 
 #[cfg(all(test, target_os = "linux"))]

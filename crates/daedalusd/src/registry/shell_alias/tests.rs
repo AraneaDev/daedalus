@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(unix)]
 #[test]
 fn shell_agent_alias_quotes_literal_arguments_and_rejects_terminal_controls() {
     let line = command_line(&["exec".into(), "a'b".into(), "$(exit)".into(), "".into()]).unwrap();
@@ -10,6 +11,88 @@ fn shell_agent_alias_quotes_literal_arguments_and_rejects_terminal_controls() {
     for program in ["", "A=B", "--help", "-"] {
         assert!(command_line(&[program.into()]).is_err());
     }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn shell_agent_alias_windows_preserves_integrated_prompt_and_draft() {
+    use crate::{shell_integration::ShellIntegration, supervisor::Supervisor};
+    use daedalus_proto::PaneRole;
+    use std::collections::HashMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::new(
+        Supervisor::detect(),
+        ShellIntegration::prepare(dir.path()).unwrap(),
+        tokio::sync::broadcast::channel(64).0,
+    );
+    let workspace = registry
+        .create_workspace("shell".into(), dir.path().into(), HashMap::new())
+        .await
+        .unwrap();
+    let summary = registry
+        .spawn_pane(
+            workspace.id,
+            PaneRole::Agent,
+            None,
+            Some("powershell.exe".into()),
+            240,
+            24,
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+    let pane = registry.get_pane(summary.id).await.unwrap();
+    // The integrated prompt announces its working directory over OSC 7.
+    timeout(Duration::from_secs(15), async {
+        while pane.summary().await.unwrap().cwd.is_none() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("PowerShell did not report its working directory");
+
+    let wait_for_text = async |text: &str| {
+        timeout(Duration::from_secs(15), async {
+            while pane.search(text.into(), true).await.unwrap().1.is_empty() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("PowerShell did not display the expected text");
+    };
+    for draft in [false, true] {
+        if draft {
+            pane.send_input(b"'manual-' + ".to_vec()).await.unwrap();
+            wait_for_text("'manual-' +").await;
+        }
+        // Refuse even before reserving a name or looking up the pane.
+        let aliases = registry.shell_aliases.lock().await;
+        let result = registry
+            .start_shell_agent(
+                pane.id(),
+                "review".into(),
+                vec![
+                    std::env::var("ComSpec").unwrap(),
+                    "forbidden a'b $;λ".into(),
+                ],
+                1000,
+            )
+            .await;
+        assert!(matches!(result, Err(ProtoError::InvalidRequest(message))
+            if message.contains("Windows") && message.contains("manually")));
+        assert!(aliases.is_empty());
+    }
+    pane.send_input(b"'ok'\r".to_vec()).await.unwrap();
+    wait_for_text("manual-ok").await;
+    assert!(
+        pane.search("forbidden".into(), true)
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    registry.close_all().await;
 }
 
 #[cfg(target_os = "linux")]

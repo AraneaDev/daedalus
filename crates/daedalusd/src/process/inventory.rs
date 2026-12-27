@@ -346,6 +346,12 @@ pub fn descendant_pids_including_roots(roots: &[u32]) -> HashSet<u32> {
 
 #[cfg(windows)]
 impl ProcessTree {
+    /// Any possible child makes a shell location ambiguous, including one
+    /// whose start time cannot be queried. A stale PID edge fails closed.
+    pub(crate) fn has_children(&self, pid: u32) -> bool {
+        self.children_by_ppid.contains_key(&pid)
+    }
+
     pub(crate) fn capture() -> Result<Self, u32> {
         use std::mem::size_of;
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

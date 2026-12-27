@@ -371,7 +371,14 @@ async fn move_commits_only_after_persistence_and_preserves_running_shell() {
     {
         let map = registry.workspaces.read().await;
         assert!(map[&source].recovery.panes.is_empty());
-        assert_eq!(map[&destination].recovery.panes[0].cwd, nested);
+        // macOS reports the physical /private/var path for shells started via /var.
+        assert_eq!(
+            map[&destination].recovery.panes[0]
+                .cwd
+                .canonicalize()
+                .unwrap(),
+            nested.canonicalize().unwrap()
+        );
     }
     registry.close_pane(pane).await.unwrap();
 }

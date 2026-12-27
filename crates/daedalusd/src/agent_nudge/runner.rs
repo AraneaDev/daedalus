@@ -2,7 +2,7 @@
 
 use super::{BriefLaunch, Delivery, quiet};
 use crate::registry::Registry;
-use daedalus_proto::{PaneId, ProtoError, WorkspaceId, programs::SubmitKey};
+use daedalus_proto::{PaneId, ProtoError, WorkspaceId};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -69,6 +69,9 @@ async fn schedule(registry: &Arc<Registry>, tasks: &mut JoinSet<()>) {
         }
     }
     let deliveries = registry.with_nudges(|nudges| {
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
+            return nudges.without_foreground();
+        }
         nudges.due(Instant::now(), &|workspace, name| {
             views.get(&(workspace, name.to_owned())).copied()
         })
@@ -163,10 +166,7 @@ async fn first_task(
     // be mistaken for an approval prompt between paste and submit. Leave room
     // in a 4 KiB write for bracketed paste markers and the final key.
     const INLINE_LIMIT: usize = 4000;
-    let legacy = cfg!(not(any(target_os = "linux", target_os = "macos")))
-        && input.readiness.is_none()
-        && input.submit_key == SubmitKey::Enter;
-    if input.paste_delay_ms == 0 && (text.len() <= INLINE_LIMIT || legacy) {
+    if input.paste_delay_ms == 0 && text.len() <= INLINE_LIMIT {
         return bounded_write(handle.launch_prompt(
             generation,
             text.to_owned(),

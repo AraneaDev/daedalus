@@ -488,6 +488,22 @@ impl Nudges {
             .collect()
     }
 
+    /// Without foreground verification, keep briefs available for manual
+    /// delivery and discard only the notification triggers, never inbox data.
+    fn without_foreground(&mut self) -> Vec<Delivery> {
+        self.agents
+            .iter_mut()
+            .filter_map(|((workspace, name), agent)| {
+                agent.pending = Pending::default();
+                agent.brief.take().map(|brief| Delivery::BriefExpired {
+                    workspace: *workspace,
+                    name: name.clone(),
+                    brief: brief.text,
+                })
+            })
+            .collect()
+    }
+
     /// What to paste now. `pane` resolves a participant's online pane, or `None`.
     pub(crate) fn due(
         &mut self,
@@ -1380,6 +1396,36 @@ mod tests {
             bench.due(Instant::now(), quiet(bench.builder)),
             ["[daedalus] New task from lead: \"drag-anchor\". Run: dae next"]
         );
+    }
+
+    #[test]
+    fn unsupported_foreground_discards_nudges_and_returns_the_brief_once() {
+        let mut bench = Bench::new();
+        bench.note(vec![
+            dispatched("builder", "Review"),
+            message("lead", "builder"),
+        ]);
+        bench.nudges.queue_brief(
+            bench.workspace,
+            "builder",
+            bench.builder,
+            "the brief".into(),
+            BriefLaunch::default(),
+        );
+        assert_eq!(
+            bench.nudges.without_foreground(),
+            [Delivery::BriefExpired {
+                workspace: bench.workspace,
+                name: "builder".into(),
+                brief: "the brief".into(),
+            }]
+        );
+        assert!(bench.nudges.without_foreground().is_empty());
+        bench.note(vec![message("lead", "builder")]);
+        assert!(bench.nudges.without_foreground().is_empty());
+        let now = Instant::now();
+        assert!(bench.nudges.waiting(now).is_empty());
+        assert!(bench.due(now + WINDOW, quiet(bench.builder)).is_empty());
     }
 
     #[test]

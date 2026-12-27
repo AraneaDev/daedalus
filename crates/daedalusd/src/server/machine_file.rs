@@ -7,6 +7,7 @@ use super::machine_windows::{Directory, Temporary, identity, open_content, resol
 use std::{fs::File, os::unix::fs::MetadataExt, path::Component};
 #[cfg(unix)]
 type Directory = File;
+use super::action_auth::{Credentials, Grant};
 #[cfg(unix)]
 use crate::file_read::{open_relative, open_workspace_path};
 use daedalus_proto::{
@@ -25,7 +26,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -189,11 +190,33 @@ fn content(dir: &Directory, name: &Path) -> Result<Vec<u8>, ProtoError> {
     Ok(bytes)
 }
 
+#[derive(Clone)]
+struct Authorization {
+    credentials: Arc<Credentials>,
+    grant: Grant,
+    // A blocking worker can outlive the connection request that started it.
+    request: Weak<()>,
+}
+
+impl Authorization {
+    fn check(&self) -> Result<(), ProtoError> {
+        self.grant.require_file_owner()?;
+        self.credentials
+            .revalidate(self.grant)
+            .map_err(|_| denied())?;
+        self.request.upgrade().ok_or_else(denied)?;
+        Ok(())
+    }
+}
+
 // One bounded buffer per connection. Disconnect, reauthentication, unrelated
 // requests, timeout and failed chunks all discard the pending bytes.
 pub(super) struct Upload {
+    #[cfg(test)]
+    pub(super) after_sync: Option<Box<dyn Fn() + Send + Sync>>,
     pub(super) deadline: Instant,
-    pane: Option<daedalus_proto::PaneId>,
+    authorization: Authorization,
+    pane: Option<pane_upload::Binding>,
     destination: Destination,
     machine: String,
     path: PathBuf,
@@ -244,6 +267,7 @@ fn execute(
     state: &Path,
     request: Request,
     pending: Option<Upload>,
+    authorization: Authorization,
 ) -> Result<(Reply, Option<Upload>), ProtoError> {
     let Request {
         machine,
@@ -269,7 +293,10 @@ fn execute(
             return Err(invalid("Invalid revision."));
         }
         Ok(Upload {
+            #[cfg(test)]
+            after_sync: None,
             deadline: Instant::now() + Duration::from_secs(60),
+            authorization: authorization.clone(),
             pane: None,
             destination,
             machine: machine.clone(),
@@ -303,6 +330,10 @@ fn execute(
             .filter(|u| u.machine == machine && u.path == path && u.deadline > Instant::now())
             .ok_or_else(denied)?,
     };
+    if upload.authorization.grant != authorization.grant {
+        return Err(denied());
+    }
+    upload.authorization.request = authorization.request;
     let access = write_access(
         upload.expected.as_deref(),
         !upload.destination.missing.as_os_str().is_empty(),
@@ -385,12 +416,17 @@ fn publish(
     name: &Path,
     upload: &Upload,
 ) -> Result<(Reply, Option<Upload>), ProtoError> {
+    upload.authorization.check()?;
     let dir = upload.destination.create_parents()?;
     // Serialize the final revision check and rename across daemon connections.
     static COMMIT: Mutex<()> = Mutex::new(());
     let mut tmp = Temporary::new(&dir)?;
     tmp.file.write_all(&upload.bytes).map_err(io)?;
     tmp.file.sync_all().map_err(io)?;
+    #[cfg(test)]
+    if let Some(after_sync) = &upload.after_sync {
+        after_sync();
+    }
     let written = Reply::Written {
         revision: revision(&upload.bytes),
     };
@@ -402,13 +438,17 @@ fn publish(
         write_access(upload.expected.as_deref(), false),
     )?;
     current.check(&dir, Path::new(""))?;
-    if upload.deadline <= Instant::now() {
-        return Err(denied());
-    }
     if let Some(expected) = &upload.expected
         && revision(&content(&dir, name)?) != *expected
     {
         return Err(invalid("File revision changed."));
+    }
+    if let Some(binding) = upload.pane.as_ref() {
+        binding.check(&upload.path)?;
+    }
+    upload.authorization.check()?;
+    if upload.deadline <= Instant::now() {
+        return Err(denied());
     }
     tmp.publish(name, upload.expected.is_some())?;
     Ok((written, None))
@@ -423,6 +463,20 @@ mod owner_file_platform {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn execute(
+        state: &Path,
+        request: Request,
+        pending: Option<Upload>,
+    ) -> Result<(Reply, Option<Upload>), ProtoError> {
+        let active = Arc::new(());
+        let authorization = Authorization {
+            credentials: Arc::default(),
+            grant: Grant::full(daedalus_proto::actions::ActionOrigin::HumanAuthenticated),
+            request: Arc::downgrade(&active),
+        };
+        super::execute(state, request, pending, authorization)
+    }
 
     struct Fixture {
         _dir: tempfile::TempDir,
@@ -561,6 +615,29 @@ mod owner_file_platform {
         fs::set_permissions(&other, fs::Permissions::from_mode(0o777)).unwrap();
         fs::rename(&f.grants, other.join(f.grants.file_name().unwrap())).unwrap();
         assert!(execute(&other.join("state"), f.request(Read), None).is_err());
+    }
+
+    #[test]
+    fn granted_file_transaction_canceled_after_sync_discards_temporary_file() {
+        let f = Fixture::new();
+        let mut upload = f.upload(None).unwrap();
+        let active = Arc::new(());
+        let authorization = Authorization {
+            request: Arc::downgrade(&active),
+            ..upload.authorization.clone()
+        };
+        let request = Mutex::new(Some(active));
+        upload.after_sync = Some(Box::new(move || {
+            drop(request.lock().unwrap().take());
+        }));
+        let commit = super::execute(
+            &f.state,
+            f.request(Commit { length: 3 }),
+            Some(upload),
+            authorization,
+        );
+        assert!(commit.is_err());
+        assert_eq!(fs::read_dir(&f.root).unwrap().count(), 0);
     }
 
     #[test]

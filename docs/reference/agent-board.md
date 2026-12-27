@@ -284,13 +284,17 @@ own workspace. `dae nudges on|off` switches only the caller's own nudges, and
 
 ## Nudges and briefs
 
-The daemon types a nudge into an agent's terminal as one coalesced line, a bracketed paste
-followed by Enter, ending in `Run: dae next`, `Run: dae inbox` or `Run: dae team`. It does so
-only when the pane is online, its detected state is Idle, no client has sent it input for 10
-seconds and the agent's nudges are on. It sends at most one per agent every 30
-seconds. After a nudge it waits until the agent's detected state leaves Idle, or 5 minutes pass.
-The echo of the nudge does not count as the agent starting work. A nudge or a brief never
-counts as input, so it does not restart the 10-second quiet window.
+Windows cannot verify which process reads console input. The daemon drops nudge triggers
+on Windows and records queued briefs as **Brief not delivered** so you can **Copy brief**.
+Tasks and inbox messages remain available.
+
+On Linux and macOS, the daemon types a nudge into an agent's terminal as one coalesced line, a
+bracketed paste followed by Enter, ending in `Run: dae next`, `Run: dae inbox` or `Run: dae team`.
+It does so only when the pane is online, its detected state is Idle, no client has sent it input for
+10 seconds and the agent's nudges are on. It sends at most one per agent every 30 seconds. After a
+nudge it waits until the agent's detected state leaves Idle, or 5 minutes pass. The echo of the
+nudge does not count as the agent starting work. A nudge or a brief never counts as input, so it
+does not restart the 10-second quiet window.
 
 Triggers are a new task, a ready plan task, a message from another agent or the person, a
 message to the whole team (for everyone but its sender) and, for the lead, a plan sent back, a
@@ -456,18 +460,18 @@ name runs, so a Codex row in a Claude workspace still starts `codex`.
 | --- | --- |
 | Claude | `claude --model M [--permission-mode auto] BRIEF` |
 | Codex | `codex --model M [--approve-for-me] -- BRIEF` |
-| Agy | `agy --model M [--mode auto]`, with the brief typed into its terminal |
+| Agy | `agy --model M [--mode auto]`, with the brief typed on Linux and macOS |
 
 `--model` is left out when the agent has no model, and the bracketed flag is added for an
 auto-approve agent. The brief names the whole planned team and the goal, so agents that start
 first still know about the ones after them.
 
-Claude and Codex take the brief as the last argument on the command line. Agy does not: the
-daemon types its brief into the terminal once the client is quiet, under the same rules as a
-nudge. On Windows, the brief travels on the command line only when the client resolves to a
-`.exe` or `.com` file that starts directly. Everything else gets its brief typed too: a `.cmd` or
-`.bat` file, which `cmd.exe` re-parses, a workspace agent command that wraps the client in
-`cmd`, `powershell` or `pwsh`, and a name that cannot be found on `PATH`.
+Claude and Codex take the brief as the last argument on the command line. On Windows,
+this requires a directly launched `.exe` or `.com` file. The daemon keeps the brief off the
+command line for `.cmd` and `.bat` files, wrappers such as `cmd`, `powershell` or `pwsh`,
+and names it cannot resolve on `PATH`. In those cases and for Agy on Windows, use
+**Copy brief** and paste the text yourself. On Linux and macOS, the daemon types Agy's
+brief once the client is quiet.
 
 ### Team worktrees
 

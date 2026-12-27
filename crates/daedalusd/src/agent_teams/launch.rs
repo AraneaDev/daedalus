@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 pub(crate) enum PromptArg {
     /// The last positional argument.
     Positional,
-    /// Not on the command line: the brief is typed into the pane once the client is up. Agy's
+    /// Queue the brief for guarded input or manual delivery on unsupported hosts. Agy's
     /// `--prompt-interactive` was never seen to keep the session open after its answer.
     Typed,
 }
@@ -446,7 +446,7 @@ task = "Report gaps."
                 true,
             );
             assert_eq!(launched.preset, client.id());
-            // Agy's brief is typed into its terminal, the others take it as an argument.
+            // Agy queues its brief. The others take it as an argument.
             let typed = (client == AgentClient::Agy).then(|| BRIEF.to_owned());
             assert_eq!(launched.typed_brief, typed);
         }
@@ -526,7 +526,7 @@ task = "Report gaps."
     }
 
     #[test]
-    fn a_windows_cmd_shim_gets_the_brief_typed_instead() {
+    fn a_windows_cmd_shim_keeps_the_brief_off_the_command_line() {
         let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(a.path().join("codex.cmd"), "").unwrap();
         std::fs::write(b.path().join("codex.exe"), "").unwrap();
@@ -545,7 +545,7 @@ task = "Report gaps."
     }
 
     #[test]
-    fn a_wrapper_that_parses_its_arguments_again_gets_the_brief_typed() {
+    fn a_reparsing_wrapper_keeps_the_brief_off_the_command_line() {
         let (_dir, path) = path_with(&["cmd.exe", "powershell.exe", "pwsh.exe", "claude.exe"]);
         for argv in [
             &["cmd", "/c", "claude"][..],
@@ -579,7 +579,7 @@ task = "Report gaps."
     }
 
     #[test]
-    fn a_program_that_cannot_be_found_gets_the_brief_typed() {
+    fn an_unresolved_program_keeps_the_brief_off_the_command_line() {
         // Only a real executable is known to take the brief as one argument.
         assert!(reparses(&["codex"], None));
         let (_empty, empty) = path_with(&[]);
