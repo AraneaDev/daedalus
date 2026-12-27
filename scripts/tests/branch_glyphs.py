@@ -6,9 +6,15 @@ import sys
 def graph_rows() -> list[str]:
     glyphs = "".join(map(chr, range(0xF5D0, 0xF60E)))
     sample = [glyphs, "W" * len(glyphs)]
-    sample.extend(glyphs[i:i + 16] for i in range(0, len(glyphs), 16))
+    sample.extend(glyphs[i : i + 16] for i in range(0, len(glyphs), 16))
     # A fork, two vertical paths, a join, and untouched neighbours.
-    sample.extend(["\uf5d6\uf5d0\uf608\uf5d0\uf5d7", "\uf5d1   \uf5d1", "\uf5d8\uf5d0\uf60b\uf5d0\uf5d9"])
+    sample.extend(
+        [
+            "\uf5d6\uf5d0\uf608\uf5d0\uf5d7",
+            "\uf5d1   \uf5d1",
+            "\uf5d8\uf5d0\uf60b\uf5d0\uf5d9",
+        ]
+    )
     return [f"|{line}|" for line in sample]
 
 

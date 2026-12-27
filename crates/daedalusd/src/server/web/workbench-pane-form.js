@@ -1,4 +1,3 @@
-import { taskShellSize } from "./workbench-split-layout.js";
 import { readBrowserPreference } from "./workbench-browser-preferences.js";
 import { argumentLines, byId, on } from "./workbench-ui.js";
 
@@ -167,7 +166,7 @@ export function createPaneForm({
           saved.tasks !== terminalTasks.layout() || saved.tab !== terminalTasks.active()?.id)) {
         throw new Error("Terminal tasks changed. Reopen the terminal dialog to review the selection.");
       }
-      const size = adjacent && saved.tab ? taskShellSize(terminalSize) : terminalSize();
+      const size = adjacent && saved.tab ? features().taskShellSize(terminalSize) : terminalSize();
       const target = { workspace_id: saved.workspace, ...size };
       const fields = { ...target, command };
       if (saved.replace) fields.old_pane_id = saved.oldPane ?? null;
