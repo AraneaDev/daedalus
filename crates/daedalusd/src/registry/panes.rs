@@ -75,10 +75,25 @@ impl PaneLaunch {
         &self,
         root_dir: &Path,
         merged_env: &mut HashMap<String, String>,
-    ) -> SessionTracking {
+    ) -> Result<SessionTracking, ProtoError> {
         let command = self.command.as_deref();
         let resume = Session::recognize(self.role, command);
         let cwd = self.cwd.as_deref().unwrap_or(root_dir);
+        if let Some(saved) = &self.recovery
+            && (saved.resume.is_some() || resume.is_some())
+        {
+            let (session, binding) = saved
+                .replacement_session(self.workspace_id, root_dir, merged_env, self.pane_id)
+                .filter(|(session, _)| {
+                    cwd == saved.cwd && command == Some(session.argv().as_slice())
+                })
+                .ok_or_else(|| {
+                    ProtoError::InvalidRequest(
+                        "The session changed. Open a fresh shell instead.".into(),
+                    )
+                })?;
+            return Ok((Some(session), Some(binding), None));
+        }
         let scope = || {
             Scope::capture(
                 self.workspace_id,
@@ -102,7 +117,7 @@ impl PaneLaunch {
                 merged_env.insert("DAEDALUS_SESSION_TOKEN".into(), token.to_string());
                 (provider, token, scope)
             });
-        (resume, binding, reporter)
+        Ok((resume, binding, reporter))
     }
 
     fn is_movable_shell(&self, launch_preset: Option<&str>) -> bool {
@@ -647,22 +662,7 @@ impl Registry {
         {
             let root_dir = root_dir.clone();
             tokio::task::spawn_blocking(move || {
-                // Reserving the replacement on disk can take time. Recheck the
-                // original pane against the effective launch environment afterwards.
-                if let Some(saved) = &launch.recovery
-                    && saved.resume.is_some()
-                    && let Some(command) = &launch.command
-                    && saved
-                        .verified_session(workspace_id, &root_dir, &merged_env)
-                        .map(Session::argv)
-                        .as_ref()
-                        != Some(command)
-                {
-                    return Err(ProtoError::InvalidRequest(
-                        "The session changed. Open a fresh shell instead.".into(),
-                    ));
-                }
-                let tracking = launch.prepare_session_tracking(&root_dir, &mut merged_env);
+                let tracking = launch.prepare_session_tracking(&root_dir, &mut merged_env)?;
                 Ok::<_, ProtoError>((launch, merged_env, tracking))
             })
             .await
@@ -927,6 +927,42 @@ impl Registry {
         self.persist_state().await;
         Ok(stopped)
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn resume_provider_identity_replacement_cannot_rebind_changed_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::os::unix::fs::symlink("/bin/sh", root.join("codex")).unwrap();
+    let mut env = HashMap::from([
+        ("PATH".into(), root.display().to_string()),
+        ("CODEX_HOME".into(), root.display().to_string()),
+    ]);
+    let workspace = WorkspaceId::new();
+    let pane = PaneId::new();
+    let session = Session::Codex(uuid::Uuid::new_v4());
+    let scope = Scope::capture(workspace, pane, root, root, "codex", &env).unwrap();
+    let saved: SavedPane = serde_json::from_value(serde_json::json!({
+        "id": pane, "role": PaneRole::Agent, "cwd": root, "name": "agent",
+        "bound_session": session, "binding": scope.bind(session).unwrap()
+    }))
+    .unwrap();
+    assert_eq!(saved.verified_session(workspace, root, &env), Some(session));
+    let mut launch = PaneLaunch::new(
+        workspace,
+        PaneRole::Agent,
+        Some(session.argv()),
+        80,
+        24,
+        PaneInstallKind::Extra,
+    );
+    launch.recovery = Some(saved);
+    std::fs::write(root.join("auth.json"), "fixture").unwrap();
+    assert!(matches!(
+        launch.prepare_session_tracking(root, &mut env),
+        Err(ProtoError::InvalidRequest(_))
+    ));
 }
 
 #[cfg(test)]
