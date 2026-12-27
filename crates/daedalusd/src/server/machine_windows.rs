@@ -616,9 +616,50 @@ pub(super) fn protect_fixture(path: &Path) {
 /// Resolve every component without following aliases, then compare the
 /// resulting directory with the OS handle held by the live pane.
 pub(crate) fn verified_directory(held: &File, path: &Path) -> Result<(), ProtoError> {
+    use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::ReOpenFile};
+
+    #[cfg(test)]
+    eprintln!("cwd: opening the checked directory chain");
     let dir = Directory::open(path)?;
-    if identity(&dir)? != file_identity(held)? {
+    // The process may only hold FILE_TRAVERSE on its cwd. Ask the filesystem
+    // for attribute access to that same object, without another path lookup.
+    #[cfg(test)]
+    eprintln!("cwd: reopening directory handle for attributes");
+    // SAFETY: held remains live. Only a successful reopen transfers a new handle.
+    let attributes = unsafe {
+        let handle = ReOpenFile(
+            held.as_raw_handle(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(denied());
+        }
+        File::from_raw_handle(handle)
+    };
+    #[cfg(test)]
+    eprintln!("cwd: checking directory identity");
+    if identity(&dir)? != file_identity(&attributes)? {
         return Err(denied());
     }
-    check(held, path, Entry::Directory)
+    #[cfg(test)]
+    eprintln!("cwd: checking directory name and reparse status");
+    check(&attributes, path, Entry::Directory)
+}
+
+#[test]
+fn granted_file_transaction_windows_pane_traverse_only_handle() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = daedalus_proto::strip_windows_verbatim_prefix(temp.path().canonicalize().unwrap());
+    let other = path.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let held = OpenOptions::new()
+        .access_mode(FILE_TRAVERSE | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)
+        .unwrap();
+    verified_directory(&held, &path).unwrap();
+    assert!(verified_directory(&held, &other).is_err());
 }
