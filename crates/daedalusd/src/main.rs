@@ -154,12 +154,18 @@ async fn run(
     args: Args,
     instance: Option<named_server::Instance>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    let logging = tracing_subscriber::fmt().with_env_filter(
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+    );
+    // Only the Windows worker uses stdout for its private protocol.
+    #[cfg(windows)]
+    if args.live_worker {
+        logging.with_writer(std::io::stderr).init();
+    } else {
+        logging.init();
+    }
+    #[cfg(not(windows))]
+    logging.init();
 
     if let Some(argv) = args.explain_provider {
         if let Some(path) = args.explain_screen {
