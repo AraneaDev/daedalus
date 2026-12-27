@@ -48,6 +48,8 @@ test("settings_scope_and_diagnostics keeps local preferences and stale inspectio
   await afterBrowserReply(page, await delayed);
   await settings.getByText("The daemon connection changed while reading diagnostics. Refresh diagnostics to try again.").waitFor();
   await settings.getByText("Last successful refresh · Unavailable", { exact: true }).waitFor();
+  // refreshAll can reuse an event read that started before the reconnect.
+  await page.waitForFunction((epoch) => daemonEpoch === epoch && eventCursor?.epoch === epoch, state.daemonCursor.epoch);
   await settings.getByRole("button", { name: "Refresh diagnostics" }).press("Enter");
   await settings.getByText(/^Last successful refresh · [0-9]{2}:[0-9]{2}:[0-9]{2} UTC$/).waitFor();
   const report = settings.getByRole("region", { name: "Diagnostics report", exact: true });
