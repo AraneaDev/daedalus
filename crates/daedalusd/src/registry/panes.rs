@@ -27,6 +27,7 @@ pub(super) struct PaneLaunch {
     pub(super) shell: Option<String>,
     pub(super) cols: u16,
     pub(super) rows: u16,
+    pub(super) resize_owner: Option<uuid::Uuid>,
     pub(super) env: HashMap<String, String>,
     pub(super) labels: Vec<String>,
     /// The pane this launch replaces once it has started.
@@ -59,6 +60,7 @@ impl PaneLaunch {
             shell: None,
             cols,
             rows,
+            resize_owner: None,
             env: HashMap::new(),
             labels: Vec::new(),
             replaces: None,
@@ -859,6 +861,13 @@ impl Registry {
         } else {
             handle
         };
+        // A newly published task shell must already belong to its launcher.
+        if let Some(session) = launch.resize_owner
+            && let Err(error) = handle.take_resize_ownership(session).await
+        {
+            handle.close().await;
+            return Err(error);
+        }
         let summary = match handle.summary().await {
             Ok(s) => s,
             Err(e) => {

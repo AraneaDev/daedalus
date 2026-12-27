@@ -56,6 +56,76 @@ fn opened(reply: ActionValue) -> PaneSummary {
     pane
 }
 
+#[tokio::test]
+async fn split_launch_keeps_owner_across_passive_views_until_explicit_claim() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = registry(root.path());
+    let workspace = registry
+        .create_workspace("Build".into(), root.path().into(), Default::default())
+        .await
+        .unwrap();
+    let launch = call(ActionRequest::TerminalNewShell {
+        workspace_id: workspace.id,
+        sibling: None,
+        cwd: None,
+        cols: 63,
+        rows: 37,
+    });
+    let owner = launch.session_id;
+    let pane_id = opened(
+        execute(&registry, launch, ActionOrigin::HumanAuthenticated)
+            .await
+            .unwrap()
+            .result,
+    )
+    .id;
+    let updates = ActionRequest::TerminalUpdates {
+        pane_id,
+        after: None,
+    };
+    let resize = ActionRequest::TerminalResize {
+        pane_id,
+        cols: 120,
+        rows: 50,
+    };
+    let viewer = Some(Uuid::new_v4());
+    for session in [Some(Uuid::new_v4()), viewer] {
+        assert!(
+            registry
+                .execute_workspace_action(resize.clone(), session)
+                .await
+                .is_err()
+        );
+        let (ActionValue::Terminal(view), _, _) = registry
+            .execute_workspace_action(updates.clone(), session)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let grid = view.snapshot.unwrap();
+        assert_eq!((view.resize_owner, grid.cols, grid.rows), (owner, 63, 37));
+    }
+    registry
+        .execute_workspace_action(ActionRequest::TakeResizeOwnership { pane_id }, viewer)
+        .await
+        .unwrap();
+    registry
+        .execute_workspace_action(resize, viewer)
+        .await
+        .unwrap();
+    let (ActionValue::Terminal(view), _, _) = registry
+        .execute_workspace_action(updates, owner)
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let grid = view.snapshot.unwrap();
+    assert_eq!((view.resize_owner, grid.cols, grid.rows), (viewer, 120, 50));
+    registry.close_pane(pane_id).await.unwrap();
+}
+
 async fn until(check: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(8), async {
         while !check() {
@@ -604,7 +674,7 @@ async fn group_fixture(root: &Path) -> (Registry, WorkspaceId, Vec<PaneId>) {
     for path in [nested.as_path(), root] {
         ids.push(
             first
-                .new_shell(id, None, Some(path.display().to_string()), 80, 24)
+                .new_shell(id, None, Some(path.display().to_string()), 80, 24, None)
                 .await
                 .unwrap()
                 .id,

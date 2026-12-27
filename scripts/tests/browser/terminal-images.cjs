@@ -92,7 +92,7 @@ test("terminal image admission bounds each pane and rejects unsafe dimensions be
   assert.equal(terminalImageBudget()(line(...Array(100).fill(image))), 64);
 });
 
-const { placement, animation, samples } = require("../../../crates/daedalus-vt/tests/graphics.json");
+const { placement, animation, samples, loading_samples } = require("../../../crates/daedalus-vt/tests/graphics.json");
 
 test("graphics_animation_lifetime seeks through finite, paused and zero-duration frames", async () => {
   const { animationFrame, terminalImageBudget } = await import("../../../crates/daedalusd/src/server/web/workbench-terminal-render.js");
@@ -106,7 +106,7 @@ test("graphics_animation_lifetime seeks through finite, paused and zero-duration
   assert.deepEqual(animationFrame({ ...animation, frames }, 50), [0, null]);
   frames[1].duration_ms = 75;
   assert.deepEqual(animationFrame({ ...animation, frames }, 50), [1, null]);
-  for (const invalid of [{ current: 2 }, { frames: Array(65).fill(frames[0]) },
+  for (const invalid of [{ loading: 1 }, { current: 2 }, { frames: Array(65).fill(frames[0]) },
     { frames: [frames[0], { ...frames[1], png }] }, { frames: [frames[0], { ...frames[1], duration_ms: -1 }] }]) {
     assert.equal(terminalImageBudget()({ ...withImage, images: [{ ...placement, animation: { ...animation, ...invalid } }] }), 0);
   }
@@ -228,5 +228,55 @@ test("graphics_animation_lifetime late attachment seeks to the daemon clock and 
     node.getContext("2d").getImageData(1, 0, 1, 1).data[2],
     node.parentElement.timer != null,
   ])), [[128, true], [128, false]]);
+  assert.deepEqual(errors, []);
+});
+
+const loading = { ...animation, loops: 0, loading: true,
+  frames: animation.frames.map((frame) => ({ ...frame, duration_ms: 100 })) };
+
+test("graphics_loading waits for incoming frames without looping", async () => {
+  const { animationFrame } = await import("../../../crates/daedalusd/src/server/web/workbench-terminal-render.js");
+  for (const [time, index, deadline] of loading_samples) {
+    assert.deepEqual(animationFrame(loading, time), [index, deadline]);
+  }
+  assert.deepEqual(animationFrame({ ...loading, current: 1 }, 200), [1, null]);
+  assert.deepEqual(animationFrame({ ...loading, loading: false }, 200), [0, 300]);
+  assert.deepEqual(animationFrame({ ...loading, playing: false }, 200), [0, null]);
+});
+
+test("graphics_loading reconnects after waiting and resumes once on a late frame", async (t) => {
+  const rows = (animation) => [snapshot.rows_data[0], { ...withImage, images: [{ ...placement, animation }] }];
+  const { page, state, errors } = await start(t, userWorkspace, async (page, state) => {
+    state.copyRows = rows(loading);
+    await page.addInitScript(() => {
+      window.time = 0;
+      performance.now = () => window.time;
+    });
+  });
+  const canvas = page.locator("#screen canvas[width='2']");
+  await canvas.waitFor();
+  await canvas.evaluate((node) => {
+    window.clip = node.parentElement;
+    window.clip.style.display = "none";
+  });
+  await page.waitForFunction(() => window.clip.timer === null);
+  await page.evaluate(() => {
+    window.time = 900;
+    window.clip.style.display = "";
+  });
+  await page.waitForFunction(() => window.clip.index === 1 && window.clip.timer === null);
+  const updates = "**/api/v2/actions/terminal.updates";
+  await page.route(updates, (route) => route.abort());
+  await canvas.waitFor({ state: "detached" });
+  state.copyRows = rows({ ...loading, revision: loading.revision + 1, elapsed_ms: 200,
+    frames: [...loading.frames, loading.frames[0]] });
+  await page.unroute(updates);
+  await canvas.waitFor();
+  assert.deepEqual(await canvas.evaluate((node) => [
+    window.clip.timer, node.parentElement.index, node.parentElement.timer,
+    document.querySelectorAll("#screen terminal-animation").length,
+  ]), [null, 2, null, 1]);
+  state.sendDelta = true;
+  await canvas.waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
 });

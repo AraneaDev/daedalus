@@ -412,7 +412,7 @@ async fn execute_domain(
         } => {
             require_terminal_person(origin)?;
             let pane = registry
-                .new_shell(workspace_id, sibling, cwd, cols, rows)
+                .new_shell(workspace_id, sibling, cwd, cols, rows, session)
                 .await?;
             Ok((
                 ResponsePayload::PaneSpawned(pane).into(),

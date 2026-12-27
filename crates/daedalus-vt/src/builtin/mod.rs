@@ -209,6 +209,13 @@ impl Perform for Performer<'_> {
             ignore,
             action,
         );
+        // Win32 input records are unsupported. Answer DECRQM without
+        // advertising a mode the clients cannot encode.
+        if !ignore && intermediates == b"?$" && action == 'p' && params.iter().eq([&[9001][..]]) {
+            self.pending_events
+                .push(SemanticEvent::TerminalReply(b"\x1b[?9001;0$y".to_vec()));
+            return;
+        }
         if ignore || !matches!(intermediates, b"" | b"?") {
             return;
         }
@@ -420,7 +427,8 @@ impl Performer<'_> {
                 49 => self.grid.set_pen_bg(Color::Default),
                 90..=97 => self.grid.set_pen_fg(Color::Indexed((code - 90 + 8) as u8)),
                 100..=107 => self.grid.set_pen_bg(Color::Indexed((code - 100 + 8) as u8)),
-                38 | 48 => {
+                59 => self.grid.set_pen_underline(Color::Default),
+                38 | 48 | 58 => {
                     let color = if group.len() > 1 {
                         sgr_color(&group[1..])
                     } else {
@@ -443,6 +451,8 @@ impl Performer<'_> {
                     if let Some(color) = color {
                         if code == 38 {
                             self.grid.set_pen_fg(color);
+                        } else if code == 58 {
+                            self.grid.set_pen_underline(color);
                         } else {
                             self.grid.set_pen_bg(color);
                         }

@@ -449,6 +449,11 @@ directory blank. If the daemon cannot find that directory, choose an absolute
 path on the daemon host. With no sibling, a new shell starts in the workspace
 directory. Saved presets keep their own launch settings.
 
+In a split task, the new shell starts with the rows and columns that fit its new
+pane. The viewer that opened it controls its size. Opening the same task in a larger
+browser window leaves the shell size unchanged. Choose **Take control of size** in
+that window to resize the shell to fit it.
+
 - Split a task side by side or stack the panes. Resize the leading pane between 15% and
   85% and swap terminals to change their order. Use tabs to reach additional terminals.
 - **Peek** shows a read-only preview. Park a running terminal to hide it, then restore
@@ -837,15 +842,22 @@ image out. The desktop samples large images to limit drawing work.
 Use direct transfers (`t=d`) with RGB, RGBA or PNG data. The terminal accepts transmit,
 display, query and delete commands, including chunked transfers. Specify cell columns
 and rows for predictable sizing. Without them it assumes an 8 by 16 pixel cell.
-Placements follow absolute rows. Reflow and partial scrolling regions can shift content
-relative to an image.
+Ordinary placements follow absolute rows. Reflow and partial scrolling regions can shift
+content relative to an image.
+
+For an image that moves with text, create a virtual placement with `U=1` and a nonzero
+image ID. Print Unicode placeholders (U+10EEEE) using the image ID as the foreground
+color and the placement ID as the underline color. Combining marks select the source
+row and column. Erasing or overwriting a placeholder removes that part of the image
+from view.
 
 Each terminal supports up to 64 stored images and 64 placements. A single image can occupy up to
 1,048,576 pixels, with at most 2048 pixels per side. Visible placements share a 2 MiB encoded budget
 and a 4,194,304 pixel budget. Use zlib compression (`o=z`), pixel crops, offsets, relative
 placements and layer order within these limits. Animation frames share those budgets. Playback can
-loop or pause. Hidden panes stop scheduling frames and resume at the elapsed position. Loading mode
-and virtual placements are unsupported.
+loop or pause. In loading mode (`s=2`), playback holds the last available frame until
+the next frame arrives. Hidden panes stop scheduling frames and resume at the elapsed
+position.
 
 Terminal escape sequences cannot request files or shared memory. To display a
 static PNG from a [granted folder](../reference/cli.md#machine-files), run

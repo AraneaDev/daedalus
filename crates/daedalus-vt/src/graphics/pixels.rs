@@ -9,8 +9,8 @@ pub(super) struct Image {
     started: Option<Instant>,
     pub animation: Option<daedalus_proto::ImageAnimation>,
     pub png: String,
-    width: u32,
-    height: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Image {
@@ -149,24 +149,51 @@ impl Image {
     }
 
     pub fn crop(&self, c: Control) -> Result<Self> {
-        let w = if c.w == 0 { self.width } else { c.w }.min(self.width.saturating_sub(c.x));
-        let h = if c.h == 0 { self.height } else { c.h }.min(self.height.saturating_sub(c.y));
+        self.decode()?.crop(c)
+    }
+
+    pub fn decode(&self) -> Result<Decoded<'_>> {
+        let frames = std::iter::once(&self.png)
+            .chain(
+                self.animation
+                    .iter()
+                    .flat_map(|a| a.frames.iter().map(|f| &f.png)),
+            )
+            .map(|png| unpack(png, self.pixels()))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Decoded {
+            image: self,
+            frames,
+        })
+    }
+}
+
+/// Temporary pixel buffer shared by crops of one placement during a render.
+pub(super) struct Decoded<'a> {
+    image: &'a Image,
+    frames: Vec<Vec<u8>>,
+}
+
+impl Decoded<'_> {
+    pub fn crop(&self, c: Control) -> Result<Image> {
+        let image = self.image;
+        let w = if c.w == 0 { image.width } else { c.w }.min(image.width.saturating_sub(c.x));
+        let h = if c.h == 0 { image.height } else { c.h }.min(image.height.saturating_sub(c.y));
         dimensions(w, h)?;
-        let crop = |png: &str| {
-            let raw = unpack(png, self.pixels())?;
+        let crop = |raw: &[u8]| {
             let mut out = Vec::with_capacity((w * h * 4) as usize);
             for y in c.y..c.y + h {
-                let start = ((y * self.width + c.x) * 4) as usize;
+                let start = ((y * image.width + c.x) * 4) as usize;
                 out.extend_from_slice(&raw[start..start + (w * 4) as usize]);
             }
             encode(w, h, &out)
         };
-        let mut view = crop(&self.png)?;
-        view.started = self.started;
-        if let Some(a) = &self.animation {
+        let mut view = crop(&self.frames[0])?;
+        view.started = image.started;
+        if let Some(a) = &image.animation {
             let mut a = a.clone();
-            for frame in &mut a.frames {
-                frame.png = crop(&frame.png)?.png;
+            for (frame, raw) in a.frames.iter_mut().zip(&self.frames[1..]) {
+                frame.png = crop(raw)?.png;
             }
             view.animation = Some(a);
         }
@@ -202,11 +229,25 @@ impl Image {
                 duration_ms: 0,
             }],
             playing: false,
+            loading: false,
             loops: 0,
             elapsed_ms: 0,
             current: 0,
             revision,
         });
+        // Preserve the clock during loading, but discard time spent waiting
+        // past the end of the old frames before adding any new durations.
+        let mut origin = now;
+        if a.loading
+            && let Some(start) = self.started
+        {
+            let available = a.frames[a.current as usize..]
+                .iter()
+                .map(|f| u64::from(f.duration_ms))
+                .sum();
+            let elapsed = now.saturating_duration_since(start);
+            origin = now - elapsed.min(std::time::Duration::from_millis(available));
+        }
         // Implicit pause and deletion target the frame displayed right now.
         let implicit_pause = c.action == b'a' && c.width == 1 && c.cols == 0;
         let implicit_delete = c.action == b'd' && c.rows == 0;
@@ -221,14 +262,17 @@ impl Image {
             b'a' => {
                 match c.width {
                     0 => (),
-                    1 => a.playing = false,
-                    3 => a.playing = true,
+                    1..=3 => {
+                        a.playing = c.width != 1;
+                        a.loading = c.width == 2;
+                    }
                     _ => return Err(UNSUPPORTED),
                 }
                 if c.height != 0 {
                     a.loops = c.height - 1;
                 }
                 if c.cols != 0 {
+                    origin = now;
                     a.current = frame_index(c.cols, count)? as u32;
                 }
                 if c.rows != 0 {
@@ -239,6 +283,7 @@ impl Image {
                 }
             }
             b'd' => {
+                origin = now;
                 let i = if c.rows == 0 {
                     a.current as usize
                 } else {
@@ -255,7 +300,7 @@ impl Image {
             b'f' | b'c' => self.compose(&mut a, c, data)?,
             _ => return Err(INVALID),
         }
-        self.started = a.playing.then_some(now);
+        self.started = a.playing.then_some(origin);
         a.revision = revision;
         self.png.clone_from(&a.frames[0].png);
         self.animation = Some(a);
@@ -424,4 +469,62 @@ fn graphics_animation_lifetime_pause_uses_elapsed_time() {
         assert_eq!(a.current, sample[1].as_u64().unwrap() as u32);
         assert_eq!(a.frame_at(u64::MAX), Some((a.current as usize, None)));
     }
+}
+
+#[test]
+fn graphics_loading_preserves_progress_and_excludes_wait_time() {
+    use std::time::Duration;
+    let pixel = Control {
+        width: 1,
+        height: 1,
+        format: 24,
+        ..Control::default()
+    };
+    let mut image = normalize(pixel, &[255, 0, 0]).unwrap();
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    image
+        .edit(
+            Control {
+                action: b'a',
+                width: 2,
+                rows: 1,
+                z: 100,
+                ..Control::default()
+            },
+            &[],
+            1,
+            now,
+        )
+        .unwrap();
+    let append = Control {
+        action: b'f',
+        z: 100,
+        ..pixel
+    };
+    image.edit(append, &[0, 255, 0], 2, at(60)).unwrap();
+    let early = image.animation_at(at(60)).unwrap();
+    assert_eq!(early.elapsed_ms, 60);
+    assert_eq!(early.frame_at(early.elapsed_ms), Some((0, Some(100))));
+    let waiting = image.animation_at(at(900)).unwrap();
+    assert_eq!(waiting.frame_at(waiting.elapsed_ms), Some((1, None)));
+    image.edit(append, &[0, 0, 255], 3, at(900)).unwrap();
+    let late = image.animation_at(at(900)).unwrap();
+    assert_eq!(late.elapsed_ms, 200);
+    assert_eq!(late.frame_at(late.elapsed_ms), Some((2, None)));
+    image
+        .edit(
+            Control {
+                action: b'a',
+                width: 1,
+                ..Control::default()
+            },
+            &[],
+            4,
+            at(1000),
+        )
+        .unwrap();
+    let paused = image.animation_at(at(1100)).unwrap();
+    assert!(!paused.playing && !paused.loading);
+    assert_eq!(paused.frame_at(0), Some((2, None)));
 }

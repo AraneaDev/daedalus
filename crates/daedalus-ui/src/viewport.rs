@@ -107,7 +107,10 @@ impl DaedalusApp {
         Some(self.layout_for(self.viewport_metrics()?))
     }
 
-    fn workbench_geometry(&self, metrics: ViewportMetrics) -> WorkspaceLayout {
+    pub(super) fn workbench_geometry(
+        &self,
+        metrics: ViewportMetrics,
+    ) -> (WorkspaceLayout, LayoutInput) {
         let ViewportMetrics {
             size,
             scale_factor,
@@ -254,7 +257,7 @@ impl DaedalusApp {
                 layout.set_widget_footer(bar, document, &self.state.widget_results, scale_factor);
             }
         }
-        layout
+        (layout, input)
     }
 
     fn decorate_terminal_layout(&self, layout: &mut WorkspaceLayout, metrics: ViewportMetrics) {
@@ -347,7 +350,7 @@ impl DaedalusApp {
 
     pub(super) fn layout_for(&self, metrics: ViewportMetrics) -> WorkspaceLayout {
         let scale_factor = metrics.scale_factor;
-        let mut layout = self.workbench_geometry(metrics);
+        let (mut layout, _) = self.workbench_geometry(metrics);
         if layout.agent_board.is_none() {
             self.decorate_terminal_layout(&mut layout, metrics);
         }

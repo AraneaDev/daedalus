@@ -178,6 +178,7 @@ mod tests {
                 Cell {
                     text: format!("é{}", "\u{301}".repeat(125)),
                     fg: Color::Rgb(232, 173, 221),
+                    underline: Color::Default,
                     bg: Color::Rgb(155, 198, 250),
                     flags: CellFlags::all(),
                     width: 1,

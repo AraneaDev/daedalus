@@ -1,10 +1,11 @@
 //! Pane-local direct Kitty transfers. Consume graphics before either backend can
 //! interpret the transfer medium. No paths, shared memory or native image store.
 use crate::{SemanticEvent, VtEngine};
-use daedalus_proto::{GridRow, InlineImage};
+use daedalus_proto::GridRow;
 
 mod pixels;
 mod store;
+mod virtual_cells;
 use store::Store;
 
 const MAX_COMMAND: usize = 4096 + 512 + 1;
@@ -44,6 +45,9 @@ pub(crate) trait GraphicsViewport: VtEngine {
 
 impl store::Placement {
     fn anchor(&self, start: u64, alternate: bool) -> Option<(u64, u16)> {
+        if self.follows_cells() {
+            return None;
+        }
         let offset = start.saturating_sub(self.top);
         (alternate == self.alternate && offset < u64::from(self.rows))
             .then_some((self.top.max(start), offset as u16))
@@ -91,32 +95,7 @@ impl Graphics {
     }
 
     pub fn render(&self, rows: &mut [GridRow], alternate: bool) {
-        let Some(first) = rows.first() else { return };
-        let start = first.abs_row;
-        let now = std::time::Instant::now();
-        for p in &self.store.placements {
-            let Some((anchor, offset)) = p.anchor(start, alternate) else {
-                continue;
-            };
-            let Some(row) = rows.iter_mut().find(|row| row.abs_row == anchor) else {
-                continue;
-            };
-            if usize::from(p.col) >= row.cells.len() {
-                continue;
-            }
-            row.images.push(InlineImage {
-                id: p.control.id,
-                col: p.col,
-                cols: p.cols,
-                rows: p.rows,
-                row_offset: offset,
-                png: p.view.png.clone(),
-                x_offset: p.control.x_offset,
-                y_offset: p.control.y_offset,
-                z: p.control.z,
-                animation: p.view.animation_at(now),
-            });
-        }
+        virtual_cells::resolve(rows, &self.store, alternate);
     }
 
     pub fn feed<V: GraphicsViewport>(
@@ -183,7 +162,9 @@ impl Graphics {
                     let top = vt.viewport_top();
                     let alternate = vt.terminal_modes().alternate_screen;
                     self.store.placements.retain(|p| {
-                        p.alternate != alternate || p.top.saturating_add(u64::from(p.rows)) <= top
+                        p.follows_cells()
+                            || p.alternate != alternate
+                            || p.top.saturating_add(u64::from(p.rows)) <= top
                     });
                     self.store.prune();
                     self.dirty = true;
@@ -293,6 +274,7 @@ struct Control {
     quiet: u8,
     more: bool,
     still: bool,
+    virtual_placement: bool,
 }
 
 impl Control {
@@ -362,9 +344,15 @@ impl Control {
                 (b'r', _) => self.rows = dimension()?,
                 (b'q', b"0" | b"1" | b"2") => self.quiet = value[0] - b'0',
                 (b'm', b"0" | b"1") => self.more = value == b"1",
+                (b'U', b"0" | b"1") => self.virtual_placement = value == b"1",
                 (b'C', b"0" | b"1") => self.still = value == b"1",
                 _ => unsupported = true,
             }
+        }
+        if self.virtual_placement
+            && (!matches!(self.action, b'T' | b'p') || self.id == 0 || self.parent != 0)
+        {
+            return Err(INVALID);
         }
         if unsupported {
             return Err(UNSUPPORTED);

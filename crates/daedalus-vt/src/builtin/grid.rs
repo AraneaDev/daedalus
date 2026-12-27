@@ -80,6 +80,7 @@ struct SavedCursor {
     row: u16,
     wrap_pending: bool,
     fg: Color,
+    underline: Color,
     bg: Color,
     flags: CellFlags,
 }
@@ -202,6 +203,7 @@ pub struct Grid {
     next_abs_row: u64,
     active_url: Option<String>,
     pen_fg: Color,
+    pen_underline: Color,
     pen_bg: Color,
     pen_flags: CellFlags,
     saved_main: Option<SavedScreen>,
@@ -241,6 +243,7 @@ impl Grid {
             next_abs_row: rows as u64,
             active_url: None,
             pen_fg: Color::Default,
+            pen_underline: Color::Default,
             pen_bg: Color::Default,
             pen_flags: CellFlags::empty(),
             saved_main: None,
@@ -294,6 +297,10 @@ impl Grid {
         self.pen_fg = fg;
     }
 
+    pub fn set_pen_underline(&mut self, underline: Color) {
+        self.pen_underline = underline;
+    }
+
     pub fn set_pen_bg(&mut self, bg: Color) {
         self.pen_bg = bg;
     }
@@ -304,6 +311,7 @@ impl Grid {
 
     pub fn reset_pen(&mut self) {
         self.pen_fg = Color::Default;
+        self.pen_underline = Color::Default;
         self.pen_bg = Color::Default;
         self.pen_flags = CellFlags::empty();
     }
@@ -388,6 +396,7 @@ impl Grid {
         row.cells[col] = Cell {
             text: ch.to_string(),
             fg: self.pen_fg,
+            underline: self.pen_underline,
             bg: self.pen_bg,
             flags: self.pen_flags,
             width: width as u8,
@@ -396,6 +405,7 @@ impl Grid {
             row.cells[col + 1] = Cell {
                 text: String::new(),
                 fg: self.pen_fg,
+                underline: self.pen_underline,
                 bg: self.pen_bg,
                 flags: self.pen_flags,
                 width: 0,
@@ -509,6 +519,7 @@ impl Grid {
             row: cursor.row,
             wrap_pending: self.cursor_col == self.cols,
             fg: self.pen_fg,
+            underline: self.pen_underline,
             bg: self.pen_bg,
             flags: self.pen_flags,
         });
@@ -521,6 +532,7 @@ impl Grid {
                 self.cursor_col = self.cols;
             }
             self.pen_fg = saved.fg;
+            self.pen_underline = saved.underline;
             self.pen_bg = saved.bg;
             self.pen_flags = saved.flags;
         } else {

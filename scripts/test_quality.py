@@ -33,3 +33,22 @@ class AuditPolicyTests(unittest.TestCase):
             "yanked": [{"package": {"name": "x", "version": "1"}}]
         }
         self.assertEqual(check_report(self.report), 1)
+
+    def test_upstream_backport_cannot_exempt_project_or_other_advisories(self):
+        from check_audit import matches_backport
+
+        finding = {
+            "package": {"name": "zbus", "version": "5.19.0"},
+            "advisory": {"id": "RUSTSEC-2026-0724", "title": "Header extensions"},
+        }
+        self.report["vulnerabilities"] = {"found": True, "list": [finding]}
+        self.assertTrue(matches_backport(self.report))
+        self.assertEqual(check_report(self.report), 1)
+        self.report["vulnerabilities"]["list"].append(finding)
+        self.assertFalse(matches_backport(self.report))
+        self.report["vulnerabilities"]["list"].pop()
+        finding["package"]["version"] = "6.6.0"
+        self.assertFalse(matches_backport(self.report))
+        finding["package"]["version"] = "5.19.0"
+        finding["advisory"]["id"] = "OTHER"
+        self.assertFalse(matches_backport(self.report))

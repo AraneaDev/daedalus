@@ -84,11 +84,14 @@ function hasPanelPresets() {
   const layout = sharedLayout.cachedSettingsState(session.workspaceId)?.document.layout;
   return Boolean(layout?.upper_preset || layout?.lower_preset);
 }
+function taskTracks(taskRatio) {
+  splitHolder.style.setProperty("--task-first", taskRatio * 2 + "fr");
+  splitHolder.style.setProperty("--task-rest", (1000 - taskRatio) * (splitHolder.dataset.taskCount === "3" ? 1 : 2) + "fr");
+}
 function drawSplitValues(values) {
   const taskRatio = values.taskWidth ?? values.taskHeight;
   if (taskRatio != null) {
-    splitHolder.style.setProperty("--task-first", taskRatio * 2 + "fr");
-    splitHolder.style.setProperty("--task-rest", (1000 - taskRatio) * (splitHolder.dataset.taskCount === "3" ? 1 : 2) + "fr");
+    taskTracks(taskRatio);
     splitHandles[0].setAttribute("aria-valuenow", String(taskRatio / 10));
     splitHandles[0].setAttribute("aria-valuemin", "15");
     splitHandles[0].setAttribute("aria-valuemax", "85");
@@ -286,18 +289,7 @@ function treeDividers(holder, positions, cards, row, col) {
 
 // Keep the live terminal in place for IME and focus. Every distinct split
 // coordinate becomes a grid line, so unrelated branches can span it.
-function drawTree(holder, tree) {
-  const area = byId("terminal-area");
-  const cards = [...holder.querySelectorAll(".split-pane[data-pane]")];
-  if (!tree) {
-    if (!holder.hasAttribute("data-tree")) return;
-    treeDividers(holder, []);
-    holder.removeAttribute("data-tree");
-    holder.style.removeProperty("grid-template");
-    for (const card of [area, ...cards]) card.style.removeProperty("grid-area");
-    return;
-  }
-  holder.dataset.tree = "true";
+function treeGrid(holder, tree) {
   const rects = new Map();
   const positions = [];
   const columns = new Set([0, 1]);
@@ -331,12 +323,82 @@ function drawTree(holder, tree) {
   const row = tracks(rows);
   const col = tracks(columns);
   holder.style.gridTemplate = row.css + " / " + col.css;
+  function gridArea(id) {
+    const { x, y, right, bottom } = rects.get(id);
+    return [row.line(y), col.line(x), row.line(bottom), col.line(right)].join(" / ");
+  }
+  return { positions, row, col, gridArea };
+}
+
+// Ask CSS to lay out the future slot, including fractional tracks, gutters,
+// minimum sizes and the split header. Restore the live grid before painting.
+export function taskShellSize(measure) {
+  const task = terminalTasks.active();
+  if (!task) return measure();
+  const preview = byId("image-peek");
+  const previewHidden = preview.hidden;
+  const meta = byId("terminal-meta");
+  const emptyFooter = !meta.textContent;
+  const holder = splitHolder;
+  const area = byId("terminal-area");
+  const others = byId("split-terminals");
+  const hidden = others.hidden;
+  const previous = [holder.style.cssText, area.style.cssText];
+  const keys = ["split", "tree", "taskAxis", "taskCount", "activeSlot"];
+  const saved = keys.map((key) => holder.dataset[key]);
+  try {
+    // Selecting the new shell dismisses the preview and reveals the viewport.
+    preview.hidden = true;
+    // A hidden viewport clears the grid label. Reserve its line on the new shell.
+    if (emptyFooter) meta.textContent = "Loading terminal…";
+    if (terminalTasks.zoomed()) return measure();
+    others.hidden = true;
+    holder.dataset.split = "true";
+    const tree = terminalTasks.visibleTree();
+    if (tree) {
+      const shell = Symbol();
+      holder.dataset.tree = "true";
+      holder.dataset.taskAxis = "horizontal";
+      area.style.gridArea = treeGrid(holder, terminalTasks.appendTree(tree, shell)).gridArea(shell);
+    } else {
+      const panes = terminalTasks.visible(labeledPanes(session.activeWorkspace.panes));
+      const count = Math.min(3, panes.length + 1);
+      holder.dataset.taskAxis = task.vertical ? "vertical" : "horizontal";
+      holder.dataset.taskCount = String(count);
+      holder.dataset.activeSlot = splitRoles[count - 1];
+      taskTracks(task.ratio * 10);
+    }
+    return measure();
+  } finally {
+    [holder.style.cssText, area.style.cssText] = previous;
+    keys.forEach((key, index) => {
+      if (saved[index] === undefined) delete holder.dataset[key];
+      else holder.dataset[key] = saved[index];
+    });
+    others.hidden = hidden;
+    if (emptyFooter) meta.textContent = "";
+    preview.hidden = previewHidden;
+  }
+}
+
+function drawTree(holder, tree) {
+  const area = byId("terminal-area");
+  const cards = [...holder.querySelectorAll(".split-pane[data-pane]")];
+  if (!tree) {
+    if (!holder.hasAttribute("data-tree")) return;
+    treeDividers(holder, []);
+    holder.removeAttribute("data-tree");
+    holder.style.removeProperty("grid-template");
+    for (const card of [area, ...cards]) card.style.removeProperty("grid-area");
+    return;
+  }
+  holder.dataset.tree = "true";
+  const { positions, row, col, gridArea } = treeGrid(holder, tree);
   const elements = new Map(cards.map((card) => [card.dataset.pane, card]));
   elements.set(session.paneId, area);
   treeDividers(holder, positions, elements, row, col);
   for (const card of [area, ...cards]) {
-    const { x, y, right, bottom } = rects.get(card === area ? session.paneId : card.dataset.pane);
-    card.style.gridArea = [row.line(y), col.line(x), row.line(bottom), col.line(right)].join(" / ");
+    card.style.gridArea = gridArea(card === area ? session.paneId : card.dataset.pane);
   }
 }
 

@@ -1,3 +1,4 @@
+import { drawBranch } from "./workbench-terminal-branches.js";
 import { filePngLink, peekTarget, safeTerminalLink } from "./workbench-terminal-links.js";
 import { element } from "./workbench-ui.js";
 
@@ -89,12 +90,13 @@ export function cellRuns(row, cursor, highlights = [], printedLinks = []) {
       if (active) break;
     }
     const key = JSON.stringify([cell.flags, fg, bg, url, imagePath, Boolean(printedLink), isCursor, highlighted, cell.width]);
+    const branch = cell.width === 1 && /^[\uf5d0-\uf60d]$/u.test(cell.text);
     const previous = runs.at(-1);
-    if (previous?.key === key && cell.width === 1) {
+    if (previous?.key === key && cell.width === 1 && !branch && !previous.branch) {
       previous.text += cell.text || " ";
     } else {
       runs.push({
-        key, col, fg, bg, flags, url, imagePath, printedLink, isCursor, highlighted,
+        key, col, fg, bg, flags, branch, url, imagePath, printedLink, isCursor, highlighted,
         background: inverse ? cell.fg : cell.bg, width: cell.width, text: cell.text || " ",
       });
     }
@@ -126,10 +128,11 @@ function runElement(run) {
     part.title = peek ? run.url : run.imagePath || href;
     if (run.printedLink) part.draggable = false;
   }
-  if (run.width > 1) {
+  if (run.width > 1 || run.branch) {
     part.classList.add("fixed-cell");
     part.style.setProperty("--cells", run.width);
   }
+  if (run.branch) drawBranch(part, run);
   if (run.isCursor) part.classList.add("terminal-cursor");
   if (run.highlighted) part.classList.add("terminal-match");
   if (run.highlighted === 2) part.classList.add("terminal-match-active");
@@ -172,9 +175,9 @@ function imagePixels(png) {
 
 const uint = (value) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 
-function remainingAnimationBytes({ frames, current, loops, playing, revision, elapsed_ms = 0 }, png, bytes) {
+function remainingAnimationBytes({ frames, current, loops, playing, loading = false, revision, elapsed_ms = 0 }, png, bytes) {
   if (!Array.isArray(frames) || !frames.length || frames.length > 64 || frames[0]?.png !== png
-    || !uint(current) || current >= frames.length || !uint(loops) || typeof playing !== "boolean"
+    || !uint(current) || current >= frames.length || !uint(loops) || typeof playing !== "boolean" || typeof loading !== "boolean"
     || !Number.isSafeInteger(revision) || revision < 0 || !Number.isSafeInteger(elapsed_ms) || elapsed_ms < 0) return -1;
   for (const frame of frames) {
     if (!uint(frame?.duration_ms) || typeof frame.png !== "string"
@@ -261,7 +264,15 @@ async function decodeTerminalImages() {
 }
 
 // The final visible frame needs no wake-up, even during its own duration.
-export function animationFrame({ frames, current, loops, playing }, elapsed) {
+export function animationFrame({ frames, current, loops, playing, loading = false }, elapsed) {
+  if (playing && loading) {
+    let boundary = 0;
+    for (let index = current; index < frames.length - 1; index++) {
+      boundary += frames[index].duration_ms;
+      if (elapsed < boundary) return [index, boundary];
+    }
+    return [frames.length - 1, null];
+  }
   const cycle = frames.reduce((sum, frame) => sum + frame.duration_ms, 0);
   if (!playing || !cycle) return [current, null];
   const end = loops ? cycle * loops : Infinity;

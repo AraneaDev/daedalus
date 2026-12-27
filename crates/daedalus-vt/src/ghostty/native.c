@@ -13,7 +13,7 @@ typedef struct {
 } DdColor;
 
 typedef struct {
-    DdColor fg, bg;
+    DdColor fg, bg, underline;
     uint16_t flags;
     uint8_t width;
     uint32_t scalars[256];
@@ -154,6 +154,7 @@ bool dd_ghostty_cell(DdTerminal *t, uint16_t x, uint32_t y, DdCell *out) {
     out->width = wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : wide == GHOSTTY_CELL_WIDE_SPACER_TAIL ? 0 : 1;
     out->fg = color(style.fg_color);
     out->bg = color(style.bg_color);
+    out->underline = color(style.underline_color);
     // Ghostty can store the background directly in an otherwise empty cell.
     GhosttyCellContentTag content;
     if (ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CONTENT_TAG, &content) != GHOSTTY_SUCCESS)
