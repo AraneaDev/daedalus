@@ -3,6 +3,8 @@
 use super::*;
 #[cfg(target_os = "linux")]
 mod program;
+#[cfg(windows)]
+mod windows;
 use daedalus_proto::{
     ObservedTurn, ProgramState,
     programs::{ProgramReadiness, SubmitKey},
@@ -47,6 +49,9 @@ impl Foreground {
         if !root.is_current() {
             return None;
         }
+        #[cfg(windows)]
+        let current = windows::sample(root)?;
+        #[cfg(not(windows))]
         let current = Self::read(root.live_pid()?)?;
         // A newly forked PTY child can still have the daemon's image. Never
         // bind the launch to that transient process before exec completes.
@@ -100,10 +105,26 @@ impl Foreground {
         (pid != 0 && info.e_tpgid == pid).then_some(Self { pid, start, image })
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn read(_: u32) -> Option<Self> {
         None
     }
+}
+
+#[test]
+fn foreground_identity_distinguishes_reused_pid() {
+    let before = Foreground {
+        pid: 123,
+        start: 1,
+        #[cfg(target_os = "linux")]
+        stack: 42,
+        image: "shell".into(),
+    };
+    let replacement = Foreground {
+        start: 2,
+        ..before.clone()
+    };
+    assert_ne!(before, replacement);
 }
 
 pub(super) fn rejected() -> ProtoError {
