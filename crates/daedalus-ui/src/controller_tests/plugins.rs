@@ -250,6 +250,12 @@ fn plugins_long_labels_keep_identity_shortcut_and_value_visible() {
     };
     let rows = labels(app);
     assert!(rows[1].starts_with("API 1 · "));
+    for (width, expected) in [(1440., 560.), (320., 296.)] {
+        let layout =
+            daedalus_ui::layout::picker::action_palette_choices_layout(width, 900., 1., &app.state);
+        assert_eq!(layout.modal.width, expected);
+        assert_eq!(layout.modal.x * 2. + expected, width);
+    }
     assert_ne!(
         &rows[1][.."API 1 · ".len() + 16],
         &rows[2][.."API 1 · ".len() + 16]
