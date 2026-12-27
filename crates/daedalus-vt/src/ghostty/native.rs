@@ -40,6 +40,7 @@ impl NativeColor {
 struct NativeCell {
     fg: NativeColor,
     bg: NativeColor,
+    underline: NativeColor,
     flags: u16,
     width: u8,
     scalars: [u32; 256],
@@ -218,6 +219,7 @@ impl Terminal {
         let mut out = NativeCell {
             fg: NativeColor::default(),
             bg: NativeColor::default(),
+            underline: NativeColor::default(),
             flags: 0,
             width: 1,
             scalars: [0; 256],
@@ -242,6 +244,7 @@ impl Terminal {
             text,
             fg: out.fg.to_color(),
             bg: out.bg.to_color(),
+            underline: out.underline.to_color(),
             flags: CellFlags::from_bits_truncate(out.flags),
             width: out.width,
         }

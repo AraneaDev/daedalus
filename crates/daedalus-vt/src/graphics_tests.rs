@@ -584,3 +584,230 @@ fn graphics_eviction_keeps_partial_images_dependencies_and_named_data() {
         assert_eq!(vt.snapshot(PaneId::new(), 1).rows_data[2].images[0].id, 1);
     });
 }
+
+const PLACEHOLDER: &str = "\u{10eeee}";
+const VIRTUAL: &[u8] = b"\x1b_Ga=T,U=1,i=42,p=7,f=24,s=2,v=2,c=2,r=2;AAECAwQFBgcICQoL\x1b\\";
+
+#[test]
+fn graphics_virtual_cells_follow_content() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"abc");
+        assert_eq!(
+            vt.feed(VIRTUAL),
+            vec![SemanticEvent::TerminalReply(
+                b"\x1b_Gi=42;OK\x1b\\".to_vec()
+            )]
+        );
+        vt.feed(b"\x1b_Ga=p,U=1,i=42,p=8,c=1,r=1\x1b\\");
+        assert_eq!(vt.cursor().col, 3);
+        assert!(vt.snapshot(pane, 0).rows_data[0].images.is_empty());
+        let p = PLACEHOLDER;
+        vt.feed(format!("\x1b[38;5;42;58;5;7m{p}\u{305}\u{305}{p}\x1b[58;5;9m{p}\x1b[58;5;8m{p}\x1b[2;4H\x1b[58;5;7m{p}\u{30d}{p}").as_bytes());
+        let delta = vt.take_dirty_delta(pane, 1).unwrap();
+        let images = &delta.dirty_rows[0].images;
+        assert_eq!(images.len(), 2);
+        assert_eq!((images[0].col, images[0].cols, images[0].rows), (3, 2, 2));
+        assert_eq!((images[1].col, images[1].cols), (6, 1));
+        assert_eq!(delta.dirty_rows[0].cells[5].text, " ");
+        vt.feed(b"\x1b[?1049h");
+        vt.feed(format!("\x1b[38;5;42;58;5;7m{p}").as_bytes());
+        assert!(vt.snapshot(pane, 2).rows_data[0].images.is_empty());
+        vt.feed(b"\x1b[?1049l\x1b[1;4H   ");
+        let delta = vt.take_dirty_delta(pane, 3).unwrap();
+        assert_eq!(delta.dirty_rows[0].images[0].col, 6);
+        assert_eq!(
+            rgba(&delta.dirty_rows[1].images[0].png),
+            [6, 7, 8, 255, 9, 10, 11, 255]
+        );
+        vt.feed(b"\x1b[3;1H\n");
+        assert_eq!(vt.snapshot(pane, 4).rows_data[0].images[0].col, 3);
+        vt.feed(b"\x1b_Ga=d,d=i,i=42,p=7\x1b\\");
+        assert!(vt.snapshot(pane, 5).rows_data[0].images.is_empty());
+        assert_eq!(vt.scrollback_window(1, 3)[0].images.len(), 1);
+        vt.feed(b"\x1b_Ga=d,d=I,i=42\x1b\\");
+        assert!(vt.scrollback_window(1, 3)[0].images.is_empty());
+    });
+}
+
+#[test]
+fn graphics_virtual_truecolor_high_byte_and_clipping() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"\x1b_Ga=T,U=1,i=33620483,p=66051,f=24,s=2,v=2,c=2,r=2;AAECAwQFBgcICQoL\x1b\\");
+        let p = PLACEHOLDER;
+        vt.feed(
+            format!(
+                "\x1b[38;2;1;2;3;58;2;1;2;3m{p}\u{305}\u{305}\u{30e}{p}{p} {p}\u{30d}\u{30d}\u{30e}"
+            )
+            .as_bytes(),
+        );
+        let snapshot = vt.snapshot(pane, 0);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 2);
+        assert_eq!(rgba(&images[0].png), [0, 1, 2, 255, 3, 4, 5, 255]);
+        assert_eq!(rgba(&images[1].png), [9, 10, 11, 255]);
+    });
+}
+
+#[test]
+fn graphics_virtual_limits() {
+    exercise(|vt| {
+        vt.feed(VIRTUAL);
+        for id in 8..=70 {
+            vt.feed(format!("\x1b_Ga=p,U=1,i=42,p={id},c=2,r=2\x1b\\").as_bytes());
+        }
+        graphics_error(vt, "a=p,U=1,i=42,p=71,c=2,r=2", "E2BIG");
+        graphics_error(vt, "a=T,U=1,t=f,i=42;AAAA", "ENOTSUP");
+    });
+}
+
+#[test]
+fn graphics_virtual_erase_reuse_and_animated_fragments() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(VIRTUAL);
+        vt.feed(b"\x1b_Ga=f,i=42,c=1,x=1,f=24,s=1,v=1,z=75;/wAA\x1b\\");
+        vt.feed(b"\x1b_Ga=a,i=42,s=3,v=3,r=1,z=50\x1b\\");
+        vt.feed(b"\x1b[2J\x1b_Ga=d,d=A\x1b\\");
+        let p = PLACEHOLDER;
+        vt.feed(format!("\x1b[38;5;42;58;5;7m{p} Z\x1b[59m{p}\u{305}\u{30d}").as_bytes());
+        let snapshot = vt.snapshot(pane, 0);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 2);
+        let a = images[0].animation.as_ref().unwrap();
+        let b = images[1].animation.as_ref().unwrap();
+        assert_eq!((a.revision, a.elapsed_ms), (b.revision, b.elapsed_ms));
+        assert_eq!(rgba(&a.frames[1].png), [0, 1, 2, 255]);
+        assert_eq!(rgba(&b.frames[1].png), [255, 0, 0, 255]);
+        vt.feed(b"\x1b[1;1H    ");
+        assert!(vt.snapshot(pane, 1).rows_data[0].images.is_empty());
+    });
+}
+
+#[test]
+fn graphics_virtual_relative_tracks_cells() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(VIRTUAL);
+        vt.feed(b"\x1b_Ga=T,i=3,p=5,P=42,Q=7,H=1,V=1,f=24,s=1,v=1;/wAA\x1b\\");
+        assert!(
+            vt.snapshot(pane, 0)
+                .rows_data
+                .iter()
+                .all(|r| r.images.is_empty())
+        );
+        vt.feed(format!("  \x1b[38;5;42m{PLACEHOLDER}").as_bytes());
+        assert_eq!(vt.snapshot(pane, 1).rows_data[1].images[0].col, 3);
+        vt.feed(b"\x1b[2J");
+        assert!(
+            vt.snapshot(pane, 2)
+                .rows_data
+                .iter()
+                .all(|r| r.images.is_empty())
+        );
+        graphics_error(vt, "a=p,i=42,U=1,P=3,Q=5", "EINVAL");
+    });
+}
+
+#[test]
+fn graphics_virtual_fragments_share_limit_with_direct_images() {
+    let test = |vt: &mut dyn VtEngine| {
+        let pane = PaneId::new();
+        vt.feed(VIRTUAL);
+        vt.feed(b"\x1b_Ga=p,i=42,C=1\x1b\\");
+        vt.feed(format!("\x1b[38;5;42m{}", format!("{PLACEHOLDER} ").repeat(70)).as_bytes());
+        assert_eq!(vt.snapshot(pane, 0).rows_data[0].images.len(), 64);
+    };
+    let config = VtConfig {
+        cols: 144,
+        rows: 3,
+        scrollback_limit: 0,
+    };
+    test(&mut BuiltinVt::new(config));
+    #[cfg(feature = "ghostty-vt")]
+    test(&mut ghostty::GhosttyVt::new(config));
+}
+
+#[test]
+fn graphics_virtual_split_input_and_overwritten_center() {
+    exercise(|vt| {
+        let pane = PaneId::new();
+        vt.feed(b"\x1b_Ga=T,U=1,i=42,p=7,f=24,s=3,v=1,c=3,r=1;AAECAwQFBgcI\x1b\\");
+        let p = PLACEHOLDER;
+        let text = format!("\x1b[38:5:42;58:5:7m{p}{p}{p}\u{305}\u{30e}\x1b[38:5:43m{p}");
+        for byte in text.bytes() {
+            vt.feed(&[byte]);
+        }
+        let snapshot = vt.snapshot(pane, 0);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].cols, 3);
+        vt.feed(b"\x1b[1;2Hx");
+        let snapshot = vt.snapshot(pane, 1);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 2);
+        assert_eq!((images[0].col, images[1].col), (0, 2));
+        assert_eq!(rgba(&images[0].png), [0, 1, 2, 255]);
+        assert_eq!(rgba(&images[1].png), [6, 7, 8, 255]);
+    });
+}
+
+#[test]
+fn graphics_virtual_relative_clips_above_window() {
+    exercise(|vt| {
+        vt.feed(VIRTUAL);
+        vt.feed(b"\x1b_Ga=T,i=3,p=5,P=42,Q=7,V=-1,r=2,c=1,f=24,s=1,v=1;/wAA\x1b\\");
+        vt.feed(format!("  \x1b[38;5;42m{PLACEHOLDER}").as_bytes());
+        let snapshot = vt.snapshot(PaneId::new(), 0);
+        let child = snapshot.rows_data[0]
+            .images
+            .iter()
+            .find(|i| i.id == 3)
+            .expect("visible second row of child");
+        assert_eq!((child.col, child.rows, child.row_offset), (2, 2, 1));
+    });
+}
+
+#[test]
+fn graphics_virtual_margins_only_on_source_edges() {
+    exercise(|vt| {
+        vt.feed(b"\x1b_Ga=T,U=1,i=42,p=7,f=24,s=2,v=2,c=3,r=2,X=2,Y=3;AAECAwQFBgcICQoL\x1b\\");
+        let p = PLACEHOLDER;
+        vt.feed(
+            format!("\x1b[38;5;42m{p}{p}{p}\u{305}\u{30e}\r\n{p}\u{30d}{p}{p}\x1b[1;2Hx")
+                .as_bytes(),
+        );
+        let snapshot = vt.snapshot(PaneId::new(), 0);
+        let offsets: Vec<_> = snapshot
+            .rows_data
+            .iter()
+            .flat_map(|r| r.images.iter().map(|i| (i.col, i.x_offset, i.y_offset)))
+            .collect();
+        assert_eq!(offsets, [(0, 2, 3), (2, 0, 3), (0, 2, 0)]);
+    });
+}
+
+#[test]
+fn graphics_virtual_last_slot_prioritizes_parent() {
+    let test = |vt: &mut dyn VtEngine| {
+        vt.feed(VIRTUAL);
+        vt.feed(b"\x1b_Ga=T,U=1,i=43,p=8,f=24,s=1,v=1,c=1,r=1;/wAA\x1b\\");
+        vt.feed(b"\x1b_Ga=T,i=3,p=5,P=43,Q=8,f=24,s=1,v=1;/wAA\x1b\\");
+        let prefix = format!("{PLACEHOLDER} ").repeat(63);
+        vt.feed(format!("\x1b[38;5;42m{prefix}\x1b[38;5;43m{PLACEHOLDER}").as_bytes());
+        let snapshot = vt.snapshot(PaneId::new(), 0);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 64);
+        assert!(images.iter().any(|i| i.id == 43));
+        assert!(!images.iter().any(|i| i.id == 3));
+    };
+    let config = VtConfig {
+        cols: 144,
+        rows: 3,
+        scrollback_limit: 0,
+    };
+    test(&mut BuiltinVt::new(config));
+    #[cfg(feature = "ghostty-vt")]
+    test(&mut ghostty::GhosttyVt::new(config));
+}

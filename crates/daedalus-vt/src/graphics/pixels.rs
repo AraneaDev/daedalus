@@ -9,8 +9,8 @@ pub(super) struct Image {
     started: Option<Instant>,
     pub animation: Option<daedalus_proto::ImageAnimation>,
     pub png: String,
-    width: u32,
-    height: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Image {
@@ -149,24 +149,51 @@ impl Image {
     }
 
     pub fn crop(&self, c: Control) -> Result<Self> {
-        let w = if c.w == 0 { self.width } else { c.w }.min(self.width.saturating_sub(c.x));
-        let h = if c.h == 0 { self.height } else { c.h }.min(self.height.saturating_sub(c.y));
+        self.decode()?.crop(c)
+    }
+
+    pub fn decode(&self) -> Result<Decoded<'_>> {
+        let frames = std::iter::once(&self.png)
+            .chain(
+                self.animation
+                    .iter()
+                    .flat_map(|a| a.frames.iter().map(|f| &f.png)),
+            )
+            .map(|png| unpack(png, self.pixels()))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Decoded {
+            image: self,
+            frames,
+        })
+    }
+}
+
+/// Temporary pixel buffer shared by crops of one placement during a render.
+pub(super) struct Decoded<'a> {
+    image: &'a Image,
+    frames: Vec<Vec<u8>>,
+}
+
+impl Decoded<'_> {
+    pub fn crop(&self, c: Control) -> Result<Image> {
+        let image = self.image;
+        let w = if c.w == 0 { image.width } else { c.w }.min(image.width.saturating_sub(c.x));
+        let h = if c.h == 0 { image.height } else { c.h }.min(image.height.saturating_sub(c.y));
         dimensions(w, h)?;
-        let crop = |png: &str| {
-            let raw = unpack(png, self.pixels())?;
+        let crop = |raw: &[u8]| {
             let mut out = Vec::with_capacity((w * h * 4) as usize);
             for y in c.y..c.y + h {
-                let start = ((y * self.width + c.x) * 4) as usize;
+                let start = ((y * image.width + c.x) * 4) as usize;
                 out.extend_from_slice(&raw[start..start + (w * 4) as usize]);
             }
             encode(w, h, &out)
         };
-        let mut view = crop(&self.png)?;
-        view.started = self.started;
-        if let Some(a) = &self.animation {
+        let mut view = crop(&self.frames[0])?;
+        view.started = image.started;
+        if let Some(a) = &image.animation {
             let mut a = a.clone();
-            for frame in &mut a.frames {
-                frame.png = crop(&frame.png)?.png;
+            for (frame, raw) in a.frames.iter_mut().zip(&self.frames[1..]) {
+                frame.png = crop(raw)?.png;
             }
             view.animation = Some(a);
         }

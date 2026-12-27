@@ -29,6 +29,9 @@ bitflags! {
 pub struct Cell {
     pub text: String,
     pub fg: Color,
+    /// Terminal-local placement selector, consumed before serialization.
+    #[serde(skip)]
+    pub underline: Color,
     pub bg: Color,
     pub flags: CellFlags,
     pub width: u8,
@@ -44,6 +47,7 @@ impl Serialize for Cell {
         let Cell {
             text,
             fg,
+            underline: _,
             bg,
             flags,
             width,
@@ -68,6 +72,7 @@ impl Default for Cell {
         Self {
             text: " ".to_string(),
             fg: Color::Default,
+            underline: Color::Default,
             bg: Color::Default,
             flags: CellFlags::empty(),
             width: 1,

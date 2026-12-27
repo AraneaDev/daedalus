@@ -420,7 +420,8 @@ impl Performer<'_> {
                 49 => self.grid.set_pen_bg(Color::Default),
                 90..=97 => self.grid.set_pen_fg(Color::Indexed((code - 90 + 8) as u8)),
                 100..=107 => self.grid.set_pen_bg(Color::Indexed((code - 100 + 8) as u8)),
-                38 | 48 => {
+                59 => self.grid.set_pen_underline(Color::Default),
+                38 | 48 | 58 => {
                     let color = if group.len() > 1 {
                         sgr_color(&group[1..])
                     } else {
@@ -443,6 +444,8 @@ impl Performer<'_> {
                     if let Some(color) = color {
                         if code == 38 {
                             self.grid.set_pen_fg(color);
+                        } else if code == 58 {
+                            self.grid.set_pen_underline(color);
                         } else {
                             self.grid.set_pen_bg(color);
                         }

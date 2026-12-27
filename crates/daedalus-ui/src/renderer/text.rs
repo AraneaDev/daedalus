@@ -1410,6 +1410,7 @@ mod tests {
             cells: vec![
                 Cell {
                     text: "H".into(),
+                    underline: Default::default(),
                     fg: Color::Rgb(255, 0, 0),
                     bg: Color::Default,
                     flags: CellFlags::BOLD,
@@ -1417,6 +1418,7 @@ mod tests {
                 },
                 Cell {
                     text: "i".into(),
+                    underline: Default::default(),
                     fg: Color::Rgb(255, 0, 0),
                     bg: Color::Default,
                     flags: CellFlags::BOLD,
@@ -1424,6 +1426,7 @@ mod tests {
                 },
                 Cell {
                     text: "!".into(),
+                    underline: Default::default(),
                     fg: Color::Default,
                     bg: Color::Default,
                     flags: CellFlags::ITALIC,
@@ -1431,6 +1434,7 @@ mod tests {
                 },
                 Cell {
                     text: "界".into(),
+                    underline: Default::default(),
                     fg: Color::Default,
                     bg: Color::Default,
                     flags: CellFlags::ITALIC,
@@ -1438,6 +1442,7 @@ mod tests {
                 },
                 Cell {
                     text: "".into(),
+                    underline: Default::default(),
                     fg: Color::Default,
                     bg: Color::Default,
                     flags: CellFlags::ITALIC,

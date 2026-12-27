@@ -220,6 +220,7 @@ mod tests {
         let cells = vec![
             Cell {
                 text: "界".to_string(),
+                underline: Default::default(),
                 fg: Color::Default,
                 bg: Color::Default,
                 flags: CellFlags::empty(),
@@ -227,6 +228,7 @@ mod tests {
             },
             Cell {
                 text: String::new(),
+                underline: Default::default(),
                 fg: Color::Default,
                 bg: Color::Default,
                 flags: CellFlags::empty(),

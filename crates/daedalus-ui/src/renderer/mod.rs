@@ -557,6 +557,7 @@ pub(crate) mod tests {
             cells: vec![
                 Cell {
                     text: "a".into(),
+                    underline: Default::default(),
                     fg: Color::Default,
                     bg: red,
                     flags: CellFlags::UNDERLINE,
@@ -564,6 +565,7 @@ pub(crate) mod tests {
                 },
                 Cell {
                     text: "b".into(),
+                    underline: Default::default(),
                     fg: Color::Default,
                     bg: red,
                     flags: CellFlags::empty(),
@@ -571,6 +573,7 @@ pub(crate) mod tests {
                 },
                 Cell {
                     text: "c".into(),
+                    underline: Default::default(),
                     fg: Color::Default,
                     bg: Color::Default,
                     flags: CellFlags::STRIKETHROUGH,
