@@ -728,15 +728,15 @@ instead.` Ask the person with `dae ask person` then.
 
 ### Briefs
 
-On Linux and macOS, when you join or reconnect a terminal from the desktop app or the browser
-board, the daemon types a short brief into it. The brief names the agent, the lead, the team
-and the commands above. It ends with `Start with: dae next`. It also says how to message: `dae ask NAME`, `dae ask team`
-and `dae ask person`. `dae join` and `daedalus-ctl agent join` print the same brief in your
-terminal instead of typing it. The brief goes in under the same quiet rules as a nudge, even when
-nudges are off, and it starts the same 30-second window and the same wait for the agent to start
-working (or 5 minutes) as a nudge. If the terminal does not become quiet within 2 minutes, the
-daemon gives up. The conversation then shows **Brief not delivered** and offers **Copy brief**,
-so you can paste it yourself.
+On Linux and macOS, when you join or reconnect a terminal from the desktop app or the browser board,
+the daemon types a short brief into it. The brief names the agent, the lead, the team and the
+commands above. It ends with `Start with: dae next`. It also says how to message: `dae ask NAME`,
+`dae ask team` and `dae ask person`. `dae join` and `daedalus-ctl agent join` print the same brief
+in your terminal instead of typing it. The brief goes in under the same quiet rules as a nudge, even
+when nudges are off, and it starts the same 30-second window and the same wait for the agent to
+start working (or 5 minutes) as a nudge. If the terminal does not become quiet within 2 minutes, the
+daemon gives up. The conversation then shows **Brief not delivered** and offers **Copy brief**, so
+you can paste it yourself.
 
 An agent a team starts gets the brief differently. Claude and Codex receive it as their first
 prompt on the command line, so a question such as "trust this folder?" in a fresh worktree comes

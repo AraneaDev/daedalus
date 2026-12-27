@@ -121,8 +121,8 @@ for details.
 
 ## Transfer and edit files over SSH
 
-Set up a distinct owner credential and [folder grants](../reference/cli.md#machine-files)
-on the Unix daemon first. These examples use the saved SSH host `build` and the machine ID
+Set up a distinct owner credential and [folder grants](../reference/cli.md#machine-files) on the
+destination daemon first. These Unix examples use the saved SSH host `build` and the machine ID
 `build-01` from its file settings. File access is independent of permission to run commands.
 
 To create a file, pipe up to 2 MiB to `write` or send a local file with `upload`.
@@ -143,6 +143,16 @@ the pane's current directory and checks the write grant there. This example crea
 ```bash
 daedalus-ctl --host build machine-file build-01 upload ./results/report.txt --pane "$pane_id"
 ```
+
+The upload stays bound to the original terminal process and directory. A closed
+pane, changed folder or revoked grant can interrupt the transfer. Check the
+destination before starting a new upload.
+
+On Windows, use an idle native 64-bit system `cmd.exe` with no child processes.
+The daemon verifies the working directory against an open directory handle.
+If Windows cannot supply both, use an absolute path inside a granted folder.
+Use an explicit path for PowerShell too. Its current location can differ from
+the process directory or refer to something outside the filesystem.
 
 To edit UTF-8 text, read the file into a new local copy and use the returned SHA-256
 revision. The destination requires both read and write grants.
@@ -241,13 +251,21 @@ advertised action protocol and accepts older peers that omit this field.
 
 ### Interactive sign-in
 
-On Linux, choose **Sign in with system SSH** and review the destination.
-The system SSH client uses xterm, GNOME Terminal or Konsole. Verify the host
-key before entering a password or one-time code in that terminal. The desktop
-checks the selected daemon over a private SSH session and prepares a fresh
-installation review. Cancel the review to end the session. Installation needs
-separate confirmation. For other desktops or missing terminal programs,
-follow the manual sign-in steps above.
+Choose **Sign in with system SSH and check installation** and review the
+destination. Verify the host key before entering a password or one-time code
+in the system terminal. Complete sign-in within three minutes.
+
+- Linux uses xterm, GNOME Terminal or Konsole.
+- macOS opens Terminal. Keep the window open until sign-in finishes.
+- Windows opens a console for the system OpenSSH client. The destination
+  also needs Python 3 and Bash for the connection and package checks.
+
+The desktop checks the selected daemon and prepares a fresh installation
+review over the same private SSH session. Installation needs separate
+confirmation. Cancel the review to end the session. If the connection expires
+or you change the destination, sign in and review again. If a terminal or
+required tool is unavailable, follow the manual steps above. For a daemon
+beyond an SSH gateway, install directly on the destination.
 
 ### Install or upgrade over SSH
 

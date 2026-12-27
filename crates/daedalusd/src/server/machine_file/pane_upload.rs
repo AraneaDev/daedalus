@@ -1,11 +1,12 @@
-use super::{Upload, denied};
+use super::{Authorization, Upload, denied};
 use crate::process::monitor_root::MonitorRoot;
 use crate::registry::Registry;
-use crate::server::action_auth::Grant;
+use crate::server::action_auth::{Credentials, Grant};
 use daedalus_proto::{
     ProtoError,
     machine_file::{Operation, Reply, Request},
 };
+use std::sync::Arc;
 
 pub(super) struct Binding {
     id: daedalus_proto::PaneId,
@@ -42,6 +43,7 @@ impl Binding {
 
 pub(in crate::server) async fn execute_for_connection(
     registry: &Registry,
+    credentials: Arc<Credentials>,
     grant: Grant,
     mut request: Request,
     pending: Option<Upload>,
@@ -75,6 +77,12 @@ pub(in crate::server) async fn execute_for_connection(
     } else {
         None
     };
+    let active = Arc::new(());
+    let authorization = Authorization {
+        credentials,
+        grant,
+        request: Arc::downgrade(&active),
+    };
     tokio::task::spawn_blocking(move || {
         let mut begin = None;
         if let Some(binding) = binding {
@@ -92,7 +100,7 @@ pub(in crate::server) async fn execute_for_connection(
                 request.path = upload.path.to_str().ok_or_else(denied)?.to_owned();
             }
         }
-        let (reply, mut upload) = super::execute(&path, request, pending)?;
+        let (reply, mut upload) = super::execute(&path, request, pending, authorization)?;
         if let Some(binding) = begin {
             let upload = upload.as_mut().ok_or_else(denied)?;
             // Re-sample while the grant's destination is pinned.
@@ -118,9 +126,14 @@ fn pane_upload_target(pid: u32, basename: &str) -> Result<String, ProtoError> {
     if !crate::server::machine_windows::component(basename) {
         return Err(denied());
     }
-    let dir = crate::process::process_directory(pid)
-        .filter(|dir| dir.is_absolute())
-        .ok_or_else(denied)?;
+    let Some(dir) = crate::process::process_directory(pid).filter(|dir| dir.is_absolute()) else {
+        #[cfg(windows)]
+        return Err(ProtoError::InvalidRequest(
+            "Cannot verify the pane directory. Upload to an explicit permitted path.".into(),
+        ));
+        #[cfg(not(windows))]
+        return Err(denied());
+    };
     dir.join(basename)
         .into_os_string()
         .into_string()
@@ -260,7 +273,11 @@ async fn granted_file_transaction_windows_pane() {
         .kill_on_drop(true)
         .spawn().unwrap();
     wait(real_dir.join("different")).await;
-    assert!(pane_upload_target(shell.id().unwrap(), "sample.bin").is_err());
+    assert!(matches!(
+        pane_upload_target(shell.id().unwrap(), "sample.bin"),
+        Err(ProtoError::InvalidRequest(message))
+            if message == "Cannot verify the pane directory. Upload to an explicit permitted path."
+    ));
     assert!(
         timeout(Duration::from_secs(5), shell.wait())
             .await

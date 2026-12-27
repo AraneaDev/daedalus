@@ -359,7 +359,10 @@ draft immediately before queuing the write. It waits for ten seconds of quiet
 between sends by rejecting earlier attempts. An unfinished draft blocks
 delivery even after that interval. A standalone Enter or Ctrl+C clears the
 draft once its write succeeds. Ambiguous sequences keep it protected.
-These checks cover input passing through the pane actor.
+The writer checks the foreground process again before delivering the queued
+input. These checks cover input passing through the pane actor. Windows daemons
+reject conditional sends because several processes can share a console and the
+next reader cannot be verified. Inspect the terminal before entering text manually.
 
 Use up to 32 ordered `--key` flags with `home`, `end`, `left`, `right` or a final
 `enter`. The daemon submits once, adding Enter if omitted, and selects paste
@@ -368,9 +371,9 @@ and bypasses these checks.
 
 ### Start an agent in a shell
 
-Select a local interactive shell with a verified empty prompt. To start a program
-there and give it a temporary name, supply the pane UUID, the name and a literal
-argument list after `--`.
+On a Linux or macOS daemon, select a local interactive shell with a verified
+empty prompt. To give the program a temporary name, supply the pane UUID,
+the name and a literal argument list after `--`.
 
 ```sh
 daedalus-ctl agent start reviewer --pane "$PANE_ID" --timeout-ms 30000 -- codex
@@ -378,7 +381,11 @@ daedalus-ctl pane read @reviewer
 daedalus-ctl pane send @reviewer "Review the patch" --expect idle --wait-observed 120
 ```
 
-This keeps the existing shell and layout. The command refuses busy editors,
+On a Windows daemon, launch the program manually in the intended pane.
+Even an empty PowerShell prompt cannot prove which process will receive input.
+An unsupported start leaves the pane untouched and reserves no alias.
+
+On supported shells, the command keeps the existing shell and layout. It refuses busy editors,
 unfinished input, unrecognized prompts and unavailable foreground process checks.
 A name becomes usable after readiness and follows the pane across moves on the
 same daemon. It expires on exit or replacement. Use `--expect` when sending to
@@ -640,8 +647,10 @@ Rotation invalidates the previous credential. Keep the instance's runtime and st
 outside any granted folder. Access relies on the security of the daemon's OS account. A process
 running as that account may have direct access to the credential and files. Windows requires a local
 fixed drive with persistent ACLs and canonical drive-qualified paths. Use backslashes and exact
-case. Network shares, alternate streams, short names and junctions are rejected. Pane-relative
-uploads require Linux or macOS.
+case. Network shares, alternate streams, short names and junctions are rejected.
+[Pane-relative uploads](../guide/remote.md#transfer-and-edit-files-over-ssh) support Linux,
+macOS and idle native 64-bit Windows system `cmd.exe` panes with a verifiable directory.
+Use absolute paths for PowerShell.
 
 Create a private JSON file next to the daemon state, appending `.files.json` to
 the state filename. The default is

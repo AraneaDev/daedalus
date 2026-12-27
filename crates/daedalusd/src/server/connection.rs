@@ -13,7 +13,7 @@ use daedalus_proto::{
     ServerMessage, encode_frame, read_frame, read_frame_with_limit, write_frame,
 };
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::Instant;
 use tracing::{debug, warn};
@@ -276,7 +276,7 @@ async fn event_task(
 }
 
 async fn reader_task(
-    mut reader: IpcReadHalf,
+    reader: IpcReadHalf,
     out_tx: Outbound,
     done_tx: watch::Sender<bool>,
     mut reader_shutdown: watch::Receiver<bool>,
@@ -284,6 +284,7 @@ async fn reader_task(
     active: watch::Sender<Grant>,
     mut state: ConnState,
 ) {
+    let mut reader = BufReader::with_capacity(1, reader);
     loop {
         // Stop intake on shutdown or subscription lag, including partial frames.
         let deadline = state.upload.as_ref().map(|u| u.deadline);
@@ -304,6 +305,14 @@ async fn reader_task(
                         | ClientMessage::StartShellAgent { .. }
                         | ClientMessage::SendObserved { .. }
                 );
+                let publishing = matches!(
+                    req.payload,
+                    ClientMessage::MachineFile(daedalus_proto::machine_file::Request {
+                        operation: daedalus_proto::machine_file::Operation::Commit { .. }
+                            | daedalus_proto::machine_file::Operation::Replace { .. },
+                        ..
+                    })
+                );
                 let dispatch = dispatch_connection_message(&mut state, req.payload);
                 let result = if finish_during_shutdown {
                     // Blocking Git and Compose commands can outlive their await.
@@ -313,10 +322,15 @@ async fn reader_task(
                     tokio::select! {
                         biased;
                         _ = wait_until_set(&mut reader_shutdown) => break,
-                        // Guarded launches and confirmations use one request at a time. EOF or
-                        // further input cancels execution and closes the connection.
-                        _ = tokio::io::AsyncReadExt::read_u8(&mut reader), if exclusive => break,
-                        _ = wait_until_set(&mut reader_lag), if exclusive => break,
+                        // EOF or a read error cancels guarded work. File writes allow
+                        // pipelining, so leave a queued byte for the next frame.
+                        true = async {
+                            match reader.fill_buf().await {
+                                Ok(bytes) => exclusive || bytes.is_empty(),
+                                Err(_) => true,
+                            }
+                        }, if exclusive || publishing => break,
+                        _ = wait_until_set(&mut reader_lag), if exclusive || publishing => break,
                         result = dispatch => result,
                     }
                 };
@@ -354,6 +368,7 @@ async fn dispatch_connection_message(
     state: &mut ConnState,
     payload: ClientMessage,
 ) -> Result<ResponsePayload, ProtoError> {
+    let pending = state.upload.take();
     let review = state.pending_command.take();
     state.credentials.revalidate(state.grant)?;
     if let Some(workspace) = state.grant.workspace
@@ -392,7 +407,6 @@ async fn dispatch_connection_message(
             || (state.grant.workspace.is_none()
                 && state.grant.origin
                     == daedalus_proto::actions::ActionOrigin::HumanAuthenticated));
-    let pending = state.upload.take();
     match payload {
         ClientMessage::InboxRead {
             credential,
@@ -412,6 +426,7 @@ async fn dispatch_connection_message(
         ClientMessage::MachineFile(request) => {
             let (response, upload) = super::machine_file::execute_for_connection(
                 &state.registry,
+                Arc::clone(&state.credentials),
                 state.grant,
                 request,
                 pending,
@@ -949,9 +964,140 @@ pub(super) mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn granted_file_transaction_preserves_pipelined_ping() {
+        use crate::persistence::StateStore;
+        use daedalus_proto::machine_file::{self, Operation, Replacement, Reply};
+        use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+
+        let runtime = tempfile::tempdir().unwrap();
+        let base = runtime.path().canonicalize().unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = base.join("files");
+        fs::create_dir(&root).unwrap();
+        let policy = base.join("state.files.json");
+        fs::write(
+            &policy,
+            serde_json::json!({"machine":"lab","read":[root],"write":[root]}).to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(&base).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::new(base.join("state"))),
+        ));
+        let mut credentials = Credentials::shared(Some("shared".into()));
+        credentials
+            .configure_roles(Some("owner".into()), None)
+            .unwrap();
+        let (server, mut peer) = tokio::net::UnixStream::pair().unwrap();
+        let (_shutdown, shutdown_rx) = watch::channel(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let path = root.join("note");
+        let file = |operation| {
+            ClientMessage::MachineFile(machine_file::Request {
+                machine: "lab".into(),
+                path: path.to_str().unwrap().into(),
+                operation,
+            })
+        };
+        // Queue all frames before starting the reader, including a complete
+        // next request after each of the two operations that can publish.
+        for (index, payload) in [
+            ClientMessage::Authenticate {
+                token: "owner".into(),
+            },
+            file(Operation::Begin { revision: None }),
+            file(Operation::Append {
+                offset: 0,
+                bytes: b"one".to_vec(),
+            }),
+            file(Operation::Commit { length: 3 }),
+            ClientMessage::Ping,
+            file(Operation::Replace {
+                revision: "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed".into(),
+                edits: vec![Replacement {
+                    old: "one".into(),
+                    new: "two".into(),
+                }],
+            }),
+            ClientMessage::Ping,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            write_frame(
+                &mut peer,
+                &Request {
+                    id: index as u64,
+                    payload,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let task = tokio::spawn(handle_client(
+            IpcStream::Unix(server),
+            registry,
+            Arc::new(credentials),
+            shutdown_rx,
+            deadline,
+        ));
+        tokio::time::timeout_at(deadline, async {
+            for expected in 0..7 {
+                let Some(ServerMessage::Response { id, result }) =
+                    read_frame(&mut peer).await.unwrap()
+                else {
+                    panic!("missing reply {expected}");
+                };
+                assert_eq!(id, expected);
+                match (id, result.unwrap()) {
+                    (0, ResponsePayload::Ok)
+                    | (1 | 2, ResponsePayload::MachineFile(Reply::Ready))
+                    | (3 | 5, ResponsePayload::MachineFile(Reply::Written { .. }))
+                    | (4 | 6, ResponsePayload::Pong(_)) => {}
+                    _ => panic!("unexpected reply {id}"),
+                }
+            }
+            // With no further frame, EOF still cancels publication.
+            write_frame(
+                &mut peer,
+                &Request {
+                    id: 7,
+                    payload: file(Operation::Replace {
+                        revision:
+                            "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3"
+                                .into(),
+                        edits: vec![Replacement {
+                            old: "two".into(),
+                            new: "three".into(),
+                        }],
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+            peer.shutdown().await.unwrap();
+            assert!(
+                read_frame::<_, ServerMessage>(&mut peer)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            drop(peer);
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"two");
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[tokio::test]
-    async fn granted_file_transaction_checks_live_pane_and_grants_at_commit() {
+    async fn granted_file_transaction_revoke_before_publish() {
         use crate::persistence::StateStore;
         #[cfg(windows)]
         use crate::server::machine_windows::protect_fixture;
@@ -965,6 +1111,36 @@ pub(super) mod tests {
         use std::os::unix::fs::PermissionsExt;
         use std::time::Duration;
 
+        // A named server reads the owner credential from the process runtime.
+        // Isolate that location so this test can rotate a real disposable key.
+        let Some(root) = std::env::var_os("DAEDALUS_TEST_UPLOAD_RUNTIME") else {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "server::connection::tests::granted_file_transaction_revoke_before_publish",
+                    "--nocapture",
+                ])
+                .env("XDG_RUNTIME_DIR", &root)
+                .env("DAEDALUS_TEST_UPLOAD_RUNTIME", &root)
+                .status()
+                .unwrap();
+            assert!(status.success() && root.join("done").exists());
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        assert_eq!(daedalus_proto::default_runtime_dir(), root.join("daedalus"));
+        let server = daedalus_proto::NamedServer::new("upload").unwrap();
+        for dir in [root.join("daedalus"), server.runtime_dir()] {
+            fs::create_dir(&dir).unwrap();
+            #[cfg(unix)]
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(server.token_path(), uuid::Uuid::new_v4().to_string()).unwrap();
+        server.provision_owner(false).unwrap();
+        let mut credentials = Credentials::shared(Some(server.token().unwrap()));
+        credentials.configure_named(server.clone()).unwrap();
         let runtime = tempfile::TempDir::new().unwrap();
         #[cfg(unix)]
         fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -1024,7 +1200,7 @@ pub(super) mod tests {
                 Some(vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    r"printf '\033]7;file://localhost/tmp\007'; touch ready; exec sleep 60".into(),
+                    r"printf '\033]7;file://localhost/tmp\007'; touch ready; read -r line; cd other && touch moved; exec sleep 60".into(),
                 ]),
                 None,
                 80,
@@ -1034,7 +1210,6 @@ pub(super) mod tests {
             .await
             .unwrap()
             .id;
-        #[cfg(windows)]
         let shell = registry.get_pane(pane_id).await.unwrap();
         #[cfg(windows)]
         fs::write(
@@ -1064,7 +1239,7 @@ pub(super) mod tests {
         let begin = request(Operation::BeginPaneUpload { pane_id });
         let append = request(Operation::Append {
             offset: 0,
-            bytes: b"ok".to_vec(),
+            bytes: vec![0, 255],
         });
         let commit = request(Operation::Commit { length: 2 });
         let dispatch = dispatch_connection_message;
@@ -1077,17 +1252,45 @@ pub(super) mod tests {
             .is_err()
         );
         let mut owner = connection(ActionOrigin::HumanAuthenticated);
+        owner.credentials = Arc::new(credentials);
+        owner.grant = owner
+            .credentials
+            .grant_ipc(&server.owner_token().unwrap())
+            .unwrap();
         let target = allowed.join("one 測試");
         dispatch(&mut owner, begin.clone()).await.unwrap();
         dispatch(&mut owner, append.clone()).await.unwrap();
-        fs::write(&policy, "{}").unwrap();
+        let entries = |dir: &std::path::Path| {
+            fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let before = entries(&allowed);
+        let revoke = policy.clone();
+        owner.upload.as_mut().unwrap().after_sync =
+            Some(Box::new(move || fs::write(&revoke, "{}").unwrap()));
         assert!(dispatch(&mut owner, commit.clone()).await.is_err());
-        assert!(!target.exists());
+        assert_eq!(entries(&allowed), before);
         enable();
         dispatch(&mut owner, begin.clone()).await.unwrap();
         dispatch(&mut owner, append.clone()).await.unwrap();
+        let rotate = server.clone();
+        owner.upload.as_mut().unwrap().after_sync =
+            Some(Box::new(move || rotate.provision_owner(true).unwrap()));
+        let rotated = dispatch(&mut owner, commit.clone()).await;
+        assert!(owner.credentials.revalidate(owner.grant).is_err());
+        assert!(rotated.is_err());
+        assert_eq!(entries(&allowed), before);
+        owner.grant = owner
+            .credentials
+            .grant_ipc(&server.owner_token().unwrap())
+            .unwrap();
+
+        dispatch(&mut owner, begin.clone()).await.unwrap();
+        dispatch(&mut owner, append.clone()).await.unwrap();
         dispatch(&mut owner, commit.clone()).await.unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"ok");
+        assert_eq!(fs::read(&target).unwrap(), [0, 255]);
         // A create-only collision is decided atomically at publication.
         dispatch(&mut owner, begin.clone()).await.unwrap();
         dispatch(
@@ -1100,35 +1303,69 @@ pub(super) mod tests {
         .await
         .unwrap();
         assert!(dispatch(&mut owner, commit.clone()).await.is_err());
-        assert_eq!(fs::read(&target).unwrap(), b"ok");
+        assert_eq!(fs::read(&target).unwrap(), [0, 255]);
         fs::remove_file(&target).unwrap();
-        #[cfg(windows)]
+        #[cfg(unix)]
         {
-            let other = allowed.join("other");
-            fs::create_dir(&other).unwrap();
-            protect_fixture(&other);
             dispatch(&mut owner, begin.clone()).await.unwrap();
             dispatch(&mut owner, append.clone()).await.unwrap();
-            shell
-                .send_input(b"cd other && type nul >moved\r".to_vec())
+            let original = allowed.clone();
+            let old = base.join("old");
+            owner.upload.as_mut().unwrap().after_sync = Some(Box::new(move || {
+                fs::rename(&original, &old).unwrap();
+                fs::create_dir(&original).unwrap();
+            }));
+            assert!(dispatch(&mut owner, commit.clone()).await.is_err());
+            assert!(entries(&allowed).is_empty());
+            assert_eq!(entries(&base.join("old")), before);
+            fs::remove_dir(&allowed).unwrap();
+            fs::rename(base.join("old"), &allowed).unwrap();
+        }
+        let other = allowed.join("other");
+        fs::create_dir(&other).unwrap();
+        #[cfg(windows)]
+        protect_fixture(&other);
+        dispatch(&mut owner, begin.clone()).await.unwrap();
+        let mut moved = connection(ActionOrigin::HumanAuthenticated);
+        moved.credentials = Arc::clone(&owner.credentials);
+        moved.grant = owner.grant;
+        dispatch(&mut moved, begin.clone()).await.unwrap();
+        dispatch(&mut moved, append.clone()).await.unwrap();
+        let before = (entries(&allowed), entries(&other));
+        let marker = other.join("moved");
+        let runtime = tokio::runtime::Handle::current();
+        moved.upload.as_mut().unwrap().after_sync = Some(Box::new(move || {
+            runtime.block_on(async {
+                #[cfg(windows)]
+                let change = b"cd other && type nul >moved\r".to_vec();
+                #[cfg(unix)]
+                let change = b"go\r".to_vec();
+                shell.send_input(change).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !marker.exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
                 .await
                 .unwrap();
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while !other.join("moved").exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap();
-            assert!(dispatch(&mut owner, commit.clone()).await.is_err());
-            assert!(!target.exists());
-            assert!(!other.join("one 測試").exists());
-        }
+            });
+        }));
+        // One change invalidates both an in-flight commit and a pending first chunk.
+        assert!(dispatch(&mut moved, commit.clone()).await.is_err());
+        assert!(dispatch(&mut owner, append.clone()).await.is_err());
+        assert!(owner.upload.is_none());
+        fs::remove_file(other.join("moved")).unwrap();
+        assert_eq!((entries(&allowed), entries(&other)), before);
+
         dispatch(&mut owner, begin).await.unwrap();
         dispatch(&mut owner, append).await.unwrap();
-        registry.close_pane(pane_id).await.unwrap();
+        let runtime = tokio::runtime::Handle::current();
+        owner.upload.as_mut().unwrap().after_sync = Some(Box::new(move || {
+            runtime.block_on(registry.close_pane(pane_id)).unwrap();
+        }));
         assert!(dispatch(&mut owner, commit).await.is_err());
-        assert!(!target.exists());
+        assert_eq!((entries(&allowed), entries(&other)), before);
+        fs::write(root.join("done"), b"").unwrap();
     }
 
     #[cfg(unix)]
