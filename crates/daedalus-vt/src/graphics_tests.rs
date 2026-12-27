@@ -589,6 +589,22 @@ const PLACEHOLDER: &str = "\u{10eeee}";
 const VIRTUAL: &[u8] = b"\x1b_Ga=T,U=1,i=42,p=7,f=24,s=2,v=2,c=2,r=2;AAECAwQFBgcICQoL\x1b\\";
 
 #[test]
+fn graphics_virtual_cells_preserve_the_background_without_exposing_selectors() {
+    exercise(|vt| {
+        vt.feed(VIRTUAL);
+        vt.feed(format!("\x1b[48;2;12;34;56;38;5;42;58;5;7m{PLACEHOLDER}").as_bytes());
+        let snapshot = vt.snapshot(PaneId::new(), 0);
+        let row = &snapshot.rows_data[0];
+        assert_eq!(row.images.len(), 1);
+        let cell = &row.cells[0];
+        assert_eq!(cell.text, " ");
+        assert_eq!(cell.bg, daedalus_proto::Color::Rgb(12, 34, 56));
+        assert_eq!(cell.fg, daedalus_proto::Color::Default);
+        assert_eq!(cell.underline, daedalus_proto::Color::Default);
+    });
+}
+
+#[test]
 fn graphics_virtual_cells_follow_content() {
     exercise(|vt| {
         let pane = PaneId::new();
