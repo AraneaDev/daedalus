@@ -779,6 +779,88 @@ pub(super) mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_permission_rotation() {
+        use daedalus_proto::{NamedServer, rpc::MachineCommand};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        // Isolate the named daemon's runtime directory from parallel tests.
+        let Some(root) = std::env::var_os("DAEDALUS_TEST_COMMAND_RUNTIME") else {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "server::connection::tests::machine_permission_rotation",
+                ])
+                .env("XDG_RUNTIME_DIR", &root)
+                .env("DAEDALUS_TEST_COMMAND_RUNTIME", &root)
+                .status()
+                .unwrap();
+            assert!(status.success() && root.join("done").exists());
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        assert_eq!(daedalus_proto::default_runtime_dir(), root.join("daedalus"));
+        let server = NamedServer::new("commands").unwrap();
+        for dir in [root.join("daedalus"), server.runtime_dir()] {
+            fs::create_dir(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(server.token_path(), uuid::Uuid::new_v4().to_string()).unwrap();
+        server.provision_owner(false).unwrap();
+        let shared = server.token().unwrap();
+        let token = server.owner_token().unwrap();
+        let mut credentials = Credentials::shared(Some(shared.clone()));
+        credentials.configure_named(server.clone()).unwrap();
+        let credentials = Arc::new(credentials);
+        let (dir, mut owner, _, _) = inbox_viewer(credentials.clone(), &token).await;
+        let (_other_dir, mut other, _, _) = inbox_viewer(credentials, &token).await;
+        other.registry = owner.registry.clone();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = dir.path().join("state.commands.json");
+        fs::write(&policy, r#"{"enabled":true,"machine":"lab"}"#).unwrap();
+        fs::set_permissions(policy, fs::Permissions::from_mode(0o600)).unwrap();
+        async fn review(state: &mut ConnState) -> ClientMessage {
+            let request = ClientMessage::ReviewMachineCommand(MachineCommand {
+                machine: "lab".into(),
+                directory: "/".into(),
+                argv: vec!["/bin/true".into()],
+                timeout_seconds: 1,
+            });
+            let ResponsePayload::MachineCommandReview { challenge, .. } =
+                dispatch_connection_message(state, request).await.unwrap()
+            else {
+                panic!("expected command review")
+            };
+            ClientMessage::ConfirmMachineCommand { challenge }
+        }
+        let confirm = review(&mut owner).await;
+        assert!(matches!(
+            dispatch_connection_message(&mut other, confirm).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        let confirm = review(&mut owner).await;
+        for token in [shared, token] {
+            dispatch_connection_message(&mut owner, ClientMessage::Authenticate { token })
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            dispatch_connection_message(&mut owner, confirm).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        let confirm = review(&mut owner).await;
+        server.provision_owner(true).unwrap();
+        assert!(matches!(
+            dispatch_connection_message(&mut owner, confirm).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        assert!(owner.pending_command.is_none());
+        fs::write(root.join("done"), b"").unwrap();
+    }
+
+    #[cfg(unix)]
     async fn inbox_viewer(
         credentials: Arc<Credentials>,
         token: &str,

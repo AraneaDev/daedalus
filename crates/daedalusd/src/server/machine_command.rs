@@ -26,30 +26,9 @@ fn authorize<'a>(
     grant: Grant,
     machine: &str,
 ) -> Result<&'a Path, ProtoError> {
-    grant.require_file_owner().map_err(|_| denied())?;
-    if registry
-        .managed_runner
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        return Err(denied());
-    }
-    if let Some(state) = registry.state_path()
-        && enabled(state, machine)
-    {
-        return Ok(state);
-    }
-    Err(denied())
-}
-
-fn enabled(state: &Path, machine: &str) -> bool {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Policy {
-        enabled: bool,
-        machine: String,
-    }
-    super::machine_policy::load::<Policy>(state, ".commands.json", 4096)
-        .is_some_and(|policy| policy.enabled && policy.machine == machine)
+    use super::machine_policy::{self, Permission};
+    machine_policy::authorize(registry, grant, machine, Permission::Command)?;
+    registry.state_path().ok_or_else(denied)
 }
 
 #[cfg(windows)]
@@ -78,11 +57,6 @@ impl Review {
             return Err(ProtoError::InvalidRequest("Specify --directory with a drive-qualified working directory on the Windows machine.".into()));
         }
         if !(1..=60).contains(&command.timeout_seconds)
-            || !(1..=128).contains(&command.machine.len())
-            || !command
-                .machine
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             || command.argv.len() > 256
             || command
                 .argv
@@ -168,33 +142,7 @@ mod owner_command_bound {
     use super::*;
     use std::fs;
     #[cfg(unix)]
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
-    #[cfg(unix)]
-    #[test]
-    fn policy_is_private_per_server_and_machine() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let state = root.join("one");
-        let policy = dir.path().join("one.commands.json");
-        assert!(!enabled(&state, "lab"));
-        fs::write(&policy, r#"{"machine":"lab","enabled":true}"#).unwrap();
-        fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!enabled(&state, "lab"));
-        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(enabled(&state, "lab"));
-        assert!(!enabled(&state, "other"));
-        symlink(&root, root.join("link")).unwrap();
-        assert!(!enabled(&root.join("link/one"), "lab"));
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
-        assert!(!enabled(&state, "lab"));
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        symlink(&policy, dir.path().join("two.commands.json")).unwrap();
-        assert!(!enabled(&root.join("two"), "lab"));
-        fs::write(&policy, r#"{"machine":"lab","enabled":false}"#).unwrap();
-        assert!(!enabled(&state, "lab"));
-    }
+    use std::os::unix::fs::PermissionsExt;
 
     #[cfg(windows)]
     #[test]
