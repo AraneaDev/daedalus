@@ -39,7 +39,7 @@ nix.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["process"] }
 futures-lite = "2"
-zbus = "6.6"
+zbus = "6.9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Security_Authorization", "Win32_System_SystemInformation", "Win32_System_Threading"] }
@@ -50,3 +50,7 @@ daedalusd = { path = "../daedalusd" }
 
 [lints]
 workspace = true
+
+# Temporary regression tests for the AccessKit backport in vendor/zbus.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+accessibility_bus = { package = "zbus", version = "5.19", default-features = false, features = ["async-io"] }
