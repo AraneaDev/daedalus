@@ -40,6 +40,15 @@ fn invalid(message: &str) -> ProtoError {
     ProtoError::InvalidRequest(message.into())
 }
 
+#[cfg(windows)]
+fn command_line(_argv: &[String]) -> Result<String, ProtoError> {
+    // Even an integrated PowerShell prompt cannot identify the next ConPTY reader.
+    Err(invalid(
+        "The Windows daemon cannot verify which process will receive input. Start the program manually in the pane without an alias.",
+    ))
+}
+
+#[cfg(unix)]
 fn command_line(argv: &[String]) -> Result<String, ProtoError> {
     // An external launcher keeps shell builtins (especially exec and exit)
     // from replacing the interactive session. env interprets NAME=... itself.

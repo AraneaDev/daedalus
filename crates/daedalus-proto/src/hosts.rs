@@ -3,8 +3,8 @@ mod diagnostics;
 mod temporary;
 use crate::remote::SshTarget;
 pub use diagnostics::{
-    DiagnosedHost, HostDiagnostic, MachineEndpoint, check_protocol, diagnose_host, login_command,
-    monitor_host,
+    DiagnosedHost, HostDiagnostic, MachineEndpoint, check_protocol, diagnose_host, diagnose_stream,
+    login_command, monitor_host,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

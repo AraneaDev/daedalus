@@ -279,7 +279,11 @@ impl DaedalusApp {
                 let ticket = self.start_package(host, None, interactive)?;
                 self.show_machine_picker(MachinePicker {
                     title: "Checking SSH package",
-                    hint: "Reading version and release checksum",
+                    hint: if interactive {
+                        "Complete SSH sign-in in the system terminal within 180 seconds. Installation needs separate approval."
+                    } else {
+                        "Reading version and release checksum"
+                    },
                     search: false,
                     choices: vec![row(Choice::CancelProbe(ticket), "Cancel")],
                 });

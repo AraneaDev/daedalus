@@ -231,14 +231,10 @@ impl PaneCommands {
             }
             other => self.prepare_prompt(output, other, now)?,
         };
-        Ok((data, Self::proof(output, root, Some(target))))
+        Ok((data, Self::proof(output, root, target)))
     }
 
-    pub(super) fn proof(
-        output: &PaneOutput,
-        root: MonitorRoot,
-        target: Option<Foreground>,
-    ) -> Proof {
+    pub(super) fn proof(output: &PaneOutput, root: MonitorRoot, target: Foreground) -> Proof {
         let sequence = output.observations.sequence.clone();
         let captured = sequence.load(Ordering::Acquire);
         Proof {

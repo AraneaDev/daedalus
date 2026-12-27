@@ -268,7 +268,8 @@ tasks for builder-1** appears above the columns, and **Show all** or a second cl
 
 To bring in an agent that already runs in a terminal of this workspace, choose **Add an open
 terminal** in the Team column, pick the terminal, give it a **Name** and choose **Add to board**.
-The board joins it and types its brief.
+On Linux and macOS, the board tries to type the brief into an eligible terminal once it is quiet.
+On Windows, choose **Copy brief** in Conversation and paste the brief into the terminal yourself.
 
 ### Work
 
@@ -617,6 +618,29 @@ Agent names identify work within the daemon's shared trust model. Clients connec
 can change the approval mode and decide proposals. Each coding agent calls `agent next` when it
 can take work.
 
+### Send once and wait for the agent
+
+On Linux and macOS, use a pane UUID or a registered shell agent alias to send a
+prompt only while the agent is in the expected state.
+
+```sh
+daedalus-ctl pane send PANE_UUID "Review the change" --expect idle --wait-observed 30
+```
+
+Use `--expect working` to send while the agent is working. The daemon checks the
+foreground program when selecting the target and again just before writing.
+A changed program, unread output or a newer event while the prompt is queued
+cancels the send. Finish any draft before sending.
+
+The command prints the turn UUID after delivery. Waiting observes the agent's
+progress without acknowledging that UUID. A blocked or replaced agent ends the
+wait with an error. If the connection drops or the wait times out, inspect the
+pane before sending again. The command never retries the send.
+
+On Windows, the daemon cannot verify which process will read console input.
+It refuses conditional sends, typed briefs and nudges. You can still type or
+paste into the terminal yourself.
+
 ### Start a team from the command line
 
 `daedalus-ctl agent team start --shape "Lead + 2 builders" --goal "TEXT"` opens one terminal per
@@ -705,22 +729,24 @@ instead.` Ask the person with `dae ask person` then.
 
 ### Briefs
 
-When you join or reconnect a terminal from the desktop app or the browser board, the daemon types
-a short brief into it. The brief names the agent, the lead, the team and the commands above, and
-it ends with `Start with: dae next`. It also says how to message: `dae ask NAME`, `dae ask team`
-and `dae ask person`. `dae join` and `daedalus-ctl agent join` print the same brief in your
-terminal instead of typing it. The brief goes in under the same quiet rules as a nudge, even when
-nudges are off, and it starts the same 30-second window and the same wait for the agent to start
-working (or 5 minutes) as a nudge. If the terminal does not become quiet within 2 minutes, the
-daemon gives up. The conversation then shows **Brief not delivered** and offers **Copy brief**,
-so you can paste it yourself.
+On Linux and macOS, when you join or reconnect a terminal from the desktop app or the browser board,
+the daemon types a short brief into it. The brief names the agent, the lead, the team and the
+commands above. It ends with `Start with: dae next`. It also says how to message: `dae ask NAME`,
+`dae ask team` and `dae ask person`. `dae join` and `daedalus-ctl agent join` print the same brief
+in your terminal instead of typing it. The brief goes in under the same quiet rules as a nudge, even
+when nudges are off, and it starts the same 30-second window and the same wait for the agent to
+start working (or 5 minutes) as a nudge. If the terminal does not become quiet within 2 minutes, the
+daemon gives up. The conversation then shows **Brief not delivered** and offers **Copy brief**, so
+you can paste it yourself.
 
 An agent a team starts gets the brief differently. Claude and Codex receive it as their first
 prompt on the command line, so a question such as "trust this folder?" in a fresh worktree comes
-first and the brief follows once you answer it. Agy gets it typed into its terminal. On
-Windows, a Claude or Codex gets its brief typed too unless it resolves to a `.exe` that starts
-directly. A `.cmd` or `.bat` file, or an agent command such as `cmd /c claude`, would have the
-brief parsed again by `cmd.exe`, so `&`, `|` or `%` in a goal could run as commands.
+first and the brief follows once you answer it. Agy gets it typed into its terminal on
+Linux and macOS. On Windows, command-line delivery requires a directly launched Claude
+or Codex `.exe` or `.com` file. A wrapper such as `cmd /c claude` could interpret punctuation
+in the goal as commands. On Windows, the daemon marks any brief that would require typing
+as **Brief not delivered**.
+Use **Copy brief** to paste it yourself.
 
 Nudges and typed briefs go only to terminals launched as Claude, Codex or Agy. A terminal started
 as a shell never has anything typed into it: its brief shows **Brief not delivered** at once, with
@@ -728,8 +754,8 @@ as a shell never has anything typed into it: its brief shows **Brief not deliver
 
 ### Nudges
 
-An agent that sits idle does not notice new work. When something arrives for it, the daemon
-types one line into its terminal. The line is a bracketed paste followed by Enter:
+On Linux and macOS, the daemon types one line into an idle agent's terminal when new
+work arrives. The line is a bracketed paste followed by Enter:
 
 ```text
 [daedalus] New task from lead: "Pin the drag anchor". 2 new messages (lead, reviewer). Run: dae next
@@ -737,6 +763,7 @@ types one line into its terminal. The line is a bracketed paste followed by Ente
 
 A nudge goes in only when all of these hold:
 
+- the daemon can verify the foreground program,
 - the terminal is online and its detected state is Idle (never waiting for approval, thinking
   or in error),
 - nobody has typed in it for 10 seconds, from any client,
@@ -764,8 +791,8 @@ daedalus-ctl agent nudges off builder --workspace WORKSPACE_UUID
 ```
 
 On the board, **Pause nudges** and **Resume nudges** under **More actions** in the agent drawer do
-the same. A brief is still typed when nudges are off. A paused agent shows **Nudges off** on its
-card.
+the same. A paused agent shows **Nudges off** on its card. On Linux and macOS, the daemon can
+still type a brief while nudges are off.
 
 ### Agent identity
 

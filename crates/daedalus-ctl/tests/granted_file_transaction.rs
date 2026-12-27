@@ -122,7 +122,7 @@ async fn granted_file_transaction_bounds_stdin_before_start_and_chunks_binary_da
 async fn granted_file_transaction_pane_upload_preserves_only_the_basename() {
     let folder = tempfile::tempdir().unwrap();
     let local = folder.path().join("my note.txt");
-    std::fs::write(&local, b"abc").unwrap();
+    std::fs::write(&local, [0, 255, 42]).unwrap();
     let pane = Uuid::new_v4();
     exchange(
         &[
@@ -139,7 +139,7 @@ async fn granted_file_transaction_pane_upload_preserves_only_the_basename() {
             },
             Operation::Append {
                 offset: 0,
-                bytes: b"abc".to_vec(),
+                bytes: vec![0, 255, 42],
             },
             Operation::Commit { length: 3 },
         ],

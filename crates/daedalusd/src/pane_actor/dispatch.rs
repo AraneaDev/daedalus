@@ -3,6 +3,8 @@
 use super::*;
 #[cfg(target_os = "linux")]
 mod program;
+#[cfg(windows)]
+mod windows;
 use daedalus_proto::{
     ObservedTurn, ProgramState,
     programs::{ProgramReadiness, SubmitKey},
@@ -47,6 +49,9 @@ impl Foreground {
         if !root.is_current() {
             return None;
         }
+        #[cfg(windows)]
+        let current = windows::sample(root)?;
+        #[cfg(not(windows))]
         let current = Self::read(root.live_pid()?)?;
         // A newly forked PTY child can still have the daemon's image. Never
         // bind the launch to that transient process before exec completes.
@@ -100,10 +105,26 @@ impl Foreground {
         (pid != 0 && info.e_tpgid == pid).then_some(Self { pid, start, image })
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn read(_: u32) -> Option<Self> {
         None
     }
+}
+
+#[test]
+fn foreground_identity_distinguishes_reused_pid() {
+    let before = Foreground {
+        pid: 123,
+        start: 1,
+        #[cfg(target_os = "linux")]
+        stack: 42,
+        image: "shell".into(),
+    };
+    let replacement = Foreground {
+        start: 2,
+        ..before.clone()
+    };
+    assert_ne!(before, replacement);
 }
 
 pub(super) fn rejected() -> ProtoError {
@@ -112,7 +133,7 @@ pub(super) fn rejected() -> ProtoError {
 
 pub(super) struct Proof {
     pub root: MonitorRoot,
-    pub target: Option<Foreground>,
+    pub target: Foreground,
     pub unread: Arc<std::sync::atomic::AtomicUsize>,
     pub sequence: Arc<AtomicU64>,
     pub captured: u64,
@@ -120,13 +141,7 @@ pub(super) struct Proof {
 
 impl Proof {
     pub fn verify(&self) -> Result<(), ProtoError> {
-        let current = match &self.target {
-            Some(target) => Foreground::current(&self.root).as_ref() == Some(target),
-            None => {
-                cfg!(not(any(target_os = "linux", target_os = "macos"))) && self.root.is_current()
-            }
-        };
-        if !current
+        if Foreground::current(&self.root).as_ref() != Some(&self.target)
             || self.unread.load(Ordering::Acquire) != 0
             || self.sequence.load(Ordering::Acquire) != self.captured
         {
@@ -352,20 +367,6 @@ impl PaneHandle {
         readiness: Option<ProgramReadiness>,
         submit_key: SubmitKey,
     ) -> Result<(), ProtoError> {
-        // Preserve existing provider-only briefs where a separate foreground
-        // group cannot be identified. No generic or delayed writes use this path.
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        if readiness.is_none() && submit_key == SubmitKey::Enter {
-            if !self
-                .monitor_root
-                .as_ref()
-                .is_some_and(MonitorRoot::is_current)
-                || self.launch_generation().await? != generation
-            {
-                return Err(rejected());
-            }
-            return self.guarded_prompt(text).await.map(|_| ());
-        }
         self.dispatch(
             Some(generation),
             Dispatch::Prompt {
@@ -420,7 +421,7 @@ impl PaneHandle {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     use crate::shell_integration::ShellLaunchSpec;
@@ -433,6 +434,7 @@ mod tests {
         let mut sample = Foreground {
             pid: std::process::id() + 1,
             start: 1,
+            #[cfg(target_os = "linux")]
             stack: 1,
             image: std::env::current_exe().unwrap(),
         };
@@ -444,7 +446,7 @@ mod tests {
     async fn program(script: &str) -> PaneHandle {
         let workspace = WorkspaceId::new();
         let id = PaneId::new();
-        let spawned = Supervisor::with_mode(IsolationMode::PgidFallback)
+        let mut spawned = Supervisor::with_mode(IsolationMode::PgidFallback)
             .spawn_pty(
                 workspace,
                 id,
@@ -455,12 +457,17 @@ mod tests {
                 &ShellLaunchSpec {
                     direct: true,
                     program: "/bin/sh".into(),
-                    args: vec!["-c".into(), script.into()],
+                    args: vec!["-c".into(), format!("printf R; {script}")],
                     extra_env: HashMap::new(),
                 },
                 &HashMap::new(),
             )
             .unwrap();
+        // Bind the actor to the interpreter running the fixture, after any
+        // shell launcher has finished exec. Keep all status markers on the PTY.
+        let mut ready = [0];
+        spawned.reader.read_exact(&mut ready).unwrap();
+        assert_eq!(ready, *b"R");
         let pane = PaneHandle::spawn(
             workspace,
             id,
@@ -478,6 +485,63 @@ mod tests {
         .await
         .unwrap();
         pane
+    }
+
+    #[tokio::test]
+    async fn send_observed_turn_writer_rechecks_foreground_and_output() {
+        let pane =
+            program(r"stty -echo; printf '\033]7501;state=idle\007'; read x; exec /bin/cat").await;
+        let root = pane.monitor_root().unwrap();
+        let target = Foreground::current(&root).unwrap();
+        let observations = Observations::default();
+        for change in ["unread", "sequence", "replacement"] {
+            let proof = Proof {
+                root: root.clone(),
+                target: target.clone(),
+                unread: observations.unread.clone(),
+                sequence: observations.sequence.clone(),
+                captured: observations.sequence.load(Ordering::Acquire),
+            };
+            proof.verify().unwrap();
+            let (accepted, decision) = oneshot::channel();
+            let (reply, result) = oneshot::channel();
+            let (tx, mut rx) = mpsc::channel(1);
+            tx.try_send(WriteRequest {
+                proof: Some((proof, accepted)),
+                data: b"task\r".to_vec(),
+                reply,
+                written: None,
+            })
+            .unwrap();
+
+            // Hold the queue until the selected foreground or its state changes.
+            match change {
+                "unread" => observations.unread.store(1, Ordering::Release),
+                "sequence" => observations.advance(),
+                _ => {
+                    pane.send_input(b"replace\r".to_vec()).await.unwrap();
+                    timeout(Duration::from_secs(3), async {
+                        while !Foreground::current(&root).is_some_and(|p| p.image.ends_with("cat"))
+                        {
+                            sleep(Duration::from_millis(5)).await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert!(root.is_current());
+                }
+            }
+            let request = rx.recv().await.unwrap();
+            let (proof, _) = request.proof.as_ref().unwrap();
+            assert!(proof.verify().is_err());
+            let mut successor_bytes = Vec::new();
+            request.write_to(&mut successor_bytes);
+            assert!(successor_bytes.is_empty());
+            assert!(decision.await.is_err());
+            assert_eq!(result.await.unwrap(), Err(rejected()));
+            observations.unread.store(0, Ordering::Release);
+        }
+        pane.close().await;
     }
 
     #[tokio::test]
@@ -605,6 +669,7 @@ mod tests {
         pane.close().await;
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn template_ready_once_preserves_the_draft_when_canonical_input_would_truncate() {
         let pane = program(
@@ -657,6 +722,7 @@ mod tests {
         pane.close().await;
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn template_ready_once_ignores_only_the_echo_of_the_pending_paste() {
         for size in [32, 5000] {
@@ -700,6 +766,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn template_ready_once_refuses_a_real_prompt_after_the_paste() {
         for mode in ["echo", "-echo"] {
@@ -730,6 +797,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn template_ready_once_rejects_replacement_during_paste_delay() {
         let pane=program(r"stty raw -echo; printf '\033]7501;state=idle\007'; dd bs=1 count=1 of=/dev/null 2>/dev/null; exec /bin/cat").await;

@@ -11,6 +11,8 @@ mod machine_file;
 mod machine_policy;
 #[cfg(windows)]
 mod machine_windows;
+#[cfg(windows)]
+pub(crate) use machine_windows::verified_directory;
 mod outbound;
 #[cfg(unix)]
 pub mod runtime_directory;

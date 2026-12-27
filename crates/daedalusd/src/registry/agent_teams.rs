@@ -426,7 +426,7 @@ impl Registry {
             } else {
                 let mut plan = launch(spec, workspace.manifest.as_ref(), brief.clone(), true);
                 // A command line parsed again, by `cmd.exe` for a `.cmd` or `.bat` client or by a
-                // wrapper such as `cmd /c`, gets its brief typed instead.
+                // wrapper such as `cmd /c`, must keep the brief off the command line.
                 if cfg!(windows)
                     && reparses_command_line(
                         &plan.argv,

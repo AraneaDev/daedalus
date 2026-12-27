@@ -32,6 +32,15 @@ pub(super) fn fields(package: &str) -> Result<[&str; 4], String> {
     Ok([old, arch, digest, machine])
 }
 
+pub(super) const GATEWAY: &str = "Forwarded server. Install manually on the destination machine.";
+
+pub(super) fn validate_release() -> Result<(), String> {
+    if !VERSION.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return Err("Maintenance requires a stable release.".into());
+    }
+    Ok(())
+}
+
 fn command(
     endpoint: &str,
     proposal: Option<&str>,
@@ -41,11 +50,9 @@ fn command(
     // A TCP forward can terminate beyond the SSH host. Maintenance would
     // otherwise run on the gateway rather than the selected machine.
     if !target.forwards_to_ssh_host() {
-        return Err("Forwarded server. Install manually on the destination machine.".into());
+        return Err(GATEWAY.into());
     }
-    if !VERSION.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-        return Err("Maintenance requires a stable release.".into());
-    }
+    validate_release()?;
     let mut cmd = Command::new(if socket.is_some() {
         "/usr/bin/ssh"
     } else {
@@ -109,7 +116,11 @@ async fn execute(mut cmd: Command, apply: bool, script: &[u8]) -> Result<String,
         return Err("Unexpected SSH response.".into());
     }
     let status = child.wait().await.map_err(io)?;
-    match status.code() {
+    response(status.code(), bytes, apply)
+}
+
+pub(super) fn response(status: Option<i32>, bytes: Vec<u8>, apply: bool) -> Result<String, String> {
+    match status {
         Some(0) => {}
         Some(20) => return Err("Already installed at this version or newer.".into()),
         Some(21) => return Err("Release download or package verification failed.".into()),
@@ -135,6 +146,16 @@ async fn execute(mut cmd: Command, apply: bool, script: &[u8]) -> Result<String,
     Ok(message.into())
 }
 
+// Both SSH transports feed this script to Bash on a Unix destination,
+// including when the desktop was built from a Windows checkout.
+pub(super) fn script() -> String {
+    unix_script(include_str!("ssh_package.sh"))
+}
+
+fn unix_script(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
 pub(super) fn run(
     endpoint: &str,
     proposal: Option<&str>,
@@ -148,7 +169,7 @@ pub(super) fn run(
     runtime.block_on(async {
         tokio::time::timeout(
             Duration::from_secs(if proposal.is_some() { 300 } else { 110 }),
-            execute(cmd, proposal.is_some(), include_bytes!("ssh_package.sh")),
+            execute(cmd, proposal.is_some(), script().as_bytes()),
         )
         .await
         .map_err(|_| "SSH timed out. Check remote package state before retrying.")?
@@ -158,6 +179,14 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ssh_login_reprobe_package_script_normalizes_windows_checkout() {
+        let expected = script();
+        assert!(!expected.contains('\r'));
+        assert_eq!(unix_script(&expected.replace('\n', "\r\n")), expected);
+        assert_eq!(unix_script("echo x\r\necho y\n"), "echo x\necho y\n");
+    }
+
     #[test]
     fn ssh_login_reprobe_never_installs_on_a_forwarding_gateway() {
         let endpoint = "ssh://dev@gateway?tcp=other:7777";
@@ -253,7 +282,7 @@ fi"#,
             fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let fixture = include_str!("ssh_package.sh").replace("/etc/machine-id", "machine-id");
+        let fixture = script().replace("/etc/machine-id", "machine-id");
         let no_sudo = fixture.replace("command -v sudo", "command -v daedalus_test_missing_sudo");
         fs::write(dir.join("machine-id"), format!("{}\n", "1".repeat(32))).unwrap();
         let run = |proposal: Option<&str>, mode: &str| {

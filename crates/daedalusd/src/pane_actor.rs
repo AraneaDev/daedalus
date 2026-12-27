@@ -298,6 +298,35 @@ struct WriteRequest {
     reply: oneshot::Sender<Result<(), ProtoError>>,
 }
 
+impl WriteRequest {
+    fn write_to(self, writer: &mut impl Write) {
+        let Self {
+            proof,
+            data,
+            reply,
+            written,
+        } = self;
+        if let Some((proof, accepted)) = proof
+            && (reply.is_closed() || proof.verify().is_err() || accepted.send(()).is_err())
+        {
+            // No byte was written. Preserve the prior guard and launch.
+            if let Some(written) = written {
+                written.store(true, std::sync::atomic::Ordering::Release);
+            }
+            let _ = reply.send(Err(dispatch::rejected()));
+            return;
+        }
+        let res = writer
+            .write_all(&data)
+            .and_then(|_| writer.flush())
+            .map_err(|e| ProtoError::IoError(e.to_string()));
+        if let Some(written) = written {
+            written.store(res.is_ok(), std::sync::atomic::Ordering::Release);
+        }
+        let _ = reply.send(res);
+    }
+}
+
 /// When a pane last took input from a client and last produced output.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PaneActivity {
@@ -470,33 +499,8 @@ impl PaneHandle {
         let writer_handle = std::thread::Builder::new()
             .name(format!("pty-writer-{}", pane_id.short()))
             .spawn(move || {
-                while let Some(WriteRequest {
-                    proof,
-                    data,
-                    reply,
-                    written,
-                }) = write_rx.blocking_recv()
-                {
-                    if let Some((proof, accepted)) = proof
-                        && (reply.is_closed()
-                            || proof.verify().is_err()
-                            || accepted.send(()).is_err())
-                    {
-                        // No byte was written. Preserve the prior guard and launch.
-                        if let Some(written) = written {
-                            written.store(true, std::sync::atomic::Ordering::Release);
-                        }
-                        let _ = reply.send(Err(dispatch::rejected()));
-                        continue;
-                    }
-                    let res = writer
-                        .write_all(&data)
-                        .and_then(|_| writer.flush())
-                        .map_err(|e| ProtoError::IoError(e.to_string()));
-                    if let Some(written) = written {
-                        written.store(res.is_ok(), std::sync::atomic::Ordering::Release);
-                    }
-                    let _ = reply.send(res);
+                while let Some(request) = write_rx.blocking_recv() {
+                    request.write_to(&mut writer);
                 }
                 drop(writer);
             })
