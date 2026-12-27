@@ -83,7 +83,8 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
     use daedalus_proto::actions_v2::ActionRequest;
 
     match payload {
-        ClientMessage::CreatePreviewedWorktreeV2 { .. }
+        ClientMessage::ConfirmMachineCommit { .. }
+        | ClientMessage::CreatePreviewedWorktreeV2 { .. }
         | ClientMessage::CreatePreviewedWorktree { .. }
         | ClientMessage::CreateWorktreeWorkspace { .. }
         | ClientMessage::CloseWorkspaceGroup { .. } => true,
@@ -118,6 +119,8 @@ struct ConnState {
     #[cfg(windows)]
     named_pipe: bool,
     local_registration: Option<DesktopRegistration>,
+    #[cfg(unix)]
+    pending_commit: Option<super::machine_commit::Review>,
     pending_command: Option<super::machine_command::Review>,
 }
 
@@ -146,9 +149,32 @@ pub(super) async fn handle_client(
     let local_socket = cfg!(unix) && !matches!(&stream, IpcStream::Tcp(_));
     #[cfg(windows)]
     let named_pipe = matches!(&stream, IpcStream::NamedPipeServer(_));
-    let (reader, writer) = stream.into_split();
-    let (out_tx, out_rx) = Outbound::channel(CLIENT_OUTBOUND_CAPACITY, CLIENT_OUTBOUND_BYTES);
+
     let filter = Arc::new(Subscription::default());
+    let mut state = ConnState {
+        registry: registry.clone(),
+        credentials: credentials.clone(),
+        filter: filter.clone(),
+        grant,
+        local_socket,
+        #[cfg(windows)]
+        named_pipe,
+        local_registration: None,
+        upload: None,
+        pending_command: None,
+        #[cfg(unix)]
+        pending_commit: None,
+    };
+    let first = tokio::select! {
+        biased;
+        _ = wait_until_set(&mut shutdown) => return,
+        request = initial_request(&mut stream, &mut state) => match request {
+            Ok(Some(request)) => request,
+            _ => return,
+        },
+    };
+    let (out_tx, out_rx) = Outbound::channel(CLIENT_OUTBOUND_CAPACITY, CLIENT_OUTBOUND_BYTES);
+    let (reader, writer) = stream.into_split();
     let (done_tx, done_rx) = watch::channel(false);
     let (lag_tx, reader_lag) = watch::channel(false);
     let writer_lag = reader_lag.clone();
@@ -156,7 +182,7 @@ pub(super) async fn handle_client(
     let event_lag = lag_tx.clone();
     let writer_closed = lag_tx.clone();
 
-    let (active_tx, active_rx) = watch::channel(grant);
+    let (active_tx, active_rx) = watch::channel(state.grant);
     let writer_fut = writer_task(
         writer,
         out_rx,
@@ -172,24 +198,13 @@ pub(super) async fn handle_client(
     let event_fut = event_task(event_rx, sub_out_tx, sub_filter, event_lag, done_rx);
 
     let reader_fut = reader_task(
-        reader,
+        (reader, first),
         out_tx,
         done_tx,
         reader_shutdown,
         reader_lag,
         active_tx,
-        ConnState {
-            registry,
-            credentials,
-            filter,
-            grant,
-            local_socket,
-            #[cfg(windows)]
-            named_pipe,
-            local_registration: None,
-            upload: None,
-            pending_command: None,
-        },
+        state,
     );
 
     let output_fut = async move {
@@ -275,8 +290,61 @@ async fn event_task(
     }
 }
 
+// SSH relays verify the authenticated peer with Ping. Allow exclusive
+// protocols here, before subscriptions or another writer can own the socket.
+async fn initial_request(
+    stream: &mut IpcStream,
+    state: &mut ConnState,
+) -> Result<Option<Request>, CodecError> {
+    while let Some(req) = read_frame::<_, Request>(stream).await? {
+        match req.payload {
+            // Daemons with no shared secret accept an optional explicit
+            // owner login after the default local handshake.
+            ClientMessage::Ping | ClientMessage::Authenticate { .. } => {
+                let result = dispatch_connection_message(state, req.payload).await;
+                let failed = result.is_err();
+                write_frame(stream, &ServerMessage::Response { id: req.id, result }).await?;
+                if failed {
+                    return Ok(None);
+                }
+            }
+            ClientMessage::ReviewForward {
+                machine,
+                local,
+                remote,
+            } => {
+                super::forward::stream(
+                    stream,
+                    &state.registry,
+                    &state.credentials,
+                    state.grant,
+                    req.id,
+                    machine,
+                    (local, remote),
+                )
+                .await?;
+                return Ok(None);
+            }
+            ClientMessage::ReviewMachineStream(command) => {
+                super::machine_command::stream(
+                    stream,
+                    &state.registry,
+                    &state.credentials,
+                    state.grant,
+                    req.id,
+                    command,
+                )
+                .await?;
+                return Ok(None);
+            }
+            _ => return Ok(Some(req)),
+        }
+    }
+    Ok(None)
+}
+
 async fn reader_task(
-    reader: IpcReadHalf,
+    (reader, first): (IpcReadHalf, Request),
     out_tx: Outbound,
     done_tx: watch::Sender<bool>,
     mut reader_shutdown: watch::Receiver<bool>,
@@ -284,6 +352,7 @@ async fn reader_task(
     active: watch::Sender<Grant>,
     mut state: ConnState,
 ) {
+    let mut first = Some(first);
     let mut reader = BufReader::with_capacity(1, reader);
     loop {
         // Stop intake on shutdown or subscription lag, including partial frames.
@@ -293,7 +362,13 @@ async fn reader_task(
             _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await } }, if deadline.is_some() => break,
             _ = wait_until_set(&mut reader_shutdown) => break,
             _ = wait_until_set(&mut reader_lag) => break,
-            frame = read_frame::<_, Request>(&mut reader) => frame,
+            frame = async {
+                if let Some(req) = first.take() {
+                    Ok(Some(req))
+                } else {
+                    read_frame::<_, Request>(&mut reader).await
+                }
+            } => frame,
         };
         match frame {
             Ok(Some(req)) => {
@@ -370,6 +445,17 @@ async fn dispatch_connection_message(
 ) -> Result<ResponsePayload, ProtoError> {
     let pending = state.upload.take();
     let review = state.pending_command.take();
+    #[cfg(unix)]
+    let commit = if matches!(
+        payload,
+        ClientMessage::Authenticate { .. }
+            | ClientMessage::ReviewMachineCommit { .. }
+            | ClientMessage::ConfirmMachineCommit { .. }
+    ) {
+        state.pending_commit.take()
+    } else {
+        None
+    };
     state.credentials.revalidate(state.grant)?;
     if let Some(workspace) = state.grant.workspace
         && !matches!(payload, ClientMessage::Authenticate { .. })
@@ -517,6 +603,11 @@ async fn dispatch_connection_message(
             )
             .await?;
             if let ResponsePayload::Pong(info) = &mut reply {
+                #[cfg(unix)]
+                {
+                    info.machine_commit =
+                        super::machine_policy::commit_machine(&state.registry, state.grant);
+                }
                 info.jobs_supported = !state
                     .registry
                     .managed_runner
@@ -617,6 +708,38 @@ async fn dispatch_connection_message(
                 .await;
             Ok(ResponsePayload::WorktreeProvisioned(provisioned))
         }
+        #[cfg(unix)]
+        ClientMessage::ReviewMachineCommit {
+            machine,
+            workspace,
+            pane,
+            revision,
+            message,
+        } => {
+            let request = super::machine_commit::Request {
+                machine,
+                workspace,
+                pane,
+                revision,
+                message,
+            };
+            let (pending, reply) = request
+                .prepare(&state.registry, &state.credentials, state.grant)
+                .await?;
+            state.pending_commit = Some(pending);
+            Ok(reply)
+        }
+        #[cfg(unix)]
+        ClientMessage::ConfirmMachineCommit { challenge } => {
+            super::machine_commit::confirm(
+                &state.registry,
+                &state.credentials,
+                state.grant,
+                commit,
+                challenge,
+            )
+            .await
+        }
         ClientMessage::ReviewMachineCommand(command) => {
             let review =
                 super::machine_command::Review::prepare(&state.registry, state.grant, command)?;
@@ -695,6 +818,352 @@ pub(super) mod tests {
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::WorkspaceId;
     use daedalus_proto::agent_bus::Request as Bus;
+
+    #[cfg(unix)]
+    async fn machine_commit_fixture() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        ConnState,
+        ClientMessage,
+    ) {
+        use crate::{
+            persistence::StateStore,
+            review::{changes, commit::tests::repo},
+        };
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let runtime = tempfile::tempdir().unwrap();
+        let dir = runtime.path().canonicalize().unwrap();
+        let checkout = repo();
+        let root = checkout.path().canonicalize().unwrap();
+        for (suffix, body) in [
+            (
+                "commits",
+                serde_json::json!({"machine":"lab","enabled":true}),
+            ),
+            ("files", serde_json::json!({"machine":"lab","read":[root]})),
+        ] {
+            let path = dir.join(format!("state.{suffix}.json"));
+            fs::write(&path, body.to_string()).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(&dir).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::new(dir.join("state"))),
+        ));
+        let workspace = registry
+            .create_workspace("Review".into(), root.clone(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let pane = registry
+            .spawn_pane(
+                workspace,
+                daedalus_proto::PaneRole::Agent,
+                Some(vec!["/bin/cat".into()]),
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        let revision = changes::list(&root, Some(&root)).await.unwrap().revision;
+        let connection = ConnState {
+            registry,
+            credentials: Arc::default(),
+            filter: Arc::default(),
+            grant: Grant::full(daedalus_proto::actions::ActionOrigin::HumanAuthenticated),
+            local_socket: false,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+            pending_commit: None,
+        };
+        (
+            runtime,
+            checkout,
+            connection,
+            ClientMessage::ReviewMachineCommit {
+                machine: "lab".into(),
+                workspace,
+                pane,
+                revision,
+                message: "reviewed".into(),
+            },
+        )
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_requires_read_and_current_head() {
+        use crate::review::commit::tests::{git, state};
+        use std::fs;
+        let (runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path();
+        let policy = runtime.path().join("state.files.json");
+        let read = fs::read(&policy).unwrap();
+        fs::write(
+            &policy,
+            serde_json::json!({"machine":"lab","write":[root]}).to_string(),
+        )
+        .unwrap();
+        let dispatch = dispatch_connection_message;
+        assert!(matches!(
+            dispatch(&mut owner, request.clone()).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        fs::write(policy, read).unwrap();
+        let grant = owner.grant;
+        owner.grant = Grant::full(daedalus_proto::actions::ActionOrigin::DaemonRpc);
+        assert!(
+            matches!(dispatch(&mut owner,ClientMessage::Ping).await.unwrap(),ResponsePayload::Pong(info) if info.machine_commit.is_none())
+        );
+        assert!(dispatch(&mut owner, request.clone()).await.is_err());
+        owner.grant = grant;
+        let ResponsePayload::MachineCommitReview { challenge, .. } =
+            dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        git(
+            root,
+            &["commit", "--allow-empty", "--only", "-m", "external"],
+        );
+        let before = state(root);
+        assert!(
+            dispatch(
+                &mut owner,
+                ClientMessage::ConfirmMachineCommit { challenge }
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(state(root), before);
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_rechecks_rendered_patches() {
+        use crate::review::{
+            changes,
+            commit::tests::{git, state},
+        };
+        let (_runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path().canonicalize().unwrap();
+        let before = state(&root);
+        let dispatch = dispatch_connection_message;
+        git(&root, &["config", "diff.noprefix", "false"]);
+        let ResponsePayload::MachineCommitReview {
+            challenge, changes, ..
+        } = dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        git(&root, &["config", "diff.noprefix", "true"]);
+        assert_eq!(changes, changes::list(&root, Some(&root)).await.unwrap());
+        assert!(
+            dispatch(
+                &mut owner,
+                ClientMessage::ConfirmMachineCommit { challenge }
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(state(&root), before);
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_prepared_hook_cannot_change_patches() {
+        use crate::review::{
+            changes,
+            commit::tests::{git, state},
+        };
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let (_runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path().canonicalize().unwrap();
+        git(&root, &["config", "diff.noprefix", "false"]);
+        let hook = root.join(".git/hooks/reference-transaction");
+        fs::write(
+            &hook,
+            r#"#!/bin/sh
+if test "$1" = prepared; then git config diff.noprefix true; fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let before = state(&root);
+        let dispatch = dispatch_connection_message;
+        let ResponsePayload::MachineCommitReview {
+            challenge, changes, ..
+        } = dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        let result = dispatch(
+            &mut owner,
+            ClientMessage::ConfirmMachineCommit { challenge },
+        )
+        .await;
+        assert_eq!(git(&root, &["config", "diff.noprefix"]), "true");
+        assert!(result.is_err());
+        assert_eq!(state(&root), before);
+        assert_eq!(changes, changes::list(&root, Some(&root)).await.unwrap());
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_prepared_hook_revocation_aborts() {
+        use crate::review::commit::tests::{git, state};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let (runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path();
+        let policy = runtime.path().join("state.commits.json");
+        let hooks = runtime.path().join("hooks");
+        fs::create_dir(&hooks).unwrap();
+        git(root, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        let hook = hooks.join("reference-transaction");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nif test \"$1\" = prepared; then rm '{}'; fi\n",
+                policy.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let before = state(root);
+        let dispatch = dispatch_connection_message;
+        let ResponsePayload::MachineCommitReview { challenge, .. } =
+            dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        let result = dispatch(
+            &mut owner,
+            ClientMessage::ConfirmMachineCommit { challenge },
+        )
+        .await;
+        assert!(!policy.exists());
+        assert!(result.is_err());
+        assert_eq!(state(root), before);
+        assert!(!root.join(".git/refs/heads/main.lock").exists());
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_once() {
+        use crate::review::commit::tests::git;
+        let (_runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path();
+        let remote = tempfile::tempdir().unwrap();
+        git(
+            root,
+            &["clone", "--bare", ".", remote.path().to_str().unwrap()],
+        );
+        git(
+            root,
+            &["remote", "add", "origin", remote.path().to_str().unwrap()],
+        );
+        let before = git(remote.path(), &["rev-parse", "HEAD"]);
+        let dispatch = dispatch_connection_message;
+        assert!(
+            matches!(dispatch(&mut owner,ClientMessage::Ping).await.unwrap(),ResponsePayload::Pong(info) if info.machine_commit.as_deref()==Some("lab"))
+        );
+        let ResponsePayload::MachineCommitReview {
+            challenge,
+            patches,
+            checkout,
+            ..
+        } = dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(checkout, root.canonicalize().unwrap());
+        assert_eq!(patches.len(), 4);
+        let confirm = ClientMessage::ConfirmMachineCommit { challenge };
+        let mut other = ConnState {
+            registry: owner.registry.clone(),
+            credentials: owner.credentials.clone(),
+            filter: Arc::default(),
+            grant: owner.grant,
+            local_socket: false,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+            pending_commit: None,
+        };
+        assert!(dispatch(&mut other, confirm.clone()).await.is_err());
+        assert!(
+            matches!(dispatch(&mut owner,confirm.clone()).await.unwrap(),ResponsePayload::MachineCommitted{id} if id==git(root,&["rev-parse","HEAD"]))
+        );
+        assert!(dispatch(&mut owner, confirm).await.is_err());
+        assert_eq!(git(root, &["rev-list", "--count", "HEAD"]), "2");
+        assert_eq!(git(remote.path(), &["rev-parse", "HEAD"]), before);
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_stale_or_revoked() {
+        use crate::review::commit::tests::state;
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let (runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path();
+        let before = state(root);
+        let policy = runtime.path().join("state.commits.json");
+        let dispatch = dispatch_connection_message;
+        let ResponsePayload::MachineCommitReview { challenge, .. } =
+            dispatch(&mut owner, request.clone()).await.unwrap()
+        else {
+            panic!()
+        };
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+        tokio::time::resume();
+        assert!(
+            dispatch(
+                &mut owner,
+                ClientMessage::ConfirmMachineCommit { challenge }
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(state(root), before);
+        for action in [
+            "echo changed > \"$1\"".to_owned(),
+            "echo changed > a".into(),
+            format!("rm '{}'", policy.display()),
+        ] {
+            let hook = root.join(".git/hooks/commit-msg");
+            fs::write(&hook, format!("#!/bin/sh\n{action}\n")).unwrap();
+            fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+            let ResponsePayload::MachineCommitReview { challenge, .. } =
+                dispatch(&mut owner, request.clone()).await.unwrap()
+            else {
+                panic!()
+            };
+            assert!(
+                dispatch(
+                    &mut owner,
+                    ClientMessage::ConfirmMachineCommit { challenge }
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(state(root), before);
+            fs::write(root.join("a"), "complete").unwrap();
+        }
+        assert!(!policy.exists());
+        owner.registry.close_all().await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn job_rpc_requires_the_same_terminal_grant() {
@@ -779,6 +1248,266 @@ pub(super) mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_forward_revoke_idle() {
+        use daedalus_proto::{actions::ActionOrigin, rpc::ForwardFrame};
+        use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+        use tokio::{io::AsyncReadExt, net::TcpListener};
+        let credentials = Arc::new(Credentials::shared(Some("shared".into())));
+        let (root, mut state, _, _) = inbox_viewer(credentials, "shared").await;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = root.path().join("state.forwards.json");
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = target.local_addr().unwrap().port();
+        for mode in ["shared", "denied", "switch", "revoke"] {
+            let allowed = if mode == "denied" { port - 1 } else { port };
+            fs::write(
+                &policy,
+                format!(r#"{{"enabled":true,"machine":"lab","ports":[{allowed}]}}"#),
+            )
+            .unwrap();
+            fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+            let (mut client, peer) = tokio::net::UnixStream::pair().unwrap();
+            let mut socket = IpcStream::Unix(peer);
+            let session = async {
+                initial_request(&mut socket, &mut state).await.unwrap();
+                drop(socket);
+            };
+            let exercise = async {
+                let request = Request {
+                    id: 1,
+                    payload: ClientMessage::ReviewForward {
+                        machine: "lab".into(),
+                        local: 8000,
+                        remote: port,
+                    },
+                };
+                write_frame(&mut client, &request).await.unwrap();
+                let Some(ServerMessage::Response { result, .. }) =
+                    read_frame(&mut client).await.unwrap()
+                else {
+                    panic!()
+                };
+                if matches!(mode, "shared" | "denied") {
+                    assert!(result.is_err());
+                    return;
+                }
+                let ResponsePayload::ForwardReview {
+                    challenge,
+                    local,
+                    remote,
+                } = result.unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!((local, remote), (8000, port));
+                let payload = if mode == "switch" {
+                    ClientMessage::ConfirmMachineStream { challenge }
+                } else {
+                    ClientMessage::ConfirmForward { challenge }
+                };
+                write_frame(&mut client, &Request { id: 2, payload })
+                    .await
+                    .unwrap();
+                if mode == "revoke" {
+                    assert!(matches!(
+                        read_frame(&mut client).await.unwrap(),
+                        Some(ServerMessage::Response {
+                            result: Ok(ResponsePayload::Ok),
+                            ..
+                        })
+                    ));
+                    write_frame(&mut client, &ForwardFrame::Open(1))
+                        .await
+                        .unwrap();
+                    let (mut idle, _) = target.accept().await.unwrap();
+                    fs::remove_file(&policy).unwrap();
+                    assert_eq!(idle.read(&mut [0]).await.unwrap(), 0);
+                }
+                assert!(
+                    read_frame::<_, ServerMessage>(&mut client)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            };
+            tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(session, exercise);
+            })
+            .await
+            .unwrap();
+            state.grant = Grant::full(ActionOrigin::HumanAuthenticated);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_stream_exclusive_review_and_idle_revocation() {
+        use daedalus_proto::{actions::ActionOrigin, rpc::MachineCommand};
+        use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+        let credentials = Arc::new(Credentials::shared(Some("shared".into())));
+        let (root, mut state, _, _) = inbox_viewer(credentials, "shared").await;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = root.path().join("state.commands.json");
+        fs::write(&policy, r#"{"enabled":true,"machine":"lab"}"#).unwrap();
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+        let command = MachineCommand {
+            machine: "lab".into(),
+            directory: root.path().display().to_string(),
+            argv: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "touch started; exec sleep 15".into(),
+            ],
+            timeout_seconds: 10,
+        };
+        let request = Request {
+            id: 1,
+            payload: ClientMessage::ReviewMachineStream(command),
+        };
+        for mode in ["shared", "switch", "revoke"] {
+            let (mut client, peer) = tokio::net::UnixStream::pair().unwrap();
+            let mut socket = IpcStream::Unix(peer);
+            let session = async {
+                initial_request(&mut socket, &mut state).await.unwrap();
+                drop(socket);
+            };
+            let exercise = async {
+                write_frame(&mut client, &request).await.unwrap();
+                let Some(ServerMessage::Response { result, .. }) =
+                    read_frame(&mut client).await.unwrap()
+                else {
+                    panic!()
+                };
+                if mode == "shared" {
+                    assert!(result.is_err());
+                    return;
+                }
+                let ResponsePayload::MachineCommandReview { challenge, .. } = result.unwrap()
+                else {
+                    panic!()
+                };
+                let payload = if mode == "switch" {
+                    ClientMessage::ConfirmMachineCommand { challenge }
+                } else {
+                    ClientMessage::ConfirmMachineStream { challenge }
+                };
+                write_frame(&mut client, &Request { id: 2, payload })
+                    .await
+                    .unwrap();
+                if mode == "revoke" {
+                    assert!(matches!(
+                        read_frame(&mut client).await.unwrap(),
+                        Some(ServerMessage::Response {
+                            result: Ok(ResponsePayload::Ok),
+                            ..
+                        })
+                    ));
+                    while !root.path().join("started").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    fs::remove_file(&policy).unwrap();
+                }
+                assert!(
+                    read_frame::<_, ServerMessage>(&mut client)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(root.path().join("started").exists(), mode == "revoke");
+            };
+            tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(session, exercise);
+            })
+            .await
+            .unwrap();
+            state.grant = Grant::full(ActionOrigin::HumanAuthenticated);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_permission_rotation() {
+        use daedalus_proto::{NamedServer, rpc::MachineCommand};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        // Isolate the named daemon's runtime directory from parallel tests.
+        let Some(root) = std::env::var_os("DAEDALUS_TEST_COMMAND_RUNTIME") else {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "server::connection::tests::machine_permission_rotation",
+                ])
+                .env("XDG_RUNTIME_DIR", &root)
+                .env("DAEDALUS_TEST_COMMAND_RUNTIME", &root)
+                .status()
+                .unwrap();
+            assert!(status.success() && root.join("done").exists());
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        assert_eq!(daedalus_proto::default_runtime_dir(), root.join("daedalus"));
+        let server = NamedServer::new("commands").unwrap();
+        for dir in [root.join("daedalus"), server.runtime_dir()] {
+            fs::create_dir(&dir).unwrap();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(server.token_path(), uuid::Uuid::new_v4().to_string()).unwrap();
+        server.provision_owner(false).unwrap();
+        let shared = server.token().unwrap();
+        let token = server.owner_token().unwrap();
+        let mut credentials = Credentials::shared(Some(shared.clone()));
+        credentials.configure_named(server.clone()).unwrap();
+        let credentials = Arc::new(credentials);
+        let (dir, mut owner, _, _) = inbox_viewer(credentials.clone(), &token).await;
+        let (_other_dir, mut other, _, _) = inbox_viewer(credentials, &token).await;
+        other.registry = owner.registry.clone();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = dir.path().join("state.commands.json");
+        fs::write(&policy, r#"{"enabled":true,"machine":"lab"}"#).unwrap();
+        fs::set_permissions(policy, fs::Permissions::from_mode(0o600)).unwrap();
+        async fn review(state: &mut ConnState) -> ClientMessage {
+            let request = ClientMessage::ReviewMachineCommand(MachineCommand {
+                machine: "lab".into(),
+                directory: "/".into(),
+                argv: vec!["/bin/true".into()],
+                timeout_seconds: 1,
+            });
+            let ResponsePayload::MachineCommandReview { challenge, .. } =
+                dispatch_connection_message(state, request).await.unwrap()
+            else {
+                panic!("expected command review")
+            };
+            ClientMessage::ConfirmMachineCommand { challenge }
+        }
+        let confirm = review(&mut owner).await;
+        assert!(matches!(
+            dispatch_connection_message(&mut other, confirm).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        let confirm = review(&mut owner).await;
+        for token in [shared, token] {
+            dispatch_connection_message(&mut owner, ClientMessage::Authenticate { token })
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            dispatch_connection_message(&mut owner, confirm).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        let confirm = review(&mut owner).await;
+        server.provision_owner(true).unwrap();
+        assert!(matches!(
+            dispatch_connection_message(&mut owner, confirm).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        assert!(owner.pending_command.is_none());
+        fs::write(root.join("done"), b"").unwrap();
+    }
+
+    #[cfg(unix)]
     async fn inbox_viewer(
         credentials: Arc<Credentials>,
         token: &str,
@@ -818,6 +1547,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         (dir, connection, workspace_id, key)
     }
@@ -981,6 +1712,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         let request = |request| ClientMessage::InboxRead {
             credential: key.clone(),
@@ -1312,6 +2045,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         let ws = registry
             .create_workspace("Upload".into(), allowed.clone(), Default::default())
@@ -1526,6 +2261,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         let request = ClientMessage::ReviewMachineCommand(MachineCommand {
             machine: "lab".into(),
@@ -1666,6 +2403,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         let refused = |result: Result<ResponsePayload, ProtoError>| matches!(result, Err(ProtoError::Unauthorized(message)) if message.contains("agent token"));
         assert!(refused(

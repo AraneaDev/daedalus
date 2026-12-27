@@ -108,6 +108,8 @@ enum Commands {
     },
     /// Review and confirm one command on an enabled daemon as the authenticated owner.
     MachineCommand(commands::machine_command::Options),
+    /// Forward one loopback port to an owner-approved port over the private connection.
+    MachineForward(commands::forward::Options),
     /// Run and follow commands retained by this daemon.
     Job {
         #[command(subcommand)]
@@ -956,7 +958,9 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         destination = Some(selected);
     }
     let mut client = if let Some(name) = &cli.server {
-        commands::server::connect(name, saved.as_ref(), cli.owner).await?
+        let binary_stream = matches!(&cli.command, Commands::MachineCommand(options) if options.stream)
+            || matches!(&cli.command, Commands::MachineForward(_));
+        commands::server::connect(name, saved.as_ref(), cli.owner, binary_stream).await?
     } else {
         DaemonClient::connect_with_auth(&socket, cli.auth_token.as_deref()).await?
     };
@@ -992,6 +996,9 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
         }
         Commands::MachineFile { machine, action } => {
             commands::host::transfer(&mut client, machine, action).await?
+        }
+        Commands::MachineForward(options) => {
+            commands::forward::execute(&mut client, options).await?
         }
         Commands::MachineCommand(options) => {
             commands::machine_command::execute(&mut client, options).await?

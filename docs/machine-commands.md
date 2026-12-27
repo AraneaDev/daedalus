@@ -50,3 +50,28 @@ reports truncation and returns the program's exit status, or 124 on timeout
 (default 15 seconds, range 1–60). Disconnect to cancel. The daemon stops the
 process group on exit, timeout or disconnect. A program that deliberately
 detaches from its group can outlive it. Only run trusted programs.
+
+## Stream binary data
+
+Add `--stream` to connect standard input, output and error to three separate
+pipes. The command still runs without a PTY. For example, to compress a
+local file on the selected machine, run
+
+```sh
+daedalus-ctl --server build --owner machine-command --stream \
+  --machine lab-1 --directory /tmp --timeout-seconds 30 -- /usr/bin/gzip -c \
+  < input.bin > result.gz 2> command.err
+```
+
+The review and approval use the controlling terminal, so input from a
+file or pipeline cannot approve a command. Without a controlling terminal
+the command is refused. Both ends must support streaming. The CLI never
+retries a stream as a captured command.
+
+Streaming has no 64 KiB capture limit. Each chunk holds at most 32 KiB.
+End of input closes only the child's stdin. Keep consuming both output
+pipes until the command exits. Slow readers can stall the child and count
+toward its timeout. Ctrl+C cancels the command and returns 130. A timeout
+returns 124. Disconnecting, rotating the named owner credential or revoking
+the command policy also stops the process group. Check the exit status
+before using output, which can be incomplete after cancellation or failure.

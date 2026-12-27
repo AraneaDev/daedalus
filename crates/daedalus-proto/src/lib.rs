@@ -6,6 +6,7 @@ pub mod agent_plan;
 pub mod agent_team;
 pub mod board_copy;
 pub mod codec;
+pub mod forward;
 pub mod hosts;
 pub mod job;
 pub use job::{JobKey, JobPage, JobRequest};

@@ -35,15 +35,71 @@ struct Proposal<'a> {
 }
 
 impl Proposal<'_> {
-    async fn run(&self, args: &[&str], limit: usize) -> Result<Vec<u8>, ProtoError> {
+    fn command(&self) -> Result<tokio::process::Command, ProtoError> {
         let mut command = changes::command(&self.root.directory)?;
         command
             .env("GIT_INDEX_FILE", &self.index)
             .env("GIT_DIR", &self.git_dir)
             .env("GIT_WORK_TREE", ".")
-            .env("GIT_EDITOR", ":")
-            .args(args)
-            .stderr(Stdio::piped());
+            .env("GIT_EDITOR", ":");
+        Ok(command)
+    }
+
+    // Keep the compare-and-swap open until Git's prepared hook returns.
+    // The branch is locked at this point, but is still safe to abort.
+    async fn publish_confirmed(
+        &self,
+        reference: &str,
+        id: &str,
+        old: &str,
+        verify: impl Future<Output = Result<(), ProtoError>>,
+    ) -> Result<(), ProtoError> {
+        use tokio::io::AsyncWriteExt;
+        let mut command = self.command()?;
+        command
+            .args(["update-ref", "-m", "commit: Daedalus", "--stdin"])
+            .stdin(Stdio::piped());
+        let (mut child, tree) = ProcessTree::spawn(&mut command).await.map_err(io)?;
+        let mut input = child.stdin.take().ok_or_else(unsupported)?;
+        let mut output = child.stdout.take().ok_or_else(unsupported)?;
+        let failed = || {
+            invalid("Git could not publish the reviewed branch. Check Git status and review again.")
+        };
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let prepare = format!("start\nupdate {reference} {id} {old}\nprepare\n");
+            input.write_all(prepare.as_bytes()).await.map_err(io)?;
+            let expected = b"start: ok\nprepare: ok\n";
+            let mut response = [0; b"start: ok\nprepare: ok\n".len()];
+            output
+                .read_exact(&mut response)
+                .await
+                .map_err(|_| failed())?;
+            if &response != expected {
+                return Err(failed());
+            }
+            let result = verify.await;
+            let decision = if result.is_ok() {
+                "commit\n"
+            } else {
+                "abort\n"
+            };
+            input.write_all(decision.as_bytes()).await.map_err(io)?;
+            drop(input);
+            let status = child.wait().await.map_err(io)?;
+            tree.complete();
+            result?;
+            if !status.success() {
+                return Err(failed());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| invalid("Git reference transaction timed out. Check Git status and lock files before retrying."))?
+    }
+
+    async fn run(&self, args: &[&str], limit: usize) -> Result<Vec<u8>, ProtoError> {
+        let mut command = self.command()?;
+        command.args(args).stderr(Stdio::piped());
         let (mut child, tree) = ProcessTree::spawn(&mut command).await.map_err(io)?;
         let mut stdout = child.stdout.take().unwrap().take(limit as u64 + 1);
         let mut stderr = child.stderr.take().unwrap().take(16385);
@@ -155,18 +211,58 @@ fn read_index(path: &Path) -> Result<Option<Vec<u8>>, ProtoError> {
     }
 }
 
-pub(crate) async fn commit_all(
-    workspace: &Path,
-    cwd: Option<&Path>,
-    revision: &str,
-    message: &str,
-    check: impl Future<Output = Result<(), ProtoError>>,
-) -> Result<String, ProtoError> {
+fn check_confirmed_message(path: &Path, expected: &str) -> Result<(), ProtoError> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let changed = || invalid("A hook changed the commit message. Review again.");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY)
+        .open(path)
+        .map_err(|_| changed())?;
+    if !file.metadata().map_err(io)?.is_file() {
+        return Err(changed());
+    }
+    let mut bytes = Vec::new();
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes != expected.as_bytes() {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_message(message: &str) -> Result<(), ProtoError> {
     if message.trim().is_empty() || message.len() > 4096 || message.contains('\0') {
         return Err(invalid(
             "Enter a nonblank commit message of at most 4096 bytes.",
         ));
     }
+    Ok(())
+}
+
+pub(crate) enum Message<'a> {
+    Local(&'a str),
+    Confirmed(&'a str),
+}
+
+impl<'a> From<&'a str> for Message<'a> {
+    fn from(value: &'a str) -> Self {
+        Self::Local(value)
+    }
+}
+
+pub(crate) async fn commit_all<'a>(
+    workspace: &Path,
+    cwd: Option<&Path>,
+    revision: &str,
+    message: impl Into<Message<'a>>,
+    check: impl Future<Output = Result<(), ProtoError>>,
+) -> Result<String, ProtoError> {
+    let message = message.into();
+    let confirmed = matches!(message, Message::Confirmed(_));
+    let (Message::Confirmed(message) | Message::Local(message)) = message;
+    validate_message(message)?;
     let root = changes::checkout(workspace, cwd).await?;
     let git_dir = changes::records(&root.directory, &["rev-parse", "--absolute-git-dir"]).await?;
     let git_dir = PathBuf::from(git_dir.strip_suffix('\n').ok_or_else(unsupported)?);
@@ -261,7 +357,11 @@ pub(crate) async fn commit_all(
         return Err(stale());
     }
     let msg = temp.path().join("COMMIT_EDITMSG");
-    fs::write(&msg, format!("{}\n", message.trim())).map_err(io)?;
+    let mut expected = if confirmed { message } else { message.trim() }.to_owned();
+    if !expected.ends_with('\n') {
+        expected.push('\n');
+    }
+    fs::write(&msg, &expected).map_err(io)?;
     let msg = msg.to_str().ok_or_else(unsupported)?;
     p.git(&["hook", "run", "--ignore-missing", "pre-commit"])
         .await?;
@@ -277,7 +377,9 @@ pub(crate) async fn commit_all(
     .await?;
     p.git(&["hook", "run", "--ignore-missing", "commit-msg", "--", msg])
         .await?;
-    if fs::read_to_string(msg).map_err(io)?.trim().is_empty() {
+    if confirmed {
+        check_confirmed_message(Path::new(msg), &expected)?;
+    } else if fs::read_to_string(msg).map_err(io)?.trim().is_empty() {
         return Err(invalid("The commit hook cleared the message."));
     }
     let mut args = vec!["commit-tree", &tree, "-F", msg];
@@ -291,33 +393,44 @@ pub(crate) async fn commit_all(
         args.push("-S");
     }
     let id = p.git(&args).await?;
+    if confirmed {
+        let object = p.run(&["cat-file", "commit", &id], 1024 * 1024).await?;
+        if object
+            .windows(2)
+            .position(|w| w == b"\n\n")
+            .is_none_or(|i| &object[i + 2..] != expected.as_bytes())
+        {
+            return Err(invalid("The signed message changed. Review again."));
+        }
+    }
     if p.git(&["write-tree"]).await? != tree {
         return Err(invalid("A hook changed the proposed tree. Review again."));
     }
     fs::copy(&p.index, &lock).map_err(io)?;
-    if changes::list(workspace, cwd).await?.revision != revision
-        || read_index(&index)? != original
-        || p.git(&["symbolic-ref", "HEAD"]).await? != reference
-        || changes::records(&root.directory, &["rev-parse", "--absolute-git-dir"])
-            .await?
-            .strip_suffix('\n')
-            != git_dir.to_str()
-    {
-        return Err(stale());
-    }
-    check_operation(&git_dir)?;
-    check.await?;
+    let verify = async {
+        if changes::list(workspace, cwd).await?.revision != revision
+            || read_index(&index)? != original
+            || p.git(&["symbolic-ref", "HEAD"]).await? != reference
+            || changes::records(&root.directory, &["rev-parse", "--absolute-git-dir"])
+                .await?
+                .strip_suffix('\n')
+                != git_dir.to_str()
+        {
+            return Err(stale());
+        }
+        check_operation(&git_dir)?;
+        check.await
+    };
     let zero = "0".repeat(id.len());
-    let published = p
-        .git(&[
-            "update-ref",
-            "-m",
-            "commit: Daedalus",
-            &reference,
-            &id,
-            review.head.as_deref().unwrap_or(&zero),
-        ])
-        .await;
+    let old = review.head.as_deref().unwrap_or(&zero);
+    let published = if confirmed {
+        p.publish_confirmed(&reference, &id, old, verify).await
+    } else {
+        verify.await?;
+        p.git(&["update-ref", "-m", "commit: Daedalus", &reference, &id, old])
+            .await
+            .map(|_| ())
+    };
     // A reference-transaction hook can exceed the output or time limit
     // after Git committed the ref. Check the named branch while holding
     // index.lock. Never retry update-ref or leave a published tree unstaged.
@@ -341,11 +454,11 @@ pub(crate) async fn commit_all(
     Ok(id)
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
-    fn git(root: &Path, args: &[&str]) -> String {
+    pub(crate) fn git(root: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .current_dir(root)
             .args(args)
@@ -358,7 +471,7 @@ mod tests {
         );
         String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
     }
-    fn repo() -> tempfile::TempDir {
+    pub(crate) fn repo() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         let r = d.path();
         git(r, &["init", "-b", "main"]);
@@ -381,7 +494,7 @@ mod tests {
         fs::write(r.join("new file"), "draft").unwrap();
         d
     }
-    fn state(r: &Path) -> (String, Vec<u8>) {
+    pub(crate) fn state(r: &Path) -> (String, Vec<u8>) {
         (
             git(r, &["rev-parse", "HEAD"]),
             fs::read(r.join(".git/index")).unwrap(),
@@ -389,6 +502,35 @@ mod tests {
     }
     async fn review(r: &Path) -> String {
         changes::list(r, Some(r)).await.unwrap().revision
+    }
+
+    #[test]
+    fn machine_commit_message_rejects_replaced_or_oversized_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let msg = dir.path().join("msg");
+        fs::write(&msg, "ok").unwrap();
+        assert!(check_confirmed_message(&msg, "ok").is_ok());
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&msg, &link).unwrap();
+        assert!(check_confirmed_message(&link, "ok").is_err());
+        fs::write(&msg, "ok!").unwrap();
+        assert!(check_confirmed_message(&msg, "ok").is_err());
+        assert!(check_confirmed_message(dir.path(), "ok").is_err());
+    }
+
+    #[tokio::test]
+    async fn phase_03_local_message_hook_still_applies() {
+        let d = repo();
+        let r = d.path().canonicalize().unwrap();
+        let hook = r.join(".git/hooks/commit-msg");
+        fs::write(&hook, "#!/bin/sh\necho edited > \"$1\"\n").unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        commit_all(&r, Some(&r), &review(&r).await, "original", async {
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(git(&r, &["log", "-1", "--format=%s"]), "edited");
     }
 
     #[tokio::test]

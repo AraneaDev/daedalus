@@ -359,6 +359,9 @@ impl DaedalusApp {
                 notice,
             } => self.receive_recovery(workspace_id, session, result, notice),
             UiEvent::ChangesCapability(supported) => self.state.daemon_features.changes = supported,
+            UiEvent::MachineCommitCapability(target) => {
+                self.state.daemon_features.machine_commit = target;
+            }
             UiEvent::CommitCapability(supported) => {
                 self.state.daemon_features.commit_all = supported
             }

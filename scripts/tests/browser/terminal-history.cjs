@@ -1009,6 +1009,8 @@ test("keyboard copy mode retries a displaced legacy page after a burst", async (
   state.copyRows = [row("new", 0, 18), row("newer", 1, 19)];
   state.copySnapshot = { seq: 10, rows: 2, rows_data: state.copyRows };
   await page.evaluate(() => window.pollTerminal());
+  // pollTerminal can join a read that started before the burst.
+  await page.waitForFunction(() => terminal.grid?.seq === 10);
   await copyAndCheck(page, "selected");
   assert.deepEqual(calls.filter(({ request }) => request.action === "terminal.scrollback")
     .map(({ request }) => request.offset_from_bottom), [3, 6]);

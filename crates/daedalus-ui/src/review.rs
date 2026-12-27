@@ -1,4 +1,5 @@
 //! Viewer-local review drawer. All paths use the daemon's workspace-relative syntax.
+mod machine;
 use super::DaedalusApp;
 use daedalus_proto::actions_v2::{
     ActionRequest, ChangeSet, DiffSection, FileKind, FilePage, FilePreview, LineCounts,
@@ -7,9 +8,19 @@ use daedalus_proto::{PaneId, WorkspaceId};
 use daedalus_ui::bridge::{FileReply, UiCommand};
 use daedalus_ui::renderer::text::file_preview_rows;
 use daedalus_ui::state::{FileChoice, SessionAction};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+struct Approval {
+    ticket: Uuid,
+    expires: Instant,
+    message: String,
+    host: Option<String>,
+    git: Option<daedalus_proto::GitWorkspaceStatus>,
+}
+
 const PAGE: usize = 200;
+pub(super) const UNKNOWN_COMMIT: &str = "Commit uncertain. Check Git status on target.";
 
 pub(super) struct Read {
     ticket: Option<Uuid>,
@@ -19,6 +30,8 @@ pub(super) struct Read {
     choice: FileChoice,
     preview: Option<FilePreview>,
     reviewed: Option<ChangeSet>,
+    machine: Option<(Uuid, String)>,
+    approval: Option<Approval>,
 }
 
 fn row(label: impl Into<String>, choice: FileChoice) -> SessionAction {
@@ -183,9 +196,62 @@ impl DaedalusApp {
             .then_some(target)
     }
 
+    fn discard_file_read(&mut self) {
+        let Some(read) = self.files.take() else {
+            return;
+        };
+        if let Some(approval) = read.approval {
+            self.send_command(UiCommand::CancelMachineCommit {
+                ticket: approval.ticket,
+            });
+        } else if read.choice == FileChoice::ConfirmMachineCommit && read.ticket.is_some() {
+            // Git may already have updated the branch. Dropping the ticket
+            // prevents a late reply from reaching a different panel.
+            self.show_toast(UNKNOWN_COMMIT, true);
+        }
+    }
+
+    fn reject_review(&mut self, reason: &str) {
+        self.discard_file_read();
+        self.file_rows(vec![
+            notice(reason),
+            row("Refresh Changes", FileChoice::Changes),
+        ]);
+    }
+
+    pub(super) fn expire_machine_review(&mut self, now: Instant) -> Option<Instant> {
+        self.files.as_ref()?.machine.as_ref()?;
+        self.close_stale_files();
+        let expires = self.files.as_ref()?.approval.as_ref()?.expires;
+        if now >= expires {
+            self.reject_review("Review expired. Refresh Changes.");
+            None
+        } else {
+            Some(expires)
+        }
+    }
+
     pub(super) fn close_stale_files(&mut self) {
+        if let Some(read) = &self.files
+            && read.machine.is_some()
+            && (read.machine != self.state.daemon_features.machine_commit
+                || read.session != self.state.action_palette.session()
+                || read.approval.as_ref().is_some_and(|approval| {
+                    approval.host != self.state.remote_host
+                        || approval.git
+                            != self.state.active_workspace().and_then(|ws| ws.git_status)
+                }))
+        {
+            if self.state.action_palette.is_files()
+                && read.session == self.state.action_palette.session()
+            {
+                self.state.action_palette.close();
+            }
+            self.discard_file_read();
+            return;
+        }
         if !self.state.action_palette.is_files() {
-            self.files = None;
+            self.discard_file_read();
         } else if let Some((_, pane)) = self.file_target() {
             if let Some(read) = &self.files
                 && read.cwd != self.state.panes[&pane].summary.cwd
@@ -200,7 +266,7 @@ impl DaedalusApp {
             }
         } else {
             self.state.action_palette.close();
-            self.files = None;
+            self.discard_file_read();
         }
     }
 
@@ -208,12 +274,24 @@ impl DaedalusApp {
         let Some((workspace_id, pane_id)) = self.file_target() else {
             return;
         };
+        if matches!(
+            choice,
+            FileChoice::ReviewMachineCommit | FileChoice::ConfirmMachineCommit
+        ) {
+            self.machine_commit(choice, workspace_id, pane_id);
+            return;
+        }
         let request = match &choice {
-            FileChoice::Notice => return,
+            FileChoice::Notice
+            | FileChoice::ReviewMachineCommit
+            | FileChoice::ConfirmMachineCommit => return,
             FileChoice::CommitMessage | FileChoice::ReviewCommit | FileChoice::ConfirmCommit => {
                 let Some(read) = &self.files else { return };
                 let Some(set) = &read.reviewed else { return };
-                if !self.state.daemon_features.commit_all
+                let remote = read.machine.is_some()
+                    && read.machine == self.state.daemon_features.machine_commit;
+                if !(self.state.daemon_features.commit_all
+                    || (remote && choice == FileChoice::CommitMessage))
                     || read.cwd != self.state.panes[&pane_id].summary.cwd
                     || read.session != self.state.action_palette.session()
                 {
@@ -222,7 +300,11 @@ impl DaedalusApp {
                 if choice == FileChoice::CommitMessage {
                     self.state.action_palette.set_query(String::new());
                     self.file_rows(vec![
-                        row("Review included files", FileChoice::ReviewCommit),
+                        if remote {
+                            row("Review machine commit", FileChoice::ReviewMachineCommit)
+                        } else {
+                            row("Review included files", FileChoice::ReviewCommit)
+                        },
                         row("Cancel", FileChoice::Changes),
                     ]);
                     return;
@@ -319,6 +401,7 @@ impl DaedalusApp {
                 relative: relative.clone(),
             },
         };
+        self.discard_file_read();
         self.state.action_palette.query.clear();
         let ticket = Uuid::new_v4();
         self.files = Some(Read {
@@ -329,6 +412,8 @@ impl DaedalusApp {
             choice,
             preview: None,
             reviewed: None,
+            machine: self.state.daemon_features.machine_commit.clone(),
+            approval: None,
         });
         self.file_rows(vec![notice("Loading…")]);
         if !self.send_command(UiCommand::ReadFiles {
@@ -363,17 +448,36 @@ impl DaedalusApp {
             }
             (FileChoice::Changes, Ok(FileReply::Changes(set))) => {
                 let mut rows = changes(&set);
-                if self.state.daemon_features.commit_all
+                if (self.state.daemon_features.commit_all || read.machine.is_some())
                     && set.branch.is_some()
                     && !set.entries.is_empty()
                     && !set.entries.iter().any(|e| e.conflicted)
                 {
                     rows.insert(2, row("Commit all…", FileChoice::CommitMessage));
                     read.reviewed = Some(set);
+                } else if self.state.remote_host.is_some()
+                    && read.machine.is_none()
+                    && !self.state.daemon_features.commit_all
+                {
+                    rows.push(notice(
+                        "Machine commits unavailable. Check daemon version and owner permissions.",
+                    ));
                 }
                 rows
             }
-            (FileChoice::ConfirmCommit, Ok(FileReply::Committed(id))) => vec![
+            (FileChoice::ReviewMachineCommit, result) => {
+                self.show_machine_review(result);
+                return;
+            }
+            (FileChoice::ConfirmMachineCommit, Err(error)) => vec![
+                notice(error),
+                notice("Check Git status and locks before retrying."),
+                row("Refresh Changes", FileChoice::Changes),
+            ],
+            (
+                FileChoice::ConfirmCommit | FileChoice::ConfirmMachineCommit,
+                Ok(FileReply::Committed(id)),
+            ) => vec![
                 notice(format!("Committed {id}")),
                 row("Refresh Changes", FileChoice::Changes),
             ],
@@ -415,6 +519,15 @@ impl DaedalusApp {
     }
 
     pub(super) fn reflow_file_preview(&mut self) {
+        if self.file_target().is_some()
+            && self
+                .files
+                .as_ref()
+                .is_some_and(|r| r.approval.is_some() && r.ticket.is_none())
+        {
+            self.reject_review("Window changed. Refresh Changes to review again.");
+            return;
+        }
         if self.file_target().is_some()
             && let Some(read) = &self.files
             && read.preview.is_some()

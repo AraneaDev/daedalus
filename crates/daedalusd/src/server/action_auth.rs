@@ -25,8 +25,12 @@ pub(super) struct Grant {
 }
 
 impl Grant {
+    pub(super) fn is_machine_owner(self) -> bool {
+        self.origin == ActionOrigin::HumanAuthenticated && self.workspace.is_none()
+    }
+
     pub(super) fn require_file_owner(self) -> Result<(), ProtoError> {
-        if self.origin == ActionOrigin::HumanAuthenticated && self.workspace.is_none() {
+        if self.is_machine_owner() {
             Ok(())
         } else {
             Err(ProtoError::Unauthorized(

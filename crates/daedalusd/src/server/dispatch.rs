@@ -126,6 +126,7 @@ async fn dispatch(
                 inbox_reads_supported: standard && registry.state_path().is_some(),
                 daemon_epoch: Some(registry.action_cursor().await.epoch),
                 jobs_supported: false,
+                machine_commit: None,
                 agent_board_supported: standard,
                 close_group_supported: false,
                 worktree_preview_supported: false,
@@ -154,11 +155,20 @@ async fn dispatch(
                 home_dir: std::env::home_dir(),
             }))
         }
-        ClientMessage::ReviewMachineCommand(_) | ClientMessage::ConfirmMachineCommand { .. } => {
+        ClientMessage::ReviewMachineCommit { .. } | ClientMessage::ConfirmMachineCommit { .. } => {
             Err(ProtoError::Unauthorized(
-                "Machine commands require direct IPC.".into(),
+                "Machine commits require private IPC on a Unix host.".into(),
             ))
         }
+        ClientMessage::ReviewForward { .. } | ClientMessage::ConfirmForward { .. } => Err(
+            ProtoError::Unauthorized("Port forwarding requires private IPC.".into()),
+        ),
+        ClientMessage::ReviewMachineStream(_)
+        | ClientMessage::ConfirmMachineStream { .. }
+        | ClientMessage::ReviewMachineCommand(_)
+        | ClientMessage::ConfirmMachineCommand { .. } => Err(ProtoError::Unauthorized(
+            "Machine commands require direct IPC.".into(),
+        )),
         ClientMessage::Authenticate { .. } => Ok(ResponsePayload::Ok),
         ClientMessage::CreateManualWorkspace { name, root_dir } => {
             Ok(ResponsePayload::WorkspaceCreated(

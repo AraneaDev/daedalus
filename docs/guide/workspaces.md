@@ -102,7 +102,7 @@ working copy. Ignored untracked files stay out.
 This creates a local commit on the displayed branch and never pushes. To commit
 only selected paths or staged lines, use Git directly.
 
-On desktop, run the Unix daemon with a distinct `DAEDALUS_HUMAN_TOKEN` and give
+For a local desktop commit, run the Unix daemon with a distinct `DAEDALUS_HUMAN_TOKEN` and give
 the desktop the same value as its `DAEDALUS_AUTH_TOKEN`. Use a local Unix socket.
 Shared and automation credentials cannot commit. In the browser, open the daemon’s
 local launch URL with its launch token. A deliberately forwarded loopback port or
@@ -114,6 +114,32 @@ progress or files whose staged bytes differ from the reviewed content. A rejecte
 hook leaves your previous staging intact, though hooks can edit working files.
 After a timeout or lost connection, check `git log -1` and `git status` before
 reviewing again. Neither interface automatically retries the commit.
+
+### Commit on an SSH machine
+
+Connect the desktop over SSH as the authenticated human owner. On the Unix
+host, enable commits for that server in the private file named by appending
+`.commits.json` to the state file path. For example, use
+`{"enabled":true,"machine":"build-1"}`. Independently grant read access to
+the checkout in the corresponding `.files.json` with the same machine ID.
+Keep both files owner-only (mode `0600`). Reconnect after enabling access.
+
+1. Focus a terminal in the target checkout. Open **Changes**, choose
+   **Commit all…**, enter the message and select **Review machine commit**.
+2. Check both the saved host label and the daemon’s machine ID. Verify the
+   checkout, branch, revision, message and every staged, unstaged and
+   untracked section. Quoted lines show escapes for tabs, line endings and
+   non-ASCII characters. The desktop refuses incomplete reviews and reviews
+   over 16 KiB or 500 lines after escaping. Use Git on the host for larger changes.
+3. Choose **Cancel** or scroll to **Confirm machine commit** within 60 seconds
+   of requesting the review. Switching machines or closing the panel cancels
+   an unconfirmed review. Confirmation creates one commit on that machine.
+   It never pushes or changes your client checkout.
+
+If the connection drops or Git times out during a branch update, refresh
+**Changes** and check `git status`, `git log -1` and Git lock files on the
+host before retrying. The daemon leaves locks in place when ownership is
+uncertain. It never retries the commit automatically.
 
 ## Workspace settings and preferences
 

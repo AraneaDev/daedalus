@@ -137,6 +137,7 @@ pub(crate) async fn connect(
     name: &str,
     host: Option<&daedalus_proto::hosts::SavedHost>,
     owner: bool,
+    binary_stream: bool,
 ) -> Result<DaemonClient, ClientError> {
     let server = NamedServer::new(name)?;
     timeout(Duration::from_secs(20), async {
@@ -150,6 +151,9 @@ pub(crate) async fn connect(
             Action::Relay { name: name.into() }
         };
         let mut command = remote_command(&target, &action)?;
+        if binary_stream {
+            command.stderr(Stdio::null());
+        }
         let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -205,12 +209,27 @@ async fn relay(server: &NamedServer, owner: bool) -> Result<(), ClientError> {
                 }
             }
         })?;
-    let mut output = tokio::io::stdout();
+    let mut output = crate::client::Output::new(std::io::stdout());
     tokio::select! {
-        result = tokio::io::copy(&mut reader, &mut output) => { result?; }
+        result = async {
+            use tokio::io::AsyncReadExt;
+            let mut buffer = vec![0; 16384];
+            loop {
+                let n = reader.read(&mut buffer).await?;
+                if n == 0 { return Ok::<(), std::io::Error>(()); }
+                output.write(buffer[..n].to_vec()).await?;
+            }
+        } => result?,
         result = async {
             while let Some(bytes) = rx.recv().await {
-                writer.write_all(&bytes).await?;
+                if let Err(error) = writer.write_all(&bytes).await {
+                    // A final response may still be buffered after daemon
+                    // shutdown. Allow it to drain while watching for SSH EOF.
+                    let _ = timeout(Duration::from_secs(2), async {
+                        while rx.recv().await.is_some() {}
+                    }).await;
+                    return Err(error);
+                }
             }
             writer.shutdown().await
         } => result?,

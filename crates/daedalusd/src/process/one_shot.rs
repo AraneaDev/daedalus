@@ -10,7 +10,7 @@ const LIMIT: usize = 64 * 1024;
 
 // On cancellation tokio's kill_on_drop alone can leave a zombie until
 // another process starts. Schedule a wait as soon as the request ends.
-struct Reap(Option<tokio::process::Child>);
+pub(super) struct Reap(pub(super) Option<tokio::process::Child>);
 impl Drop for Reap {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take()
@@ -36,7 +36,7 @@ async fn drain(mut reader: impl AsyncRead + Unpin, bytes: &mut Vec<u8>) -> io::R
     }
 }
 
-pub(crate) async fn run(command: MachineCommand) -> io::Result<CommandOutput> {
+pub(super) fn launch(command: &MachineCommand) -> Command {
     let mut launch = Command::new(&command.argv[0]);
     launch
         .args(&command.argv[1..])
@@ -52,6 +52,11 @@ pub(crate) async fn run(command: MachineCommand) -> io::Result<CommandOutput> {
     if let Some(root) = std::env::var_os("SystemRoot") {
         launch.env("SystemRoot", root);
     }
+    launch
+}
+
+pub(crate) async fn run(command: MachineCommand) -> io::Result<CommandOutput> {
+    let mut launch = launch(&command);
     let (child, tree) = ProcessTree::spawn(&mut launch).await?;
     let mut reap = Reap(Some(child));
     let child = reap.0.as_mut().unwrap();

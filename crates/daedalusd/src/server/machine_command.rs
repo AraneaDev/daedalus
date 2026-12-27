@@ -26,30 +26,9 @@ fn authorize<'a>(
     grant: Grant,
     machine: &str,
 ) -> Result<&'a Path, ProtoError> {
-    grant.require_file_owner().map_err(|_| denied())?;
-    if registry
-        .managed_runner
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        return Err(denied());
-    }
-    if let Some(state) = registry.state_path()
-        && enabled(state, machine)
-    {
-        return Ok(state);
-    }
-    Err(denied())
-}
-
-fn enabled(state: &Path, machine: &str) -> bool {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Policy {
-        enabled: bool,
-        machine: String,
-    }
-    super::machine_policy::load::<Policy>(state, ".commands.json", 4096)
-        .is_some_and(|policy| policy.enabled && policy.machine == machine)
+    use super::machine_policy::{self, Permission};
+    machine_policy::authorize(registry, grant, machine, Permission::Command)?;
+    registry.state_path().ok_or_else(denied)
 }
 
 #[cfg(windows)]
@@ -78,11 +57,6 @@ impl Review {
             return Err(ProtoError::InvalidRequest("Specify --directory with a drive-qualified working directory on the Windows machine.".into()));
         }
         if !(1..=60).contains(&command.timeout_seconds)
-            || !(1..=128).contains(&command.machine.len())
-            || !command
-                .machine
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             || command.argv.len() > 256
             || command
                 .argv
@@ -161,6 +135,84 @@ pub(super) async fn confirm(
         .map_err(|error| ProtoError::IoError(error.to_string()))
 }
 
+/// A stream review lives only on this stack, never in the captured-command
+/// slot. Its only valid continuation is a stream confirmation on this socket.
+pub(super) async fn stream(
+    socket: &mut daedalus_proto::transport::IpcStream,
+    registry: &Registry,
+    credentials: &super::action_auth::Credentials,
+    grant: Grant,
+    id: u64,
+    command: MachineCommand,
+) -> Result<(), daedalus_proto::CodecError> {
+    use daedalus_proto::{
+        ClientMessage, Request, ServerMessage, read_frame_with_limit, write_frame,
+    };
+    let owner = || credentials.revalidate(grant);
+    let review = match owner().and_then(|_| Review::prepare(registry, grant, command)) {
+        Ok(review) => review,
+        Err(error) => {
+            return write_frame(
+                socket,
+                &ServerMessage::Response {
+                    id,
+                    result: Err(error),
+                },
+            )
+            .await;
+        }
+    };
+    let confirmation = async {
+        write_frame(
+            socket,
+            &ServerMessage::Response {
+                id,
+                result: Ok(review.response()),
+            },
+        )
+        .await?;
+        read_frame_with_limit::<_, Request>(socket, 1024).await
+    };
+    let Ok(Ok(Some(Request {
+        id,
+        payload: ClientMessage::ConfirmMachineStream { challenge },
+    }))) = tokio::time::timeout(Duration::from_secs(60), confirmation).await
+    else {
+        return Ok(());
+    };
+    #[cfg(windows)]
+    let Ok(_paths) = pin_command_paths(&review.command) else {
+        return Ok(());
+    };
+    let Ok(command) = owner().and_then(|_| review.consume(registry, grant, challenge)) else {
+        return write_frame(
+            socket,
+            &ServerMessage::Response {
+                id,
+                result: Err(denied()),
+            },
+        )
+        .await;
+    };
+    let machine = command.machine.clone();
+    let revoked = async {
+        loop {
+            if owner().is_err() || authorize(registry, grant, &machine).is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = revoked => Ok(()),
+        result = async {
+            write_frame(socket, &ServerMessage::Response { id, result: Ok(ResponsePayload::Ok) }).await?;
+            crate::process::stream::run(command, socket).await
+        } => result,
+    }
+}
+
 #[cfg(test)]
 mod owner_command_bound {
     #[cfg(windows)]
@@ -168,33 +220,7 @@ mod owner_command_bound {
     use super::*;
     use std::fs;
     #[cfg(unix)]
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
-    #[cfg(unix)]
-    #[test]
-    fn policy_is_private_per_server_and_machine() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let state = root.join("one");
-        let policy = dir.path().join("one.commands.json");
-        assert!(!enabled(&state, "lab"));
-        fs::write(&policy, r#"{"machine":"lab","enabled":true}"#).unwrap();
-        fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!enabled(&state, "lab"));
-        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(enabled(&state, "lab"));
-        assert!(!enabled(&state, "other"));
-        symlink(&root, root.join("link")).unwrap();
-        assert!(!enabled(&root.join("link/one"), "lab"));
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o770)).unwrap();
-        assert!(!enabled(&state, "lab"));
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        symlink(&policy, dir.path().join("two.commands.json")).unwrap();
-        assert!(!enabled(&root.join("two"), "lab"));
-        fs::write(&policy, r#"{"machine":"lab","enabled":false}"#).unwrap();
-        assert!(!enabled(&state, "lab"));
-    }
+    use std::os::unix::fs::PermissionsExt;
 
     #[cfg(windows)]
     #[test]
