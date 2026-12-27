@@ -14,12 +14,17 @@ use uuid::Uuid;
 
 const INSPECTION_TIMEOUT: Duration = Duration::from_secs(30);
 
+type PendingApproval = tokio::sync::oneshot::Receiver<(IpcStream, Uuid)>;
+
 #[derive(Default)]
 pub(super) struct Lane {
     setup: Option<Inspection>,
     diagnostics: Option<Inspection>,
     activity: Option<Inspection>,
     files: Option<Inspection>,
+    // The challenge stays with its original authenticated stream, even after
+    // the UI has consumed the review reply.
+    approval: Option<(Uuid, PendingApproval)>,
     workspace_activity: Option<Inspection>,
     failure: Option<Inspection>,
 }
@@ -73,6 +78,20 @@ impl Lane {
             event = receive("runner failure details", &mut self.failure), if self.failure.is_some() => event,
             else => None,
         }
+    }
+
+    fn start_commit(
+        &mut self,
+        ticket: Uuid,
+        operation: impl Future<Output = Result<super::FileReply, String>> + Send + 'static,
+    ) {
+        let task = tokio::spawn(async move {
+            let result = tokio::time::timeout(INSPECTION_TIMEOUT, operation)
+                .await
+                .unwrap_or_else(|_| Err("Machine commit request timed out.".into()));
+            UiEvent::FilesRead { ticket, result }
+        });
+        self.files = Some(Inspection::new(task, LaneFailure::Files { ticket }));
     }
 
     pub(super) fn dispatch(
@@ -152,7 +171,97 @@ impl Lane {
                 });
                 self.activity = Some(Inspection::new(task, LaneFailure::Activity { token }));
             }
+            UiCommand::CancelMachineCommit { ticket } => {
+                if self
+                    .approval
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending == ticket)
+                {
+                    self.approval = None;
+                    self.files = None;
+                }
+            }
+            UiCommand::ReviewMachineCommit {
+                ticket,
+                session,
+                machine,
+                workspace,
+                pane,
+                revision,
+                message,
+            } => {
+                let ticket = *ticket;
+                let epoch = conn.capabilities.daemon_epoch.filter(|_| {
+                    *session == conn.session_id
+                        && conn.capabilities.machine_commit.as_ref() == Some(machine)
+                });
+                let request = ClientMessage::ReviewMachineCommit {
+                    machine: machine.clone(),
+                    workspace: *workspace,
+                    pane: *pane,
+                    revision: revision.clone(),
+                    message: message.clone(),
+                };
+                let machine = machine.clone();
+                let endpoint = endpoint.to_owned();
+                let token = auth_token.map(str::to_owned);
+                let (send, receive) = tokio::sync::oneshot::channel();
+                self.approval = Some((ticket, receive));
+                self.start_commit(ticket, async move {
+                    let changed = "Machine changed. Refresh Changes.";
+                    let epoch = epoch.ok_or(changed)?;
+                    let mut stream =
+                        background_rpc::connect(&endpoint, token.as_deref(), "commit review")
+                            .await?;
+                    match background_rpc::call(&mut stream, "commit review", 2, ClientMessage::Ping)
+                        .await?
+                    {
+                        ResponsePayload::Pong(info)
+                            if info.daemon_epoch == Some(epoch)
+                                && info.machine_commit.as_ref() == Some(&machine) => {}
+                        _ => return Err(changed.into()),
+                    }
+                    match background_rpc::call(&mut stream, "commit review", 3, request).await? {
+                        ResponsePayload::MachineCommitReview {
+                            challenge,
+                            checkout,
+                            changes,
+                            patches,
+                        } => {
+                            send.send((stream, challenge)).map_err(|_| changed)?;
+                            Ok(super::FileReply::MachineReview {
+                                checkout,
+                                changes,
+                                patches,
+                            })
+                        }
+                        _ => Err("Update the daemon for machine commits.".into()),
+                    }
+                });
+            }
+            UiCommand::ConfirmMachineCommit { ticket } => {
+                let pending = self.approval.take().filter(|(id, _)| id == ticket);
+                self.start_commit(*ticket, async move {
+                    let expired = "Commit review expired. Refresh Changes.";
+                    let (_, mut receive) = pending.ok_or(expired)?;
+                    let (mut stream, challenge) = receive.try_recv().map_err(|_| expired)?;
+                    match background_rpc::call(
+                        &mut stream,
+                        "commit",
+                        4,
+                        ClientMessage::ConfirmMachineCommit { challenge },
+                    )
+                    .await?
+                    {
+                        ResponsePayload::MachineCommitted { id } => {
+                            Ok(super::FileReply::Committed(id))
+                        }
+                        _ => Err("Commit outcome unknown.".into()),
+                    }
+                });
+            }
             UiCommand::ReadFiles { ticket, request } => {
+                self.approval = None;
                 let ticket = *ticket;
                 let committing = matches!(request.as_ref(), ActionRequest::CommitAll { .. });
                 let message = (matches!(

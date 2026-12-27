@@ -140,6 +140,28 @@ impl Machines {
         self.read_error = None;
     }
 
+    pub(super) fn commit_target_current(&self, config: &BridgeConfig) -> bool {
+        if self.background || self.input_blocked() {
+            return false;
+        }
+        if self.active != PRIMARY && self.temporary(self.active).is_none() {
+            let Ok(latest) = HostBook::load(&self.profile) else {
+                return false;
+            };
+            if !same_endpoint(self.active, &self.book, &latest)
+                || latest
+                    .hosts
+                    .iter()
+                    .any(|h| h.id == self.active && !h.enabled)
+            {
+                return false;
+            }
+        }
+        self.endpoint(self.active).is_ok_and(|target| {
+            target.endpoint == config.socket_path && target.token == config.auth_token
+        })
+    }
+
     pub fn input_blocked(&self) -> bool {
         self.pending.is_some() || self.require_selection
     }
@@ -351,6 +373,7 @@ impl DaedalusApp {
         next.composition = self.composition.take();
         next.modifiers = std::mem::take(&mut self.modifiers);
         self.state.action_palette.close();
+        self.close_stale_files();
         self.machines.background = true;
         self.machines.pending = None;
         self.machines.pending_report = None;
@@ -386,6 +409,10 @@ impl DaedalusApp {
         }
         self.state.inbox.leave_foreground();
         self.state.machine_rail.clear();
+        // The machine picker can hide the warning before the switch.
+        // Transfer only this fixed warning, never the old host’s content.
+        let interrupted = matches!(&self.state.toast.current,
+            Some((message, true, _)) if message == super::review::UNKNOWN_COMMIT);
         self.state.toast = Default::default();
         std::mem::swap(self, &mut next);
         if keep {
@@ -398,6 +425,9 @@ impl DaedalusApp {
             self.schedule_resize_flush();
         }
         self.start_monitors();
+        if interrupted {
+            self.show_toast(super::review::UNKNOWN_COMMIT, true);
+        }
         self.request_redraw();
     }
 

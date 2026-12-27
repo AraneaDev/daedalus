@@ -106,9 +106,9 @@ pub(super) async fn records(root: &File, args: &[&str]) -> Result<String, ProtoE
     String::from_utf8(bytes).map_err(|_| malformed())
 }
 
-pub(super) struct Checkout {
-    pub(super) path: PathBuf,
-    pub(super) directory: File,
+pub(crate) struct Checkout {
+    pub(crate) path: PathBuf,
+    pub(crate) directory: File,
 }
 
 impl Checkout {
@@ -121,7 +121,7 @@ impl Checkout {
     }
 }
 
-pub(super) async fn checkout(workspace: &Path, cwd: Option<&Path>) -> Result<Checkout, ProtoError> {
+pub(crate) async fn checkout(workspace: &Path, cwd: Option<&Path>) -> Result<Checkout, ProtoError> {
     let cwd = cwd.ok_or_else(denied)?;
     let terminal = open_workspace_path(
         workspace,
@@ -342,7 +342,14 @@ pub(super) async fn snapshot(root: &Checkout) -> Result<(ChangeSet, Manifest), P
 
 pub(crate) async fn list(workspace: &Path, cwd: Option<&Path>) -> Result<ChangeSet, ProtoError> {
     let root = checkout(workspace, cwd).await?;
-    let mut set = changes(&root).await?;
+    list_checkout(workspace, &root).await
+}
+
+pub(crate) async fn list_checkout(
+    workspace: &Path,
+    root: &Checkout,
+) -> Result<ChangeSet, ProtoError> {
+    let mut set = changes(root).await?;
     set.relative = root
         .path
         .strip_prefix(workspace)
@@ -379,6 +386,15 @@ pub(crate) async fn diff(
                 }
         })
         .ok_or_else(denied)?;
+    preview(&root, entry, section).await
+}
+
+pub(crate) async fn preview(
+    root: &Checkout,
+    entry: &ChangedPath,
+    section: DiffSection,
+) -> Result<FilePreview, ProtoError> {
+    let path = entry.path.as_str();
     if entry.conflicted {
         return Err(invalid(
             "Resolve the Git conflict before previewing this path.",

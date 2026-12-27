@@ -454,6 +454,44 @@ fn publish(
     Ok((written, None))
 }
 
+/// Check the whole checkout before asking Git for status. Deleted paths can
+/// have missing parents, but every existing component must still be safe.
+#[cfg(unix)]
+pub(super) fn review_access(
+    state: &Path,
+    machine: &str,
+    root: &Path,
+    entries: &[daedalus_proto::actions_v2::ChangedPath],
+) -> Result<(), ProtoError> {
+    directory(state, machine, &root.join(".git"), Access::Read)?;
+    for path in entries
+        .iter()
+        .flat_map(|e| std::iter::once(&e.path).chain(e.old_path.iter()))
+    {
+        let path = Path::new(path);
+        if path.as_os_str().len() + root.as_os_str().len() + 1 > 4096
+            || !path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(denied());
+        }
+        let parent = root.join(path.parent().ok_or_else(denied)?);
+        let (dir, missing) = resolve(root, &parent)?;
+        if missing.as_os_str().is_empty() {
+            let name = Path::new(path.file_name().ok_or_else(denied)?);
+            match nix::sys::stat::fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+                Ok(_) => {
+                    open_content(&dir, name)?;
+                }
+                Err(Errno::ENOENT) => (),
+                Err(_) => return Err(denied()),
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod owner_file_platform {
     #[cfg(windows)]

@@ -42,6 +42,15 @@ pub enum FileReply {
     Page(daedalus_proto::actions_v2::FilePage),
     Changes(daedalus_proto::actions_v2::ChangeSet),
     Committed(String),
+    MachineReview {
+        checkout: PathBuf,
+        changes: daedalus_proto::actions_v2::ChangeSet,
+        patches: Vec<(
+            String,
+            daedalus_proto::actions_v2::DiffSection,
+            daedalus_proto::actions_v2::FilePreview,
+        )>,
+    },
     Preview(daedalus_proto::actions_v2::FilePreview),
 }
 
@@ -211,6 +220,21 @@ pub enum UiCommand {
         workspace_id: WorkspaceId,
         cursor: Option<daedalus_proto::ActivityCursor>,
         token: u64,
+    },
+    ReviewMachineCommit {
+        ticket: uuid::Uuid,
+        session: uuid::Uuid,
+        machine: String,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        revision: String,
+        message: String,
+    },
+    ConfirmMachineCommit {
+        ticket: uuid::Uuid,
+    },
+    CancelMachineCommit {
+        ticket: uuid::Uuid,
     },
     ReadFiles {
         ticket: uuid::Uuid,
@@ -554,6 +578,7 @@ pub enum UiEvent {
     FilesCapability(bool),
     ChangesCapability(bool),
     CommitCapability(bool),
+    MachineCommitCapability(Option<(uuid::Uuid, String)>),
     FilesRead {
         ticket: uuid::Uuid,
         result: Result<FileReply, String>,

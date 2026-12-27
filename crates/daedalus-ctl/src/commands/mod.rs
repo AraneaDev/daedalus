@@ -3,6 +3,7 @@ pub(super) mod agent_bus;
 mod common;
 pub(crate) mod diagnostics;
 mod document_io;
+pub(super) mod forward;
 pub(super) mod host;
 pub(super) mod job;
 pub(super) mod machine_command;

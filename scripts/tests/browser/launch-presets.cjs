@@ -387,11 +387,8 @@ test("short Launch presets keep the draft and conflict recovery tappable", async
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   t.after(release);
-  await page.route("**/api/v2/actions/setup.save_and_launch", async (route) => {
-    const response = await route.fetch();
-    await held;
-    await route.fulfill({ response });
-  }, { times: 1 });
+  // Hold the conflict reply at the fixture so refresh uses the normal browser connection.
+  state.beforeActionReply = ({ action }) => action === "setup.save_and_launch" ? held : undefined;
   await page.setViewportSize({ width: 320, height: 262 });
   await page.getByRole("heading", { name: userWorkspace.name, exact: true }).waitFor();
   await page.getByRole("button", { name: "Workspace settings", exact: true }).tap();

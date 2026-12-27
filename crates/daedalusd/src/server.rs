@@ -2,11 +2,14 @@ mod action_auth;
 mod actions;
 mod connection;
 mod dispatch;
+mod forward;
 mod inbox_reads;
 mod legacy_actions;
 #[cfg(target_os = "linux")]
 mod live;
 mod machine_command;
+#[cfg(unix)]
+mod machine_commit;
 mod machine_file;
 mod machine_policy;
 #[cfg(windows)]
