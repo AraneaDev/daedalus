@@ -650,8 +650,14 @@ impl Registry {
 
     pub(super) async fn install_without_save(
         &self,
-        mut launch: PaneLaunch,
+        launch: PaneLaunch,
     ) -> Result<PaneSummary, ProtoError> {
+        // A launch can be nested under several workspace and RPC futures.
+        // Keep its state off their stacks to leave room for VT initialization.
+        Box::pin(self.install_pty(launch)).await
+    }
+
+    async fn install_pty(&self, mut launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
         let PaneLaunch {
             workspace_id,
             pane_id,

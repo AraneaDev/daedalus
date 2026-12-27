@@ -53,7 +53,8 @@ in memory for this window.
 - **F3** switches to **Independent**. This window keeps a separate set of marks
   and stops sending and receiving reads. Press **F3** again to return to the
   shared list. Independent marks stay available when you switch back and are
-  never uploaded.
+  never uploaded. The window retains the last 256 independent completion
+  marks per live terminal. An older hidden status can appear unread again.
 - **F4** signs out and clears this account's marks from the window. Sign out
   before changing users. Switching machines, restarting the daemon or having
   your credential rejected also requires a fresh sign-in.
