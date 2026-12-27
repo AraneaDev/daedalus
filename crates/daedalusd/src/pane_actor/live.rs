@@ -1,4 +1,4 @@
-//! Private Linux runner bridge. Only the supervisor owns the PTY and VT.
+//! Private Unix runner bridge. Only the supervisor owns the PTY and VT.
 //! Each attachment has an independent stream, including during handoff.
 use super::*;
 use daedalus_proto::{CodecError, read_frame, write_frame};

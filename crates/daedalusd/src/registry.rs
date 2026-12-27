@@ -532,7 +532,7 @@ type StartPause = (
 #[cfg(test)]
 mod tests;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Registry {
     pub(crate) async fn attach_runner(
         &self,

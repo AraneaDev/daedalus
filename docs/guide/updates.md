@@ -107,7 +107,12 @@ daemon explicitly on these installations.
 
 ## Update a local live daemon
 
-For a [managed live session](../reference/runtime.md) on Linux, first install
+For a [managed live session](../reference/runtime.md#live-runner-upgrades-on-linux-and-macos)
+on macOS, use the supervisor signal described in the runtime guide. This
+requires a session started with a compatible supervisor. Ordinary sessions
+still require an explicit restart.
+
+On Linux, first install
 a trusted compatible daemon at its original path. With that session selected,
 choose **Update local live daemon from disk** and confirm. This requests a
 handoff from the supervisor. Check its log for readiness and verify the outcome

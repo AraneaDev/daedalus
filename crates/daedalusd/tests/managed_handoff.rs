@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use daedalus_proto::{
     ClientMessage, Request, ResponsePayload, ServerMessage, read_frame, transport::IpcStream,
@@ -62,7 +62,7 @@ async fn connect(path: &Path) -> IpcStream {
 async fn reload_republishes_missing_socket_and_shutdown_preserves_replacement() {
     let root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in("/tmp")
         .unwrap();
     let dir = root.path();
     let socket = dir.join("session/daemon.sock");
@@ -123,7 +123,7 @@ async fn reload_republishes_missing_socket_and_shutdown_preserves_replacement() 
 async fn invalid_launch_never_publishes_a_socket() {
     let root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in("/tmp")
         .unwrap();
     let dir = root.path();
     for (socket, command, reason) in [
@@ -163,7 +163,7 @@ async fn invalid_launch_never_publishes_a_socket() {
 async fn worker_rejects_an_empty_batch_before_binding() {
     let root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in("/tmp")
         .unwrap();
     let dir = root.path();
     let socket = dir.join("rpc");

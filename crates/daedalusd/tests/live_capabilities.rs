@@ -9,7 +9,7 @@ fn handoff_full_screen_reports_supported_limits_or_requires_restart() {
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
     let limits: daedalusd::supervisor::LiveCapabilities =
         serde_json::from_slice(&output.stdout).unwrap();
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         assert_eq!(
             (limits.protocol, limits.max_sessions, limits.batch_size),
             (3, 64, 16)
