@@ -84,6 +84,8 @@ fn absolute_daemon_directory(path: &Path) -> bool {
 }
 
 pub struct DaemonClient {
+    /// Shell-quoted, credential-free global flags for the connected target.
+    pub(crate) reconnect_args: Option<String>,
     stream: IpcStream,
     connection_kind: ConnectionKind,
     next_id: u64,
@@ -94,6 +96,7 @@ pub struct DaemonClient {
 impl DaemonClient {
     pub(crate) fn from_ssh_relay(child: tokio::process::Child) -> Self {
         Self {
+            reconnect_args: None,
             stream: IpcStream::from_process(child),
             connection_kind: ConnectionKind::Ssh,
             // The remote CLI used request 1 to authenticate this stream.
@@ -127,7 +130,10 @@ impl DaemonClient {
         let token = server.owner_token()?;
         let stream = IpcStream::connect(&server.socket_path()).await?;
         server.check_owner_peer(&stream)?;
-        Self::authenticate(stream, ConnectionKind::Local, None, Some(&token)).await
+        let mut client =
+            Self::authenticate(stream, ConnectionKind::Local, None, Some(&token)).await?;
+        client.reconnect_args = Some(format!("--server {} --owner", server.name()));
+        Ok(client)
     }
 
     pub async fn connect_with_auth(
@@ -144,7 +150,18 @@ impl DaemonClient {
             (IpcStream::connect(socket).await?, None)
         };
 
-        Self::authenticate(stream, connection_kind, tunnel, auth_token).await
+        let mut client = Self::authenticate(stream, connection_kind, tunnel, auth_token).await?;
+        client.reconnect_args = socket
+            .to_str()
+            .filter(|s| !s.chars().any(char::is_control))
+            .map(|s| {
+                #[cfg(not(windows))]
+                let quoted = shell_words::quote(s);
+                #[cfg(windows)]
+                let quoted = format!("'{}'", s.replace('\'', "''"));
+                format!("--socket {quoted}")
+            });
+        Ok(client)
     }
 
     async fn authenticate(
@@ -154,6 +171,7 @@ impl DaemonClient {
         auth_token: Option<&str>,
     ) -> Result<Self, ClientError> {
         let mut client = Self {
+            reconnect_args: None,
             stream,
             connection_kind,
             next_id: 1,

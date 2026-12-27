@@ -748,6 +748,7 @@ mod attach {
         output: Option<File>,
         tty: File,
         before: Termios,
+        expect_reset: bool,
     }
 
     impl Viewer {
@@ -787,6 +788,7 @@ mod attach {
                 output: Some(output.master.into()),
                 tty,
                 before,
+                expect_reset: false,
             }
         }
 
@@ -839,10 +841,97 @@ mod attach {
                     }
                 }
                 let tail = String::from_utf8_lossy(&tail);
+                assert_eq!(tail.contains("\x1b[?2048l"), self.expect_reset);
                 assert!(tail.contains("\x1b[0m\x1b[?25h\x1b[?1049l"), "{tail:?}");
             }
             stderr
         }
+    }
+
+    #[tokio::test]
+    async fn nested_attach_probe() {
+        let (app, ws) = App::start().await;
+        let script = "stty raw -echo; printf connected; dd bs=1 count=3 of=keys 2>/dev/null; printf received; exec cat";
+        let pane = app
+            .run(&["pane", "spawn", &ws, "--", "sh", "-c", script])
+            .await;
+        let mut viewer = Viewer::start(&app, &pane, &["--take-size"]);
+        viewer.see("\x1b[?2048$p").await;
+        viewer.input.write_all(b"\x1b[?2048;2$y").unwrap();
+        viewer.see("\x1b[?2048h").await;
+        viewer.expect_reset = true;
+        viewer
+            .input
+            .write_all(b"a\x1b[48;40;120;800;960t\x1b[48;4b")
+            .unwrap();
+        viewer.input.write_all(b"\x1b[48;12;").unwrap();
+        sleep(Duration::from_millis(180)).await;
+        viewer.input.write_all(b"c").unwrap();
+        viewer.see("received").await;
+        assert_eq!(std::fs::read(app.dir.path().join("keys")).unwrap(), b"abc");
+        let before = app
+            .rpc(
+                json!({"action":"terminal.updates","pane_id":pane}),
+                Uuid::new_v4(),
+            )
+            .await;
+        assert_eq!(before["snapshot"]["cols"], 120);
+        assert_eq!(before["snapshot"]["rows"], 40);
+        viewer.input.write_all(b"\x1d").unwrap();
+        viewer.finish(true).await;
+        app.finish().await;
+    }
+
+    #[tokio::test]
+    async fn nested_attach_disconnect() {
+        use daedalus_proto::transport::{IpcListener, IpcStream};
+        let (mut app, ws) = App::start().await;
+        let pane = app
+            .run(&[
+                "pane",
+                "spawn",
+                &ws,
+                "--",
+                "sh",
+                "-c",
+                "stty raw -echo; printf connected; tee keys",
+            ])
+            .await;
+        let daemon = std::mem::replace(&mut app.socket, app.dir.path().join("proxy.sock"));
+        let mut listener = IpcListener::bind(&app.socket).await.unwrap();
+        let mut viewer = Viewer::start(&app, &pane, &["--take-size"]);
+        let mut client = listener.accept().await.unwrap();
+        let mut upstream = IpcStream::connect(&daemon).await.unwrap();
+        let relay =
+            tokio::spawn(
+                async move { tokio::io::copy_bidirectional(&mut client, &mut upstream).await },
+            );
+        viewer.see("connected").await;
+        viewer.input.write_all(b"once").unwrap();
+        viewer.see("once").await;
+        relay.abort();
+        let stderr = viewer.finish(false).await;
+        assert_eq!(
+            stderr.lines().last().unwrap(),
+            format!(
+                "daedalus-ctl --socket {} pane attach {pane}",
+                shell_words::quote(app.socket.to_str().unwrap())
+            )
+        );
+
+        assert!(!stderr.contains("--take-size"));
+        app.socket = daemon;
+        let mut reopened = Viewer::start(&app, &pane, &[]);
+        reopened.see("once").await;
+        reopened.input.write_all(b"\x1d").unwrap();
+        reopened.finish(true).await;
+        assert_eq!(std::fs::read(app.dir.path().join("keys")).unwrap(), b"once");
+        app.run(&["pane", "close", &pane]).await;
+        let missing = Viewer::start(&app, &pane, &["--read-only"]);
+        let stderr = missing.finish(false).await;
+        assert!(stderr.contains("pane not found"), "{stderr}");
+        assert!(!stderr.contains("Reconnect"), "{stderr}");
+        app.finish().await;
     }
 
     #[tokio::test]
@@ -884,7 +973,12 @@ mod attach {
         app.socket = app.dir.path().join("slow.sock");
         let mut listener = IpcListener::bind(&app.socket).await.unwrap();
         let id = Uuid::new_v4().to_string();
-        for (keys, success) in [(b"\x1d".as_slice(), true), (b"a\x1d", false)] {
+        for (keys, success) in [
+            (b"\x1d".as_slice(), true),
+            (b"a\x1d", false),
+            (b"\x1b[?2048;1$y\x1b[48;40;120;0;0t\x1d", true),
+            (b"\x1b[48;40;120;0;0tx\x1d", false),
+        ] {
             let mut viewer = Viewer::start(&app, &id, &[]);
             timeout(Duration::from_secs(5), async {
                 let mut stream = listener.accept().await.unwrap();
@@ -962,12 +1056,16 @@ mod attach {
             let mut second = Viewer::start(&app, &pane, flags);
             second.see("ready").await;
             if !flags.is_empty() {
-                second.input.write_all(b"ignored\r").unwrap();
+                second
+                    .input
+                    .write_all(b"\x1b[?2048;1$y\x1b[48;40;120;0;0tignored\r")
+                    .unwrap();
             }
             second.input.write_all(b"\x1d").unwrap();
             second.finish(true).await;
             let after = app.rpc(query.clone(), observer).await;
             assert_eq!(after["resize_owner"], before["resize_owner"]);
+            assert_eq!(after["snapshot"]["cols"], 90);
             assert!(!app.run(&["pane", "read", &pane]).await.contains("ignored"));
         }
         first.input.write_all(b"\x1d").unwrap();

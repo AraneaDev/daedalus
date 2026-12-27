@@ -1,3 +1,5 @@
+mod resize;
+
 use super::{
     ActionRequest, ActionValue, Address, ClientError, DaemonClient, PaneId, ReadFormat,
     ResponsePayload, read, session_action,
@@ -34,11 +36,56 @@ pub(super) async fn execute(
 ) -> Result<(), ClientError> {
     // Install signal handlers before changing terminal modes. Cancelling an
     // in-flight request ends the CLI connection, so no reply can be reused.
-    tokio::select! {
+    let state = Session::default();
+    let result = tokio::select! {
         biased;
         result = interrupted() => { result?; Err("Attach interrupted.".into()) }
-        result = session(client, address, read_only, take_size) => result,
+        result = session(client, address, read_only, take_size, &state) => result,
+    };
+    result.map_err(|err: ClientError| {
+        let mut message = err.to_string();
+        message.retain(|c| !c.is_control());
+        if state.outstanding.get() > 0 {
+            message
+                .push_str(" Terminal input delivery is uncertain. Check the pane before retrying.");
+        }
+        if let Some(id) = state.pane.get()
+            && !err.is::<daedalus_proto::ProtoError>()
+            && let Some(args) = &client.reconnect_args
+        {
+            let mode = if read_only { " --read-only" } else { "" };
+            message.push_str(&format!(
+                "\nReconnect with\ndaedalus-ctl {args} pane attach {}{mode}",
+                id.0
+            ));
+        }
+        Box::new(AttachError(message)) as ClientError
+    })
+}
+
+// The CLI prints errors with Debug. Keep the command on a separate, directly
+// reusable line without escaping the shell quotes or path separators.
+struct AttachError(String);
+
+impl std::fmt::Display for AttachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
+}
+
+impl std::fmt::Debug for AttachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for AttachError {}
+
+#[derive(Default)]
+struct Session {
+    pane: Cell<Option<PaneId>>,
+    outstanding: Cell<usize>,
+    report: Cell<Option<(u16, u16)>>,
 }
 
 async fn session(
@@ -46,37 +93,42 @@ async fn session(
     address: Address,
     read_only: bool,
     take_size: bool,
+    state: &Session,
 ) -> Result<(), ClientError> {
-    let _terminal = Terminal::enter()?;
+    let terminal = Terminal::enter()?;
+    let (raw, bytes) = mpsc::channel(256);
     let (send, input) = mpsc::channel(256);
     let (stop, detached) = oneshot::channel();
     std::thread::Builder::new()
         .name("attach-input".into())
         .spawn(move || {
-            let _ = stop.send(keyboard(&send, read_only));
+            let _ = stop.send(keyboard(&raw));
         })?;
 
-    // Count each queued chunk until its TerminalBytes reply confirms delivery.
-    // The channel alone cannot account for an in-flight write.
-    let confirmed = Cell::new(0);
+    let keyboard = async {
+        filter_input(bytes, send, &terminal, state, read_only).await?;
+        detached.await??;
+        Ok::<_, ClientError>(())
+    };
     let connection = async {
         let (pane_id, _) = address.resolve(client).await?;
-        run(client, pane_id, read_only, take_size, input, &confirmed).await
+        state.pane.set(Some(pane_id));
+        run(client, pane_id, take_size && !read_only, input, state).await
     };
     tokio::pin!(connection);
     tokio::select! {
         biased;
-        result = detached => {
-            let queued = result??;
-            if queued == confirmed.get() {
+        result = keyboard => {
+            result?;
+            if state.outstanding.get() == 0 {
                 return Ok(());
             }
             // Drain preceding keystrokes on a responsive connection. Ctrl+]
             // must still restore the terminal when a reply never arrives.
             match time::timeout(Duration::from_millis(150), connection).await {
                 Ok(result) => result,
-                Err(_) if queued == confirmed.get() => Ok(()),
-                Err(_) => Err("Detached before confirmation. Terminal input delivery is uncertain. Check the pane before retrying.".into()),
+                Err(_) if state.outstanding.get() == 0 => Ok(()),
+                Err(_) => Err("Detached before confirmation.".into()),
             }
         }
         result = &mut connection => result,
@@ -114,6 +166,8 @@ async fn interrupted() -> io::Result<()> {
 }
 
 struct Terminal {
+    reset_resize: Cell<bool>,
+    query_deadline: std::time::Instant,
     #[cfg(windows)]
     _modes: [console::Mode; 2],
 }
@@ -127,6 +181,8 @@ impl Terminal {
         ];
         terminal::enable_raw_mode()?;
         let guard = Self {
+            reset_resize: Cell::new(false),
+            query_deadline: std::time::Instant::now() + resize::TIMEOUT,
             #[cfg(windows)]
             _modes: modes,
         };
@@ -136,12 +192,16 @@ impl Terminal {
             Hide,
             SetAttribute(Attribute::Reset)
         )?;
+        execute!(io::stdout(), Print("\x1b[?2048$p"))?;
         Ok(guard)
     }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        if self.reset_resize.get() {
+            let _ = execute!(io::stdout(), Print("\x1b[?2048l"));
+        }
         #[cfg(unix)]
         let _ = terminal::disable_raw_mode();
         let _ = execute!(
@@ -155,13 +215,12 @@ impl Drop for Terminal {
 
 // A Tokio stdin read can keep the runtime alive after disconnect until the
 // next key. The CLI owns stdin until process exit, so use a separate thread.
-fn keyboard(send: &mpsc::Sender<Vec<u8>>, read_only: bool) -> io::Result<u64> {
-    let mut queued = 0;
+fn keyboard(send: &mpsc::Sender<Vec<u8>>) -> io::Result<()> {
     let mut stdin = io::stdin().lock();
     let mut bytes = [0; 4096];
     loop {
         let n = match stdin.read(&mut bytes) {
-            Ok(0) => return Ok(queued),
+            Ok(0) => return Ok(()),
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
@@ -170,15 +229,63 @@ fn keyboard(send: &mpsc::Sender<Vec<u8>>, read_only: bool) -> io::Result<u64> {
             .iter()
             .position(|byte| *byte == 0x1d)
             .unwrap_or(n);
-        if !read_only && end != 0 {
+        if end != 0 {
             // Blocking here would prevent local detach during a large paste.
             send.try_send(bytes[..end].to_vec()).map_err(|_| {
                 io::Error::other("Terminal input backlog exceeded. Some input was not sent.")
             })?;
-            queued += 1;
         }
         if end < n {
-            return Ok(queued);
+            return Ok(());
+        }
+    }
+}
+
+// Filter independently of the daemon so stalled RPCs cannot delay detach,
+// terminal negotiation or forwarding an ambiguous Escape key after timeout.
+async fn filter_input(
+    mut raw: mpsc::Receiver<Vec<u8>>,
+    send: mpsc::Sender<Vec<u8>>,
+    terminal: &Terminal,
+    state: &Session,
+    read_only: bool,
+) -> io::Result<()> {
+    let mut probe = resize::ResizeProbe::default();
+    let mut querying = true;
+    loop {
+        let next = match probe.deadline {
+            Some(deadline) => tokio::select! {
+                biased;
+                _ = time::sleep_until(deadline.into()) => Some(Vec::new()),
+                chunk = raw.recv() => chunk,
+            },
+            None => raw.recv().await,
+        };
+        let keys = match next.as_deref() {
+            Some(bytes) if !bytes.is_empty() => {
+                let (size, keys) = probe.feed(bytes);
+                if size.is_some() {
+                    state.report.set(size);
+                }
+                if querying && let Some(mode) = probe.mode {
+                    querying = false;
+                    if mode == 2 && std::time::Instant::now() < terminal.query_deadline {
+                        terminal.reset_resize.set(true);
+                        execute!(io::stdout(), Print("\x1b[?2048h"))?;
+                    }
+                }
+                keys
+            }
+            _ => probe.expire(),
+        };
+        if !read_only && !keys.is_empty() {
+            send.try_send(keys).map_err(|_| {
+                io::Error::other("Terminal input backlog exceeded. Some input was not sent.")
+            })?;
+            state.outstanding.set(state.outstanding.get() + 1);
+        }
+        if next.is_none() {
+            return Ok(());
         }
     }
 }
@@ -199,13 +306,12 @@ async fn send(
 async fn run(
     client: &mut DaemonClient,
     pane_id: PaneId,
-    read_only: bool,
-    take_size: bool,
+    mut owns_size: bool,
     mut input: mpsc::Receiver<Vec<u8>>,
-    confirmed: &Cell<u64>,
+    state: &Session,
 ) -> Result<(), ClientError> {
     let session = Uuid::new_v4();
-    let mut owns_size = take_size && !read_only;
+
     if owns_size {
         let request = ActionRequest::TakeResizeOwnership { pane_id };
         let reply = session_action(client, request, Some(session)).await?;
@@ -216,23 +322,20 @@ async fn run(
 
     let mut tick = time::interval(Duration::from_millis(40));
     tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let mut viewport = None;
+    let mut viewport = resize::Viewport::default();
     let mut after = None;
     loop {
         tokio::select! {
             _ = tick.tick() => {}
             chunk = input.recv(), if after.is_some() => {
                 let Some(data) = chunk else { return Ok(()) };
-                if !read_only {
-                    send(client, session, ActionRequest::TerminalBytes { pane_id, data }).await?;
-                    confirmed.set(confirmed.get() + 1);
-                }
+                send(client, session, ActionRequest::TerminalBytes { pane_id, data }).await?;
+                state.outstanding.set(state.outstanding.get() - 1);
                 continue;
             }
         }
 
-        let (cols, rows) = terminal::size()?;
-        if cols != 0 && rows != 0 && viewport != Some((cols, rows)) {
+        if let Some((cols, rows)) = viewport.update(terminal::size()?, state.report.take()) {
             if owns_size {
                 let resize = ActionRequest::TerminalResize {
                     pane_id,
@@ -241,7 +344,7 @@ async fn run(
                 };
                 send(client, session, resize).await?;
             }
-            viewport = Some((cols, rows));
+
             after = None;
         }
         let request = ActionRequest::TerminalUpdates { pane_id, after };
@@ -250,7 +353,12 @@ async fn run(
             return Err("Unexpected terminal update response.".into());
         };
         owns_size &= update.resize_owner == Some(session);
-        after = Some(draw(pane_id, viewport.unwrap_or((80, 24)), after, update)?);
+        after = Some(draw(
+            pane_id,
+            viewport.current.unwrap_or((80, 24)),
+            after,
+            update,
+        )?);
     }
 }
 
