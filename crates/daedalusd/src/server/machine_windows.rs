@@ -55,7 +55,7 @@ use windows_sys::{
     },
 };
 
-fn component(s: &str) -> bool {
+pub(super) fn component(s: &str) -> bool {
     let stem = s
         .split('.')
         .next()
@@ -611,4 +611,14 @@ pub(super) fn protect_fixture(path: &Path) {
         Ok(())
     })
     .unwrap();
+}
+
+/// Resolve every component without following aliases, then compare the
+/// resulting directory with the OS handle held by the live pane.
+pub(crate) fn verified_directory(held: &File, path: &Path) -> Result<(), ProtoError> {
+    let dir = Directory::open(path)?;
+    if identity(&dir)? != file_identity(held)? {
+        return Err(denied());
+    }
+    check(held, path, Entry::Directory)
 }

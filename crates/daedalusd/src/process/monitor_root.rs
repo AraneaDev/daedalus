@@ -19,6 +19,10 @@ impl MonitorRoot {
         }
     }
 
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.live, &other.live)
+    }
+
     pub(crate) fn retire(&self) {
         self.live.store(false, Ordering::Release);
     }

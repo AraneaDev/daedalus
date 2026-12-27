@@ -193,7 +193,7 @@ fn content(dir: &Directory, name: &Path) -> Result<Vec<u8>, ProtoError> {
 // requests, timeout and failed chunks all discard the pending bytes.
 pub(super) struct Upload {
     pub(super) deadline: Instant,
-    pane: Option<daedalus_proto::PaneId>,
+    pane: Option<pane_upload::Binding>,
     destination: Destination,
     machine: String,
     path: PathBuf,

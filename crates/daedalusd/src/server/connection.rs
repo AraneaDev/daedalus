@@ -949,21 +949,31 @@ pub(super) mod tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[tokio::test]
     async fn granted_file_transaction_checks_live_pane_and_grants_at_commit() {
         use crate::persistence::StateStore;
+        #[cfg(windows)]
+        use crate::server::machine_windows::protect_fixture;
         use daedalus_proto::{
             PaneRole,
             actions::ActionOrigin,
             machine_file::{Operation, Request},
         };
+        use std::fs;
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
         use std::time::Duration;
-        use std::{fs, os::unix::fs::PermissionsExt};
 
         let runtime = tempfile::TempDir::new().unwrap();
+        #[cfg(unix)]
         fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let allowed = runtime.path().canonicalize().unwrap().join("allowed");
+        let base = runtime.path().canonicalize().unwrap();
+        #[cfg(windows)]
+        let base = daedalus_proto::strip_windows_verbatim_prefix(base);
+        #[cfg(windows)]
+        protect_fixture(&base);
+        let allowed = base.join("allowed");
         fs::create_dir(&allowed).unwrap();
         let policy = runtime.path().join("state.files.json");
         let enable = || {
@@ -974,14 +984,18 @@ pub(super) mod tests {
             .unwrap()
         };
         enable();
+        #[cfg(windows)]
+        protect_fixture(&policy);
+        #[cfg(unix)]
         fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
         let registry = Arc::new(Registry::new_with_state_store(
+            #[cfg(unix)]
             Supervisor::with_mode(IsolationMode::PgidFallback),
+            #[cfg(windows)]
+            Supervisor::with_mode(IsolationMode::WindowsProcessTree),
             ShellIntegration::prepare(runtime.path()).unwrap(),
             broadcast::channel(16).0,
-            Some(StateStore::new(
-                runtime.path().canonicalize().unwrap().join("state"),
-            )),
+            Some(StateStore::new(base.join("state"))),
         ));
         let connection = |origin| ConnState {
             registry: registry.clone(),
@@ -989,6 +1003,8 @@ pub(super) mod tests {
             filter: Arc::default(),
             grant: Grant::full(origin),
             local_socket: true,
+            #[cfg(windows)]
+            named_pipe: false,
             local_registration: None,
             upload: None,
             pending_command: None,
@@ -1002,6 +1018,9 @@ pub(super) mod tests {
             .spawn_pane(
                 ws,
                 PaneRole::Agent,
+                #[cfg(windows)]
+                Some(vec!["cmd.exe".into(), "/d".into(), "/q".into()]),
+                #[cfg(unix)]
                 Some(vec![
                     "/bin/sh".into(),
                     "-c".into(),
@@ -1015,6 +1034,19 @@ pub(super) mod tests {
             .await
             .unwrap()
             .id;
+        #[cfg(windows)]
+        let shell = registry.get_pane(pane_id).await.unwrap();
+        #[cfg(windows)]
+        fs::write(
+            allowed.join("spoof"),
+            b"\x1b]7;file://localhost/C:/elsewhere\x07",
+        )
+        .unwrap();
+        #[cfg(windows)]
+        shell
+            .send_input(b"type spoof && type nul >ready\r".to_vec())
+            .await
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while !allowed.join("ready").exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1025,7 +1057,7 @@ pub(super) mod tests {
         let request = |operation| {
             ClientMessage::MachineFile(Request {
                 machine: "lab".into(),
-                path: "one file".into(),
+                path: "one 測試".into(),
                 operation,
             })
         };
@@ -1045,7 +1077,7 @@ pub(super) mod tests {
             .is_err()
         );
         let mut owner = connection(ActionOrigin::HumanAuthenticated);
-        let target = allowed.join("one file");
+        let target = allowed.join("one 測試");
         dispatch(&mut owner, begin.clone()).await.unwrap();
         dispatch(&mut owner, append.clone()).await.unwrap();
         fs::write(&policy, "{}").unwrap();
@@ -1070,6 +1102,28 @@ pub(super) mod tests {
         assert!(dispatch(&mut owner, commit.clone()).await.is_err());
         assert_eq!(fs::read(&target).unwrap(), b"ok");
         fs::remove_file(&target).unwrap();
+        #[cfg(windows)]
+        {
+            let other = allowed.join("other");
+            fs::create_dir(&other).unwrap();
+            protect_fixture(&other);
+            dispatch(&mut owner, begin.clone()).await.unwrap();
+            dispatch(&mut owner, append.clone()).await.unwrap();
+            shell
+                .send_input(b"cd other && type nul >moved\r".to_vec())
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !other.join("moved").exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(dispatch(&mut owner, commit.clone()).await.is_err());
+            assert!(!target.exists());
+            assert!(!other.join("one 測試").exists());
+        }
         dispatch(&mut owner, begin).await.unwrap();
         dispatch(&mut owner, append).await.unwrap();
         registry.close_pane(pane_id).await.unwrap();
