@@ -105,15 +105,16 @@ pub fn check_protocol(info: &PongInfo) -> Result<(), HostDiagnostic> {
 }
 
 async fn request(
-    stream: &mut IpcStream,
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     id: u64,
     payload: ClientMessage,
 ) -> Result<ResponsePayload, HostDiagnostic> {
     use HostDiagnostic::*;
-    write_frame(stream, &Request { id, payload })
+    write_frame(writer, &Request { id, payload })
         .await
         .map_err(|_| MissingDaemon)?;
-    match read_frame::<_, ServerMessage>(stream).await {
+    match read_frame::<_, ServerMessage>(reader).await {
         Ok(Some(ServerMessage::Response { id: reply, result })) if reply == id => {
             result.map_err(|error| match error {
                 ProtoError::Unauthorized(_) => Authentication,
@@ -123,6 +124,45 @@ async fn request(
         Ok(None) | Err(CodecError::Io(_) | CodecError::Eof) => Err(MissingDaemon),
         _ => Err(Incompatible("")),
     }
+}
+
+/// Authenticate and ping an already connected, private transport.
+/// The caller bounds the lifetime of the handshake.
+pub async fn diagnose_stream(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    mut writer: impl tokio::io::AsyncWrite + Unpin,
+    token: Option<&str>,
+) -> Result<PongInfo, HostDiagnostic> {
+    use HostDiagnostic::*;
+    if let Some(token) = token.filter(|token| !token.is_empty()) {
+        let auth = ClientMessage::Authenticate {
+            token: token.to_owned(),
+        };
+        if !matches!(
+            request(&mut reader, &mut writer, 1, auth).await?,
+            ResponsePayload::Ok
+        ) {
+            return Err(Authentication);
+        }
+    }
+    let ResponsePayload::Pong(mut info) =
+        request(&mut reader, &mut writer, 2, ClientMessage::Ping).await?
+    else {
+        return Err(Incompatible(""));
+    };
+    check_protocol(&info)?;
+    info.version = if info.version.len() <= 32
+        && info
+            .version
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c))
+        && token.is_none_or(|t| !info.version.contains(t))
+    {
+        info.version
+    } else {
+        "unknown".into()
+    };
+    Ok(info)
 }
 
 pub async fn diagnose_host(host: &MachineEndpoint) -> Result<DiagnosedHost, HostDiagnostic> {
@@ -157,36 +197,11 @@ async fn probe(host: &MachineEndpoint, fresh_login: bool) -> Result<DiagnosedHos
         let mut stream = IpcStream::connect(address)
             .await
             .map_err(|_| MissingDaemon)?;
-        if let Some(token) = host.token.as_ref().filter(|token| !token.is_empty()) {
-            let auth = ClientMessage::Authenticate {
-                token: token.clone(),
-            };
-            if !matches!(request(&mut stream, 1, auth).await?, ResponsePayload::Ok) {
-                return Err(Authentication);
-            }
-        }
-        let ResponsePayload::Pong(info) = request(&mut stream, 2, ClientMessage::Ping).await?
-        else {
-            return Err(Incompatible(""));
-        };
-        check_protocol(&info)?;
-        let version = if info.version.len() <= 32
-            && info
-                .version
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c))
-            && host
-                .token
-                .as_ref()
-                .is_none_or(|t| !info.version.contains(t))
-        {
-            info.version
-        } else {
-            "unknown".into()
-        };
+        let (reader, writer) = tokio::io::split(&mut stream);
+        let info = diagnose_stream(reader, writer, host.token.as_deref()).await?;
         Ok((
             stream,
-            version,
+            info.version,
             info.workspace_membership_supported,
             info.action_v2_ids.iter().any(|id| id == "terminal.tasks"),
         ))

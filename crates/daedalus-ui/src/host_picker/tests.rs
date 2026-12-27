@@ -121,7 +121,7 @@ fn sign_in_and_install_require_current_host_and_an_idle_worker() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn login_lifetime_follows_probe_and_review_even_when_the_palette_is_dismissed() {
     let (_root, mut app, host) = fixture();
@@ -245,4 +245,11 @@ fn editing_a_machine_cannot_save_a_prefix_after_an_oversized_paste() {
         assert_eq!(app.machines.package_host(host.id).unwrap(), host);
         app.state.action_palette.close();
     }
+}
+
+#[test]
+fn ssh_login_reprobe_platform_rejects_gateway_before_opening_a_terminal() {
+    let (_, _, mut host) = fixture();
+    host.endpoint = "ssh://dev@gateway:2222?tcp=destination:7777".into();
+    assert!(matches!(login::Session::new(&host), Err(reason) if reason.contains("destination")));
 }
