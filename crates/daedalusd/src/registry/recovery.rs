@@ -45,7 +45,7 @@ impl Registry {
         id: WorkspaceId,
         only: Option<PaneId>,
     ) -> Result<(bool, Vec<SavedPane>), ProtoError> {
-        let (enabled, candidates) = {
+        let (enabled, mut candidates, root, env) = {
             let map = self.workspaces.read().await;
             let ws = map.get(&id).ok_or(ProtoError::WorkspaceNotFound(id))?;
             let candidates = ws
@@ -54,14 +54,25 @@ impl Registry {
                 .iter()
                 .filter(|pane| only.is_none_or(|target| target == pane.id))
                 .filter(|pane| pane.resumed || !ws.pane_ids.contains(&pane.id))
-                .map(|pane| {
-                    let mut candidate = pane.clone();
-                    candidate.resume = pane.verified_session(id, &ws.root_dir, &ws.injected_env);
-                    candidate
-                })
+                .cloned()
                 .collect::<Vec<_>>();
-            (ws.recovery.history_enabled, candidates)
+            (
+                ws.recovery.history_enabled,
+                candidates,
+                ws.root_dir.clone(),
+                ws.injected_env.clone(),
+            )
         };
+        // Provider checks touch the filesystem. Release the workspace map
+        // before resolving executables and checking account file metadata.
+        let candidates = tokio::task::spawn_blocking(move || {
+            for pane in &mut candidates {
+                pane.resume = pane.verified_session(id, &root, &env);
+            }
+            candidates
+        })
+        .await
+        .map_err(|err| ProtoError::Internal(err.to_string()))?;
         let mut offers = Vec::new();
         for mut pane in candidates {
             if pane.resumed {
@@ -329,6 +340,33 @@ mod tests {
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::PaneRole;
     use std::time::Duration;
+
+    impl Registry {
+        // Simulate a change between verification and reservation, without
+        // relying on filesystem timing or racing a background task.
+        pub(crate) async fn resume_during_change(
+            &self,
+            id: WorkspaceId,
+            pane: PaneId,
+            change: impl FnOnce(),
+        ) -> Result<PaneSummary, ProtoError> {
+            let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+            let saved = self.recovery_offer(id, pane).await?;
+            let command = saved.resume.unwrap().argv();
+            let mut launch = PaneLaunch::new(
+                id,
+                saved.role,
+                Some(command),
+                80,
+                24,
+                PaneInstallKind::Extra,
+            );
+            launch.cwd = Some(saved.cwd.clone());
+            launch.recovery = Some(saved);
+            change();
+            self.commit_recovery_launch(launch, pane).await
+        }
+    }
 
     #[tokio::test]
     async fn recovery_after_stop_keeps_new_panes_and_failed_close_preserves_dormant_history() {

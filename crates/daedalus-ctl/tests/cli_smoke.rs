@@ -2331,10 +2331,13 @@ fn provider_hook_roundtrip_offline_catalog() {
             row.contains("SessionStart"),
             matches!(program, "codex" | "claude")
         );
-        assert_eq!(row.contains("Linux only"), program == "opencode");
+        assert_eq!(
+            row.contains("Linux only"),
+            matches!(program, "opencode" | "pi")
+        );
         assert_eq!(
             row.contains("manual"),
-            !matches!(program, "codex" | "claude" | "agy" | "opencode")
+            !matches!(program, "codex" | "claude" | "agy" | "opencode" | "pi")
         );
     }
     assert!(report.contains("POSIX") && report.contains("Windows"));

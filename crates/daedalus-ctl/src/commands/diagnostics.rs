@@ -39,6 +39,9 @@ pub(crate) fn print_providers() {
         let resume = match support.recovery {
             ProviderRecovery::ExplicitOrReported => "explicit or reported UUID",
             ProviderRecovery::Explicit => "explicit conversation UUID",
+            ProviderRecovery::LinuxOffline => {
+                "--offline --no-extensions --session <uuid> (Linux only)"
+            }
             ProviderRecovery::LinuxPure => "--pure --session <id> (Linux only)",
             ProviderRecovery::Manual => "manual",
         };

@@ -62,6 +62,7 @@ pub enum ProviderRecovery {
     ExplicitOrReported,
     Explicit,
     LinuxPure,
+    LinuxOffline,
     Manual,
 }
 
@@ -83,6 +84,7 @@ pub fn provider_support(program: &str) -> Option<ProviderSupport> {
             (true, ProviderRecovery::ExplicitOrReported)
         }
         "agy" | "agy.exe" => (false, ProviderRecovery::Explicit),
+        "pi" => (false, ProviderRecovery::LinuxOffline),
         "opencode" => (false, ProviderRecovery::LinuxPure),
         _ => (false, ProviderRecovery::Manual),
     };
@@ -130,6 +132,7 @@ fn provider_hook_roundtrip_catalog() {
             match program {
                 "codex" | "claude" => ProviderRecovery::ExplicitOrReported,
                 "agy" => ProviderRecovery::Explicit,
+                "pi" => ProviderRecovery::LinuxOffline,
                 "opencode" => ProviderRecovery::LinuxPure,
                 _ => ProviderRecovery::Manual,
             }

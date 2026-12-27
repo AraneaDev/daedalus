@@ -76,20 +76,25 @@ impl PaneLaunch {
     ) -> SessionTracking {
         let command = self.command.as_deref();
         let resume = Session::recognize(self.role, command);
-        let scope = |provider: &str| {
+        let cwd = self.cwd.as_deref().unwrap_or(root_dir);
+        let scope = || {
             Scope::capture(
                 self.workspace_id,
                 self.pane_id,
                 root_dir,
-                self.cwd.as_deref().unwrap_or(root_dir),
-                provider,
+                cwd,
+                command?.first()?,
                 merged_env,
             )
         };
-        let binding = resume.and_then(|session| scope(session.provider())?.bind(session));
+        let binding = resume.and_then(|session| {
+            scope()?
+                .with_session(session, merged_env, cwd)?
+                .bind(session)
+        });
         let reporter = crate::agent_detector::session_provider(self.role, command)
             .filter(|_| resume.is_none())
-            .and_then(|provider| scope(provider).map(|scope| (provider, scope)))
+            .and_then(|provider| scope().map(|scope| (provider, scope)))
             .map(|(provider, scope)| {
                 let token = uuid::Uuid::new_v4();
                 merged_env.insert("DAEDALUS_SESSION_TOKEN".into(), token.to_string());
@@ -628,7 +633,35 @@ impl Registry {
         let (cols, rows) = native_terminal_grid_dimensions(cols, rows)?;
         merged_env.extend(std::mem::take(&mut launch.env));
 
-        let tracking = launch.prepare_session_tracking(&root_dir, &mut merged_env);
+        // Provider discovery may read local session headers. Keep that I/O
+        // off the async runtime and out of the workspace map lock.
+        let (launch, merged_env, tracking) = if role == PaneRole::Agent && launch.command.is_some()
+        {
+            let root_dir = root_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                // Reserving the replacement on disk can take time. Recheck the
+                // original pane against the effective launch environment afterwards.
+                if let Some(saved) = &launch.recovery
+                    && saved.resume.is_some()
+                    && let Some(command) = &launch.command
+                    && saved
+                        .verified_session(workspace_id, &root_dir, &merged_env)
+                        .map(Session::argv)
+                        .as_ref()
+                        != Some(command)
+                {
+                    return Err(ProtoError::InvalidRequest(
+                        "The session changed. Open a fresh shell instead.".into(),
+                    ));
+                }
+                let tracking = launch.prepare_session_tracking(&root_dir, &mut merged_env);
+                Ok::<_, ProtoError>((launch, merged_env, tracking))
+            })
+            .await
+            .map_err(|_| ProtoError::SpawnFailed("Session verification failed.".into()))??
+        } else {
+            (launch, merged_env, (None, None, None))
+        };
         let selected = launch
             .cwd
             .as_deref()

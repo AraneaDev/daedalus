@@ -40,7 +40,6 @@ impl From<OpenCodeId> for String {
 mod tests {
     use crate::recovery::{SavedPane, Scope, Session, validated_resume};
     use daedalus_proto::{PaneId, PaneRole, WorkspaceId};
-    use std::{collections::HashMap, path::Path};
 
     const EARLIER: &str = "ses_d81f820afffe6Wn5rAODr7zn44";
     const LATER: &str = "ses_d81f7d0ceffes7WSdb5TAxd90E";
@@ -121,14 +120,13 @@ mod tests {
             assert!(output.status.success(), "{output:?}");
             return;
         }
-        let root = Path::new("/project");
+        let (dir, mut env) = crate::recovery::identity::provider_fixture("opencode");
+        let root = dir.path();
         let ws = WorkspaceId::new();
         let pane = PaneId::new();
-        let env = HashMap::from([
-            ("HOME".into(), "/home/local".into()),
-            ("XDG_DATA_HOME".into(), "/data".into()),
-            ("XDG_CONFIG_HOME".into(), "/config".into()),
-        ]);
+        for key in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
+            env.insert(key.into(), root.join(key).display().to_string());
+        }
         let session = recognize(&["opencode", "--pure", "--session", EARLIER]).unwrap();
         let scope = Scope::capture(ws, pane, root, root, "opencode", &env).unwrap();
         let mut wire = serde_json::json!({

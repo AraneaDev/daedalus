@@ -30,7 +30,9 @@ pub fn explain_provider(argv: &[String]) -> String {
         }
         Some(program)
             if program.contains(['/', '\\'])
-                && daedalus_proto::diagnostic_provider(program)
+                && program
+                    .rsplit(['/', '\\'])
+                    .next()
                     .and_then(daedalus_proto::provider_support)
                     .is_some_and(|s| s.managed_hooks) =>
         {
@@ -73,6 +75,9 @@ fn provider_hook_roundtrip_restricts_credentials_to_direct_launches() {
             None,
             "{program}"
         );
+    }
+    for wrapper in ["codex.cmd", "./codex.cmd", r"C:\other\claude.cmd"] {
+        assert!(explain_provider(&[wrapper.into()]).contains("Managed hooks: none"));
     }
     for program in ["/other/codex", "./claude", r"C:\other\claude.exe"] {
         let argv = [program.to_string()];

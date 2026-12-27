@@ -185,6 +185,13 @@ under **Previous output**, above the **Terminal restarted** divider.
   and confirm that conversation, even with recording off. Daedalus recognizes
   direct launches with a specific UUID, such as `codex resume <uuid>`,
   `claude --session-id <uuid>`, `claude --resume <uuid>` or `agy --conversation <uuid>`.
+  On Linux, launch `pi --offline --no-extensions --session <uuid>` with
+  the full lowercase UUID of an existing local session. Recovery requires
+  a unique matching v3 session header in the default project directory
+  under `~/.pi/agent/sessions`. If the file changes identity, the directory
+  has more than 256 entries or discovery fails, select the session manually.
+  Pi's offline flag does not isolate a process from the network.
+
   On Linux, an explicit `opencode --pure --session <id>` can reopen a session
   with the full supported `ses_` identifier. This preserves pure mode.
   The provider must still have that conversation. A fresh shell is available
@@ -194,7 +201,11 @@ under **Previous output**, above the **Terminal restarted** divider.
 
 Session offers expire after 30 days. Daedalus checks the saved session, workspace,
 pane, directory, local account, host and provider profile location again before
-launch. For Codex and Claude Code, recognized command-line overrides for the
+launch. The original executable must still match the one on the launch
+path. For Codex, Claude Code, OpenCode and Pi the daemon compares metadata
+of the local sign-in file when present. A token refresh can invalidate the
+offer. A sign-in change stored only in a system keychain can go undetected.
+For Codex and Claude Code, recognized command-line overrides for the
 profile, account, directory or remote session leave only a fresh shell available.
 Older entries without this binding still offer a fresh shell. Check the
 signed-in provider account yourself if you changed accounts within the same
@@ -207,7 +218,8 @@ profile. Daedalus does not read provider credentials.
 | `codex`, `claude` | Provider rules | SessionStart | Explicit or reported UUID |
 | `agy` | Provider rules | None | Explicit conversation UUID |
 | `opencode` | Shared patterns | None | Explicit pure-mode session on Linux |
-| `pi`, `omp`, `cursor-agent`, `grok`, `copilot`, `devin`, `droid`, `kimi` | Shared patterns | None | Fresh shell only |
+| `pi` | Shared patterns | None | Explicit offline session without extensions on Linux |
+| `omp`, `cursor-agent`, `grok`, `copilot`, `devin`, `droid`, `kimi` | Shared patterns | None | Fresh shell only |
 | `qoder`, `qwen`, `letta`, `kilo`, `hermes`, `mastracode` | Shared patterns | None | Fresh shell only |
 
 For a command with shared patterns, use `daedalusd --explain-provider` with
@@ -286,7 +298,7 @@ available. Session references work independently of output recording.
 After restarting the daemon, open **Recovery**, check the provider, session ID and
 folder, then select **Resume** and confirm. The supported commands are
 `codex resume <uuid>`, `claude --resume <uuid>`, `agy --conversation <uuid>` and
-the Linux OpenCode form above. If the provider exits with an error,
+the Linux OpenCode or Pi forms above. If the provider exits with an error,
 refresh to open a fresh shell.
 
 ### Restore an earlier layout

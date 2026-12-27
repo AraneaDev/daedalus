@@ -165,7 +165,7 @@ and add any missing prompts in `providers.toml`.
 | Codex | `codex` | Provider rules | SessionStart | Reported UUID or `codex resume <uuid>` |
 | Claude Code | `claude` | Provider rules | SessionStart | Reported UUID or `claude --resume <uuid>` |
 | Agy | `agy` | Provider rules | None | `agy --conversation <uuid>` |
-| Pi | `pi` | Shared | None | Manual |
+| Pi | `pi` | Shared | None | Linux only, `pi --offline --no-extensions --session <uuid>` |
 | OMP | `omp` | Shared | None | Manual |
 | Cursor Agent CLI | `cursor-agent` | Shared | None | Manual |
 | Grok | `grok` | Shared | None | Manual |
