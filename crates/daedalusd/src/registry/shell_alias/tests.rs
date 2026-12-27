@@ -349,3 +349,127 @@ mod live {
         f.registry.close_all().await;
     }
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn codex_link_starts_in_existing_powershell_pane_and_expires_on_close() {
+    use crate::{shell_integration::ShellIntegration, supervisor::Supervisor};
+    use daedalus_proto::{AgentState, ObservedTurn, PaneRole};
+    use std::{collections::HashMap, path::Path};
+
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Registry::new(
+        Supervisor::detect(),
+        ShellIntegration::prepare(dir.path()).unwrap(),
+        tokio::sync::broadcast::channel(64).0,
+    );
+    let workspace = registry
+        .create_workspace("shell".into(), dir.path().to_owned(), HashMap::new())
+        .await
+        .unwrap();
+    let summary = registry
+        .spawn_pane(
+            workspace.id,
+            PaneRole::Agent,
+            None,
+            Some(
+                std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                    .map(|dir| dir.join("pwsh.exe"))
+                    .find(|path| path.is_absolute() && path.is_file())
+                    .expect("PowerShell 7")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            240,
+            24,
+            HashMap::new(),
+        )
+        .await
+        .unwrap();
+    let pane = registry.get_pane(summary.id).await.unwrap();
+    let start =
+        || registry.start_shell_agent(pane.id(), "review".into(), vec!["codex".into()], 30_000);
+    timeout(Duration::from_secs(20), async {
+        while pane.summary().await.unwrap().cwd.is_none() {
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(start().await.is_err());
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tests/codex-link.ps1");
+    let script = fixture.to_string_lossy().replace('\'', "''");
+    pane.send_input(
+        format!("$env:DAEDALUS_TEST_EXIT='yes'; & '{script}' -Serve; echo ('back-'+'in-shell')\r")
+            .into_bytes(),
+    )
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(30), async {
+        while pane
+            .search("Waiting for a Codex alias".into(), true)
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+        {
+            sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let launched = start().await.unwrap();
+    let ResponsePayload::ShellAgent {
+        pane_id,
+        generation,
+    } = launched
+    else {
+        panic!("expected alias")
+    };
+    assert_eq!(pane_id, pane.id());
+    assert_eq!(
+        registry.resolve_shell_agent("review").await.unwrap(),
+        launched
+    );
+    assert!(start().await.is_err());
+    let turn = pane
+        .send_observed(
+            AgentState::Idle,
+            "literal $(exit 1)".into(),
+            vec![],
+            Some(generation),
+        )
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(10), async {
+        while pane.observed_turn(turn).await.unwrap() == ObservedTurn::Pending {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        pane.observed_turn(turn).await.unwrap(),
+        ObservedTurn::Complete
+    );
+    timeout(Duration::from_secs(10), async {
+        while pane
+            .search("back-in-shell".into(), true)
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+            || registry.resolve_shell_agent("review").await.is_ok()
+        {
+            sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        pane.send_observed(AgentState::Idle, "stale".into(), vec![], Some(generation))
+            .await
+            .is_err()
+    );
+    registry.close_all().await;
+}

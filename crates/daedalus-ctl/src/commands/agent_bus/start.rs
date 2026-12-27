@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "On a Windows daemon, start the program manually in the pane. Automatic startup by alias is unavailable because the daemon cannot verify which process will receive input."
+    after_help = "On a Windows daemon, run Connect-DaedalusCodex -Executable <absolute-path-to-codex.exe> in the intended PowerShell 7.5+ pane, then use -- codex. Start other programs manually."
 )]
 pub(super) struct Start {
     /// Temporary name for this program while it runs.

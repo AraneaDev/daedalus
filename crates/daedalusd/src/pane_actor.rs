@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
+#[cfg(any(windows, test))]
+mod codex_link;
 mod commands;
 mod dispatch;
 use daedalus_proto::ObservedTurn;
@@ -516,6 +518,8 @@ impl PaneOwner {
 
 #[derive(Debug, Clone)]
 pub struct PaneHandle {
+    #[cfg(windows)]
+    codex_link: Option<codex_link::Link>,
     exit: Arc<std::sync::OnceLock<Option<i32>>>,
     id: PaneId,
     owner: PaneOwner,
@@ -540,6 +544,8 @@ impl PaneHandle {
     ) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(4);
         let handle = Self {
+            #[cfg(windows)]
+            codex_link: Default::default(),
             exit: Default::default(),
             id: summary.id,
             owner: PaneOwner::new(summary.workspace_id, Default::default()),
@@ -617,6 +623,8 @@ impl PaneHandle {
         let (write_tx, mut write_rx) = mpsc::channel::<WriteRequest>(128);
 
         let SpawnedPty {
+            #[cfg(windows)]
+            integrated_pwsh,
             direct,
             launch_preset,
             master,
@@ -707,6 +715,8 @@ impl PaneHandle {
         ));
 
         Self {
+            #[cfg(windows)]
+            codex_link: integrated_pwsh.then(codex_link::Link::default),
             exit,
             id: pane_id,
             owner,

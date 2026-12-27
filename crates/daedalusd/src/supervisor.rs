@@ -105,6 +105,8 @@ pub struct ProcessHandle {
 }
 
 pub struct SpawnedPty {
+    #[cfg(windows)]
+    pub(crate) integrated_pwsh: bool,
     pub direct: bool,
     pub launch_preset: Option<String>,
     pub master: Box<dyn MasterPty + Send>,
@@ -261,6 +263,13 @@ impl Supervisor {
 
         let launch_preset = launch_preset(role, launch);
         Ok(SpawnedPty {
+            #[cfg(windows)]
+            integrated_pwsh: !launch.direct
+                && !job
+                && role == PaneRole::Agent
+                && Path::new(&launch.program)
+                    .file_stem()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("pwsh")),
             direct: launch.direct,
             launch_preset,
             master: pair.master,
@@ -370,6 +379,8 @@ fn configure_pane_env(
     // credentials after both overlays, including case variants on Windows.
     cmd.env("DAEDALUS_WORKSPACE_ID", identity.workspace_id.to_string());
     cmd.env("DAEDALUS_PANE_ID", identity.pane_id.to_string());
+    #[cfg(windows)]
+    cmd.env("DAEDALUS_HOST_PID", std::process::id().to_string());
     cmd.env("DAEDALUS_PANE_ROLE", identity.role.to_string());
     if let (PaneRole::Agent, Some(token)) = (identity.role, identity.agent_token) {
         cmd.env("DAEDALUS_AUTH_TOKEN", token);
