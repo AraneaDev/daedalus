@@ -190,7 +190,16 @@ impl TextRenderer {
             } else if let Some(task) = &state.action_palette.task_picker {
                 task.labels()
             } else if state.action_palette.inbox {
-                (state.inbox.heading(), state.inbox_hint())
+                if state.action_palette.inbox_sign_in_cancelled {
+                    ("Sign-in cancelled", "Connection lost · Esc to dismiss")
+                } else if state.action_palette.inbox_password.is_some() {
+                    (
+                        "Personal inbox credential",
+                        "Enter to sign in · Esc to cancel",
+                    )
+                } else {
+                    (state.inbox.heading(), state.inbox_hint())
+                }
             } else {
                 kind.labels(s < self.scale_factor)
             };
@@ -408,7 +417,13 @@ impl TextRenderer {
         );
         self.modal_icon(WorkbenchIcon::Search, icon, 14. * s, theme.text_muted);
         let query = &state.action_palette.query;
-        let text = if query.is_empty() {
+        let text = if let Some(key) = &state.action_palette.inbox_password {
+            if key.0.is_empty() {
+                hint.to_owned()
+            } else {
+                format!("{}│", "•".repeat(key.0.len()))
+            }
+        } else if query.is_empty() {
             hint.to_owned()
         } else if state.action_palette.query_focused {
             let glyph_width =

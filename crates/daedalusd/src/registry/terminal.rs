@@ -293,26 +293,21 @@ impl Registry {
     }
 }
 
-async fn terminal_cwd(
+pub(super) async fn terminal_cwd(
     handle: crate::pane_actor::PaneHandle,
     cwd: Option<PathBuf>,
 ) -> Result<Option<PathBuf>, ProtoError> {
     // Direct processes and shells without integration may not report OSC 7.
-    #[cfg(target_os = "linux")]
     if cwd.is_none()
         && let Some(root) = handle.monitor_root()
     {
         return tokio::task::spawn_blocking(move || {
-            let pid = root.live_pid()?;
-            let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-            // Reject a sample from a PID reused since this PTY started.
+            let path = crate::process::process_directory(root.live_pid()?)?;
             root.is_current().then_some(path)
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()));
     }
-    #[cfg(not(target_os = "linux"))]
-    drop(handle);
 
     Ok(cwd)
 }

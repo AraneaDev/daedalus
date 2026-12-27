@@ -79,6 +79,24 @@ impl Credentials {
             })
     }
 
+    /// Never reuse a daemon role credential as a personal inbox credential.
+    pub(super) fn check_inbox(
+        &self,
+        grant: Grant,
+        key: &daedalus_proto::rpc::InboxCredential,
+    ) -> Result<(), ProtoError> {
+        self.revalidate(grant)?;
+        if grant.workspace.is_some()
+            || grant.origin == ActionOrigin::AutomationAuthenticated
+            || self.authenticate(key.0.as_bytes()).is_some()
+        {
+            return Err(ProtoError::Unauthorized(
+                "A separate personal inbox credential is required.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn configure_named(
         &mut self,
         server: daedalus_proto::NamedServer,
@@ -444,6 +462,8 @@ fn owner_file_platform_named_rotation() {
     fs::remove_file(other).unwrap();
     red.provision_owner(false).unwrap();
     assert!(credentials.grant_ipc(&red.owner_token().unwrap()).is_err());
+    #[cfg(unix)]
+    super::connection::tests::check_queued_owner(&blue);
     blue.provision_owner(true).unwrap();
     assert!(credentials.revalidate(grant).is_err());
     assert!(credentials.grant_ipc(&first).is_err());

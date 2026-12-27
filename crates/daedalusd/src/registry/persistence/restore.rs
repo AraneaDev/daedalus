@@ -50,6 +50,12 @@ impl RestoreBatch {
 
         let root_status = root_availability(&entry.root_dir).await;
         if matches!(root_status, Ok(RootAvailability::Missing)) {
+            if !entry.recovery.panes.is_empty() {
+                warn!(workspace_id = %entry.id, "workspace directory missing; deferring terminal recovery");
+                self.seen_ids.insert(entry.id);
+                self.deferred.push(entry);
+                return;
+            }
             info!(workspace_id = %entry.id, root_dir = %entry.root_dir.display(),
                 "skipping persisted workspace whose root_dir no longer exists");
             self.needs_resave = true;
@@ -309,7 +315,7 @@ impl Registry {
     }
 
     /// Restores runnable workspaces without panes and keeps unavailable registrations
-    /// for a later retry. Roots that no longer exist are removed from the snapshot.
+    /// for a later retry. Missing roots with terminal recovery data are retained.
     pub async fn restore_persisted_workspaces(&self) -> io::Result<usize> {
         let create_guard = self.create_lock.lock().await;
         let mut mode = self.persist_lock.lock().await;

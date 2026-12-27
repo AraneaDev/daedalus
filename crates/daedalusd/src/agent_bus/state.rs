@@ -171,6 +171,17 @@ impl State {
             .collect()
     }
 
+    pub(super) fn completed_tasks(&self) -> impl Iterator<Item = (Uuid, u64)> + '_ {
+        self.events.iter().filter_map(|event| match event.kind {
+            EventKind::TaskFinished {
+                task,
+                outcome: daedalus_proto::agent_bus::Outcome::Completed,
+                ..
+            } => Some((task, event.sequence)),
+            _ => None,
+        })
+    }
+
     pub(super) fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.get(name)
     }

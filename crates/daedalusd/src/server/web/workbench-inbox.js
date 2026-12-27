@@ -48,16 +48,201 @@ function loadReceipts() {
   } catch { /* Ignore damaged session data. */ }
   return receipts;
 }
-const viewed = loadReceipts();
+const localReads = loadReceipts();
+let viewed = localReads;
 function saveReceipts() {
-  storageSet(sessionStorage, receiptKey, JSON.stringify([...viewed]));
+  if (viewed === localReads) storageSet(sessionStorage, receiptKey, JSON.stringify([...localReads]));
 }
 
-// A manual override can hide a report without superseding it. Pane receipts
-// follow the live pane and revision, independently of Board history scans.
+// Signed-in reads never touch session storage. Each change of account, daemon
+// or mode retires all pending work, including any delayed authentication.
+const keyField = byId("inbox-key");
+const independent = byId("inbox-independent");
+const syncStatus = byId("inbox-sync-status");
+const loopback = window.isSecureContext && ["127.0.0.1", "[::1]", "localhost"].includes(location.hostname);
+let personalKey = null;
+let privateReads = new Map();
+let sharing = null;
+let readGeneration = 0;
+
+function changeMode(message) {
+  ++readGeneration;
+  sharing?.controller.abort();
+  sharing = null;
+  viewed = personalKey ? privateReads : localReads;
+  if (personalKey && !independent.checked) {
+    sharing = { connection: captureConnection(), epoch: session.daemonEpoch, controller: new AbortController(), authenticated: false,
+      pending: new Map(), reads: new Map(), busy: false, again: false };
+    viewed = sharing.reads;
+    void syncReads();
+  }
+  keyField.hidden = byId("inbox-connect").hidden = !!personalKey || !loopback;
+  byId("inbox-disconnect").hidden = !personalKey;
+  byId("inbox-mode").hidden = !personalKey;
+  syncStatus.textContent = message;
+  render();
+}
+
+function signOut(message = "Reads stay in this tab") {
+  personalKey = null;
+  privateReads = new Map();
+  keyField.value = "";
+  independent.checked = false;
+  changeMode(loopback ? message : "Local reads only. Open the daemon’s loopback link to share.");
+}
+
+function signIn() {
+  const value = keyField.value.trim();
+  keyField.value = "";
+  if (personalKey || !loopback || !session.token || !session.daemonEpoch) return;
+  if (!/^dinbox\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)) {
+    signOut("Local reads only. Check your personal inbox key.");
+    return;
+  }
+  personalKey = value;
+  independent.checked = false;
+  changeMode("Checking shared reads…");
+}
+
+on("inbox-connect", "click", signIn);
+keyField.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing) signIn();
+});
+dialog.addEventListener("close", () => { keyField.value = ""; });
+on("inbox-disconnect", "click", () => signOut());
+independent.addEventListener("change", () =>
+  changeMode(independent.checked ? "Independent reads in this tab" : "Checking shared reads…"));
+
+function receiptKeyFor(workspace, receipt) {
+  if (receipt.kind === "board") return JSON.stringify([workspace, "completion", receipt.sequence, receipt.task_id]);
+  if (receipt.kind === "done") return JSON.stringify([workspace, "pane", receipt.pane_id, "done", receipt.revision]);
+  throw new Error("Unsupported inbox receipt");
+}
+
+function currentSync(sync) {
+  return sync === sharing && sync.connection === captureConnection() && sync.epoch === session.daemonEpoch;
+}
+
+// An event poll cannot authorize later requests in a batch. Verify the
+// current daemon immediately before each POST, even when retrying a mark.
+// Separate HTTP requests still require a stable trusted loopback listener.
+async function exchange(sync, workspace_id, mark, signal) {
+  const cursor = session.eventCursor;
+  const after = cursor ? "?epoch=" + cursor.epoch + "&after=" + cursor.sequence : "";
+  const check = await fetch("/api/v2/events" + after, {
+    mode: "same-origin", redirect: "error", cache: "no-store", signal,
+    headers: { Authorization: "Bearer " + session.token },
+  });
+  if (!currentSync(sync) || signal.aborted) return;
+  if ([401, 403].includes(check.status)) return signOut("Local reads only. Reopen the daemon link.");
+  if (!check.ok) throw new Error("Unavailable");
+  const page = await check.json();
+  if (!currentSync(sync) || signal.aborted || !sidebarWorkspaces().has(workspace_id)) return;
+  if (page.cursor?.epoch !== sync.epoch) return signOut("Daemon changed. Sign in again to share reads.");
+  if (!navigator.onLine) throw new Error("Offline");
+
+  const body = mark ? { action: "inbox.read.mark", workspace_id, receipt: mark.receipt }
+    : { action: "inbox.read.list", workspace_id };
+  const response = await fetch("/api/v2/inbox", {
+    method: "POST", mode: "same-origin", redirect: "error", cache: "no-store", signal,
+    headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json", "X-Daedalus-Inbox": personalKey },
+    body: JSON.stringify(body),
+  });
+  if (!currentSync(sync) || signal.aborted) return;
+  if ([401, 403].includes(response.status)) return signOut("Local reads only. Check your personal inbox key.");
+  if ([404, 405].includes(response.status)) {
+    const { error } = await response.json().catch(() => ({}));
+    if (!currentSync(sync) || signal.aborted) return;
+    if (error?.code === "workspace_not_found" ||
+        (error?.code === "not_found" && error.message === "Workspace unavailable.")) {
+      if (mark) sync.pending.delete(mark.key);
+      return;
+    }
+    return signOut("Local reads only. Shared reads unavailable on this daemon.");
+  }
+  if (mark && response.status === 400) {
+    sync.pending.delete(mark.key);
+    sync.again = true;
+    return;
+  }
+  if (!response.ok) throw new Error("Unavailable");
+  const { receipts, revision } = await response.json();
+  if (!currentSync(sync) || signal.aborted || !sidebarWorkspaces().has(workspace_id)) return;
+  if (!Number.isSafeInteger(revision) || !Array.isArray(receipts)) {
+    return signOut("Local reads only. Shared reads unavailable on this daemon.");
+  }
+  const keys = receipts.map((receipt) => receiptKeyFor(workspace_id, receipt));
+  // Exchanges are serialized per workspace. A snapshot can remove receipts
+  // as well as add them when completed tasks fall out of retained history.
+  for (const [key, workspace] of sync.reads) if (workspace === workspace_id) sync.reads.delete(key);
+  for (const key of keys) sync.reads.set(key, workspace_id);
+  if (mark) sync.pending.delete(mark.key);
+  sync.authenticated = true;
+}
+
+async function syncReads(background = false) {
+  const sync = sharing;
+  if (!sync || membership === null) return;
+  if (sync.busy) {
+    if (!background) sync.again = true;
+    return;
+  }
+  sync.busy = true;
+  const batch = new AbortController();
+  const signal = AbortSignal.any([sync.controller.signal, batch.signal, AbortSignal.timeout(6000)]);
+  const disconnect = () => batch.abort();
+  window.addEventListener("offline", disconnect);
+  try {
+    if (!navigator.onLine) throw new Error("Offline");
+    const workspaces = [...sidebarWorkspaces().keys()];
+    for (const [key, mark] of sync.pending) if (!sidebarWorkspaces().has(mark.workspace)) sync.pending.delete(key);
+    for (const [key, workspace] of sync.reads) if (!sidebarWorkspaces().has(workspace)) sync.reads.delete(key);
+    async function worker() {
+      while (currentSync(sync) && !signal.aborted && workspaces.length) {
+        const workspace = workspaces.shift();
+        // Only a successful list authenticates this generation. Queue explicit
+        // reads made while checking access until that first list completes.
+        const marks = sync.authenticated ? [...sync.pending.values()].filter((mark) => mark.workspace === workspace) : [];
+        for (const mark of marks.length ? marks : [null]) {
+          if (!currentSync(sync) || signal.aborted) return;
+          await exchange(sync, workspace, mark, signal);
+        }
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+    if (!currentSync(sync)) return;
+    if (signal.aborted) throw new Error("Unavailable");
+    if (sync.authenticated && sync.pending.size) sync.again = true;
+    syncStatus.textContent = sync.authenticated ? "Shared reads" : "Waiting for a workspace";
+  } catch {
+    // Retire concurrent preflights too. A failed connection must never
+    // release a key based on a delayed reply from this batch.
+    batch.abort();
+    sync.again = false;
+    if (currentSync(sync)) syncStatus.textContent = "Cannot sync reads. Will retry on refresh.";
+  } finally {
+    window.removeEventListener("offline", disconnect);
+    if (currentSync(sync)) {
+      sync.busy = false;
+      render();
+      if (sync.again) {
+        sync.again = false;
+        void syncReads();
+      }
+    }
+  }
+}
+
+function hasRead(key) {
+  return viewed.has(key) || Boolean(sharing?.pending.has(key));
+}
+
+// Clearing a newer report can reveal an older Done revision in the same pane.
+// Keep the last 256 reads per live pane, matching the terminal report limit.
 function pruneReceipts(entries, retainedBoardKeys = null) {
-  if (!viewed.size) return;
+  if (sharing || !viewed.size) return;
   const workspaces = new Map(entries.map((workspace) => [workspace.id, workspace]));
+  const perPane = new Map();
   const before = viewed.size;
   for (const [key, workspace] of viewed) {
     const entry = workspaces.get(workspace);
@@ -67,7 +252,14 @@ function pruneReceipts(entries, retainedBoardKeys = null) {
       viewed.delete(key);
     } else if (target[1] === "pane") {
       const pane = entry.panes.find(({ id }) => id === target[2]);
-      if (!pane || (pane.program_status?.state === "done" && pane.program_status.revision > target[4])) viewed.delete(key);
+      if (!pane) {
+        viewed.delete(key);
+        continue;
+      }
+      if (!perPane.has(pane)) perPane.set(pane, []);
+      const keys = perPane.get(pane);
+      keys.push(key);
+      if (keys.length > 256) viewed.delete(keys.shift());
     } else if (retainedBoardKeys && boards.get(workspace)?.historyLoaded && !retainedBoardKeys.has(key)) {
       viewed.delete(key);
     }
@@ -81,7 +273,15 @@ function markRead(item) {
     selected = null;
   }
   dismissAlert(item.key);
+  if (sharing && (item.kind === "completion" || Number.isSafeInteger(item.revision))) {
+    const receipt = item.kind === "completion" ? { kind: "board", task_id: item.task, sequence: item.sequence }
+      : { kind: "done", pane_id: item.pane, revision: item.revision };
+    sharing.pending.set(item.key, { key: item.key, workspace: item.workspace, receipt });
+    void syncReads();
+    return;
+  }
   viewed.set(item.key, item.workspace);
+  if (item.kind === "pane") pruneReceipts(inboxWorkspaces());
   saveReceipts();
 }
 
@@ -184,7 +384,7 @@ function renderRail() {
         if (!item || pane.workspace_id !== workspace.id) continue;
         items.push({ ...item, ...agentInfo(workspace.id, pane.id), pinned: Boolean(pane.pinned),
           workspace: workspace.id, source: workspaceLabel(workspace, entries), connection: captureConnection(),
-          unseen: item.rank <= 2 && !viewed.has(item.key) });
+          unseen: item.rank <= 2 && !hasRead(item.key) });
       }
       groups.push(...agentGroups(items));
     }
@@ -229,7 +429,7 @@ function boardItems(view) {
     .map(({ key, kind, label, reason, pane }) => ({ key, kind, label, reason, pane, rank: 0 }));
   for (const event of boardEvents(view).reverse()) {
     if (event.kind !== "task_finished" || event.outcome !== "completed") continue;
-    items.push({ kind: "completion", rank: 2, sequence: event.sequence, label: "Completed · " + event.name,
+    items.push({ kind: "completion", rank: 2, task: event.task, sequence: event.sequence, label: "Completed · " + event.name,
       reason: event.result.split("\n", 1)[0].slice(0, 180), key: JSON.stringify([view.workspace, "completion", event.sequence, event.task]) });
   }
   return items;
@@ -258,13 +458,13 @@ function rows({ alertsOnly = false, entries = inboxWorkspaces() } = {}) {
       }
       items.unshift(...(boards.get(workspace.id)?.items ?? []));
       for (const item of items) {
-        if (viewed.has(item.key)) continue;
+        if (hasRead(item.key)) continue;
         const terminal = panes.find(([pane]) => pane.id === item.pane);
         const info = item.pane && agentInfo(workspace.id, item.pane);
         const search = [source, location, info?.name, info?.goal, item.label, item.reason, terminal?.[1], item.pane].join(" ");
         if (!search.toLowerCase().includes(filter)) continue;
         const context = item.kind === "pane" ? [info.name !== item.label && info.name, info.goal] : [];
-        result.push({ ...item, workspace: workspace.id, source, connection: captureConnection(),
+        result.push({ ...item, workspace: workspace.id, source, connection: captureConnection(), readGeneration,
           label: [item.label, ...context].filter(Boolean).join(" · "),
           pinned: Boolean(terminal?.[0].pinned) });
       }
@@ -316,7 +516,12 @@ function render() {
   if (!dialog.open) return;
   visible = rows();
   stableList(list, JSON.stringify([canPin, visible]), () => visible.map(renderRow), "button", query);
-  if (selected && !visible.some(({ key }) => key === selected)) loseSelection();
+  if (selected && !visible.some(({ key }) => key === selected)) {
+    if (hasRead(selected)) {
+      clearedBy = "read";
+      highlight(null);
+    } else loseSelection();
+  }
   if (!clearedBy) highlight(selected ?? visible[0]?.key);
   if (!dialog.dataset.busy && clearedBy !== "removal") {
     status.textContent = dialog.ariaBusy === "true" ? "Checking workspaces…" :
@@ -328,7 +533,8 @@ function render() {
 }
 
 function current(item) {
-  return dialog.open && item.connection === captureConnection() && visible.some(({ key }) => key === item.key);
+  return dialog.open && item.readGeneration === readGeneration &&
+    item.connection === captureConnection() && visible.some(({ key }) => key === item.key);
 }
 
 async function pin(item) {
@@ -363,6 +569,7 @@ async function activate(item, alertCurrent) {
   if (dialog.dataset.busy) return;
   dialog.dataset.busy = "true";
   const ticket = visit;
+  const generation = readGeneration;
   const navigation = captureTerminalNavigation(session.workspaceId);
   const valid = () => alertCurrent ? alertCurrent() && navigation() && !document.querySelector("dialog[open]") &&
     item.connection === captureConnection() : current(item);
@@ -387,6 +594,7 @@ async function activate(item, alertCurrent) {
     if (dialog.open) dialog.close();
     byId("workspace-views").append(back);
     if (!await selectInboxWorkspace(workspace, view ? null : item.pane, prepared)) return;
+    if (generation !== readGeneration) return;
     if (view) review(item, view);
     else if (session.paneId === item.pane) {
       if (item.alert === "done") markRead(item);
@@ -499,6 +707,7 @@ export function openInbox() {
   query.select();
   status.textContent = "";
   void scan();
+  void syncReads();
   render();
 }
 
@@ -513,7 +722,7 @@ on("inbox-results", "focusin", (event) => {
   highlight(event.target.closest("article").dataset.focusGroup);
 });
 dialog.addEventListener("keydown", (event) => {
-  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || !visible.length) return;
+  if (event.target === keyField || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || !visible.length) return;
   if (event.key === "Enter" && event.target === query) {
     event.preventDefault();
     const item = visible.find(({ key }) => key === selected);
@@ -541,10 +750,11 @@ document.addEventListener("workbench:workspace", () => {
     void scan();
   }
   pruneReceipts(entries);
-  syncAlerts(entries, rows({ alertsOnly: true, entries }).filter((item) => !viewed.has(item.key)), activate);
+  syncAlerts(entries, rows({ alertsOnly: true, entries }).filter((item) => !hasRead(item.key)), activate);
   render();
 });
 document.addEventListener("workbench:events", ({ detail }) => {
+  if (detail.cursor?.epoch === session.daemonEpoch) void syncReads(true);
   if (detail.gap || detail.events.some(({ action }) => /^(agent|team|automation)\./.test(action))) void scan();
 });
 document.addEventListener("workbench:workspace-unavailable", () => {
@@ -559,5 +769,5 @@ document.addEventListener("workbench:connection", () => {
   teams.clear();
   clearAlerts();
   canPin = false;
-  render();
+  signOut(personalKey ? "Daemon changed. Sign in again to share reads." : undefined);
 });

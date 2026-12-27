@@ -14,7 +14,7 @@ use daedalus_ui::state::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     Preset(u64, Option<WorkspaceId>, Option<PaneId>),
-    Action(u64, Option<WorkspaceId>, Option<PaneId>),
+    Action(u64, Option<WorkspaceId>, Option<PaneId>, bool),
 }
 
 impl Scope {
@@ -33,6 +33,7 @@ impl Scope {
                     .global
                     .then(|| state.focused_pane_id())
                     .flatten(),
+                state.action_palette.inbox_password.is_some(),
             )),
             _ => None,
         }
@@ -159,6 +160,16 @@ impl ChoiceControls {
             && state.action_palette.has_query()
             && let Some((query_id, text_id)) = self.query
         {
+            if state.action_palette.inbox_password.is_some() {
+                let mut input = named(Role::PasswordInput, "Personal inbox credential");
+                if state.action_palette.inbox_sign_in_cancelled {
+                    input.set_disabled();
+                }
+                input.set_bounds(bounds(layout.query()));
+                dialog.push_child(query_id);
+                nodes.push((query_id, input));
+                return query_id;
+            }
             let query = state.action_palette.query.as_str();
             let rect = bounds(layout.query());
             let mut run = text_run(query);
@@ -333,6 +344,9 @@ impl ChoiceControls {
                 Scope::Action(..) => UiAction::ActionPaletteCancel,
             });
         }
+        if state.action_palette.inbox_password.is_some() {
+            return None;
+        }
         if state.action_palette.has_query()
             && self
                 .query
@@ -490,6 +504,42 @@ impl FailureRecipientControls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inbox_reads_password_does_not_reuse_search_controls() {
+        let mut state = AppState::new();
+        state.action_palette.open();
+        state.action_palette.global = true;
+        state.action_palette.inbox = true;
+        state.action_palette.query_focused = true;
+        let mut controls = ChoiceControls::default();
+        let mut serial = 0;
+        let mut render = |state: &AppState| {
+            controls.append(
+                state,
+                crate::accessibility::ACTIONS,
+                &mut named(Role::Dialog, "Inbox"),
+                &mut Vec::new(),
+                (440., 360., 1.),
+                &mut serial,
+            )
+        };
+        let search = render(&state);
+        state.action_palette.inbox_password =
+            Some(daedalus_proto::rpc::InboxCredential(String::new()));
+        let password = render(&state);
+        state.action_palette.inbox_password = None;
+        let next = render(&state);
+        assert_ne!(password, search);
+        assert_ne!(password, next);
+        let late = ActionRequest {
+            target_node: password,
+            target_tree: TreeId::ROOT,
+            action: Action::SetValue,
+            data: Some(ActionData::Value("delayed".into())),
+        };
+        assert!(controls.action(&mut state, &late).is_none());
+    }
 
     #[test]
     fn command_palette_query_is_focused_and_has_bounds_inside_its_header() {

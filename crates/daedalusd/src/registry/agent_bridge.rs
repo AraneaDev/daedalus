@@ -8,6 +8,40 @@ use daedalus_proto::agent_plan::{self, Command};
 use daedalus_proto::canonical_agent_preset;
 
 impl Registry {
+    /// Keep close, board updates and competing receipt merges behind the same
+    /// guard until the private snapshot has been atomically replaced.
+    pub(crate) async fn inbox_snapshot(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<
+        (
+            tokio::sync::OwnedMutexGuard<()>,
+            crate::agent_bus::Store,
+            Vec<crate::pane_actor::PaneCompletions>,
+        ),
+        ProtoError,
+    > {
+        let guard = self.lock_workspace_lifecycle(id).await?;
+        let handles = {
+            let workspaces = self.workspaces.read().await;
+            let workspace = workspaces
+                .get(&id)
+                .ok_or(ProtoError::WorkspaceNotFound(id))?;
+            let panes = self.panes.read().await;
+            workspace
+                .pane_ids
+                .iter()
+                .filter_map(|id| panes.get(id).cloned())
+                .collect::<Vec<_>>()
+        };
+        let mut panes = Vec::with_capacity(handles.len());
+        for handle in handles {
+            // A partial snapshot could incorrectly erase another viewer's read marks.
+            panes.push(handle.completions().await?);
+        }
+        Ok((guard, self.agent_bus.clone(), panes))
+    }
+
     pub(crate) async fn agent_bus(
         &self,
         id: WorkspaceId,

@@ -410,6 +410,14 @@
       <label class="checkbox"><input type="checkbox" id="alert-done">Done</label>
       <label class="checkbox"><input type="checkbox" id="alert-custom">Custom alerts</label>
     </div>
+    <div id="inbox-reads" role="group" aria-label="Read receipts">
+      <span id="inbox-sync-status" role="status">Reads stay in this tab</span>
+      <input id="inbox-key" aria-describedby="inbox-trust" type="password" aria-label="Personal inbox key" placeholder="Personal inbox key" autocomplete="off" spellcheck="false">
+      <button id="inbox-connect" type="button">Share reads</button>
+      <label id="inbox-mode" class="checkbox" hidden><input type="checkbox" id="inbox-independent">Independent</label>
+      <button id="inbox-disconnect" type="button" hidden>Sign out</button>
+      <small id="inbox-trust">Use a trusted loopback link. Sign out before changing the port or SSH tunnel.</small>
+    </div>
     <div id="inbox-status" role="status"></div>
     <div id="inbox-errors"></div>
     <div id="inbox-results"></div>

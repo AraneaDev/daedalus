@@ -690,6 +690,48 @@ async fn handle_command(
             navigation,
             select,
         } => tasks::execute(conn, sink, *request, navigation, select).await?,
+        UiCommand::InboxRead {
+            connection,
+            ticket,
+            credential,
+            request,
+        } => {
+            use crate::state::inbox::ReadError;
+            use daedalus_proto::rpc::InboxRead;
+            if conn.inbox_connection != Some(connection) {
+                return Ok(());
+            }
+            let Some(key) = credential.upgrade() else {
+                return Ok(());
+            };
+            let credential = (*key).clone();
+            drop(key);
+            let workspace_id = match request {
+                InboxRead::List { workspace_id } | InboxRead::Mark { workspace_id, .. } => {
+                    workspace_id
+                }
+            };
+            let result = match conn
+                .call(ClientMessage::InboxRead {
+                    credential,
+                    request,
+                })
+                .await
+            {
+                Ok(ResponsePayload::InboxReads(reads)) => Ok(reads),
+                Err(RpcError::Proto(ProtoError::Unauthorized(_))) => Err(ReadError::Rejected),
+                Err(RpcError::Proto(
+                    ProtoError::InvalidRequest(_) | ProtoError::WorkspaceNotFound(_),
+                )) => Err(ReadError::Expired),
+                Err(RpcError::Proto(_)) | Ok(_) => Err(ReadError::Unavailable),
+                Err(error) => return Err(error),
+            };
+            sink.emit(UiEvent::InboxReads {
+                workspace_id,
+                ticket,
+                result,
+            });
+        }
         UiCommand::Automation {
             request,
             session,

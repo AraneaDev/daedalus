@@ -429,7 +429,10 @@ async fn shell_agent_alias_writer_rejection_preserves_prompt_but_enter_consumes_
             &ShellLaunchSpec {
                 direct: false,
                 program: "/bin/bash".into(),
-                args: vec!["-c".into(), "read x".into()],
+                args: vec![
+                    "-c".into(),
+                    r"printf '\033]133;A\007ready> \033]133;B\007'; read -t 30 x".into(),
+                ],
                 extra_env: Default::default(),
             },
             &Default::default(),
@@ -454,7 +457,11 @@ async fn shell_agent_alias_writer_rejection_preserves_prompt_but_enter_consumes_
         false,
     );
     let prompt = b"\x1b]133;A\x07ready> \x1b]133;B\x07";
-    output.feed(prompt, &commands.write_tx);
+    // Sample the foreground only after Bash has exec'd and produced its prompt.
+    let mut first_prompt = vec![0; prompt.len()];
+    spawned.reader.read_exact(&mut first_prompt).unwrap();
+    assert_eq!(first_prompt, prompt);
+    output.feed(&first_prompt, &commands.write_tx);
     commands.prompt_started(&mut output);
     let start = || Dispatch::Start {
         command: "'prog'".into(),

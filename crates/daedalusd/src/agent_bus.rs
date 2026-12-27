@@ -52,6 +52,14 @@ impl Store {
         }
     }
 
+    pub(crate) fn completed_tasks(
+        &self,
+        id: WorkspaceId,
+    ) -> Result<Vec<(uuid::Uuid, u64)>, ProtoError> {
+        self.transact(id, |state| Ok((state.completed_tasks().collect(), None)))
+            .map(|(tasks, _)| tasks)
+    }
+
     pub(crate) async fn request(
         &self,
         id: WorkspaceId,

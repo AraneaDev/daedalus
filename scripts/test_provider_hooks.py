@@ -79,6 +79,8 @@ class HookRoundtrip(unittest.TestCase):
                 self.assertEqual(raw, path.read_bytes())
             self.assertTrue(run(new, "update"))
             replaced = path.read_bytes()
+            self.assertTrue(run(new, "status"))
+            self.assertEqual(replaced, path.read_bytes())
             self.assertIn(b"daedalus-new", replaced)
             self.assertNotIn(b"daedalus-old", replaced)
             self.assertIn(original[: original.rindex(b"}  ]") + 1], replaced)
@@ -86,6 +88,7 @@ class HookRoundtrip(unittest.TestCase):
             self.assertEqual(replaced, path.read_bytes())
             self.assertFalse(run(new, "remove"))
             self.assertFalse(run(new, "remove"))
+            self.assertFalse(run(new, "status"))
             self.assertEqual(path.read_bytes(), original)
 
     def test_status_directs_endpoint_mismatch_to_update(self):
@@ -141,3 +144,7 @@ class HookRoundtrip(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         run(action)
                     self.assertEqual(path.read_bytes(), raw)
+
+
+if __name__ == "__main__":
+    unittest.main()

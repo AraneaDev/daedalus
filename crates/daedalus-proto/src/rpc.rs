@@ -126,8 +126,49 @@ impl std::fmt::Debug for StatusPublisher {
     }
 }
 
+/// Additional proof for private inbox reads. It grants no daemon capabilities.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct InboxCredential(pub String);
+
+impl std::fmt::Debug for InboxCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InboxCredential([redacted])")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InboxReceipt {
+    Board { task_id: uuid::Uuid, sequence: u64 },
+    Done { pane_id: PaneId, revision: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", deny_unknown_fields)]
+pub enum InboxRead {
+    #[serde(rename = "inbox.read.list")]
+    List { workspace_id: WorkspaceId },
+    #[serde(rename = "inbox.read.mark")]
+    Mark {
+        workspace_id: WorkspaceId,
+        receipt: InboxReceipt,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxReads {
+    pub revision: u64,
+    pub receipts: Vec<InboxReceipt>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMessage {
+    InboxRead {
+        credential: InboxCredential,
+        request: InboxRead,
+    },
     StartShellAgent {
         pane_id: PaneId,
         alias: String,
@@ -613,6 +654,9 @@ pub struct PongInfo {
     /// Narrow history pages can use offsets beyond the number of retained rows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bounded_scrollback_offsets_supported: bool,
+    /// Dedicated private read receipts are supported, subject to personal authentication.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inbox_reads_supported: bool,
     /// Identity of this daemon process, negotiated on the terminal connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_epoch: Option<uuid::Uuid>,
@@ -621,6 +665,7 @@ pub struct PongInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum ResponsePayload {
+    InboxReads(InboxReads),
     ShellAgent {
         pane_id: PaneId,
         generation: uuid::Uuid,
@@ -790,6 +835,42 @@ pub enum ObservedTurn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inbox_reads_wire_contract() {
+        let workspace_id = WorkspaceId::new();
+        let credential = InboxCredential("never-log-this".into());
+        let receipt = InboxReceipt::Board {
+            task_id: uuid::Uuid::new_v4(),
+            sequence: 5,
+        };
+        let request = InboxRead::Mark {
+            workspace_id,
+            receipt,
+        };
+        let mut forged = serde_json::to_value(&request).unwrap();
+        assert_eq!(forged["action"], "inbox.read.mark");
+        forged["user"] = "other".into();
+        assert!(serde_json::from_value::<InboxRead>(forged).is_err());
+        let message = ClientMessage::InboxRead {
+            credential,
+            request,
+        };
+        assert!(!format!("{message:?}").contains("never-log-this"));
+        let bytes = rmp_serde::to_vec_named(&message).unwrap();
+        assert_eq!(
+            rmp_serde::from_slice::<ClientMessage>(&bytes).unwrap(),
+            message
+        );
+        let reply = InboxReads {
+            revision: 1,
+            receipts: vec![receipt],
+        };
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({"revision":1,"receipts":[receipt]})
+        );
+    }
 
     #[test]
     fn terminal_cells_decode_in_both_messagepack_forms() {

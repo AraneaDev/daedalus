@@ -34,6 +34,7 @@ pub(super) struct PaneLaunch {
     pub(super) kind: PaneInstallKind,
     pub(super) assignment: Option<Assignment>,
     pub(super) recovery: Option<SavedPane>,
+    pub(super) automatic: bool,
     /// The folder the pane starts in. `None` means the workspace root.
     pub(super) cwd: Option<PathBuf>,
     /// The launch preset the pane gets, replacing what the program name says.
@@ -64,6 +65,7 @@ impl PaneLaunch {
             kind,
             assignment: None,
             recovery: None,
+            automatic: false,
             cwd: None,
             preset: None,
         }
@@ -73,29 +75,49 @@ impl PaneLaunch {
         &self,
         root_dir: &Path,
         merged_env: &mut HashMap<String, String>,
-    ) -> SessionTracking {
+    ) -> Result<SessionTracking, ProtoError> {
         let command = self.command.as_deref();
         let resume = Session::recognize(self.role, command);
-        let scope = |provider: &str| {
+        let cwd = self.cwd.as_deref().unwrap_or(root_dir);
+        if let Some(saved) = &self.recovery
+            && (saved.resume.is_some() || resume.is_some())
+        {
+            let (session, binding) = saved
+                .replacement_session(self.workspace_id, root_dir, merged_env, self.pane_id)
+                .filter(|(session, _)| {
+                    cwd == saved.cwd && command == Some(session.argv().as_slice())
+                })
+                .ok_or_else(|| {
+                    ProtoError::InvalidRequest(
+                        "The session changed. Open a fresh shell instead.".into(),
+                    )
+                })?;
+            return Ok((Some(session), Some(binding), None));
+        }
+        let scope = || {
             Scope::capture(
                 self.workspace_id,
                 self.pane_id,
                 root_dir,
-                self.cwd.as_deref().unwrap_or(root_dir),
-                provider,
+                cwd,
+                command?.first()?,
                 merged_env,
             )
         };
-        let binding = resume.and_then(|session| scope(session.provider())?.bind(session));
+        let binding = resume.and_then(|session| {
+            scope()?
+                .with_session(session, merged_env, cwd)?
+                .bind(session)
+        });
         let reporter = crate::agent_detector::session_provider(self.role, command)
             .filter(|_| resume.is_none())
-            .and_then(|provider| scope(provider).map(|scope| (provider, scope)))
+            .and_then(|provider| scope().map(|scope| (provider, scope)))
             .map(|(provider, scope)| {
                 let token = uuid::Uuid::new_v4();
                 merged_env.insert("DAEDALUS_SESSION_TOKEN".into(), token.to_string());
                 (provider, token, scope)
             });
-        (resume, binding, reporter)
+        Ok((resume, binding, reporter))
     }
 
     fn is_movable_shell(&self, launch_preset: Option<&str>) -> bool {
@@ -112,6 +134,39 @@ impl PaneLaunch {
     }
 }
 
+/// Automatic recovery must never resolve an executable against a saved cwd.
+/// Windows shell discovery can return a bare name from the daemon's PATH.
+fn automatic_shell_path(program: &str) -> Option<PathBuf> {
+    let path = Path::new(program);
+    let name = path.file_name()?.to_str()?;
+    if !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "sh" | "bash"
+            | "dash"
+            | "zsh"
+            | "fish"
+            | "ksh"
+            | "pwsh"
+            | "bash.exe"
+            | "pwsh.exe"
+            | "powershell.exe"
+            | "cmd.exe"
+    ) {
+        return None;
+    }
+    if path.is_absolute() {
+        return path.is_file().then(|| path.to_owned());
+    }
+    #[cfg(windows)]
+    if program == name {
+        return std::env::split_paths(&std::env::var_os("PATH")?)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file());
+    }
+    None
+}
+
 type SessionTracking = (
     Option<Session>,
     Option<Binding>,
@@ -123,10 +178,12 @@ fn saved_pane_record(
     cwd: PathBuf,
     tracking: SessionTracking,
     recovering: bool,
+    auto_shell: bool,
 ) -> SavedPane {
     let (resume, binding, reporter) = tracking;
     SavedPane {
         id: summary.id,
+        auto_shell,
         role: summary.role,
         cwd,
         name: summary
@@ -593,8 +650,14 @@ impl Registry {
 
     pub(super) async fn install_without_save(
         &self,
-        mut launch: PaneLaunch,
+        launch: PaneLaunch,
     ) -> Result<PaneSummary, ProtoError> {
+        // A launch can be nested under several workspace and RPC futures.
+        // Keep its state off their stacks to leave room for VT initialization.
+        Box::pin(self.install_pty(launch)).await
+    }
+
+    async fn install_pty(&self, mut launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
         let PaneLaunch {
             workspace_id,
             pane_id,
@@ -626,9 +689,26 @@ impl Registry {
             )
         };
         let (cols, rows) = native_terminal_grid_dimensions(cols, rows)?;
+        if launch.automatic {
+            // A changed project manifest must not inject startup scripts into a fresh shell.
+            merged_env.clear();
+        }
         merged_env.extend(std::mem::take(&mut launch.env));
 
-        let tracking = launch.prepare_session_tracking(&root_dir, &mut merged_env);
+        // Provider discovery may read local session headers. Keep that I/O
+        // off the async runtime and out of the workspace map lock.
+        let (launch, merged_env, tracking) = if role == PaneRole::Agent && launch.command.is_some()
+        {
+            let root_dir = root_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                let tracking = launch.prepare_session_tracking(&root_dir, &mut merged_env)?;
+                Ok::<_, ProtoError>((launch, merged_env, tracking))
+            })
+            .await
+            .map_err(|_| ProtoError::SpawnFailed("Session verification failed.".into()))??
+        } else {
+            (launch, merged_env, (None, None, None))
+        };
         let selected = launch
             .cwd
             .as_deref()
@@ -641,12 +721,32 @@ impl Registry {
                 ProtoError::SpawnFailed(format!("Cannot open the selected directory: {error}"))
             })?;
         let cwd = launch.cwd.as_deref().unwrap_or(&root_dir);
-        let spec = self.shell_integration.build_launch_spec_with_env(
+        let mut spec = self.shell_integration.build_launch_spec_with_env(
             launch.command.as_deref(),
             launch.shell.as_deref(),
             &merged_env,
         );
 
+        let plain = launch.command.is_none()
+            && launch.shell.is_none()
+            && launch.assignment.is_none()
+            && launch.preset.is_none()
+            && launch
+                .recovery
+                .as_ref()
+                .is_none_or(|old| old.assignment_id.is_none());
+        let shell_path = plain.then(|| automatic_shell_path(&spec.program)).flatten();
+        let auto_shell = shell_path.is_some();
+        if launch.automatic {
+            spec.program = shell_path
+                .and_then(|path| path.into_os_string().into_string().ok())
+                .ok_or_else(|| {
+                    ProtoError::InvalidRequest(
+                        "The default shell could not be verified. Open the terminal manually."
+                            .into(),
+                    )
+                })?;
+        }
         let mut spawned = self
             .supervisor
             .spawn_pty(
@@ -732,7 +832,7 @@ impl Registry {
                 ws.recovery.update_task_pane(old, Some(pane_id));
             }
             if let Some(old) = &recovery {
-                ws.recovery.recover_rules(old.id, pane_id);
+                ws.recovery.recover_rules(old.id, pane_id, launch.automatic);
             }
             let previous = old_pane_id.and_then(|old| {
                 ws.pane_ids.retain(|id| *id != old);
@@ -742,7 +842,8 @@ impl Registry {
                 }
                 panes.remove(&old)
             });
-            let mut saved = saved_pane_record(&summary, cwd, tracking, recovery.is_some());
+            let mut saved =
+                saved_pane_record(&summary, cwd, tracking, recovery.is_some(), auto_shell);
             if let Some(index) = recovery
                 .as_ref()
                 .and_then(|old| ws.recovery.panes.iter().position(|pane| pane.id == old.id))
@@ -853,6 +954,42 @@ impl Registry {
         self.persist_state().await;
         Ok(stopped)
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn resume_provider_identity_replacement_cannot_rebind_changed_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::os::unix::fs::symlink("/bin/sh", root.join("codex")).unwrap();
+    let mut env = HashMap::from([
+        ("PATH".into(), root.display().to_string()),
+        ("CODEX_HOME".into(), root.display().to_string()),
+    ]);
+    let workspace = WorkspaceId::new();
+    let pane = PaneId::new();
+    let session = Session::Codex(uuid::Uuid::new_v4());
+    let scope = Scope::capture(workspace, pane, root, root, "codex", &env).unwrap();
+    let saved: SavedPane = serde_json::from_value(serde_json::json!({
+        "id": pane, "role": PaneRole::Agent, "cwd": root, "name": "agent",
+        "bound_session": session, "binding": scope.bind(session).unwrap()
+    }))
+    .unwrap();
+    assert_eq!(saved.verified_session(workspace, root, &env), Some(session));
+    let mut launch = PaneLaunch::new(
+        workspace,
+        PaneRole::Agent,
+        Some(session.argv()),
+        80,
+        24,
+        PaneInstallKind::Extra,
+    );
+    launch.recovery = Some(saved);
+    std::fs::write(root.join("auth.json"), "fixture").unwrap();
+    assert!(matches!(
+        launch.prepare_session_tracking(root, &mut env),
+        Err(ProtoError::InvalidRequest(_))
+    ));
 }
 
 #[cfg(test)]

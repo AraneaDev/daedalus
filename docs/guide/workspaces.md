@@ -166,25 +166,45 @@ and recent workspace actions with their actors. **Copy diagnostics** copies the 
 
 ## Recover terminals after a restart
 
-After a daemon restart, open **Recovery** from Launch on desktop or Workspace actions
-in the browser. The workspace stays dormant until you choose what to open. You can
-inspect a saved terminal’s directory and any recorded output before deciding. Opening a
+After a daemon restart, Daedalus opens fresh shells in their saved positions
+and last recorded directories. This applies to recognized default shells in
+active workspaces. On Linux and macOS, the daemon checks the shell process
+for directory changes. On Windows or if verification fails, it keeps the last
+verified directory, usually the launch directory. Terminal output cannot change
+the directory used for automatic recovery. A crash can leave a recent change unsaved.
+Shell startup files run as usual. Daedalus does not replay terminal input,
+restart previous commands or resume agents automatically. Rules linked to an
+automatically restored shell are disabled. Review them before enabling them again.
+
+For the remaining terminals, open **Recovery** from Launch on desktop or
+Workspace actions in the browser. Older entries without a known launch type
+and entries with missing directories stay available for manual recovery.
+Inspect the saved directory and any recorded output before deciding. Opening a
 terminal consumes its saved entry. Recorded output remains available in **Recovery**
 under **Previous output**, above the **Terminal restarted** divider.
 
-- **Open fresh shell** starts a new shell in the saved directory with the original role.
+- **Open fresh shell** asks you to confirm the terminal and directory, even with
+  recording off. The new shell keeps the original role.
   Previously running commands, services and agents stay stopped. A missing directory
   must be restored before opening the shell. Refresh the list after restoring it.
 - **Review task** lists the saved terminals in a task, including parked terminals
   and unavailable directories. Choose **Open task shells** to start a fresh shell
   for each listed terminal. This keeps the task layout and parking and leaves
-  services and agents stopped. Check the
-  result beside each terminal ID. If a folder is missing, restore it, refresh and
-  review the task again. Only the remaining entries appear for retry.
+  services and agents stopped. To run a task again, review and start it separately.
+  Check the result beside each terminal ID. If another window already opened one
+  terminal, the others can still open. Daedalus never retries the group automatically.
+  If a folder is missing, restore it, refresh and review the task again. Only the
+  remaining entries appear for retry.
 - **Resume** appears for a recognized agent session. Check the provider and session ID
   and confirm that conversation, even with recording off. Daedalus recognizes
   direct launches with a specific UUID, such as `codex resume <uuid>`,
   `claude --session-id <uuid>`, `claude --resume <uuid>` or `agy --conversation <uuid>`.
+  On Linux, launch `pi --offline --no-extensions --session <uuid>` with
+  the full lowercase UUID of an existing local session. Recovery requires
+  a unique matching v3 session header in the default project directory
+  under `~/.pi/agent/sessions`. If the file changes identity, the directory
+  has more than 256 entries or discovery fails, select the session manually.
+  Pi's offline flag does not isolate a process from the network.
   On Linux, an explicit `opencode --pure --session <id>` can reopen a session
   with the full supported `ses_` identifier. This preserves pure mode.
   The provider must still have that conversation. A fresh shell is available
@@ -194,7 +214,11 @@ under **Previous output**, above the **Terminal restarted** divider.
 
 Session offers expire after 30 days. Daedalus checks the saved session, workspace,
 pane, directory, local account, host and provider profile location again before
-launch. For Codex and Claude Code, recognized command-line overrides for the
+launch. The original executable must still match the one on the launch
+path. For Codex, Claude Code, OpenCode and Pi the daemon compares metadata
+of the local sign-in file when present. A token refresh can invalidate the
+offer. A sign-in change stored only in a system keychain can go undetected.
+For Codex and Claude Code, recognized command-line overrides for the
 profile, account, directory or remote session leave only a fresh shell available.
 Older entries without this binding still offer a fresh shell. Check the
 signed-in provider account yourself if you changed accounts within the same
@@ -207,7 +231,8 @@ profile. Daedalus does not read provider credentials.
 | `codex`, `claude` | Provider rules | SessionStart | Explicit or reported UUID |
 | `agy` | Provider rules | None | Explicit conversation UUID |
 | `opencode` | Shared patterns | None | Explicit pure-mode session on Linux |
-| `pi`, `omp`, `cursor-agent`, `grok`, `copilot`, `devin`, `droid`, `kimi` | Shared patterns | None | Fresh shell only |
+| `pi` | Shared patterns | None | Explicit offline session without extensions on Linux |
+| `omp`, `cursor-agent`, `grok`, `copilot`, `devin`, `droid`, `kimi` | Shared patterns | None | Fresh shell only |
 | `qoder`, `qwen`, `letta`, `kilo`, `hermes`, `mastracode` | Shared patterns | None | Fresh shell only |
 
 For a command with shared patterns, use `daedalusd --explain-provider` with
@@ -286,7 +311,7 @@ available. Session references work independently of output recording.
 After restarting the daemon, open **Recovery**, check the provider, session ID and
 folder, then select **Resume** and confirm. The supported commands are
 `codex resume <uuid>`, `claude --resume <uuid>`, `agy --conversation <uuid>` and
-the Linux OpenCode form above. If the provider exits with an error,
+the Linux OpenCode or Pi forms above. If the provider exits with an error,
 refresh to open a fresh shell.
 
 ### Restore an earlier layout
@@ -323,7 +348,7 @@ History recording is off by default. Enable it in **Recovery** for each workspac
 want to keep output. Terminal output can contain secrets. Anyone with access to the
 daemon's state files may be able to read it.
 
-The daemon saves recent rendered text about every 15 seconds and on normal shutdown.
+The daemon saves recent rendered text about every 2 seconds and on normal shutdown.
 It keeps up to 256 rows and 16 KiB per terminal, with a 256 KiB limit across workspaces.
 After a crash the latest output or directory change may be missing.
 Saved history is read-only. Opening a shell or agent never sends the saved text to it.
@@ -406,7 +431,7 @@ directory. Saved presets keep their own launch settings.
 - Task membership, names, order, splits and parking are shared. Focus and zoom belong
   to each viewer. If someone edits the layout while you are arranging it, refresh and
   repeat your change against the latest layout.
-- After a daemon restart, use recovery to reopen terminals in their saved positions.
+- After a daemon restart, use **Recovery** for terminals that did not reopen automatically.
   Parking does not keep processes alive across a restart.
 
 ### Temporarily change your own view
@@ -479,8 +504,8 @@ browser session and leaves other viewers’ sidebars unchanged.
    The first terminal stays on the left. The other two share the right side.
 3. To divide a pane side by side, focus it and use **Split right** with another terminal
    from the same task. Parking a terminal temporarily gives its space to its sibling.
-4. Reconnect and select the task to see the same layout. After a daemon restart, reopen
-   the task’s terminals together from recovery. Use **Flatten task splits** on desktop
+4. Reconnect and select the task to see the same layout. After a daemon restart, review
+   any remaining terminals together in **Recovery**. Use **Flatten task splits** on desktop
    or **Flatten** in the browser to return to a single row or column.
 
 Existing tasks keep their original layout until you make a nested split. Older clients

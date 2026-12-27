@@ -171,6 +171,13 @@ impl DaedalusApp {
             palette.close();
             return;
         }
+        // A delayed click must still match the selected row of this preview.
+        if !matches!(
+            palette.session_actions.as_ref().and_then(|rows| rows.get(palette.selected_index)),
+            Some(SessionAction::Recovery { choice: offered, .. }) if *offered == choice
+        ) {
+            return;
+        }
         if choice == Refresh {
             return self.open_recovery();
         }
@@ -180,10 +187,10 @@ impl DaedalusApp {
         let entry = |id| state.entries.iter().find(|e| e.pane_id == id);
         let rows = match choice {
             Back => overview(state),
-            PreviewGroup(index) | ConfirmGroup(index) => {
+            PreviewGroup(index) | ConfirmGroup { index, .. } => {
                 let entries = group_entries(state, index);
                 let Some(first) = entries.first() else { return };
-                if choice == ConfirmGroup(index) {
+                if matches!(choice, ConfirmGroup { .. }) {
                     let role = first.role;
                     let selected = entries.iter().map(|e| e.pane_id).collect();
                     let (cols, rows) = self.terminal_pane_size(role);
@@ -212,13 +219,23 @@ impl DaedalusApp {
                 }
                 lines(
                     &mut rows,
+                    "Fresh shells only. No tasks or agents will start.",
+                );
+                lines(
+                    &mut rows,
                     if state.reopened.is_some() {
-                        "Fresh shells only. Previous output stays read-only. Failed entries stay available."
+                        "Previous output stays read-only. Review each result before retrying."
                     } else {
-                        "Fresh shells only. Opening a shell erases its saved history. Failed entries stay available."
+                        "Opening a shell erases its saved history. Review each result before retrying."
                     },
                 );
-                rows.push(row(ConfirmGroup(index), "Open task shells"));
+                rows.push(row(
+                    ConfirmGroup {
+                        index,
+                        session: palette.session(),
+                    },
+                    "Open task shells",
+                ));
                 rows
             }
             Inspect(id) | HistoryBack(id) => {
@@ -247,21 +264,21 @@ impl DaedalusApp {
                 rows.push(row(HistoryBack(id), "Back to terminal details"));
                 rows
             }
-            Fresh(pane_id) | Resume(pane_id)
-                if choice == Resume(pane_id)
-                    || entry(pane_id).is_some_and(|e| !e.history.is_empty()) =>
-            {
+            Fresh(pane_id) | Resume(pane_id) => {
                 let Some(e) = entry(pane_id) else { return };
                 let resume = choice == Resume(pane_id);
                 let mut rows = vec![row(Inspect(pane_id), "Cancel")];
+                lines(&mut rows, &terminal_label(e));
+                lines(&mut rows, &e.cwd);
                 if resume {
                     let Some(session) = &e.resume else { return };
                     lines(&mut rows, session);
-                    lines(&mut rows, &e.cwd);
                     lines(
                         &mut rows,
                         "Check the provider’s signed-in account before resuming.",
                     );
+                } else {
+                    lines(&mut rows, "Previous commands and agents stay stopped.");
                 }
                 if !e.history.is_empty() {
                     rows.push(row(
@@ -283,13 +300,7 @@ impl DaedalusApp {
                 ));
                 rows
             }
-            Fresh(pane_id) | ConfirmOpen { pane_id, .. } => {
-                let resume = matches!(choice, ConfirmOpen { resume: true, .. });
-                if resume && !palette.session_actions.as_ref().is_some_and(|rows| {
-                    rows.iter().any(|row| matches!(row, SessionAction::Recovery { choice: offered, .. } if *offered == choice))
-                }) {
-                    return;
-                }
+            ConfirmOpen { pane_id, resume } => {
                 let Some(e) =
                     entry(pane_id).filter(|e| e.available && (!resume || e.resume.is_some()))
                 else {
@@ -345,7 +356,7 @@ impl DaedalusApp {
                     pane_id,
                 });
             }
-            Resume(_) | Refresh | Notice => return,
+            Refresh | Notice => return,
         };
         palette.session_actions = Some(rows);
         palette.selected_index = 0;

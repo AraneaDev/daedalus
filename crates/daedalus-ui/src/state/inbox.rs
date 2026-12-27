@@ -2,8 +2,11 @@
 //! A palette row gets a stable opaque handle while its exact target remains present.
 mod alerts;
 mod rail;
+mod reads;
 pub use alerts::AlertReceipts;
+use daedalus_proto::rpc::InboxReceipt;
 pub use rail::{AgentGroup, AgentRow};
+pub use reads::{InboxConnection, ReadError, WindowReads};
 
 use super::{AppState, ConnectionState, GlobalCommand, WorkspaceView};
 use crate::agent_board::{AgentBoard, AttentionTarget};
@@ -177,6 +180,7 @@ pub struct Inbox {
     pub machines: Vec<crate::machines::HostRow>,
     pub rows_before_active_machine: usize,
     pub stale: Vec<(Uuid, String)>,
+    pub reads: WindowReads,
     alerts: alerts::Alerts,
     snapshots: HashMap<WorkspaceId, Snapshot>,
     collapsed: HashSet<(WorkspaceId, PaneId)>,
@@ -193,6 +197,7 @@ pub struct Inbox {
 impl Inbox {
     /// Only the visible controller owns desktop activation handles and banners.
     pub fn leave_foreground(&mut self) {
+        self.reads.sign_out();
         self.alerts = Default::default();
         self.machines.clear();
         self.stale.clear();
@@ -200,8 +205,7 @@ impl Inbox {
     }
 
     pub fn disconnected(&mut self) {
-        // Keep this window's receipts. A reconnect must never import
-        // changes made by another window sharing the same profile.
+        self.reads.disconnect();
         for snapshot in self.snapshots.values_mut() {
             snapshot.panel = AgentBoard::default();
             snapshot.helpers.clear();
@@ -213,6 +217,7 @@ impl Inbox {
             rows_before_active_machine: self.rows_before_active_machine,
             stale: std::mem::take(&mut self.stale),
             machine_name: std::mem::take(&mut self.machine_name),
+            reads: std::mem::take(&mut self.reads),
             alerts: self.alerts.disconnected(),
             snapshots: std::mem::take(&mut self.snapshots),
             collapsed: std::mem::take(&mut self.collapsed),
@@ -224,6 +229,7 @@ impl Inbox {
 
     pub fn retain(&mut self, workspaces: &[WorkspaceView]) {
         let present = |id: &WorkspaceId| workspaces.iter().any(|ws| ws.id == *id);
+        self.reads.retain(workspaces);
         self.snapshots.retain(|id, _| present(id));
         self.task_index.retain(|id, _| present(id));
         self.task_reads.retain(present);
@@ -268,12 +274,17 @@ impl Inbox {
         self.snapshots.entry(id).or_default().panel.dismissed_asks = dismissed;
     }
 
-    /// The window owns these IDs. Other windows can share its profile and
-    /// daemon endpoint without sharing a read position.
     pub fn mark_read(&mut self, id: WorkspaceId, receipt: Receipt) {
         if let Some(snapshot) = self.snapshots.get_mut(&id)
             && let Some(board) = &snapshot.panel.snapshot
             && completions(board).any(|(event, _, _)| event == receipt)
+            && !self.reads.mark(
+                id,
+                InboxReceipt::Board {
+                    sequence: receipt.0,
+                    task_id: receipt.1,
+                },
+            )
         {
             snapshot.read.insert(receipt);
         }
@@ -306,6 +317,7 @@ impl Inbox {
                 board.recent.dedup_by_key(|event| event.sequence);
                 board.recent.drain(..board.recent.len().saturating_sub(512));
                 let retained: HashSet<_> = completions(&board).map(|(key, _, _)| key).collect();
+                self.reads.retain_board(id, &retained);
                 snapshot.read.retain(|key| retained.contains(key));
                 snapshot.panel.snapshot = Some(board);
                 snapshot.panel.error = None;
@@ -387,7 +399,7 @@ impl Inbox {
         self.notice.unwrap_or(if self.opening.is_some() {
             "Checking the latest Board…"
         } else {
-            "Agent inbox"
+            self.reads.heading()
         })
     }
 }
@@ -647,7 +659,7 @@ impl AppState {
             let labels: HashMap<_, _> = self.terminal_tabs(ws).into_iter().collect();
             for agent in self.agents(ws) {
                 let pane = agent.pane;
-                if self.inbox.alerts.is_read(&agent) {
+                if self.inbox.is_read(&agent) {
                     continue;
                 }
                 let reason = agent.status.label();
@@ -681,7 +693,16 @@ impl AppState {
                 }
                 let mut seen = HashSet::new();
                 for (key, agent, result) in completions(board) {
-                    if seen.insert(key) && !snapshot.read.contains(&key) {
+                    if seen.insert(key)
+                        && !self.inbox.reads.contains(
+                            ws.id,
+                            InboxReceipt::Board {
+                                sequence: key.0,
+                                task_id: key.1,
+                            },
+                            snapshot.read.contains(&key),
+                        )
+                    {
                         add(
                             Destination::Completion(key),
                             2,

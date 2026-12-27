@@ -16,7 +16,10 @@ pub mod remote;
 pub mod rpc;
 mod runtime_paths;
 mod setup_recipes;
-pub use setup_recipes::{diagnostic_executables, diagnostic_provider};
+pub use setup_recipes::{
+    ProviderRecovery, ProviderSupport, diagnostic_executables, diagnostic_provider,
+    provider_executables, provider_support,
+};
 pub mod task_tree;
 pub mod terminal_grid;
 mod terminal_labels;

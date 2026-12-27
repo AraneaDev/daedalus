@@ -1,6 +1,8 @@
 //! Private restart metadata. No command, environment or terminal input is serialized.
 mod identity;
 mod opencode;
+#[cfg(target_os = "linux")]
+mod pi;
 use daedalus_proto::{PaneId, PaneRole};
 pub(crate) use identity::{Binding, Scope};
 use opencode::OpenCodeId;
@@ -49,8 +51,12 @@ impl Recovery {
             && empty_tasks(&self.tasks)
     }
 
-    pub(crate) fn recover_rules(&mut self, old: PaneId, new: PaneId) {
+    pub(crate) fn recover_rules(&mut self, old: PaneId, new: PaneId, automatic: bool) {
         for rule in &mut self.rules {
+            // A fresh shell does not inherit permission to run saved actions.
+            if automatic && (rule.source == old || rule.target == Some(old)) {
+                rule.enabled = false;
+            }
             if rule.source == old {
                 rule.source = new;
             }
@@ -69,6 +75,9 @@ impl Recovery {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SavedPane {
     pub id: PaneId,
+    /// Only a known ordinary shell may be opened without confirmation.
+    #[serde(default)]
+    pub auto_shell: bool,
     pub role: PaneRole,
     pub cwd: PathBuf,
     pub name: String,
@@ -128,6 +137,8 @@ pub(crate) enum Session {
     Claude(Uuid),
     Codex(Uuid),
     OpenCode(OpenCodeId),
+    #[cfg(target_os = "linux")]
+    Pi(Uuid),
 }
 
 // Unsupported or malformed provider metadata must leave fresh shells available.
@@ -181,6 +192,19 @@ impl Session {
             return None;
         }
         let (program, args) = argv?.split_first()?;
+        #[cfg(target_os = "linux")]
+        if program == "pi" {
+            let [offline, extensions, selector, id] = args else {
+                return None;
+            };
+            let uuid = Uuid::parse_str(id).ok()?;
+            return (offline == "--offline"
+                && extensions == "--no-extensions"
+                && selector == "--session"
+                && !uuid.is_nil()
+                && uuid.to_string() == *id)
+                .then_some(Self::Pi(uuid));
+        }
         // Pure-mode sessions have no plugin reporter. Check the original
         // executable before basename normalization since replay uses PATH.
         if cfg!(target_os = "linux") && program == "opencode" {
@@ -243,6 +267,8 @@ impl Session {
 
     pub(crate) fn provider(self) -> &'static str {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Pi(_) => "pi",
             Self::OpenCode(_) => "opencode",
             Self::Agy(_) => "agy",
             Self::Codex(_) => "codex",
@@ -252,6 +278,8 @@ impl Session {
 
     pub(crate) fn label(self) -> String {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Pi(id) => format!("Pi · --offline --no-extensions --session {id}"),
             Self::OpenCode(id) => format!("OpenCode · --pure --session {}", id.as_str()),
             Self::Agy(id) => format!("Agy · {id}"),
             Self::Claude(id) => format!("Claude Code · {id}"),
@@ -261,6 +289,14 @@ impl Session {
 
     pub(crate) fn argv(self) -> Vec<String> {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Pi(id) => vec![
+                "pi".into(),
+                "--offline".into(),
+                "--no-extensions".into(),
+                "--session".into(),
+                id.to_string(),
+            ],
             Self::OpenCode(id) => vec![
                 "opencode".into(),
                 "--pure".into(),
@@ -313,6 +349,9 @@ pub(crate) fn normalize(workspaces: &mut [crate::persistence::PersistedWorkspace
         ws.recovery.normalize_tasks();
         for pane in &mut ws.recovery.panes {
             pane.name.retain(plain);
+            if pane.resume.is_some() || pane.binding.is_some() || pane.assignment_id.is_some() {
+                pane.auto_shell = false;
+            }
             if pane.binding.is_none()
                 || pane.resume.is_none()
                 || pane.role != PaneRole::Agent

@@ -72,6 +72,12 @@ impl DaedalusApp {
                 Err("Reconnect to refresh the board.".into()),
             );
         }
+        if let Some(key) = &mut self.state.action_palette.inbox_password {
+            // Keep consuming input until explicit dismissal. A delayed paste or
+            // composition must never become a search query after a disconnect.
+            key.0 = String::new();
+            self.state.action_palette.inbox_sign_in_cancelled = true;
+        }
         self.state.daemon_disconnected();
         if let Some(renderer) = &mut self.renderer {
             renderer.clear_inline_images();
@@ -155,6 +161,28 @@ impl DaedalusApp {
                     self.inbox_reply(workspace_id);
                 } else {
                     self.receive_agent_board(workspace_id, ticket, *result);
+                }
+            }
+            UiEvent::InboxCapability(trusted) => {
+                self.state.inbox.reads.capability(trusted);
+                self.state.inbox.refresh_at = None;
+            }
+            UiEvent::InboxReads {
+                workspace_id,
+                ticket,
+                result,
+            } => {
+                let inbox = &mut self.state.inbox;
+                let verified = inbox.reads.verified();
+                let rejected =
+                    matches!(result, Err(daedalus_ui::state::inbox::ReadError::Rejected));
+                if inbox.reads.receive(workspace_id, ticket, result) {
+                    if rejected || inbox.reads.verified() != verified {
+                        inbox.opening = None;
+                        inbox.pending_agent = None;
+                    }
+                    self.state.refresh_command_palette();
+                    self.request_redraw();
                 }
             }
             UiEvent::PinCapability(supported) => self.state.inbox.pins_supported = supported,

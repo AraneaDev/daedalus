@@ -142,6 +142,7 @@ impl Routes {
         };
 
         match (request.method(), path) {
+            (&Method::POST, "/api/v2/inbox") => self.post_inbox(request, origin).await,
             (&Method::GET, "/api/v2/actions") => match CatalogScope::parse(request.uri().query()) {
                 Ok(scope) => json_response(
                     StatusCode::OK,
@@ -271,6 +272,79 @@ impl Routes {
                     self.credentials.authenticate(token)
                 }
             })
+    }
+
+    async fn post_inbox<B>(
+        &self,
+        request: Request<B>,
+        origin: ActionOrigin,
+    ) -> Response<Full<Bytes>>
+    where
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn Error + Send + Sync>>,
+    {
+        let forbidden = || {
+            error(
+                StatusCode::FORBIDDEN,
+                "unauthorized",
+                "Open the local workbench and supply your personal inbox credential.",
+            )
+        };
+        if origin != ActionOrigin::Http
+            || request.uri().query().is_some()
+            || request
+                .headers()
+                .get(header::ORIGIN)
+                .is_none_or(|value| value != self.origin.as_str())
+        {
+            return forbidden();
+        }
+        let mut keys = request.headers().get_all("X-Daedalus-Inbox").iter();
+        let Some(value) = keys.next().and_then(|header| header.to_str().ok()) else {
+            return forbidden();
+        };
+        let key = daedalus_proto::rpc::InboxCredential(value.to_owned());
+        if keys.next().is_some()
+            || self
+                .credentials
+                .check_inbox(super::action_auth::Grant::full(origin), &key)
+                .is_err()
+        {
+            return forbidden();
+        }
+        let bytes = match read_json_body(request, 1024, "Send a single inbox request.").await {
+            Ok(body) => body,
+            Err(response) => return response,
+        };
+        let Ok(call) = serde_json::from_slice(&bytes) else {
+            return invalid_action();
+        };
+        let Ok(_permit) = self.actions.try_acquire() else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "busy", "Retry later.");
+        };
+        match super::inbox_reads::execute(
+            &self.registry,
+            Arc::clone(&self.credentials),
+            super::action_auth::Grant::full(origin),
+            key,
+            call,
+        )
+        .await
+        {
+            Ok(reads) => json_response(StatusCode::OK, json!(reads)),
+            Err(ProtoError::Unauthorized(_)) => forbidden(),
+            Err(ProtoError::WorkspaceNotFound(_)) => error(
+                StatusCode::NOT_FOUND,
+                "workspace_not_found",
+                "Workspace unavailable.",
+            ),
+            Err(ProtoError::InvalidRequest(_)) => invalid_action(),
+            Err(_) => error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "unavailable",
+                "Inbox receipts unavailable.",
+            ),
+        }
     }
 
     async fn post_action_v1<B>(

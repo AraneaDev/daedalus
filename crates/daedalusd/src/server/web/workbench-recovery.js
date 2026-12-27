@@ -42,9 +42,14 @@ function actions(...buttons) {
 function choice(view, label, action, fields, warning) {
   const control = button(label, () => {
     if (!current(view) || !content.contains(control)) return;
-    if (!warning) return update(view, action, fields);
-    const cancel = button("Cancel", () => {
+    view.cancelPrompt?.();
+    view.cancelPrompt = () => {
       prompt.replaceWith(control);
+      view.cancelPrompt = null;
+    };
+    const cancel = button("Cancel", () => {
+      if (!content.contains(cancel)) return;
+      view.cancelPrompt();
       control.focus();
     });
     const confirm = button("Confirm", () => {
@@ -80,9 +85,10 @@ function offer(view, entry, retains) {
   if (entry.available && view.supports.has("recovery.open")) {
     const history = retains ? "Previous output stays read-only." : "Opening erases saved history.";
     controls.push(choice(view, "Open fresh shell", "recovery.open", { pane_id, resume: false },
-      entry.history && "Open a fresh shell? " + history));
+      "Open a fresh shell in " + entry.cwd + "? Previous commands and agents stay stopped." +
+      (entry.history ? " " + history : "")));
     if (entry.resume) controls.push(choice(view, "Resume session", "recovery.open", { pane_id, resume: true },
-      "Resume " + entry.resume + " in " + entry.cwd + "?" + (entry.history ? " " + history : "")));
+      "Resume " + entry.resume + " in " + entry.cwd + "? Check the signed-in account." + (entry.history ? " " + history : "")));
   }
   if (view.supports.has("recovery.discard")) {
     controls.push(choice(view, "Discard", "recovery.discard", { pane_id }, "Discard this terminal and its saved history?"));
@@ -102,12 +108,14 @@ function groupControls(view, state) {
     const review = button("Review task · " + tab.name, () => {
       if (!current(view) || !content.contains(review)) return;
       const cancel = button("Cancel", () => {
+        if (!current(view) || !content.contains(cancel)) return;
         render(view, state);
         status.focus();
       });
       const confirm = button("Open task shells", () => {
         if (content.contains(confirm)) void update(view, "recovery.group", { selected });
       }, "recovery.group");
+      view.cancelPrompt = null;
       content.replaceChildren(cancel, element("h3", tab.name));
       for (const id of selected) {
         const entry = offers.get(id);
@@ -115,9 +123,9 @@ function groupControls(view, state) {
           entry.cwd, tasks.parked.includes(id) && "Stays parked", !entry.available && "Directory unavailable"];
         content.append(element("p", label.filter(Boolean).join(" · ")));
       }
-      content.append(element("p", state.reopened ?
-        "Fresh shells only. Previous output stays read-only. Failed entries stay available." :
-        "Fresh shells only. Opening a shell erases its saved history. Failed entries stay available."), confirm);
+      content.append(element("p", "Fresh shells only. No tasks or agents will start."), element("p", state.reopened ?
+        "Previous output stays read-only. Review each result before retrying." :
+        "Opening a shell erases its saved history. Review each result before retrying."), confirm);
       cancel.focus();
     });
     controls.push(review);
@@ -158,6 +166,7 @@ function render(view, state) {
 async function update(view, action, fields) {
   if (!current(view) || view.pending) return;
   view.pending = true;
+  view.cancelPrompt = null;
   content.replaceChildren();
   status.textContent = action ? "Updating recovery…" : "Loading recovery…";
   status.focus();

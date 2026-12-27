@@ -548,17 +548,20 @@ async fn recovery_reserves_before_spawn_and_rolls_back_a_failed_launch() {
     fs::remove_dir(&state).unwrap();
     fs::rename(&backup, &state).unwrap();
     let saved = fs::read(&state).unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o600)).unwrap();
-    let failure = open().await;
+    let failure = second
+        .resume_during_change(id, original.id, || {
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o600)).unwrap();
+        })
+        .await;
     assert!(
-        matches!(failure, Err(ProtoError::SpawnFailed(_))),
+        matches!(failure, Err(ProtoError::InvalidRequest(_))),
         "{failure:?}"
     );
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(fs::read(&state).unwrap(), saved);
     assert_eq!(second.terminal_tasks(id).await.unwrap(), tasks);
     assert_eq!(list(&second, id).await, before);
     assert_eq!(fs::read_to_string(root.join("starts")).unwrap(), "launch\n");
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let fresh = open().await.unwrap();
     assert_ne!(fresh.id, original.id);
     let updated = second.terminal_tasks(id).await.unwrap();
@@ -577,7 +580,11 @@ async fn recovery_reserves_before_spawn_and_rolls_back_a_failed_launch() {
         .find(|p| p.id == fresh.id)
         .unwrap();
     let session = replacement
-        .verified_session(id, &workspace.root_dir, &Default::default())
+        .verified_session(
+            id,
+            &workspace.root_dir,
+            &std::collections::HashMap::from([("PATH".into(), root.display().to_string())]),
+        )
         .unwrap();
     assert_eq!(Some(session.label()), before.entries[0].resume);
     assert!(open().await.is_err());
@@ -663,6 +670,30 @@ async fn phase_07_group_missing_directory() {
 }
 
 #[tokio::test]
+async fn recovery_group_confirmation_reports_only_the_stale_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let (registry, id, ids) = group_fixture(dir.path()).await;
+    let other = registry
+        .recovery_open(id, ids[0], false, 80, 24)
+        .await
+        .unwrap();
+    let results = group(&registry, id, ids.clone()).await;
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].pane_id, ids[0]);
+    assert!(results[0].error.is_some() && results[0].pane.is_none());
+    assert_eq!(results[1].pane_id, ids[1]);
+    assert!(results[1].error.is_none());
+    let opened = results[1].pane.as_ref().unwrap();
+    assert_eq!(
+        registry.terminal_tasks(id).await.unwrap().tabs[0].panes,
+        [other.id, opened.id]
+    );
+    assert!(list(&registry, id).await.entries.is_empty());
+    assert_eq!(registry.list_workspaces().await[0].panes.len(), 2);
+    registry.close_all().await;
+}
+
+#[tokio::test]
 async fn phase_07_group_concurrent_viewers() {
     let dir = tempfile::tempdir().unwrap();
     let (registry, id, ids) = group_fixture(dir.path()).await;
@@ -737,5 +768,102 @@ async fn resume_provider_identity_failed_direct_resume_only_offers_a_shell_after
             .await
             .is_err()
     );
+    second.close_all().await;
+}
+
+#[tokio::test]
+async fn resume_provider_identity_recheck_at_open() {
+    check_changed_provider(true).await;
+}
+
+#[tokio::test]
+async fn resume_provider_identity_rejects_replaced_executable() {
+    check_changed_provider(false).await;
+}
+
+async fn check_changed_provider(change_account: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let executable = root.join("codex");
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    for bin in [&executable, &other.join("codex")] {
+        fs::write(bin, "#!/bin/sh\nif [ -n \"$DAEDALUS_SESSION_TOKEN\" ]; then : > leaked; fi\necho launch >> starts\nexec /bin/cat\n").unwrap();
+        fs::set_permissions(bin, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let profile = root.join("profile");
+    fs::create_dir(&profile).unwrap();
+    let account = profile.join("auth.json");
+    fs::write(&account, "fixture").unwrap();
+    fs::write(
+        root.join(".daedalus.toml"),
+        format!("[env]\nPATH = {root:?}\nCODEX_HOME = {profile:?}\n"),
+    )
+    .unwrap();
+    let first = registry(root);
+    let id = first
+        .create_workspace("fixture".into(), root.into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    let spawn = |argv| {
+        first.spawn_pane(
+            id,
+            PaneRole::Agent,
+            Some(argv),
+            None,
+            80,
+            24,
+            Default::default(),
+        )
+    };
+    let original = spawn(vec![
+        executable.display().to_string(),
+        "resume".into(),
+        Uuid::new_v4().to_string(),
+    ])
+    .await
+    .unwrap();
+    let impostor = other.join("codex").display().to_string();
+    spawn(vec![impostor.clone()]).await.unwrap();
+    spawn(vec![impostor, "resume".into(), Uuid::new_v4().to_string()])
+        .await
+        .unwrap();
+    let starts = root.join("starts");
+    until(|| fs::read_to_string(&starts).is_ok_and(|s| s.lines().count() == 3)).await;
+    first.close_all().await;
+    let second = registry(root);
+    second.restore_persisted_workspaces().await.unwrap();
+    let saved = list(&second, id).await;
+    let offers = saved
+        .entries
+        .iter()
+        .filter(|e| e.resume.is_some())
+        .map(|e| e.pane_id)
+        .collect::<Vec<_>>();
+    assert!(offers.contains(&original.id));
+    let resume = || second.recovery_open(id, original.id, true, 80, 24);
+    if change_account {
+        fs::rename(&account, profile.join("old")).unwrap();
+        fs::write(&account, "changed").unwrap();
+    } else {
+        fs::rename(&executable, root.join("saved-program")).unwrap();
+        fs::copy(other.join("codex"), &executable).unwrap();
+    }
+    assert!(matches!(resume().await, Err(ProtoError::InvalidRequest(_))));
+    assert!(
+        list(&second, id)
+            .await
+            .entries
+            .iter()
+            .all(|e| e.resume.is_none())
+    );
+    assert_eq!(offers, [original.id]);
+    assert!(!root.join("leaked").exists());
+    assert_eq!(fs::read_to_string(starts).unwrap().lines().count(), 3);
+    second
+        .recovery_open(id, original.id, false, 80, 24)
+        .await
+        .unwrap();
     second.close_all().await;
 }

@@ -1,10 +1,36 @@
 use super::*;
 use daedalus_proto::actions_v2::RecoveryState;
 
+#[cfg(unix)]
 pub(super) async fn restart(daemon: TypedFixture) -> TypedFixture {
+    restart_with_state(daemon, false).await
+}
+
+pub(super) async fn restart_legacy(daemon: TypedFixture) -> TypedFixture {
+    restart_with_state(daemon, true).await
+}
+
+async fn restart_with_state(daemon: TypedFixture, legacy: bool) -> TypedFixture {
     drop(daemon.client);
     daemon.shutdown.send(()).unwrap();
     daemon.task.await.unwrap().unwrap();
+    if legacy {
+        let path = daemon.directory.path().join("state.json");
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for ws in state["workspaces"].as_array_mut().unwrap() {
+            if let Some(panes) = ws
+                .get_mut("recovery")
+                .and_then(|r| r.get_mut("panes"))
+                .and_then(|p| p.as_array_mut())
+            {
+                for pane in panes {
+                    pane.as_object_mut().unwrap().remove("auto_shell");
+                }
+            }
+        }
+        std::fs::write(path, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
     let mut next = TypedFixture::bind_at(daemon.directory, None, None, None).await;
     next.evidence_scenario = daemon.evidence_scenario;
     next
@@ -43,7 +69,7 @@ async fn typed_recovery_opens_only_the_chosen_shell_once() {
         daemon.rpc(Action::ClosePane { pane_id: closed }).await,
         Reply::Ok
     );
-    let mut daemon = restart(daemon).await;
+    let mut daemon = restart_legacy(daemon).await;
     assert!(daemon.state(workspace_id).await.panes.is_empty());
     let saved = recovery(&mut daemon, workspace_id).await;
     assert!(saved.history_enabled);
@@ -105,7 +131,7 @@ async fn typed_recovery_opens_only_the_chosen_shell_once() {
             .await,
         Reply::Ok
     );
-    let mut daemon = restart(daemon).await;
+    let mut daemon = restart_legacy(daemon).await;
     let remaining = recovery(&mut daemon, workspace_id).await;
     assert!(!remaining.history_enabled);
     assert_eq!(remaining.entries.len(), 1);
@@ -171,7 +197,7 @@ async fn typed_recovery_group_opens_only_selected_shells() {
     let agent = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
     let service = daemon.spawn(workspace_id, PaneRole::Service).await.id;
     let runner = daemon.spawn(workspace_id, PaneRole::Runner).await.id;
-    let mut daemon = restart(daemon).await;
+    let mut daemon = restart_legacy(daemon).await;
     let group = |selected| Action::RecoveryGroup {
         workspace_id,
         selected,
@@ -196,5 +222,355 @@ async fn typed_recovery_group_opens_only_selected_shells() {
     let remaining = recovery(&mut daemon, workspace_id).await;
     assert_eq!(remaining.entries.len(), 1);
     assert_eq!(remaining.entries[0].pane_id, runner);
+    daemon.finish().await;
+}
+
+#[cfg(target_os = "linux")]
+mod cold {
+    use super::*;
+    use daedalus_proto::actions_v2::TerminalTask;
+    use daedalus_proto::task_tree::from_flat;
+    use std::fs;
+
+    async fn killable_daemon(shell: &str) -> TypedFixture {
+        killable_daemon_at(TempDir::new().unwrap(), shell).await
+    }
+
+    async fn killable_daemon_at(directory: TempDir, shell: &str) -> TypedFixture {
+        let project = directory.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let socket = directory.path().join("control.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_daedalusd"))
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--runtime-dir")
+            .arg(directory.path().join("runtime"))
+            .arg("--events-socket")
+            .arg(directory.path().join("events.sock"))
+            .arg("--state-file")
+            .arg(directory.path().join("state.json"))
+            .env_remove("DAEDALUS_AUTH_TOKEN")
+            .env("HOME", directory.path())
+            .env("SHELL", shell)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let client = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(stream) = IpcStream::connect(&socket).await {
+                    break stream;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let (shutdown, done) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _ = done.await;
+            child.kill().await
+        });
+        TypedFixture {
+            directory,
+            project,
+            client,
+            shutdown,
+            task,
+            next_id: 0,
+            session: Uuid::new_v4(),
+            evidence_scenario: None,
+        }
+    }
+
+    async fn exercise(mut daemon: TypedFixture, force: bool) {
+        let workspace_id = daemon.workspace().await;
+        let a = daemon.project.join("a");
+        let b = daemon.project.join("b");
+        let marker = daemon.project.join("replayed");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        let first = daemon.spawn(workspace_id, PaneRole::Service).await.id;
+        let second = daemon.spawn(workspace_id, PaneRole::Runner).await.id;
+        let mut manual = vec![];
+        for role in [PaneRole::Agent, PaneRole::Runner] {
+            manual.push(
+                spawned(
+                    daemon
+                        .rpc(Action::SpawnPane {
+                            workspace_id,
+                            role,
+                            shell: None,
+                            cols: 80,
+                            rows: 24,
+                            env: Default::default(),
+                            command: Some(vec![
+                                "/bin/sh".into(),
+                                "-c".into(),
+                                "touch replayed; exec /bin/cat".into(),
+                            ]),
+                        })
+                        .await,
+                )
+                .id,
+            );
+        }
+        let read = Action::TerminalTaskTrees { workspace_id };
+        let ActionValue::TaskTrees(mut layout) = daemon.action(read.clone()).await.unwrap() else {
+            panic!()
+        };
+        for (name, panes, ratio) in [
+            ("Build", vec![first, manual[0]], 35),
+            ("Test", vec![manual[1], second], 60),
+        ] {
+            let tab = TerminalTask {
+                id: Uuid::new_v4(),
+                name: name.into(),
+                panes,
+                vertical: ratio == 60,
+                ratio,
+            };
+            layout
+                .trees
+                .insert(tab.id.to_string(), from_flat(&tab).unwrap());
+            layout.tasks.tabs.push(tab);
+        }
+        daemon
+            .action(Action::TerminalSaveTaskTrees {
+                workspace_id,
+                layout: layout.clone(),
+            })
+            .await
+            .unwrap();
+        for (pane_id, dir) in [(first, "a"), (second, "b")] {
+            daemon
+                .rpc(Action::TerminalBytes {
+                    pane_id,
+                    data: format!("touch replayed; cd {dir}\r").into_bytes(),
+                })
+                .await;
+        }
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let state = daemon.state(workspace_id).await;
+                let saved = fs::read_to_string(daemon.directory.path().join("state.json")).unwrap();
+                if state.panes[0].cwd.as_ref() == Some(&a)
+                    && state.panes[1].cwd.as_ref() == Some(&b)
+                    && (!force
+                        || (saved.contains(a.to_str().unwrap())
+                            && saved.contains(b.to_str().unwrap())))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .expect("shell directory change was not captured");
+        fs::remove_file(&marker).unwrap();
+        let mut daemon = restart(daemon).await;
+        let panes = daemon.state(workspace_id).await.panes;
+        assert_eq!(panes.len(), 2);
+        let shell_cwds = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let panes = daemon.state(workspace_id).await.panes;
+                if let Some(paths) = panes.into_iter().map(|p| p.cwd).collect::<Option<Vec<_>>>() {
+                    break paths;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(shell_cwds, [a, b]);
+        assert!(!marker.exists());
+        for path in &shell_cwds {
+            assert!(!path.join("replayed").exists());
+        }
+        assert_eq!(
+            recovery(&mut daemon, workspace_id)
+                .await
+                .entries
+                .iter()
+                .map(|e| e.pane_id)
+                .collect::<Vec<_>>(),
+            manual
+        );
+        let ActionValue::TaskTrees(restored) = daemon.action(read).await.unwrap() else {
+            panic!()
+        };
+        // Focus is viewer-local. Its tab ID and leaf position must still resolve.
+        for (index, old) in [first, second].into_iter().enumerate() {
+            assert_ne!(panes[index].id, old);
+            let tab = &mut layout.tasks.tabs[index];
+            tab.panes[index] = panes[index].id;
+            layout
+                .trees
+                .insert(tab.id.to_string(), from_flat(tab).unwrap());
+        }
+        assert_eq!(restored.tasks.tabs, layout.tasks.tabs);
+        assert_eq!(restored.trees, layout.trees);
+        daemon.finish().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_cold_start_shell_without_directory_integration() {
+        let mut daemon = killable_daemon("/bin/sh").await;
+        let workspace_id = daemon.workspace().await;
+        let folder = daemon.project.join("nested");
+        fs::create_dir(&folder).unwrap();
+        let pane_id = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
+        daemon
+            .rpc(Action::TerminalBytes {
+                pane_id,
+                data: b"cd nested\r".to_vec(),
+            })
+            .await;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let state = fs::read_to_string(daemon.directory.path().join("state.json")).unwrap();
+                if state.contains(folder.to_str().unwrap()) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the shell process directory was not saved");
+        let mut daemon = restart(daemon).await;
+        let panes = daemon.state(workspace_id).await.panes;
+        assert_eq!(panes.len(), 1);
+        daemon
+            .rpc(Action::TerminalBytes {
+                pane_id: panes[0].id,
+                data: b"touch resumed\r".to_vec(),
+            })
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !folder.join("resumed").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        daemon.finish().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_cold_start_relative_default_does_not_run_project_shell() {
+        let mut daemon = killable_daemon("/bin/bash").await;
+        let workspace_id = daemon.workspace().await;
+        let nested = daemon.project.join("nested");
+        fs::create_dir(&nested).unwrap();
+        std::os::unix::fs::symlink("/bin/bash", nested.join("bash")).unwrap();
+        let pane_id = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
+        daemon
+            .rpc(Action::TerminalBytes {
+                pane_id,
+                data: b"cd nested\r".to_vec(),
+            })
+            .await;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !fs::read_to_string(daemon.directory.path().join("state.json"))
+                .unwrap()
+                .contains(nested.to_str().unwrap())
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(daemon.client);
+        daemon.shutdown.send(()).unwrap();
+        daemon.task.await.unwrap().unwrap();
+        let mut daemon = killable_daemon_at(daemon.directory, "./bash").await;
+        assert!(daemon.state(workspace_id).await.panes.is_empty());
+        assert_eq!(
+            recovery(&mut daemon, workspace_id).await.entries[0].pane_id,
+            pane_id
+        );
+        daemon.finish().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_cold_start_deleted_directory_never_selects_sibling() {
+        let mut daemon = TypedFixture::start().await;
+        let workspace_id = daemon.workspace().await;
+        let old = daemon.project.join("work");
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(daemon.project.join("work (deleted)")).unwrap();
+        let pane_id = spawned(
+            daemon
+                .rpc(Action::TerminalNewShell {
+                    workspace_id,
+                    sibling: None,
+                    cwd: Some(old.display().to_string()),
+                    cols: 80,
+                    rows: 24,
+                })
+                .await,
+        )
+        .id;
+        fs::remove_dir(&old).unwrap();
+        let mut daemon = restart(daemon).await;
+        assert!(daemon.state(workspace_id).await.panes.is_empty());
+        let saved = recovery(&mut daemon, workspace_id).await;
+        assert_eq!(saved.entries[0].pane_id, pane_id);
+        assert_eq!(saved.entries[0].cwd, old.display().to_string());
+        assert!(!saved.entries[0].available);
+        daemon.finish().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_cold_start_shutdown() {
+        exercise(TypedFixture::start().await, false).await;
+    }
+
+    #[tokio::test]
+    async fn recovery_cold_start_killed_after_directory_save() {
+        exercise(killable_daemon("/bin/bash").await, true).await;
+    }
+}
+
+#[tokio::test]
+async fn recovery_cold_start_missing_directory_keeps_manual_choice() {
+    let mut daemon = TypedFixture::start().await;
+    let workspace_id = daemon.workspace().await;
+    let missing = daemon.project.join("gone");
+    std::fs::create_dir(&missing).unwrap();
+    let old = spawned(
+        daemon
+            .rpc(Action::TerminalNewShell {
+                workspace_id,
+                sibling: None,
+                cwd: Some(missing.display().to_string()),
+                cols: 80,
+                rows: 24,
+            })
+            .await,
+    )
+    .id;
+    let closed = daemon.spawn(workspace_id, PaneRole::Service).await.id;
+    daemon.rpc(Action::ClosePane { pane_id: closed }).await;
+    drop(daemon.client);
+    daemon.shutdown.send(()).unwrap();
+    daemon.task.await.unwrap().unwrap();
+    std::fs::remove_dir(&missing).unwrap();
+    let mut daemon = TypedFixture::bind_at(daemon.directory, None, None, None).await;
+    assert!(daemon.state(workspace_id).await.panes.is_empty());
+    let saved = recovery(&mut daemon, workspace_id).await;
+    assert_eq!(saved.entries.len(), 1);
+    assert_eq!(saved.entries[0].pane_id, old);
+    assert!(!saved.entries[0].available);
+    std::fs::create_dir(&missing).unwrap();
+    daemon
+        .rpc(Action::RecoveryOpen {
+            workspace_id,
+            pane_id: old,
+            resume: false,
+            cols: 80,
+            rows: 24,
+        })
+        .await;
+    assert_eq!(daemon.state(workspace_id).await.panes.len(), 1);
     daemon.finish().await;
 }
