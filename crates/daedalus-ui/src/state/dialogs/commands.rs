@@ -69,6 +69,11 @@ pub enum FileChoice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionAction {
+    Plugin {
+        target: Option<(crate::plugins::PluginKey, u64)>,
+        choice: crate::state::PluginChoice,
+        label: String,
+    },
     Machine {
         choice: super::MachineChoice,
         label: String,
@@ -186,6 +191,7 @@ impl SessionAction {
             | Self::Files { label, .. }
             | Self::ImageReview { label, .. }
             | Self::Task { label, .. }
+            | Self::Plugin { label, .. }
             | Self::Automation { label, .. }
             | Self::Recovery { label, .. } => label.clone(),
             Self::WorkspaceActivity { row, .. } => row.label(),
@@ -293,6 +299,7 @@ pub enum GlobalCommand {
     SidebarPanel(crate::sidebar_panel::SidebarPanel),
     ToggleTerminalLayout,
     Machines,
+    LocalPlugins,
     ReloadPersonalization,
     TestDesktopNotification,
     ClientUpdate(crate::input::UpdateCommand),
@@ -342,6 +349,7 @@ impl GlobalCommand {
             Self::Machines => "Machines",
             Self::ClientUpdate(command) => command.label(),
             Self::TestDesktopNotification => "Test desktop notification",
+            Self::LocalPlugins => "Local plugins",
             Self::ReloadPersonalization => "Reload personalization from config.toml",
             Self::SwitchTheme(theme) => theme.standard_toggle_label(),
             Self::ResizeTerminalSplits => "Resize terminal splits",
@@ -369,6 +377,7 @@ impl GlobalCommand {
             Self::Machines
             | Self::ClientUpdate(_)
             | Self::TestDesktopNotification
+            | Self::LocalPlugins
             | Self::ReloadPersonalization
             | Self::ToggleWorkspaceSidebar
             | Self::SwitchTheme(_) => CommandGroup::App,
@@ -473,6 +482,7 @@ impl GlobalCommand {
             Self::Machines => UiAction::OpenMachines,
             Self::ClientUpdate(command) => UiAction::ClientUpdate(command),
             Self::TestDesktopNotification => UiAction::TestDesktopNotification,
+            Self::LocalPlugins => UiAction::LocalPlugins,
             Self::ReloadPersonalization => UiAction::ReloadPersonalization,
             Self::SwitchTheme(_) => UiAction::ToggleStandardTheme,
             Self::ResizeTerminalSplits => UiAction::FocusFirstDivider,

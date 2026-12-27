@@ -91,4 +91,23 @@ try {
 if ($CiNative -and $env:GITHUB_ACTIONS -eq 'true') {
     Remove-Item Function:Start-Process
     & $installer -Quiet
+    $daemon = Join-Path $env:ProgramFiles 'Daedalus\daedalusd.exe'
+    $expected = (Get-FileHash 'target/release/daedalusd.exe').Hash
+    if ((Get-FileHash $daemon).Hash -ne $expected) { throw 'Wrong installed daemon' }
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Repair test requires a hosted runner' }
+    Move-Item -LiteralPath $daemon -Destination (Join-Path $env:RUNNER_TEMP 'daemon.before-repair')
+    if (Test-Path -LiteralPath $daemon) { throw 'Expected a missing daemon before repair' }
+    $msi = (Resolve-Path "dist/daedalus-$env:VERSION-x64.msi").Path
+    # The installer removed its temporary download. Re-cache from the original build artifact.
+    $log = Join-Path $env:RUNNER_TEMP 'daedalus-msi-repair.log'
+    $arguments = "/i `"$msi`" REINSTALL=ALL REINSTALLMODE=vomus /qn /norestart /L*v `"$log`""
+    $repair = Start-Process msiexec -ArgumentList $arguments -Wait -PassThru
+    if ($repair.ExitCode -ne 0) {
+        if (Test-Path -LiteralPath $log) {
+            Select-String -Path $log -Pattern 'Return value 3' -Context 12,0 | Select-Object -First 3
+            Get-Content -LiteralPath $log -Tail 30
+        }
+        throw "MSI repair failed with $($repair.ExitCode)"
+    }
+    if ((Get-FileHash $daemon).Hash -ne $expected) { throw 'Wrong repaired daemon' }
 }

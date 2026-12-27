@@ -10,6 +10,8 @@
   work with branches and review Git changes
 - [Widgets and sharing](guide/widgets.md): choose what the side panels show, make your own widgets
   and share a workspace
+- [Local plugins](guide/plugins.md) covers loading a WebAssembly module on the desktop and
+  granting or revoking access to a panel, an action and a shortcut
 - [Agent coordination](guide/agent-coordination.md): start a team, follow it on the Agent Board and
   answer its requests
 - [Agent manual](guide/agent-manual.md): for agents, how to take an issue through review with the

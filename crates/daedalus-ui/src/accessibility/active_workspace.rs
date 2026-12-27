@@ -31,6 +31,7 @@ pub(super) fn append_active_workspace(
             _ => {}
         }
     }
+    description.extend(state.plugin_panels.iter().cloned());
     description.extend(state.recap_rows(ws).into_iter().map(|row| row.label));
     workspace.set_description(description.join(". "));
     let toolbar = layout.and_then(|layout| layout.workspace_toolbar(scale));

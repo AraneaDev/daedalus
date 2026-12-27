@@ -1,5 +1,8 @@
 # Widgets and sharing
 
+For a session-only desktop extension with its own panel, action and keyboard shortcut,
+see [Local plugins](./plugins.md). Loading one leaves your workspace widgets in place.
+
 ## Pane summaries
 
 The focused Agent view shows service and runner summaries below the terminal. By default,

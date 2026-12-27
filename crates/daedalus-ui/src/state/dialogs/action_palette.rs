@@ -123,6 +123,13 @@ impl ActionPaletteState {
         )
     }
 
+    pub fn is_plugins(&self) -> bool {
+        matches!(
+            self.session_actions.as_deref(),
+            Some([SessionAction::Plugin { .. }, ..])
+        )
+    }
+
     pub fn is_automation(&self) -> bool {
         matches!(
             self.session_actions.as_deref(),

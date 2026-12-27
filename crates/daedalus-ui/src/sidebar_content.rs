@@ -242,6 +242,7 @@ impl SidebarContent {
                     }),
             );
         }
+        rows.extend(state.plugin_panels.iter().cloned().map(SidebarRow::Heading));
         if let Some(workspace) = state.active_workspace() {
             rows.push(SidebarRow::RailActions);
             let groups = state.agent_rail();

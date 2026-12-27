@@ -60,6 +60,7 @@ fn session_action_icon(action: &SessionAction) -> WorkbenchIcon {
             | WorkspaceLaunchAction::Activity => WorkbenchIcon::Activity,
             WorkspaceLaunchAction::Close => WorkbenchIcon::Close,
         },
+        SessionAction::Plugin { .. } => WorkbenchIcon::Settings,
         SessionAction::Automation { .. } => WorkbenchIcon::Branch,
         SessionAction::Recovery { .. } => WorkbenchIcon::History,
         SessionAction::Files { .. } => WorkbenchIcon::Folder,
@@ -87,6 +88,7 @@ fn global_command_icon(command: GlobalCommand) -> Option<WorkbenchIcon> {
         GlobalCommand::WorkspaceActivity => Some(WorkbenchIcon::Activity),
         GlobalCommand::ClientUpdate(_) => Some(WorkbenchIcon::Refresh),
         GlobalCommand::TestDesktopNotification
+        | GlobalCommand::LocalPlugins
         | GlobalCommand::ReloadPersonalization
         | GlobalCommand::WorkspaceSettings => Some(WorkbenchIcon::Settings),
         GlobalCommand::Machines
@@ -129,6 +131,8 @@ fn picker_kind(state: &AppState, global: bool, palette: bool) -> PickerKind {
         PickerKind::PasteImage
     } else if state.action_palette.is_replace_agent_picker() {
         PickerKind::ReplacePreset
+    } else if state.action_palette.is_plugins() {
+        PickerKind::Plugins
     } else if state.action_palette.is_automation() {
         PickerKind::Automation
     } else if state.action_palette.is_recovery() {

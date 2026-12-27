@@ -163,6 +163,12 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
             (ACTIONS, machine.title, machine.hint.into())
         } else if let Some(task) = &state.action_palette.task_picker {
             (ACTIONS, task.labels().0, task.labels().1.into())
+        } else if state.action_palette.is_plugins() {
+            (
+                ACTIONS,
+                "Local plugins",
+                "Use Up and Down to choose, Enter to select or Escape to close.".into(),
+            )
         } else if state.action_palette.is_automation() {
             (
                 ACTIONS,

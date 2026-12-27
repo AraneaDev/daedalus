@@ -17,6 +17,7 @@ mod launchers;
 mod machine_picker;
 mod stop_workspace;
 
+mod plugins;
 mod pointer_input;
 mod project_setup;
 
