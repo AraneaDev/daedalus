@@ -761,7 +761,7 @@ impl Registry {
         }
         let mut spawned = self
             .supervisor
-            .spawn_pty(
+            .spawn_pty_with_writer(
                 workspace_id,
                 pane_id,
                 role,
@@ -770,6 +770,7 @@ impl Registry {
                 rows,
                 &spec,
                 &merged_env,
+                job.is_some(),
             )
             .map_err(ProtoError::SpawnFailed)?;
         #[cfg(unix)]

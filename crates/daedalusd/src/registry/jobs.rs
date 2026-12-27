@@ -362,6 +362,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn job_writer_close_preserves_exact_bytes_with_open_slave() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let (dir, r, w) = setup().await;
+        let key = start(&r, w, "tty > slave; printf running; while [ ! -e unblock ]; do sleep .1; done; printf persisted").await;
+        timeout(Duration::from_secs(5), async {
+            while r.jobs.read(key, OWNER, 0).unwrap().bytes != b"running" {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let path = std::fs::read_to_string(dir.path().join("slave")).unwrap();
+        let _slave = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOCTTY)
+            .open(path.trim())
+            .unwrap();
+        std::fs::write(dir.path().join("unblock"), "").unwrap();
+        let page = completed(&r, key).await;
+        assert_eq!(page.exit, Some(Some(0)));
+        assert_eq!(page.bytes, b"runningpersisted");
+    }
+
+    #[tokio::test]
+    async fn job_writer_close_does_not_submit_input_on_interrupt() {
+        let (_dir, r, w) = setup().await;
+        let key = start(
+            &r,
+            w,
+            "trap 'printf stopped; exit 23' TERM; printf ready; read line; printf injected",
+        )
+        .await;
+        timeout(Duration::from_secs(5), async {
+            while r.jobs.read(key, OWNER, 0).unwrap().bytes != b"ready" {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        r.jobs.interrupt(key, OWNER).await.unwrap();
+        let page = completed(&r, key).await;
+        assert_eq!(page.bytes, b"readystopped");
+        assert_eq!(page.exit, Some(Some(23)));
+    }
+
+    #[tokio::test]
+    async fn job_writer_close_preserves_quick_commands_and_real_newlines() {
+        let (_dir, r, w) = setup().await;
+        for _ in 0..8 {
+            let key = start(&r, w, "printf running; printf persisted").await;
+            assert_eq!(completed(&r, key).await.bytes, b"runningpersisted");
+        }
+        let key = start(&r, w, r"stty onlcr opost; printf 'done\n'").await;
+        assert_eq!(completed(&r, key).await.bytes, b"done\r\n");
+    }
+
+    #[tokio::test]
     async fn job_limits() {
         let (_dir, r, w) = setup().await;
         let key = start(&r, w, "exec sleep 30").await;

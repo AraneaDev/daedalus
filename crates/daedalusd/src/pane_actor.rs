@@ -289,15 +289,8 @@ pub(crate) fn prepare_job_reader(
     pty: &mut SpawnedPty,
     job: &crate::registry::jobs::JobOutput,
 ) -> std::io::Result<()> {
-    use std::os::fd::BorrowedFd;
-    let fd = pty
-        .master
-        .as_raw_fd()
-        .ok_or_else(|| std::io::Error::other("Missing PTY descriptor"))?;
-    // SAFETY: the master stays borrowed until its descriptor is duplicated.
-    let fd = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
     pty.reader = Box::new(JobReader {
-        file: fd.into(),
+        file: crate::supervisor::clone_master(pty.master.as_ref())?,
         job: Arc::downgrade(job),
         drain_deadline: None,
     });
