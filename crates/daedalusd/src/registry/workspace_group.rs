@@ -296,6 +296,12 @@ impl Registry {
         let unverified = self
             .commit_workspace_change(WorkspaceChange::CloseGroup {
                 primary: preview.primary,
+                // Carry private handles into the commit worker while all member
+                // lifecycle locks are held. A rejected snapshot leaves them running.
+                jobs: members
+                    .iter()
+                    .flat_map(|member| self.jobs.running(member.id))
+                    .collect(),
                 ids: members.iter().map(|member| member.id).collect(),
             })
             .await?;

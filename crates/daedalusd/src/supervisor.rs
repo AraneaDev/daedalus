@@ -374,11 +374,30 @@ impl ProcessHandle {
         self.pid
     }
 
-    pub fn try_wait_exit(&mut self) -> Option<i32> {
-        match self.child.try_wait() {
-            Ok(Some(status)) => Some(status.exit_code() as i32),
-            _ => None,
+    fn try_status(&mut self) -> Option<portable_pty::ExitStatus> {
+        #[cfg(windows)]
+        if let Some(handle) = self.child.as_raw_handle() {
+            use windows_sys::Win32::{
+                Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+            };
+            // GetExitCodeProcess also returns STILL_ACTIVE for a real exit 259.
+            // SAFETY: the child owns the process handle throughout this nonblocking poll.
+            if unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0 {
+                return self.child.wait().ok();
+            }
+            return None;
         }
+        self.child.try_wait().ok().flatten()
+    }
+
+    /// Preserve termination by signal separately from a numeric exit code.
+    pub(crate) fn job_exit(&mut self) -> Option<Option<i32>> {
+        self.try_status()
+            .map(|status| status.signal().is_none().then(|| status.exit_code() as i32))
+    }
+
+    pub fn try_wait_exit(&mut self) -> Option<i32> {
+        self.try_status().map(|status| status.exit_code() as i32)
     }
 
     #[cfg(test)]

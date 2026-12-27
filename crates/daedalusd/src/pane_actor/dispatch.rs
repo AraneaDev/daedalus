@@ -159,6 +159,7 @@ pub(super) struct Observations {
     pub detector_seen: bool,
     pub consumed: bool,
     revision: u64,
+    job_working: bool,
 }
 
 pub(super) struct Turn {
@@ -174,13 +175,14 @@ impl Observations {
         self.sequence.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub fn program(&mut self, status: daedalus_proto::ProgramStatus, overridden: bool) {
+    pub fn program(&mut self, status: daedalus_proto::ProgramStatus, overridden: bool) -> bool {
         if status.revision <= self.revision {
-            return;
+            return false;
         }
         self.revision = status.revision;
         if overridden {
-            return;
+            self.job_working = false;
+            return false;
         }
         self.consumed = false;
         if let Some(turn) = &mut self.turn {
@@ -190,6 +192,10 @@ impl Observations {
             turn.program = true;
             turn.note(status.state);
         }
+        let complete =
+            self.job_working && matches!(status.state, ProgramState::Idle | ProgramState::Done);
+        self.job_working = status.state == ProgramState::Working;
+        complete
     }
 
     pub fn agent(&mut self, state: AgentState) {

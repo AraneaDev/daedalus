@@ -408,6 +408,47 @@ async fn dispatch_connection_message(
                 && state.grant.origin
                     == daedalus_proto::actions::ActionOrigin::HumanAuthenticated));
     match payload {
+        ClientMessage::Job(request) => {
+            use daedalus_proto::{JobRequest, actions_v2::ActionKind};
+            let registry = &state.registry;
+            if registry
+                .managed_runner
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Err(ProtoError::Unauthorized(
+                    "Jobs are unavailable in managed sessions.".into(),
+                ));
+            }
+            let owner = state.credentials.job_owner(state.grant, native)?;
+            match request {
+                JobRequest::Run { workspace, argv } => {
+                    let key = registry
+                        .run_job(workspace, argv, || {
+                            state.credentials.job_owner(state.grant, native)
+                        })
+                        .await?;
+                    registry
+                        .record_action(Some(workspace), ActionKind::SpawnPane, state.grant.origin)
+                        .await;
+                    Ok(ResponsePayload::JobStarted(key))
+                }
+                JobRequest::Read { key, after } => registry
+                    .jobs
+                    .read(key, owner, after)
+                    .map(ResponsePayload::JobPage),
+                JobRequest::Interrupt(key) => {
+                    let workspace = registry.jobs.interrupt(key, owner).await?;
+                    registry
+                        .record_action(Some(workspace), ActionKind::ClosePane, state.grant.origin)
+                        .await;
+                    Ok(ResponsePayload::Ok)
+                }
+                JobRequest::Remove(key) => {
+                    registry.jobs.remove(key, owner)?;
+                    Ok(ResponsePayload::Ok)
+                }
+            }
+        }
         ClientMessage::InboxRead {
             credential,
             request,
@@ -467,7 +508,7 @@ async fn dispatch_connection_message(
             .map_err(ProtoError::InvalidRequest)?;
             Ok(ResponsePayload::DetectorReport(report))
         }
-        ClientMessage::Ping if local_worktrees || targets => {
+        ClientMessage::Ping => {
             let mut reply = dispatch_request(
                 &state.registry,
                 &state.filter,
@@ -476,6 +517,11 @@ async fn dispatch_connection_message(
             )
             .await?;
             if let ResponsePayload::Pong(info) = &mut reply {
+                info.jobs_supported = !state
+                    .registry
+                    .managed_runner
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    && state.credentials.job_owner(state.grant, native).is_ok();
                 info.worktree_preview_supported = local_worktrees;
                 info.worktree_target_supported = targets;
                 info.close_group_supported = targets;
@@ -649,6 +695,88 @@ pub(super) mod tests {
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::WorkspaceId;
     use daedalus_proto::agent_bus::Request as Bus;
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn job_rpc_requires_the_same_terminal_grant() {
+        use daedalus_proto::JobRequest;
+        let mut credentials = Credentials::shared(Some("shared".into()));
+        credentials
+            .configure_roles(Some("human".into()), None)
+            .unwrap();
+        let (_dir, mut state, workspace, _) = inbox_viewer(Arc::new(credentials), "shared").await;
+        state.local_socket = false;
+        let run = || {
+            ClientMessage::Job(JobRequest::Run {
+                workspace,
+                argv: vec!["/bin/true".into()],
+            })
+        };
+        let ResponsePayload::Pong(info) =
+            dispatch_connection_message(&mut state, ClientMessage::Ping)
+                .await
+                .unwrap()
+        else {
+            panic!()
+        };
+        assert!(info.jobs_supported);
+        let ResponsePayload::JobStarted(key) = dispatch_connection_message(&mut state, run())
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(Some(key.instance), info.daemon_epoch);
+        let read = || ClientMessage::Job(JobRequest::Read { key, after: 0 });
+        state.grant = state.credentials.grant_ipc("human").unwrap();
+        for request in [
+            read(),
+            ClientMessage::Job(JobRequest::Interrupt(key)),
+            ClientMessage::Job(JobRequest::Remove(key)),
+        ] {
+            assert!(
+                dispatch_connection_message(&mut state, request)
+                    .await
+                    .is_err()
+            );
+        }
+        let scoped = AgentKey::from_daemon_token(Some("shared"))
+            .unwrap()
+            .token(workspace);
+        state.grant = state.credentials.grant_ipc(&scoped).unwrap();
+        assert!(
+            dispatch_connection_message(&mut state, run())
+                .await
+                .is_err()
+        );
+        state.grant = state.credentials.grant_ipc("shared").unwrap();
+        assert!(
+            dispatch_connection_message(&mut state, read())
+                .await
+                .is_ok()
+        );
+        state
+            .registry
+            .managed_runner
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(
+            dispatch_connection_message(&mut state, run())
+                .await
+                .is_err()
+        );
+        state
+            .registry
+            .managed_runner
+            .store(false, std::sync::atomic::Ordering::Release);
+        state.credentials = Arc::new(Credentials::default());
+        assert!(
+            dispatch_connection_message(&mut state, run())
+                .await
+                .is_err()
+        );
+        state.local_socket = true;
+        assert!(dispatch_connection_message(&mut state, run()).await.is_ok());
+        state.registry.close_all().await;
+    }
 
     #[cfg(unix)]
     async fn inbox_viewer(

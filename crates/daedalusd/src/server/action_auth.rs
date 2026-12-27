@@ -131,6 +131,42 @@ impl Credentials {
         Ok(())
     }
 
+    pub(super) fn job_owner(
+        &self,
+        grant: Grant,
+        native: bool,
+    ) -> Result<crate::registry::jobs::JobOwner, ProtoError> {
+        use crate::registry::jobs::JobOwner;
+        self.revalidate(grant)?;
+        if grant.workspace.is_none() {
+            if let Some(digest) = grant.owner_digest {
+                return Ok(JobOwner::Token(digest));
+            }
+            // These are the same unscoped credentials that can spawn a terminal.
+            let credential = match grant.origin {
+                ActionOrigin::DaemonRpc if self.shared.is_none() && native => {
+                    return Ok(JobOwner::Local);
+                }
+                ActionOrigin::DaemonRpc => self.shared.as_ref(),
+                ActionOrigin::HumanAuthenticated => self.human.as_ref(),
+                ActionOrigin::AutomationAuthenticated => self.automation.as_ref(),
+                _ => None,
+            };
+            if let Some(token) = credential
+                && self.named.as_ref().is_none_or(|server| {
+                    server
+                        .token()
+                        .is_ok_and(|current| constant_time_eq(current.as_bytes(), token.as_bytes()))
+                })
+            {
+                return Ok(JobOwner::Token(Sha256::digest(token.as_bytes()).into()));
+            }
+        }
+        Err(ProtoError::Unauthorized(
+            "Jobs require a trusted terminal connection.".into(),
+        ))
+    }
+
     pub(super) fn configure_roles(
         &mut self,
         human: Option<String>,

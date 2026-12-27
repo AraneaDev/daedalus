@@ -111,6 +111,7 @@ fn template_ready_once_replays_mismatches_and_keeps_real_prompts_after_echo() {
 pub(super) struct PaneOutput {
     pub(super) paste_echo: Option<PasteEcho>,
     pub(super) starting_alias: bool,
+    pub(super) job: Option<crate::registry::jobs::JobOutput>,
     pub(super) observations: super::dispatch::Observations,
     pub(super) exit: Arc<std::sync::OnceLock<Option<i32>>>,
     last_frame: Option<GridDelta>,
@@ -164,6 +165,7 @@ fn metadata_only_delta(pane_id: PaneId, seq: u64, snapshot: GridSnapshot) -> Gri
 }
 
 impl PaneOutput {
+    #[cfg(test)]
     pub(super) fn new(
         workspace_id: WorkspaceId,
         pane_id: PaneId,
@@ -173,14 +175,38 @@ impl PaneOutput {
         events: EventPublisher,
         journal: crate::journal::Journal,
     ) -> Self {
+        Self::with_job(
+            workspace_id,
+            pane_id,
+            role,
+            cols,
+            rows,
+            events,
+            journal,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn with_job(
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        role: PaneRole,
+        cols: u16,
+        rows: u16,
+        events: EventPublisher,
+        journal: crate::journal::Journal,
+        job: Option<crate::registry::jobs::JobOutput>,
+    ) -> Self {
         let engine = create_vt_engine(VtConfig {
             cols,
             rows,
-            scrollback_limit: 10_000,
+            scrollback_limit: if job.is_some() { 0 } else { 10_000 },
         });
         Self {
             starting_alias: false,
             paste_echo: None,
+            job,
             observations: Default::default(),
             owner: super::PaneOwner::new(workspace_id, journal),
             pane_id,
@@ -325,6 +351,9 @@ impl PaneOutput {
         wall_ms: u64,
     ) {
         if !bytes.is_empty() {
+            if let Some(job) = &self.job {
+                job.lock().unwrap().append(bytes);
+            }
             self.note_output(now, wall_ms);
         }
         self.observations.advance();
@@ -334,9 +363,13 @@ impl PaneOutput {
             .as_ref()
             .is_some_and(AgentStateDetector::overridden);
         for status in outcome.program_changes {
-            self.observations.program(status, overridden);
+            if self.observations.program(status, overridden)
+                && let Some(job) = &self.job
+            {
+                job.lock().unwrap().complete_turn();
+            }
         }
-        if !bytes.is_empty() {
+        if self.job.is_none() && !bytes.is_empty() {
             self.last_line_stale = true;
             self.capture_last_line(now);
         }
@@ -350,6 +383,9 @@ impl PaneOutput {
             }) {
                 tracing::warn!(pane_id = %self.pane_id, %error, "could not queue terminal reply");
             }
+        }
+        if self.job.is_some() {
+            return;
         }
         self.dirty = true;
         self.received_output |= !bytes.is_empty();
@@ -599,6 +635,10 @@ impl PaneOutput {
 
     pub(super) fn finish(&mut self, exit_code: Option<i32>) {
         // Publish before any exit events. Detach can beat the event receiver.
+        if let Some(job) = &self.job {
+            job.lock().unwrap().finish(exit_code);
+            return;
+        }
         let _ = self.exit.set(exit_code);
         self.tracker.mark_exited(exit_code);
         self.set_pinned(false);

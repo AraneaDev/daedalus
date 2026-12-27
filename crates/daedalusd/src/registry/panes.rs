@@ -167,6 +167,14 @@ fn automatic_shell_path(program: &str) -> Option<PathBuf> {
     None
 }
 
+pub(super) struct PreparedPty {
+    pub(super) handle: PaneHandle,
+    launch: PaneLaunch,
+    cwd: PathBuf,
+    tracking: SessionTracking,
+    auto_shell: bool,
+}
+
 type SessionTracking = (
     Option<Session>,
     Option<Binding>,
@@ -657,7 +665,11 @@ impl Registry {
         Box::pin(self.install_pty(launch)).await
     }
 
-    async fn install_pty(&self, mut launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
+    pub(super) async fn prepare_pty(
+        &self,
+        mut launch: PaneLaunch,
+        job: Option<super::jobs::JobOutput>,
+    ) -> Result<PreparedPty, ProtoError> {
         let PaneLaunch {
             workspace_id,
             pane_id,
@@ -697,18 +709,18 @@ impl Registry {
 
         // Provider discovery may read local session headers. Keep that I/O
         // off the async runtime and out of the workspace map lock.
-        let (launch, merged_env, tracking) = if role == PaneRole::Agent && launch.command.is_some()
-        {
-            let root_dir = root_dir.clone();
-            tokio::task::spawn_blocking(move || {
-                let tracking = launch.prepare_session_tracking(&root_dir, &mut merged_env)?;
-                Ok::<_, ProtoError>((launch, merged_env, tracking))
-            })
-            .await
-            .map_err(|_| ProtoError::SpawnFailed("Session verification failed.".into()))??
-        } else {
-            (launch, merged_env, (None, None, None))
-        };
+        let (mut launch, merged_env, tracking) =
+            if role == PaneRole::Agent && launch.command.is_some() {
+                let root_dir = root_dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    let tracking = launch.prepare_session_tracking(&root_dir, &mut merged_env)?;
+                    Ok::<_, ProtoError>((launch, merged_env, tracking))
+                })
+                .await
+                .map_err(|_| ProtoError::SpawnFailed("Session verification failed.".into()))??
+            } else {
+                (launch, merged_env, (None, None, None))
+            };
         let selected = launch
             .cwd
             .as_deref()
@@ -760,6 +772,15 @@ impl Registry {
                 &merged_env,
             )
             .map_err(ProtoError::SpawnFailed)?;
+        #[cfg(unix)]
+        if let Some(output) = &job
+            && let Err(error) = crate::pane_actor::prepare_job_reader(&mut spawned, output)
+        {
+            spawned.handle.teardown();
+            return Err(ProtoError::SpawnFailed(format!(
+                "Cannot prepare job reader: {error}"
+            )));
+        }
         if let Some(directory) = selected
             && !directory.still_current(cwd)
         {
@@ -775,17 +796,17 @@ impl Registry {
         }
 
         let movable_shell = launch.is_movable_shell(spawned.launch_preset.as_deref());
-        let PaneLaunch {
-            command,
-            assignment,
-            recovery,
-            labels,
-            replaces: old_pane_id,
-            kind,
-            cwd,
-            ..
-        } = launch;
-        let cwd = cwd.unwrap_or(root_dir);
+        let cwd = launch.cwd.take().unwrap_or(root_dir);
+        let command = launch.command.take();
+        // Private jobs have no subscribers, history or workspace automation.
+        let (events, journal) = if job.is_some() {
+            (
+                crate::event_broadcast::EventPublisher::new(tokio::sync::broadcast::channel(1).0),
+                Default::default(),
+            )
+        } else {
+            (self.event_tx.clone(), journal)
+        };
         let command_launch = command
             .filter(|_| matches!(role, PaneRole::Runner | PaneRole::Agent))
             .map(|argv| (argv, cwd.clone()));
@@ -796,14 +817,42 @@ impl Registry {
             cols,
             rows,
             spawned,
-            self.event_tx.clone(),
+            events,
             journal,
             command_launch,
             (role == PaneRole::Runner).then(|| self.runner_completions.clone()),
+            job,
         )
-        .with_assignment(assignment);
+        .with_assignment(launch.assignment.take());
         handle.movable_shell = movable_shell;
 
+        Ok(PreparedPty {
+            launch,
+            handle,
+            cwd,
+            tracking,
+            auto_shell,
+        })
+    }
+
+    async fn install_pty(&self, launch: PaneLaunch) -> Result<PaneSummary, ProtoError> {
+        let PreparedPty {
+            handle,
+            launch,
+            cwd,
+            tracking,
+            auto_shell,
+        } = self.prepare_pty(launch, None).await?;
+        let PaneLaunch {
+            workspace_id,
+            pane_id,
+            role,
+            recovery,
+            labels,
+            replaces: old_pane_id,
+            kind,
+            ..
+        } = launch;
         let handle = if let Some(saved) = &recovery {
             handle.recovered(saved.assignment_id.clone(), saved.name.clone())
         } else {
