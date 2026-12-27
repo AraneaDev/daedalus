@@ -446,7 +446,7 @@ mod tests {
     async fn program(script: &str) -> PaneHandle {
         let workspace = WorkspaceId::new();
         let id = PaneId::new();
-        let spawned = Supervisor::with_mode(IsolationMode::PgidFallback)
+        let mut spawned = Supervisor::with_mode(IsolationMode::PgidFallback)
             .spawn_pty(
                 workspace,
                 id,
@@ -457,12 +457,17 @@ mod tests {
                 &ShellLaunchSpec {
                     direct: true,
                     program: "/bin/sh".into(),
-                    args: vec!["-c".into(), script.into()],
+                    args: vec!["-c".into(), format!("printf R; {script}")],
                     extra_env: HashMap::new(),
                 },
                 &HashMap::new(),
             )
             .unwrap();
+        // Bind the actor to the interpreter running the fixture, after any
+        // shell launcher has finished exec. Keep all status markers on the PTY.
+        let mut ready = [0];
+        spawned.reader.read_exact(&mut ready).unwrap();
+        assert_eq!(ready, *b"R");
         let pane = PaneHandle::spawn(
             workspace,
             id,
