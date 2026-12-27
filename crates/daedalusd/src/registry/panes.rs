@@ -134,6 +134,39 @@ impl PaneLaunch {
     }
 }
 
+/// Automatic recovery must never resolve an executable against a saved cwd.
+/// Windows shell discovery can return a bare name from the daemon's PATH.
+fn automatic_shell_path(program: &str) -> Option<PathBuf> {
+    let path = Path::new(program);
+    let name = path.file_name()?.to_str()?;
+    if !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "sh" | "bash"
+            | "dash"
+            | "zsh"
+            | "fish"
+            | "ksh"
+            | "pwsh"
+            | "bash.exe"
+            | "pwsh.exe"
+            | "powershell.exe"
+            | "cmd.exe"
+    ) {
+        return None;
+    }
+    if path.is_absolute() {
+        return path.is_file().then(|| path.to_owned());
+    }
+    #[cfg(windows)]
+    if program == name {
+        return std::env::split_paths(&std::env::var_os("PATH")?)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(name))
+            .find(|candidate| candidate.is_file());
+    }
+    None
+}
+
 type SessionTracking = (
     Option<Session>,
     Option<Binding>,
@@ -682,43 +715,31 @@ impl Registry {
                 ProtoError::SpawnFailed(format!("Cannot open the selected directory: {error}"))
             })?;
         let cwd = launch.cwd.as_deref().unwrap_or(&root_dir);
-        let spec = self.shell_integration.build_launch_spec_with_env(
+        let mut spec = self.shell_integration.build_launch_spec_with_env(
             launch.command.as_deref(),
             launch.shell.as_deref(),
             &merged_env,
         );
 
-        let auto_shell = launch.command.is_none()
+        let plain = launch.command.is_none()
             && launch.shell.is_none()
             && launch.assignment.is_none()
             && launch.preset.is_none()
             && launch
                 .recovery
                 .as_ref()
-                .is_none_or(|old| old.assignment_id.is_none())
-            && matches!(
-                Path::new(&spec.program)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(str::to_ascii_lowercase)
-                    .as_deref(),
-                Some(
-                    "sh" | "bash"
-                        | "dash"
-                        | "zsh"
-                        | "fish"
-                        | "ksh"
-                        | "pwsh"
-                        | "bash.exe"
-                        | "pwsh.exe"
-                        | "powershell.exe"
-                        | "cmd.exe"
-                )
-            );
-        if launch.automatic && !auto_shell {
-            return Err(ProtoError::InvalidRequest(
-                "The default shell is unrecognized. Open the terminal manually.".into(),
-            ));
+                .is_none_or(|old| old.assignment_id.is_none());
+        let shell_path = plain.then(|| automatic_shell_path(&spec.program)).flatten();
+        let auto_shell = shell_path.is_some();
+        if launch.automatic {
+            spec.program = shell_path
+                .and_then(|path| path.into_os_string().into_string().ok())
+                .ok_or_else(|| {
+                    ProtoError::InvalidRequest(
+                        "The default shell could not be verified. Open the terminal manually."
+                            .into(),
+                    )
+                })?;
         }
         let mut spawned = self
             .supervisor

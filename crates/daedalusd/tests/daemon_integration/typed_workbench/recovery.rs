@@ -232,9 +232,12 @@ mod cold {
     use std::fs;
 
     async fn killable_daemon(shell: &str) -> TypedFixture {
-        let directory = TempDir::new().unwrap();
+        killable_daemon_at(TempDir::new().unwrap(), shell).await
+    }
+
+    async fn killable_daemon_at(directory: TempDir, shell: &str) -> TypedFixture {
         let project = directory.path().join("project");
-        fs::create_dir(&project).unwrap();
+        fs::create_dir_all(&project).unwrap();
         let socket = directory.path().join("control.sock");
         let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_daedalusd"))
             .arg("--socket")
@@ -448,6 +451,71 @@ mod cold {
         })
         .await
         .unwrap();
+        daemon.finish().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_cold_start_relative_default_does_not_run_project_shell() {
+        let mut daemon = killable_daemon("/bin/bash").await;
+        let workspace_id = daemon.workspace().await;
+        let nested = daemon.project.join("nested");
+        fs::create_dir(&nested).unwrap();
+        std::os::unix::fs::symlink("/bin/bash", nested.join("bash")).unwrap();
+        let pane_id = daemon.spawn(workspace_id, PaneRole::Agent).await.id;
+        daemon
+            .rpc(Action::TerminalBytes {
+                pane_id,
+                data: b"cd nested\r".to_vec(),
+            })
+            .await;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !fs::read_to_string(daemon.directory.path().join("state.json"))
+                .unwrap()
+                .contains(nested.to_str().unwrap())
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(daemon.client);
+        daemon.shutdown.send(()).unwrap();
+        daemon.task.await.unwrap().unwrap();
+        let mut daemon = killable_daemon_at(daemon.directory, "./bash").await;
+        assert!(daemon.state(workspace_id).await.panes.is_empty());
+        assert_eq!(
+            recovery(&mut daemon, workspace_id).await.entries[0].pane_id,
+            pane_id
+        );
+        daemon.finish().await;
+    }
+
+    #[tokio::test]
+    async fn recovery_cold_start_deleted_directory_never_selects_sibling() {
+        let mut daemon = TypedFixture::start().await;
+        let workspace_id = daemon.workspace().await;
+        let old = daemon.project.join("work");
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(daemon.project.join("work (deleted)")).unwrap();
+        let pane_id = spawned(
+            daemon
+                .rpc(Action::TerminalNewShell {
+                    workspace_id,
+                    sibling: None,
+                    cwd: Some(old.display().to_string()),
+                    cols: 80,
+                    rows: 24,
+                })
+                .await,
+        )
+        .id;
+        fs::remove_dir(&old).unwrap();
+        let mut daemon = restart(daemon).await;
+        assert!(daemon.state(workspace_id).await.panes.is_empty());
+        let saved = recovery(&mut daemon, workspace_id).await;
+        assert_eq!(saved.entries[0].pane_id, pane_id);
+        assert_eq!(saved.entries[0].cwd, old.display().to_string());
+        assert!(!saved.entries[0].available);
         daemon.finish().await;
     }
 

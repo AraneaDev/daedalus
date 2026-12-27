@@ -372,12 +372,16 @@ impl Registry {
             };
             // Prefer the shell's own directory on Linux. Foreground programs
             // can emit OSC 7 for a different directory or host.
-            let mut cwd = update.cwd;
-            if auto_shell
-                && let Ok(Some(path)) = super::terminal::terminal_cwd(pane.clone(), None).await
-            {
-                cwd = Some(path);
-            }
+            // If the process path cannot be verified, keep the last reliable
+            // directory instead of accepting an unverified terminal report.
+            let cwd = if cfg!(target_os = "linux") && auto_shell {
+                super::terminal::terminal_cwd(pane.clone(), None)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                update.cwd
+            };
             let mut map = self.workspaces.write().await;
             let Some(ws) = map.get_mut(&pane.workspace_id()) else {
                 continue;
@@ -466,9 +470,8 @@ mod tests {
 
     #[tokio::test]
     async fn recovery_cold_start_retries_a_partial_restore_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let registry = || {
+        const CHILD_ROOT: &str = "DAEDALUS_TEST_PARTIAL_RESTORE";
+        let registry = |root: &std::path::Path| {
             Registry::new_with_state_store(
                 Supervisor::with_mode(IsolationMode::PgidFallback),
                 ShellIntegration::prepare(root).unwrap(),
@@ -476,7 +479,21 @@ mod tests {
                 Some(StateStore::new(root.join("private/state.json"))),
             )
         };
-        let first = registry();
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let partial = registry(std::path::Path::new(&root));
+            partial.restore_persisted_workspaces().await.unwrap();
+            let (id, pane) = {
+                let map = partial.workspaces.read().await;
+                let ws = map.values().next().unwrap();
+                (ws.id, ws.recovery.panes[0].id)
+            };
+            partial.restore_shell(id, pane).await.unwrap().unwrap();
+            // Exit immediately, bypassing shutdown, final refresh and destructors.
+            std::process::exit(42);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let first = registry(root);
         let id = first
             .create_workspace("fixture".into(), root.into(), Default::default())
             .await
@@ -512,12 +529,28 @@ mod tests {
             .await
             .unwrap();
         first.close_all().await;
-        let second = registry();
+        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "registry::recovery::tests::recovery_cold_start_retries_a_partial_restore_once",
+            ])
+            .env(CHILD_ROOT, root)
+            .kill_on_drop(true)
+            .status()
+            .await
+            .unwrap();
+        assert_eq!(status.code(), Some(42));
+        let second = registry(root);
         second.restore_persisted_workspaces().await.unwrap();
-        // Interrupt after the first durable ID substitution. Use the exact
-        // snapshot present at that point, without running a final refresh.
-        let survivor = second.restore_shell(id, ids[0]).await.unwrap().unwrap();
-        let snapshot = std::fs::read(root.join("private/state.json")).unwrap();
+        let after_crash = second.recovery_list(id).await.unwrap().entries;
+        assert_eq!(after_crash.len(), 2);
+        assert_ne!(after_crash[0].pane_id, ids[0]);
+        assert_eq!(after_crash[1].pane_id, ids[1]);
+        let survivor = second
+            .restore_shell(id, after_crash[0].pane_id)
+            .await
+            .unwrap()
+            .unwrap();
         let (left, right) = tokio::join!(second.restore_shells(), second.restore_shells());
         let results = left.into_iter().chain(right).collect::<Vec<_>>();
         assert_eq!(results.len(), 1);
@@ -526,22 +559,11 @@ mod tests {
         assert_eq!(second.workspaces.read().await[&id].pane_ids[0], survivor.id);
         assert_eq!(second.panes.read().await.len(), 2);
         assert!(second.restore_shells().await.is_empty());
-        second.close_all().await;
-        std::fs::write(root.join("private/state.json"), snapshot).unwrap();
-        let third = registry();
-        third.restore_persisted_workspaces().await.unwrap();
-        let restored = third.restore_shells().await;
-        assert_eq!(restored.len(), 2);
-        assert_eq!(restored[0].pane_id, survivor.id);
-        assert_eq!(restored[1].pane_id, ids[1]);
-        assert!(restored.iter().all(|result| result.pane.is_some()));
-        assert!(third.restore_shells().await.is_empty());
-        assert_eq!(third.panes.read().await.len(), 2);
-        let rules = third.saved_automation_status(id).await.unwrap().rules;
+        let rules = second.saved_automation_status(id).await.unwrap().rules;
         assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].source, restored[0].pane.as_ref().unwrap().id);
+        assert_eq!(rules[0].source, survivor.id);
         assert!(!rules[0].enabled);
-        third.close_all().await;
+        second.close_all().await;
     }
 
     #[tokio::test]

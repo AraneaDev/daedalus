@@ -304,9 +304,20 @@ pub(super) async fn terminal_cwd(
     {
         return tokio::task::spawn_blocking(move || {
             let pid = root.live_pid()?;
-            let path = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
-            // Reject a sample from a PID reused since this PTY started.
-            root.is_current().then_some(path)
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            let link = format!("/proc/{pid}/cwd");
+            let directory = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(nix::libc::O_PATH | nix::libc::O_DIRECTORY)
+                .open(&link)
+                .ok()?;
+            let held = directory.metadata().ok()?;
+            let path = std::fs::read_link(link).ok()?;
+            // Linux appends " (deleted)" to an unlinked cwd. A real sibling
+            // may have that exact name. Check identity against the pinned cwd.
+            let named = std::fs::metadata(&path).ok()?;
+            (held.dev() == named.dev() && held.ino() == named.ino() && root.is_current())
+                .then_some(path)
         })
         .await
         .map_err(|error| ProtoError::Internal(error.to_string()));
