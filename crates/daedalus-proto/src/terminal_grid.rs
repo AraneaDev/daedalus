@@ -125,8 +125,8 @@ impl ImageAnimation {
         if self.playing && self.loading {
             let last = self.frames.len() - 1;
             let mut boundary = 0;
-            for index in current..last {
-                boundary += u64::from(self.frames[index].duration_ms);
+            for (index, frame) in self.frames.iter().enumerate().take(last).skip(current) {
+                boundary += u64::from(frame.duration_ms);
                 if elapsed_ms < boundary {
                     return Some((index, Some(boundary)));
                 }
