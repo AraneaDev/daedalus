@@ -98,7 +98,16 @@ if ($CiNative -and $env:GITHUB_ACTIONS -eq 'true') {
     Move-Item -LiteralPath $daemon -Destination (Join-Path $env:RUNNER_TEMP 'daemon.before-repair')
     if (Test-Path -LiteralPath $daemon) { throw 'Expected a missing daemon before repair' }
     $msi = (Resolve-Path "dist/daedalus-$env:VERSION-x64.msi").Path
-    $repair = Start-Process msiexec -ArgumentList "/fa `"$msi`" /qn /norestart" -Wait -PassThru
-    if ($repair.ExitCode -ne 0) { throw "MSI repair failed with $($repair.ExitCode)" }
+    # The installer removed its temporary download. Re-cache from the original build artifact.
+    $log = Join-Path $env:RUNNER_TEMP 'daedalus-msi-repair.log'
+    $arguments = "/i `"$msi`" REINSTALL=ALL REINSTALLMODE=vomus /qn /norestart /L*v `"$log`""
+    $repair = Start-Process msiexec -ArgumentList $arguments -Wait -PassThru
+    if ($repair.ExitCode -ne 0) {
+        if (Test-Path -LiteralPath $log) {
+            Select-String -Path $log -Pattern 'Return value 3' -Context 12,0 | Select-Object -First 3
+            Get-Content -LiteralPath $log -Tail 30
+        }
+        throw "MSI repair failed with $($repair.ExitCode)"
+    }
     if ((Get-FileHash $daemon).Hash -ne $expected) { throw 'Wrong repaired daemon' }
 }
