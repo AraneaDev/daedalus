@@ -243,7 +243,7 @@ impl Turn {
 
 #[derive(Debug)]
 #[cfg_attr(
-    any(target_os = "linux", target_os = "macos"),
+    any(target_os = "linux", target_os = "macos", windows),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(super) enum Dispatch {

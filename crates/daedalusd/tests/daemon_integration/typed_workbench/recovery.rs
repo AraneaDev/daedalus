@@ -632,7 +632,7 @@ async fn handoff_refusal_keeps_job_until_explicit_restart_restores_only_shell() 
     );
     // Unsupported hosts must reject even a valid request. On supported hosts force the
     // equivalent refusal by requesting zero panes.
-    let jobs = if cfg!(any(target_os = "linux", target_os = "macos")) {
+    let jobs = if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         "[]"
     } else {
         r#"[{"role":"runner","argv":["daedalusd","--version"]}]"#
@@ -645,7 +645,7 @@ async fn handoff_refusal_keeps_job_until_explicit_restart_restores_only_shell() 
         .unwrap();
     assert!(!output.status.success());
     let reason = String::from_utf8_lossy(&output.stderr);
-    if cfg!(any(target_os = "linux", target_os = "macos")) {
+    if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         assert!(reason.contains("Explicit restart"), "{reason}");
     } else {
         assert!(

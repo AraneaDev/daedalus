@@ -1,4 +1,4 @@
-//! Private Unix runner bridge. Only the supervisor owns the PTY and VT.
+//! Private supervised runner bridge. Only the supervisor owns the PTY and VT.
 //! Each attachment has an independent stream, including during handoff.
 use super::*;
 use daedalus_proto::{CodecError, read_frame, write_frame};
@@ -7,7 +7,11 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::OnceLock;
 use std::time::SystemTime;
+#[cfg(all(test, unix))]
 use tokio::net::UnixStream;
+
+pub trait Bridge: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static> Bridge for T {}
 use tokio::task::JoinSet;
 
 const IN_FLIGHT: usize = 32;
@@ -224,13 +228,13 @@ pub type ActiveWorker = std::sync::Arc<tokio::sync::RwLock<Uuid>>;
 
 /// Serve one daemon. The supervisor must retain its own handle across attachments.
 pub async fn serve(
-    mut stream: UnixStream,
+    stream: impl Bridge,
     panes: Vec<PaneHandle>,
     mut events: broadcast::Receiver<ServerEvent>,
     active: ActiveWorker,
     generation: Uuid,
 ) -> io::Result<()> {
-    let (mut reader, mut writer) = stream.split();
+    let (mut reader, mut writer) = tokio::io::split(stream);
     let mut replies = JoinSet::new();
     let mut subscribed = true;
     loop {
@@ -282,7 +286,7 @@ pub async fn serve(
 
 /// Construct a proxy with no local process, PTY, or terminal parser.
 pub fn attach(
-    stream: UnixStream,
+    stream: impl Bridge,
     summaries: Vec<(PaneSummary, u32)>,
     events: broadcast::Sender<ServerEvent>,
 ) -> Vec<PaneHandle> {
@@ -296,6 +300,8 @@ pub fn attach(
             root.retire();
         }
         let handle = PaneHandle {
+            #[cfg(windows)]
+            codex_link: None,
             id: summary.id,
             owner: PaneOwner::new(summary.workspace_id, Default::default()),
             movable_shell: false,
@@ -331,12 +337,12 @@ pub fn attach(
 }
 
 async fn relay(
-    mut stream: UnixStream,
+    stream: impl Bridge,
     mut commands: mpsc::Receiver<(PaneId, PaneCmd)>,
     events: EventPublisher,
     roots: &HashMap<PaneId, MonitorRoot>,
 ) -> io::Result<()> {
-    let (mut reader, mut writer) = stream.split();
+    let (mut reader, mut writer) = tokio::io::split(stream);
     // Keep draining events even while a large input frame fills the send buffer.
     // Only the two local futures share this table. Never hold it across I/O.
     let slots = tokio::sync::Semaphore::new(IN_FLIGHT);
@@ -403,7 +409,7 @@ async fn relay(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::shell_integration::ShellLaunchSpec;

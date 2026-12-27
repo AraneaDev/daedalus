@@ -41,7 +41,10 @@ pub struct LiveCapabilities {
 impl LiveCapabilities {
     pub fn probe() -> Self {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if std::os::unix::net::UnixStream::pair().is_ok() {
+        let available = std::os::unix::net::UnixStream::pair().is_ok();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let available = cfg!(windows);
+        if available {
             return Self {
                 protocol: 3,
                 max_sessions: 64,
@@ -675,9 +678,9 @@ mod tests {
         };
         assert!(local.negotiate(incompatible, 1).is_err());
         assert!(local.negotiate(local, 65).is_err());
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         assert_eq!(local.negotiate(local, 64).unwrap(), 16);
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         assert!(
             local
                 .negotiate(local, 1)
