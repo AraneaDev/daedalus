@@ -394,13 +394,18 @@ impl DaedalusApp {
         let ViewportMetrics {
             size, scale_factor, ..
         } = metrics;
-        match handle_overlay_click(
+        let was_masked = self.state.action_palette.inbox_password.is_some();
+        let click = handle_overlay_click(
             &mut self.state,
             self.pointer.position,
             size.width as f32,
             size.height as f32,
             scale_factor,
-        ) {
+        );
+        if was_masked && self.state.action_palette.inbox_password.is_none() {
+            self.invalidate_input();
+        }
+        match click {
             Some(OverlayClick::Feedback(control)) => self.activate_feedback(control),
             Some(OverlayClick::Consumed) => {}
             Some(OverlayClick::Redraw) => self.request_redraw(),

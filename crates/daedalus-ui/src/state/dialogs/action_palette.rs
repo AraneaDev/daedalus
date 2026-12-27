@@ -14,6 +14,8 @@ pub struct ActionPaletteState {
     pub session_actions: Option<Vec<SessionAction>>,
     pub global: bool,
     pub inbox: bool,
+    pub inbox_sign_in_cancelled: bool,
+    pub inbox_password: Option<daedalus_proto::rpc::InboxCredential>,
     pub inbox_selection_removed: bool,
     pub query: String,
     pub query_focused: bool,
@@ -79,6 +81,8 @@ impl ActionPaletteState {
         self.global = false;
         self.inbox_selection_removed = false;
         self.inbox = false;
+        self.inbox_password = None;
+        self.inbox_sign_in_cancelled = false;
         self.query.clear();
         self.edit_rejected = false;
         self.query_focused = true;
@@ -172,6 +176,8 @@ impl ActionPaletteState {
         self.global = false;
         self.inbox_selection_removed = false;
         self.inbox = false;
+        self.inbox_password = None;
+        self.inbox_sign_in_cancelled = false;
         self.query.clear();
         self.edit_rejected = false;
         self.commands.clear();
@@ -236,6 +242,9 @@ impl ActionPaletteState {
     }
 
     pub fn set_query(&mut self, query: String) {
+        if self.inbox_password.is_some() {
+            return;
+        }
         self.inbox_selection_removed = false;
         self.edit_rejected = false;
         if self.is_commit_message() || self.is_machine_field() {
@@ -267,6 +276,9 @@ impl ActionPaletteState {
     }
 
     pub fn edit_query(&mut self, append: Option<&str>) {
+        if self.inbox_password.is_some() {
+            return;
+        }
         self.inbox_selection_removed = false;
         if self.edit_rejected && append == Some("") && self.is_machine_field() {
             return;

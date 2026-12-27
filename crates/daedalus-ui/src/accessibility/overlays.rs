@@ -115,7 +115,19 @@ pub(super) fn describe(state: &AppState) -> Option<(NodeId, Node)> {
             || "No actions configured for this workspace.".to_string(),
             |action| format!("Selected {}. Use Up and Down to choose, Enter to run, or Escape to cancel.", action.label),
         );
-        if state.action_palette.inbox {
+        if state.action_palette.inbox_sign_in_cancelled {
+            (
+                ACTIONS,
+                "Sign-in cancelled",
+                "Connection lost. Escape to dismiss.".into(),
+            )
+        } else if state.action_palette.inbox_password.is_some() {
+            (
+                ACTIONS,
+                "Personal inbox credential",
+                "Enter to sign in or Escape to cancel.".into(),
+            )
+        } else if state.action_palette.inbox {
             (
                 ACTIONS,
                 state.inbox.heading(),

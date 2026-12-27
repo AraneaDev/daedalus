@@ -49,6 +49,30 @@ jq -cn --arg root_dir "$PWD" \
 For a direct TCP connection, pass an absolute path on the daemon host to commands that select
 a workspace by directory. Commands that accept a workspace ID can use it without a local path.
 
+## Personal inbox credentials
+
+Read receipts stay local unless a viewer connects with a personal inbox
+credential. A shared daemon or workbench token alone cannot identify a reader.
+The personal credential grants no command, file or terminal access.
+
+1. On the daemon host, run `daedalusd --new-inbox-credential` in a private,
+   unrecorded terminal. It prints JSON once and writes no files. Give only the
+   `credential` value to one person through a private channel. Keep it out of
+   URLs, command arguments, screenshots and logs.
+2. Save just the **contents of the `policy` object**, including its braces,
+   next to the daemon state file. Append `.inbox-users.json` to the full file
+   name (for example, `state.json.inbox-users.json`). Merge additional entries
+   into that same object. Each user UUID and each token digest must be unique.
+   The maximum policy size is 64 KiB.
+3. Create the file with owner-only access from the start (Unix mode `0600`,
+   Windows protected, single-owner ACL on both file and directory). Use a
+   daemon-owned directory that other users cannot write to. Avoid symlinks.
+   Replace the policy atomically when updating it.
+4. Use the same credential in that person's viewers of this daemon. To rotate
+   it, generate another and replace the digest under the **existing** user UUID.
+   Remove the entry to revoke access. The daemon checks the file on each
+   request. Never reassign a former user's UUID to someone else.
+
 ## Choose a worktree base and destination
 
 Pass `--base` to start a new branch at a specific commit, branch or tag. Use `--path` to

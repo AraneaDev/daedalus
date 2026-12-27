@@ -103,6 +103,14 @@ fn pane_is_live(status: PaneStatus, observed_exit: bool) -> bool {
     !observed_exit && !matches!(status, PaneStatus::Exited { .. })
 }
 
+/// Both views come from one actor turn so a transition cannot mix revisions.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PaneCompletions {
+    pub pane_id: PaneId,
+    pub visible: Option<u64>,
+    pub retained: Vec<u64>,
+}
+
 #[derive(Debug)]
 enum PaneCmd {
     Dispatch {
@@ -198,6 +206,9 @@ enum PaneCmd {
     SetPinned {
         pinned: bool,
         reply: oneshot::Sender<Result<bool, ProtoError>>,
+    },
+    GetCompletions {
+        reply: oneshot::Sender<PaneCompletions>,
     },
     GetSummary {
         reply: oneshot::Sender<(PaneSummary, bool)>,
@@ -631,6 +642,15 @@ impl PaneHandle {
             .await
             .ok()?;
         rx.await.ok()
+    }
+
+    pub(crate) async fn completions(&self) -> Result<PaneCompletions, ProtoError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(PaneCmd::GetCompletions { reply })
+            .await
+            .map_err(|_| ProtoError::PaneNotFound(self.id))?;
+        rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))
     }
 
     pub async fn summary(&self) -> Result<PaneSummary, ProtoError> {

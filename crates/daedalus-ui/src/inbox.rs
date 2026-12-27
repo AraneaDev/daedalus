@@ -1,5 +1,6 @@
 //! Controller for the searchable inbox. Use the existing Board transport, with
 //! independent tickets and at most two workspaces being read at once.
+mod reads;
 use super::DaedalusApp;
 use daedalus_proto::{WorkspaceId, actions_v2::ActionRequest, agent_bus::Request};
 use daedalus_ui::{
@@ -44,6 +45,7 @@ impl DaedalusApp {
     }
 
     pub(crate) fn poll_inbox(&mut self, now: Instant) {
+        self.poll_reads(self.state.inbox.refresh_at.is_none_or(|due| due <= now));
         let inbox = &mut self.state.inbox;
         let full = self.state.action_palette.inbox;
         if !full {
@@ -51,7 +53,11 @@ impl DaedalusApp {
         }
         if self.state.connection != ConnectionState::Connected || !self.state.agent_board.supported
         {
-            inbox.refresh_at = None;
+            if self.state.connection != ConnectionState::Connected {
+                inbox.refresh_at = None;
+            } else if inbox.refresh_at.is_none_or(|due| due <= now) {
+                inbox.refresh_at = Some(now + Duration::from_secs(5));
+            }
             inbox.queue.clear();
             inbox.opening = None;
             return;
@@ -317,7 +323,7 @@ impl DaedalusApp {
     }
 
     pub(crate) fn open_inbox_row(&mut self, key: Uuid) {
-        if !self.state.action_palette.inbox {
+        if !self.state.action_palette.inbox || self.state.action_palette.inbox_password.is_some() {
             return;
         }
         self.state.inbox.notice = None;

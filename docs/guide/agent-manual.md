@@ -150,3 +150,45 @@ resolve ownership before assigning another writer.
 
 For the full command list, see [agent commands](./agent-coordination.md#for-agents-dae-and-nudges)
 and the [CLI reference](../reference/cli.md#agent-teams).
+
+## Check provider support
+
+Run `daedalus-ctl detector providers` offline to see what this CLI version
+supports. The table describes Daedalus capabilities, independent of which
+tools you have installed. For a live pane, run `daedalus-ctl detector explain
+<PANE_ID>`. Provider rules add specific prompts to the shared patterns.
+For shared detection, use `daedalusd --explain-provider` with the command
+and add any missing prompts in `providers.toml`.
+
+| Provider | Command | Detection | Managed hook | Resume after confirmation |
+| --- | --- | --- | --- | --- |
+| Codex | `codex` | Provider rules | SessionStart | Reported UUID or `codex resume <uuid>` |
+| Claude Code | `claude` | Provider rules | SessionStart | Reported UUID or `claude --resume <uuid>` |
+| Agy | `agy` | Provider rules | None | `agy --conversation <uuid>` |
+| Pi | `pi` | Shared | None | Linux only, `pi --offline --no-extensions --session <uuid>` |
+| OMP | `omp` | Shared | None | Manual |
+| Cursor Agent CLI | `cursor-agent` | Shared | None | Manual |
+| Grok | `grok` | Shared | None | Manual |
+| Copilot | `copilot` | Shared | None | Manual |
+| Devin | `devin` | Shared | None | Manual |
+| Droid | `droid` | Shared | None | Manual |
+| Kimi | `kimi` | Shared | None | Manual |
+| Qoder | `qoder` | Shared | None | Manual |
+| Qwen | `qwen` | Shared | None | Manual |
+| Letta | `letta` | Shared | None | Manual |
+| OpenCode | `opencode` | Shared | None | Linux only, `opencode --pure --session <id>` |
+| Kilo Code | `kilo` | Shared | None | Manual |
+| Hermes | `hermes` | Shared | None | Manual |
+| MastraCode | `mastracode` | Shared | None | Manual |
+
+On POSIX and Windows, follow the [hook setup steps](./workspaces.md#connect-ordinary-agent-launches)
+to install and inspect the reporter for Codex or Claude Code. Approve the hook
+in the provider and start the direct command in an Agent pane. A matching
+filename or prompt alone cannot authorize a session report. Use `update`
+when the socket or pipe changes and `remove` to uninstall.
+
+For manual recovery, including OpenCode outside Linux pure mode or any
+session Daedalus cannot verify, open a fresh shell in the original folder.
+Check the signed-in account, launch the command yourself and select the
+conversation from the provider’s history if available. Verify the contents
+before sending input.

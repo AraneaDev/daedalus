@@ -65,54 +65,13 @@ fn pane_upload_target(pid: u32, basename: &str) -> Result<String, ProtoError> {
     {
         return Err(denied());
     }
-    let dir = process_directory(pid)
+    let dir = crate::process::process_directory(pid)
         .filter(|dir| dir.is_absolute())
         .ok_or_else(denied)?;
     dir.join(basename)
         .into_os_string()
         .into_string()
         .map_err(|_| denied())
-}
-
-#[cfg(target_os = "linux")]
-fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let proc = format!("/proc/{pid}/cwd");
-    let path = std::fs::read_link(&proc).ok()?;
-    let actual = std::fs::metadata(&proc).ok()?;
-    let resolved = std::fs::metadata(&path).ok()?;
-    ((actual.dev(), actual.ino()) == (resolved.dev(), resolved.ino())).then_some(path)
-}
-
-#[cfg(target_os = "macos")]
-fn process_directory(pid: u32) -> Option<std::path::PathBuf> {
-    use nix::libc;
-    use std::os::unix::ffi::OsStringExt;
-    let mut buffer = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
-    let size = i32::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
-    // SAFETY: proc_pidinfo gets a writable buffer of the requested type and exact size.
-    let bytes = unsafe {
-        libc::proc_pidinfo(
-            pid.try_into().ok()?,
-            libc::PROC_PIDVNODEPATHINFO,
-            0,
-            buffer.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    if bytes != size {
-        return None;
-    }
-    // SAFETY: the initialized structure is entirely numeric, with a fixed-size path array.
-    let path = unsafe { buffer.assume_init() }.pvi_cdir.vip_path;
-    let bytes: Vec<u8> = path.into_iter().flatten().map(|b| b as u8).collect();
-    let end = bytes.iter().position(|&b| b == 0)?;
-    Some(std::ffi::OsString::from_vec(bytes[..end].to_vec()).into())
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn process_directory(_: u32) -> Option<std::path::PathBuf> {
-    None
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

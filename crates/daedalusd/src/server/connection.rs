@@ -394,6 +394,21 @@ async fn dispatch_connection_message(
                     == daedalus_proto::actions::ActionOrigin::HumanAuthenticated));
     let pending = state.upload.take();
     match payload {
+        ClientMessage::InboxRead {
+            credential,
+            request,
+        } => {
+            state.credentials.check_inbox(state.grant, &credential)?;
+            super::inbox_reads::execute(
+                &state.registry,
+                Arc::clone(&state.credentials),
+                state.grant,
+                credential,
+                request,
+            )
+            .await
+            .map(ResponsePayload::InboxReads)
+        }
         ClientMessage::MachineFile(request) => {
             let (response, upload) = super::machine_file::execute_for_connection(
                 &state.registry,
@@ -612,13 +627,267 @@ pub(super) fn encode_rpc_response(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::agent_token::AgentKey;
     use crate::shell_integration::ShellIntegration;
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::WorkspaceId;
     use daedalus_proto::agent_bus::Request as Bus;
+
+    #[cfg(unix)]
+    async fn inbox_viewer(
+        credentials: Arc<Credentials>,
+        token: &str,
+    ) -> (
+        tempfile::TempDir,
+        ConnState,
+        WorkspaceId,
+        daedalus_proto::rpc::InboxCredential,
+    ) {
+        use crate::persistence::{StateStore, write_json_atomic};
+        use crate::server::inbox_reads::digest;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::acquire(state.clone()).unwrap()),
+        ));
+        let workspace_id = registry
+            .create_workspace("Inbox".into(), dir.path().into(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let key = daedalus_proto::rpc::InboxCredential(format!("dinbox.{}", uuid::Uuid::new_v4()));
+        write_json_atomic(
+            &state.with_extension("inbox-users.json"),
+            &serde_json::json!({uuid::Uuid::new_v4().to_string():digest(&key)}),
+        )
+        .unwrap();
+        let connection = ConnState {
+            registry,
+            grant: credentials.grant_ipc(token).unwrap(),
+            credentials,
+            filter: Arc::default(),
+            local_socket: true,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+        };
+        (dir, connection, workspace_id, key)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn check_queued_owner(server: &daedalus_proto::NamedServer) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut credentials = Credentials::shared(Some(server.token().unwrap()));
+                credentials.configure_named(server.clone()).unwrap();
+                let (_dir, mut viewer, workspace_id, credential) =
+                    inbox_viewer(Arc::new(credentials), &server.owner_token().unwrap()).await;
+                let (guard, _, _) = viewer.registry.inbox_snapshot(workspace_id).await.unwrap();
+                let request = ClientMessage::InboxRead {
+                    credential,
+                    request: daedalus_proto::rpc::InboxRead::List { workspace_id },
+                };
+                let pending = dispatch_connection_message(&mut viewer, request);
+                tokio::pin!(pending);
+                // Poll through the initial grant check while the workspace is locked.
+                tokio::select! {
+                    biased;
+                    _ = &mut pending => panic!("read completed while locked"),
+                    _ = std::future::ready(()) => {}
+                }
+                server.provision_owner(true).unwrap();
+                drop(guard);
+                assert!(matches!(pending.await, Err(ProtoError::Unauthorized(_))));
+            });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inbox_reads_keep_a_hidden_completion_until_cleared() {
+        use daedalus_proto::{
+            PaneRole, ProgramState,
+            rpc::{InboxRead, InboxReceipt},
+        };
+        let (_dir, mut viewer, workspace_id, key) = inbox_viewer(
+            Arc::new(Credentials::shared(Some("shared".into()))),
+            "shared",
+        )
+        .await;
+        let script = r#"while read -r state; do printf '\033]7501;%s\007' "$state"; done"#;
+        let pane_id = viewer
+            .registry
+            .spawn_pane(
+                workspace_id,
+                PaneRole::Agent,
+                Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        let pane = viewer.registry.get_pane(pane_id).await.unwrap();
+        let report = async |message: &str, expected: Option<ProgramState>| {
+            pane.send_input(format!("{message}\r").into_bytes())
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let status = pane.summary().await.unwrap().program_status;
+                    if status.map(|s| s.state) == expected {
+                        break status;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap()
+        };
+        let request = |request| ClientMessage::InboxRead {
+            credential: key.clone(),
+            request,
+        };
+        let list = || request(InboxRead::List { workspace_id });
+        let done = report("state=done:id=a", Some(ProgramState::Done))
+            .await
+            .unwrap();
+        let mark = || {
+            request(InboxRead::Mark {
+                workspace_id,
+                receipt: InboxReceipt::Done {
+                    pane_id,
+                    revision: done.revision,
+                },
+            })
+        };
+        let first = dispatch_connection_message(&mut viewer, mark())
+            .await
+            .unwrap();
+        report("state=blocked:id=b", Some(ProgramState::Blocked)).await;
+        assert!(matches!(
+            dispatch_connection_message(&mut viewer, mark()).await,
+            Err(ProtoError::InvalidRequest(_))
+        ));
+        dispatch_connection_message(&mut viewer, list())
+            .await
+            .unwrap();
+        assert_eq!(
+            report("state=clear:id=b", Some(ProgramState::Done)).await,
+            Some(done)
+        );
+        assert_eq!(
+            dispatch_connection_message(&mut viewer, list())
+                .await
+                .unwrap(),
+            first
+        );
+        report("state=clear:id=a", None).await;
+        let ResponsePayload::InboxReads(reads) = dispatch_connection_message(&mut viewer, list())
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(reads.receipts.is_empty());
+        viewer.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inbox_reads_merge_on_two_connections_and_survive_restart() {
+        use crate::persistence::{StateStore, write_json_atomic};
+        use daedalus_proto::rpc::{InboxRead, InboxReceipt};
+        use serde_json::json;
+        use uuid::Uuid;
+        let credentials = Arc::new(Credentials::shared(Some("shared".into())));
+        let (dir, mut a, workspace_id, key) =
+            inbox_viewer(Arc::clone(&credentials), "shared").await;
+        let registry = Arc::clone(&a.registry);
+        let tasks = [Uuid::new_v4(), Uuid::new_v4()];
+        let events: Vec<_> = tasks
+            .iter()
+            .enumerate()
+            .map(|(i, task)| {
+                json!({
+                    "kind":"task_finished", "sequence":i + 1, "task":task, "name":"worker",
+                    "outcome":"completed", "result":""
+                })
+            })
+            .collect();
+        write_json_atomic(
+            &dir.path().join(format!("agent-bus/{workspace_id}.json")),
+            &json!({"sequence":2,"participants":{},"tasks":[],"events":events}),
+        )
+        .unwrap();
+        let connect = |registry: &Arc<Registry>, token: &str| ConnState {
+            registry: Arc::clone(registry),
+            credentials: Arc::clone(&credentials),
+            filter: Arc::default(),
+            grant: credentials.grant_ipc(token).unwrap(),
+            local_socket: true,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+        };
+        let request = |request| ClientMessage::InboxRead {
+            credential: key.clone(),
+            request,
+        };
+        let list = || request(InboxRead::List { workspace_id });
+        let mark = |index: usize| {
+            request(InboxRead::Mark {
+                workspace_id,
+                receipt: InboxReceipt::Board {
+                    task_id: tasks[index],
+                    sequence: index as u64 + 1,
+                },
+            })
+        };
+        let agent = AgentKey::from_daemon_token(Some("shared"))
+            .unwrap()
+            .token(workspace_id);
+        assert!(matches!(
+            dispatch_connection_message(&mut connect(&registry, &agent), list()).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        let mut b = connect(&registry, "shared");
+        let (one, two) = tokio::join!(
+            dispatch_connection_message(&mut a, mark(0)),
+            dispatch_connection_message(&mut b, mark(1))
+        );
+        one.unwrap();
+        two.unwrap();
+        let first = dispatch_connection_message(&mut a, list()).await.unwrap();
+        let ResponsePayload::InboxReads(ref reads) = first else {
+            panic!()
+        };
+        assert_eq!(reads.revision, 2);
+        assert_eq!(reads.receipts.len(), 2);
+        drop((a, b, registry));
+        let restarted = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(dir.path()).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::acquire(dir.path().join("state")).unwrap()),
+        ));
+        restarted.restore_persisted_workspaces().await.unwrap();
+        assert_eq!(
+            dispatch_connection_message(&mut connect(&restarted, "shared"), list())
+                .await
+                .unwrap(),
+            first
+        );
+    }
 
     #[cfg(unix)]
     #[tokio::test]

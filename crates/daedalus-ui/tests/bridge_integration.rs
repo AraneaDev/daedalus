@@ -599,15 +599,27 @@ async fn daemon_bridge_handles_mid_session_disconnect_and_reconnects_cleanly() {
 
 #[tokio::test]
 async fn daemon_bridge_activates_dormant_workspace_with_manifest_and_searches_scrollback() {
-    restart_manifest_workspace(false).await;
+    restart_manifest_workspace(Snapshot::BeforeRecovery).await;
 }
 
 #[tokio::test]
 async fn daemon_bridge_keeps_recoverable_manifest_terminals_dormant() {
-    restart_manifest_workspace(true).await;
+    restart_manifest_workspace(Snapshot::Manual).await;
 }
 
-async fn restart_manifest_workspace(with_recovery: bool) {
+#[tokio::test]
+async fn daemon_bridge_restores_shells_without_replaying_manifest_runner() {
+    restart_manifest_workspace(Snapshot::Current).await;
+}
+
+enum Snapshot {
+    BeforeRecovery,
+    Manual,
+    Current,
+}
+
+async fn restart_manifest_workspace(snapshot: Snapshot) {
+    let with_recovery = !matches!(snapshot, Snapshot::BeforeRecovery);
     let dir = TempDir::new().unwrap();
     let ws_dir = dir.path().join("project");
     std::fs::create_dir_all(&ws_dir).unwrap();
@@ -682,16 +694,22 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
         handle1.await.unwrap();
     }
 
-    if !with_recovery {
-        // Simulate the format written before per-terminal recovery existed.
+    if !matches!(snapshot, Snapshot::Current) {
+        // Exercise both earlier formats, including shells without known provenance.
         let mut state: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
         let workspace = state["workspaces"][0].as_object_mut().unwrap();
-        assert!(workspace.remove("recovery").is_some());
+        if with_recovery {
+            for pane in workspace["recovery"]["panes"].as_array_mut().unwrap() {
+                pane.as_object_mut().unwrap().remove("auto_shell");
+            }
+        } else {
+            assert!(workspace.remove("recovery").is_some());
+        }
         std::fs::write(&state_file, serde_json::to_vec(&state).unwrap()).unwrap();
     }
 
-    // Start DaemonServer 2 which restores the workspace as dormant (`panes: []`).
+    // Start DaemonServer 2 and wait for recovery before activating the workspace.
     let srv2 = DaemonServer::bind_with_options(
         sock.clone(),
         runtime,
@@ -724,14 +742,21 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
         sink,
     );
 
-    let dormant_ws = tokio::time::timeout(Duration::from_secs(10), async {
+    let restored_ws = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let UiEvent::WorkspacesLoaded(mut wss) =
                 evt_rx.recv().await.expect("event channel closed")
             {
                 assert_eq!(wss.len(), 1);
                 let ws = wss.pop().unwrap();
-                assert!(ws.panes.is_empty(), "restored workspace must be dormant");
+                if matches!(snapshot, Snapshot::Current) {
+                    assert_eq!(ws.panes.len(), 2, "{:?}", ws.panes);
+                    for role in [PaneRole::Agent, PaneRole::Service] {
+                        assert!(ws.panes.iter().any(|pane| pane.role == role));
+                    }
+                } else {
+                    assert!(ws.panes.is_empty(), "older workspace must be dormant");
+                }
                 assert!(
                     ws.manifest.is_some(),
                     "restored workspace must load manifest"
@@ -741,12 +766,12 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
         }
     })
     .await
-    .expect("timed out waiting for dormant WorkspacesLoaded");
+    .expect("timed out waiting for restored WorkspacesLoaded");
 
     bridge2.send(UiCommand::EnsureWorkspacePanes {
-        workspace_id: dormant_ws.id,
+        workspace_id: restored_ws.id,
         default_agent: AgentPreset::Shell,
-        manifest: dormant_ws.manifest.clone(),
+        manifest: restored_ws.manifest.clone(),
     });
 
     let mut ensured = false;
@@ -764,7 +789,7 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
                 UiEvent::WorkspacePanesEnsured {
                     workspace_id,
                     complete: true,
-                } if workspace_id == dormant_ws.id => {
+                } if workspace_id == restored_ws.id => {
                     ensured = true;
                 }
                 _ => {}
@@ -776,7 +801,8 @@ command = ["cmd.exe", "/C", "echo", "MANIFEST_RUNNER_NEEDLE", "&", "ping", "-n",
 
     if with_recovery {
         // EnsureWorkspacePanes runs on activation. It must not replay the runner.
-        assert_eq!(spawned_count, 0);
+        assert!(runner_pane_id.is_none());
+        assert_eq!(spawned_count, restored_ws.panes.len());
         tokio::task::spawn_blocking(move || bridge2.shutdown())
             .await
             .unwrap();

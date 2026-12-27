@@ -22,7 +22,27 @@ pub fn explain_provider(argv: &[String]) -> String {
     } else {
         "fresh shell only"
     };
-    format!("{prompts}. Agent recovery requires confirmation. Source: {recovery}.")
+    let hooks = match argv.first() {
+        Some(program)
+            if daedalus_proto::provider_support(program).is_some_and(|s| s.managed_hooks) =>
+        {
+            "SessionStart (POSIX and Windows)"
+        }
+        Some(program)
+            if program.contains(['/', '\\'])
+                && program
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .and_then(daedalus_proto::provider_support)
+                    .is_some_and(|s| s.managed_hooks) =>
+        {
+            "requires executable verification against the launch environment"
+        }
+        _ => "none",
+    };
+    format!(
+        "{prompts}. Managed hooks: {hooks}. Agent recovery requires confirmation. Source: {recovery}."
+    )
 }
 
 #[test]
@@ -45,7 +65,36 @@ fn provider_hook_roundtrip_detects_direct_commands_without_granting_session_acce
     }
 }
 
-/// Only a direct agent executable gets a launch-scoped hook credential.
+#[test]
+fn provider_hook_roundtrip_restricts_credentials_to_direct_launches() {
+    use daedalus_proto::PaneRole;
+    for program in ["agent", "codex-wrapper", "codex.cmd", "sh"] {
+        let argv = [program.to_string(), "codex".into()];
+        assert_eq!(
+            session_provider(PaneRole::Agent, Some(&argv)),
+            None,
+            "{program}"
+        );
+    }
+    for wrapper in ["codex.cmd", "./codex.cmd", r"C:\other\claude.cmd"] {
+        assert!(explain_provider(&[wrapper.into()]).contains("Managed hooks: none"));
+    }
+    for program in ["/other/codex", "./claude", r"C:\other\claude.exe"] {
+        let argv = [program.to_string()];
+        assert!(Provider::bundled(&argv).is_some());
+        assert!(explain_provider(&argv).contains("executable verification"));
+    }
+    for program in ["codex", "claude"] {
+        let argv = [program.to_string()];
+        assert_eq!(
+            session_provider(PaneRole::Agent, Some(&argv)),
+            Some(program)
+        );
+        assert_eq!(session_provider(PaneRole::Runner, Some(&argv)), None);
+    }
+}
+
+/// Identify a candidate reporter. The launch must also verify the executable and scope.
 /// Never infer the provider or session from rendered text or prompt rules.
 pub(crate) fn session_provider(
     role: daedalus_proto::PaneRole,

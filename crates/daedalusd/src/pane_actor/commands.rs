@@ -521,6 +521,16 @@ impl PaneCommands {
                 };
                 let _ = reply.send(result);
             }
+            PaneCmd::GetCompletions { reply } => {
+                let _ = reply.send(super::PaneCompletions {
+                    pane_id: output.pane_id,
+                    visible: output
+                        .program_status()
+                        .filter(|s| s.state == ProgramState::Done)
+                        .map(|s| s.revision),
+                    retained: output.tracker.completion_revisions().collect(),
+                });
+            }
             PaneCmd::GetSummary { reply } => {
                 let status = output.tracker.status();
                 let agent_state = output

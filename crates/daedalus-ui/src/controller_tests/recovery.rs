@@ -129,17 +129,17 @@ fn recovery_open_fresh_shell_or_resume_only_the_selected_agent() {
         assert!(choices(&w).iter().any(|row| row.label().contains("Codex")));
         assert!(w.idle());
         choose(&mut w, if resume { Resume(id) } else { Fresh(id) });
+        assert!(w.idle());
         if resume {
-            assert!(w.idle());
             assert!(choices(&w).iter().any(|row| row.label().contains("Codex")));
-            choose(
-                &mut w,
-                ConfirmOpen {
-                    pane_id: id,
-                    resume,
-                },
-            );
         }
+        choose(
+            &mut w,
+            ConfirmOpen {
+                pane_id: id,
+                resume,
+            },
+        );
         assert!(matches!(
             request(&w).0,
             ActionRequest::RecoveryOpen { workspace_id, pane_id, resume: r, cols, rows }
@@ -318,7 +318,11 @@ fn recovery_group_previews_only_saved_task_members_before_confirmation() {
     choose(&mut w, Back);
     assert!(w.idle());
     choose(&mut w, PreviewGroup(0));
-    choose(&mut w, ConfirmGroup(0));
+    let confirm = ConfirmGroup {
+        index: 0,
+        session: w.app.state.action_palette.session(),
+    };
+    choose(&mut w, confirm);
     assert!(
         matches!(request(&w).0, ActionRequest::RecoveryGroup { workspace_id, selected, .. }
         if workspace_id == id && selected == panes)
@@ -380,5 +384,68 @@ fn resume_provider_identity_cancel_invalidates_confirmation_and_confirm_sends_on
         ActionRequest::RecoveryOpen { resume: true, .. }
     ));
     w.app.activate_recovery(confirm);
+    assert!(w.idle());
+}
+
+#[test]
+fn recovery_group_confirmation_rejects_stale_choices_and_reports_each_result() {
+    use daedalus_proto::actions_v2::{TerminalTask, TerminalTasks};
+    let mut state = saved();
+    state.entries.extend(saved().entries);
+    let panes: Vec<_> = state.entries.iter().map(|e| e.pane_id).collect();
+    state.tasks = Some(Box::new(TerminalTasks {
+        tabs: vec![TerminalTask {
+            id: uuid::Uuid::new_v4(),
+            name: "Build".into(),
+            panes: panes.clone(),
+            vertical: false,
+            ratio: 50,
+        }],
+        ..Default::default()
+    }));
+    let (mut w, workspace_id) = load(state);
+    choose(&mut w, PreviewGroup(0));
+    assert_eq!(w.commands.try_iter().count(), 0);
+    let confirm = ConfirmGroup {
+        index: 0,
+        session: w.app.state.action_palette.session(),
+    };
+    choose(&mut w, Back);
+    w.app.activate_recovery(confirm);
+    assert_eq!(w.commands.try_iter().count(), 0);
+    choose(&mut w, Inspect(panes[0]));
+    choose(&mut w, Fresh(panes[0]));
+    assert!(w.idle());
+    choose(&mut w, Inspect(panes[0]));
+    w.app.activate_recovery(ConfirmOpen {
+        pane_id: panes[0],
+        resume: false,
+    });
+    assert!(w.idle());
+    choose(&mut w, Back);
+    choose(&mut w, PreviewGroup(0));
+    w.app.state.action_palette.selected_index = choices(&w).len() - 1;
+    w.app.activate_recovery(ConfirmGroup {
+        index: 0,
+        session: w.app.state.action_palette.session().wrapping_sub(1),
+    });
+    assert!(w.idle());
+    choose(&mut w, confirm);
+    w.app.activate_recovery(confirm);
+    let (action, session) = request(&w);
+    assert!(matches!(action, ActionRequest::RecoveryGroup { selected, .. } if selected == panes));
+    assert!(w.idle());
+    let success = format!("#{} · Shell opened", panes[0].short());
+    let stale = format!("#{} · Already recovered", panes[1].short());
+    let mut refreshed = saved();
+    refreshed.entries.clear();
+    w.app.handle_daemon_event(UiEvent::Recovery {
+        workspace_id,
+        session,
+        result: Ok(refreshed),
+        notice: Some(format!("{success}\n{stale}")),
+    });
+    assert!(choices(&w)[0].label().contains(&success));
+    assert!(choices(&w)[1].label().contains(&stale));
     assert!(w.idle());
 }

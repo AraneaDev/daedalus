@@ -90,7 +90,7 @@ async fn typed_terminal_tasks_survive_parking_restart_and_selective_recovery() {
             .any(|pane| pane.id == second
                 && !matches!(pane.status, daedalus_proto::PaneStatus::Exited { .. }))
     );
-    let mut daemon = recovery::restart(daemon).await;
+    let mut daemon = recovery::restart_legacy(daemon).await;
     assert!(daemon.state(workspace_id).await.panes.is_empty());
     let saved = tasks(&mut daemon, workspace_id).await;
     assert_eq!(saved.tabs, current.tabs);
@@ -253,7 +253,7 @@ async fn phase_09_typed_task_trees_recover() {
             .await
             .is_err()
     );
-    let mut daemon = recovery::restart(daemon).await;
+    let mut daemon = recovery::restart_legacy(daemon).await;
     assert_eq!(
         daemon.action(read.clone()).await.unwrap(),
         ActionValue::TaskTrees(saved)
@@ -377,7 +377,7 @@ async fn typed_move_shell_updates_both_workspaces() {
         .await
         .unwrap();
     assert!(daemon.state(destination).await.panes.is_empty());
-    let mut daemon = recovery::restart(daemon).await;
+    let mut daemon = recovery::restart_legacy(daemon).await;
     assert!(tasks(&mut daemon, destination).await.names.is_empty());
     let shell = spawned(
         daemon
@@ -419,7 +419,7 @@ async fn typed_terminal_records_persist() {
         panic!()
     };
     assert!(daemon.action(save).await.is_err());
-    let mut daemon = recovery::restart(daemon).await;
+    let mut daemon = recovery::restart_legacy(daemon).await;
     let ActionValue::Records(restored) = daemon.action(read).await.unwrap() else {
         panic!()
     };
@@ -648,7 +648,7 @@ async fn move_live_target() {
             .await;
         daemon.wait_for_text(pane, "cookie-preserved").await;
     }
-    let mut daemon = recovery::restart(daemon).await;
+    let mut daemon = recovery::restart_legacy(daemon).await;
     assert_eq!(tasks(&mut daemon, workspace_id).await, saved);
     assert_eq!(tasks(&mut daemon, other).await, previous);
     daemon.finish().await;

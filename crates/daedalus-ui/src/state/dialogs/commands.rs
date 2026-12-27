@@ -32,7 +32,7 @@ pub enum RecoveryChoice {
     Refresh,
     Back,
     PreviewGroup(usize),
-    ConfirmGroup(usize),
+    ConfirmGroup { index: usize, session: u64 },
     Inspect(PaneId),
     HistoryBack(PaneId),
     Previous(usize),

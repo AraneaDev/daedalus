@@ -652,6 +652,13 @@ async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> 
     if dae {
         commands::agent_bus::pane_from_env()?;
     }
+    if let Commands::Detector {
+        action: commands::diagnostics::Detector::Providers,
+    } = cli.command
+    {
+        commands::diagnostics::print_providers();
+        return Ok(());
+    }
     if let Commands::Skill = cli.command {
         use std::io::Write;
         let guide = format!(include_str!("agent-guide.md"), env!("CARGO_PKG_VERSION"));

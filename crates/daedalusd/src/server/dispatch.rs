@@ -37,6 +37,9 @@ async fn dispatch(
     origin: ActionOrigin,
 ) -> Result<ResponsePayload, ProtoError> {
     match msg {
+        ClientMessage::InboxRead { .. } => Err(ProtoError::Unauthorized(
+            "Inbox receipts require a direct viewer connection.".into(),
+        )),
         ClientMessage::PreviewWorktreeV2 { .. }
         | ClientMessage::CreatePreviewedWorktreeV2 { .. } => Err(ProtoError::Unauthorized(
             "Worktree destinations require a trusted local connection or a human token.".into(),
@@ -117,6 +120,7 @@ async fn dispatch(
                 agent_launch_metadata_supported: standard,
                 default_pane_fallback_supported: standard,
                 bounded_scrollback_offsets_supported: true,
+                inbox_reads_supported: standard && registry.state_path().is_some(),
                 daemon_epoch: Some(registry.action_cursor().await.epoch),
                 agent_board_supported: standard,
                 close_group_supported: false,

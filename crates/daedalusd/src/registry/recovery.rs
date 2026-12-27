@@ -45,7 +45,7 @@ impl Registry {
         id: WorkspaceId,
         only: Option<PaneId>,
     ) -> Result<(bool, Vec<SavedPane>), ProtoError> {
-        let (enabled, candidates) = {
+        let (enabled, mut candidates, root, env) = {
             let map = self.workspaces.read().await;
             let ws = map.get(&id).ok_or(ProtoError::WorkspaceNotFound(id))?;
             let candidates = ws
@@ -54,14 +54,25 @@ impl Registry {
                 .iter()
                 .filter(|pane| only.is_none_or(|target| target == pane.id))
                 .filter(|pane| pane.resumed || !ws.pane_ids.contains(&pane.id))
-                .map(|pane| {
-                    let mut candidate = pane.clone();
-                    candidate.resume = pane.verified_session(id, &ws.root_dir, &ws.injected_env);
-                    candidate
-                })
+                .cloned()
                 .collect::<Vec<_>>();
-            (ws.recovery.history_enabled, candidates)
+            (
+                ws.recovery.history_enabled,
+                candidates,
+                ws.root_dir.clone(),
+                ws.injected_env.clone(),
+            )
         };
+        // Provider checks touch the filesystem. Release the workspace map
+        // before resolving executables and checking account file metadata.
+        let candidates = tokio::task::spawn_blocking(move || {
+            for pane in &mut candidates {
+                pane.resume = pane.verified_session(id, &root, &env);
+            }
+            candidates
+        })
+        .await
+        .map_err(|err| ProtoError::Internal(err.to_string()))?;
         let mut offers = Vec::new();
         for mut pane in candidates {
             if pane.resumed {
@@ -130,6 +141,75 @@ impl Registry {
         .map_err(|err| ProtoError::Internal(err.to_string()))
     }
 
+    pub(crate) async fn restore_shells(&self) -> Vec<RecoveryOutcome> {
+        let candidates: Vec<_> = self
+            .workspaces
+            .read()
+            .await
+            .values()
+            .filter(|ws| !ws.stopped)
+            .flat_map(|ws| {
+                ws.recovery
+                    .panes
+                    .iter()
+                    .filter(|pane| pane.auto_shell && !ws.pane_ids.contains(&pane.id))
+                    .map(|pane| (ws.id, pane.id))
+            })
+            .collect();
+        let mut results = Vec::new();
+        for (id, pane_id) in candidates {
+            let (pane, error) = match self.restore_shell(id, pane_id).await {
+                Ok(None) => continue,
+                Ok(Some(pane)) => (Some(pane), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            results.push(RecoveryOutcome {
+                pane_id,
+                pane,
+                error,
+            });
+        }
+        results
+    }
+
+    async fn restore_shell(
+        &self,
+        id: WorkspaceId,
+        pane_id: PaneId,
+    ) -> Result<Option<PaneSummary>, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        // A live attachment or another restore attempt can consume the saved slot.
+        let saved = {
+            let map = self.workspaces.read().await;
+            let ws = map.get(&id).ok_or(ProtoError::WorkspaceNotFound(id))?;
+            if ws.stopped
+                || ws.pane_ids.contains(&pane_id)
+                || self.panes.read().await.contains_key(&pane_id)
+                || ws
+                    .recovery
+                    .records
+                    .finished
+                    .iter()
+                    .any(|entry| entry.pane_id == pane_id)
+            {
+                return Ok(None);
+            }
+            let Some(saved) = ws.recovery.panes.iter().find(|saved| {
+                saved.id == pane_id
+                    && saved.auto_shell
+                    && saved.assignment_id.is_none()
+                    && saved.resume.is_none()
+                    && saved.binding.is_none()
+            }) else {
+                return Ok(None);
+            };
+            saved.clone()
+        };
+        self.open_saved_pane(id, saved, false, 80, 24, true)
+            .await
+            .map(Some)
+    }
+
     pub(crate) async fn recovery_group(
         &self,
         id: WorkspaceId,
@@ -170,6 +250,20 @@ impl Registry {
     ) -> Result<PaneSummary, ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(id).await?;
         let saved = self.recovery_offer(id, pane_id).await?;
+        self.open_saved_pane(id, saved, resume, cols, rows, false)
+            .await
+    }
+
+    async fn open_saved_pane(
+        &self,
+        id: WorkspaceId,
+        saved: SavedPane,
+        resume: bool,
+        cols: u16,
+        rows: u16,
+        automatic: bool,
+    ) -> Result<PaneSummary, ProtoError> {
+        let pane_id = saved.id;
         if !saved.cwd.is_absolute()
             || !tokio::fs::metadata(&saved.cwd)
                 .await
@@ -195,6 +289,7 @@ impl Registry {
         };
         let mut launch =
             PaneLaunch::new(id, saved.role, command, cols, rows, PaneInstallKind::Extra);
+        launch.automatic = automatic;
         launch.cwd = Some(saved.cwd.clone());
         launch.replaces = saved.resumed.then_some(pane_id);
         launch.recovery = Some(saved);
@@ -263,6 +358,7 @@ impl Registry {
                             handle.clone(),
                             snapshot.history_enabled && !saved.excluded,
                             saved.captured,
+                            saved.auto_shell,
                         ));
                     }
                 }
@@ -270,9 +366,19 @@ impl Registry {
             (work, budget)
         };
         let mut changed = false;
-        for (pane, record, captured) in work {
+        for (pane, record, captured, auto_shell) in work {
             let Some(update) = pane.recovery(record, captured).await else {
                 continue;
+            };
+            // Any program can emit OSC 7. Only a verified process directory
+            // may replace the saved launch path for an automatic shell.
+            let cwd = if auto_shell {
+                super::terminal::terminal_cwd(pane.clone(), None)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                update.cwd
             };
             let mut map = self.workspaces.write().await;
             let Some(ws) = map.get_mut(&pane.workspace_id()) else {
@@ -289,8 +395,11 @@ impl Registry {
             else {
                 continue;
             };
-            if let Some(cwd) = update
-                .cwd
+            if matches!(update.status, Some(PaneStatus::Exited { .. })) && saved.auto_shell {
+                saved.auto_shell = false;
+                changed = true;
+            }
+            if let Some(cwd) = cwd
                 .filter(|path| path.is_absolute() && path.to_str().is_some() && path != &saved.cwd)
             {
                 saved.cwd = cwd;
@@ -329,6 +438,131 @@ mod tests {
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::PaneRole;
     use std::time::Duration;
+
+    impl Registry {
+        // Simulate a change between verification and reservation, without
+        // relying on filesystem timing or racing a background task.
+        pub(crate) async fn resume_during_change(
+            &self,
+            id: WorkspaceId,
+            pane: PaneId,
+            change: impl FnOnce(),
+        ) -> Result<PaneSummary, ProtoError> {
+            let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+            let saved = self.recovery_offer(id, pane).await?;
+            let command = saved.resume.unwrap().argv();
+            let mut launch = PaneLaunch::new(
+                id,
+                saved.role,
+                Some(command),
+                80,
+                24,
+                PaneInstallKind::Extra,
+            );
+            launch.cwd = Some(saved.cwd.clone());
+            launch.recovery = Some(saved);
+            change();
+            self.commit_recovery_launch(launch, pane).await
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_cold_start_retries_a_partial_restore_once() {
+        const CHILD_ROOT: &str = "DAEDALUS_TEST_PARTIAL_RESTORE";
+        let registry = |root: &std::path::Path| {
+            Registry::new_with_state_store(
+                Supervisor::with_mode(IsolationMode::PgidFallback),
+                ShellIntegration::prepare(root).unwrap(),
+                tokio::sync::broadcast::channel(64).0,
+                Some(StateStore::new(root.join("private/state.json"))),
+            )
+        };
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let partial = registry(std::path::Path::new(&root));
+            partial.restore_persisted_workspaces().await.unwrap();
+            let (id, pane) = {
+                let map = partial.workspaces.read().await;
+                let ws = map.values().next().unwrap();
+                (ws.id, ws.recovery.panes[0].id)
+            };
+            partial.restore_shell(id, pane).await.unwrap().unwrap();
+            // Exit immediately, bypassing shutdown, final refresh and destructors.
+            std::process::exit(42);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let first = registry(root);
+        let id = first
+            .create_workspace("fixture".into(), root.into(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let mut ids = Vec::new();
+        for role in [PaneRole::Service, PaneRole::Agent] {
+            ids.push(
+                first
+                    .spawn_pane(id, role, None, None, 80, 24, Default::default())
+                    .await
+                    .unwrap()
+                    .id,
+            );
+        }
+        use daedalus_proto::actions_v2::{AutomationRule, SavedScope};
+        first
+            .set_automation_rule(
+                id,
+                AutomationRule {
+                    id: uuid::Uuid::new_v4(),
+                    source: ids[0],
+                    target: None,
+                    action: "record".into(),
+                    trigger: "done".into(),
+                    enabled: true,
+                    saved: Some(SavedScope {
+                        provider: None,
+                        condition: "always".into(),
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        first.close_all().await;
+        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "registry::recovery::tests::recovery_cold_start_retries_a_partial_restore_once",
+            ])
+            .env(CHILD_ROOT, root)
+            .kill_on_drop(true)
+            .status()
+            .await
+            .unwrap();
+        assert_eq!(status.code(), Some(42));
+        let second = registry(root);
+        second.restore_persisted_workspaces().await.unwrap();
+        let after_crash = second.recovery_list(id).await.unwrap().entries;
+        assert_eq!(after_crash.len(), 2);
+        assert_ne!(after_crash[0].pane_id, ids[0]);
+        assert_eq!(after_crash[1].pane_id, ids[1]);
+        let survivor = second
+            .restore_shell(id, after_crash[0].pane_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let (left, right) = tokio::join!(second.restore_shells(), second.restore_shells());
+        let results = left.into_iter().chain(right).collect::<Vec<_>>();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].pane_id, ids[1]);
+        assert!(results[0].pane.is_some());
+        assert_eq!(second.workspaces.read().await[&id].pane_ids[0], survivor.id);
+        assert_eq!(second.panes.read().await.len(), 2);
+        assert!(second.restore_shells().await.is_empty());
+        let rules = second.saved_automation_status(id).await.unwrap().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].source, survivor.id);
+        assert!(!rules[0].enabled);
+        second.close_all().await;
+    }
 
     #[tokio::test]
     async fn recovery_after_stop_keeps_new_panes_and_failed_close_preserves_dormant_history() {

@@ -2,6 +2,7 @@ mod action_auth;
 mod actions;
 mod connection;
 mod dispatch;
+mod inbox_reads;
 mod legacy_actions;
 #[cfg(target_os = "linux")]
 mod live;
@@ -336,6 +337,13 @@ impl DaemonServer {
         shutdown: impl Future<Output = ()>,
         connection_limit: usize,
     ) -> std::io::Result<()> {
+        // Registration and any live attachments are complete. No client can
+        // race the initial replacements through an RPC or web request yet.
+        for outcome in self.registry.restore_shells().await {
+            if let Some(error) = outcome.error {
+                warn!(pane_id = %outcome.pane_id, %error, "shell left for manual recovery");
+            }
+        }
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let recovery = {
             let registry = self.registry.clone();
@@ -344,7 +352,7 @@ impl DaemonServer {
                 loop {
                     tokio::select! {
                         _ = wait_until_set(&mut stop) => break,
-                        _ = tokio::time::sleep(Duration::from_secs(15)) => registry.refresh_recovery().await,
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => registry.refresh_recovery().await,
                     }
                 }
             })

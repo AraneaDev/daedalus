@@ -83,6 +83,12 @@ impl DaedalusApp {
             return;
         }
         let overlay = self.state.active_overlay();
+        if overlay == Some(ActiveOverlay::ActionPalette)
+            && self.inbox_read_key(logical_key, text, repeat)
+        {
+            self.key_repeats.suppress(physical_key);
+            return;
+        }
         if overlay == Some(ActiveOverlay::Feedback) {
             self.feedback_key(logical_key, text, repeat);
             return;
@@ -492,6 +498,9 @@ impl DaedalusApp {
     }
 
     pub(super) fn commit_text(&mut self, text: String) {
+        if self.inbox_password_text(&text) {
+            return;
+        }
         if self.state.active_overlay().is_none() {
             self.retire_unpainted_recap_focus();
             if self.state.focused_output_opener.take().is_some() {

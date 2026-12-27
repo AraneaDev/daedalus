@@ -221,6 +221,9 @@ impl DaedalusApp {
             }
             UiAction::ActionPaletteConfirm => self.confirm_workspace_action(),
             UiAction::ActionPaletteCancel => {
+                if self.state.action_palette.inbox_password.is_some() {
+                    self.invalidate_input();
+                }
                 let origin = self.state.action_palette.workspace_launch_origin;
                 self.state.action_palette.close();
                 if let Some((workspace, action)) = origin
