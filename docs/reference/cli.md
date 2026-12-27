@@ -649,7 +649,7 @@ running as that account may have direct access to the credential and files. Wind
 fixed drive with persistent ACLs and canonical drive-qualified paths. Use backslashes and exact
 case. Network shares, alternate streams, short names and junctions are rejected.
 [Pane-relative uploads](../guide/remote.md#transfer-and-edit-files-over-ssh) support Linux,
-macOS and idle native 64-bit Windows system `cmd.exe` panes with a verifiable directory.
+macOS and idle native 64-bit Windows system `cmd.exe` panes with a verifiable NTFS directory.
 Use absolute paths for PowerShell.
 
 Create a private JSON file next to the daemon state, appending `.files.json` to

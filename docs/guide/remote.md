@@ -148,11 +148,11 @@ The upload stays bound to the original terminal process and directory. A closed
 pane, changed folder or revoked grant can interrupt the transfer. Check the
 destination before starting a new upload.
 
-On Windows, use an idle native 64-bit system `cmd.exe` with no child processes.
-The daemon verifies the working directory against an open directory handle.
-If Windows cannot supply both, use an absolute path inside a granted folder.
-Use an explicit path for PowerShell too. Its current location can differ from
-the process directory or refer to something outside the filesystem.
+On Windows, use a local NTFS directory and an idle native 64-bit system `cmd.exe` with no child
+processes. The daemon verifies the working directory against an open directory handle. If Windows
+cannot supply both, use an absolute path inside a granted folder. Use an explicit path for
+PowerShell too. Its current location can differ from the process directory or refer to something
+outside the filesystem.
 
 To edit UTF-8 text, read the file into a new local copy and use the returned SHA-256
 revision. The destination requires both read and write grants.

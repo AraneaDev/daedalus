@@ -616,36 +616,68 @@ pub(super) fn protect_fixture(path: &Path) {
 /// Resolve every component without following aliases, then compare the
 /// resulting directory with the OS handle held by the live pane.
 pub(crate) fn verified_directory(held: &File, path: &Path) -> Result<(), ProtoError> {
-    use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, Storage::FileSystem::ReOpenFile};
-
-    #[cfg(test)]
-    eprintln!("cwd: opening the checked directory chain");
     let dir = Directory::open(path)?;
-    // The process may only hold FILE_TRAVERSE on its cwd. Ask the filesystem
-    // for attribute access to that same object, without another path lookup.
-    #[cfg(test)]
-    eprintln!("cwd: reopening directory handle for attributes");
-    // SAFETY: held remains live. Only a successful reopen transfers a new handle.
-    let attributes = unsafe {
-        let handle = ReOpenFile(
-            held.as_raw_handle(),
-            FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        );
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(denied());
-        }
-        File::from_raw_handle(handle)
-    };
-    #[cfg(test)]
-    eprintln!("cwd: checking directory identity");
-    if identity(&dir)? != file_identity(&attributes)? {
+    // The full path was walked without following any reparse points. Compare
+    // volume-qualified names while that entire chain remains pinned.
+    let pinned = dir.handle();
+    if final_name(held, VOLUME_NAME_GUID)? != final_name(pinned, VOLUME_NAME_GUID)? {
         return Err(denied());
     }
-    #[cfg(test)]
-    eprintln!("cwd: checking directory name and reparse status");
-    check(&attributes, path, Entry::Directory)
+    // A cwd handle can grant traversal only. FileInternalInformation can
+    // identify that object directly without reopening it for attributes.
+    // The 64-bit index is a unique file ID on NTFS only.
+    let mut system = [0u16; 32];
+    // SAFETY: pinned stays open, the filesystem name buffer has the given
+    // capacity, and all unused optional outputs are null.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            pinned.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            system.as_mut_ptr(),
+            system.len() as u32,
+        )
+    };
+    if ok == 0
+        || !system
+            .iter()
+            .copied()
+            .take_while(|c| *c != 0)
+            .eq("NTFS".encode_utf16())
+    {
+        return Err(denied());
+    }
+    if ntfs_index(held)? != ntfs_index(pinned)? {
+        return Err(denied());
+    }
+    Ok(())
+}
+
+fn ntfs_index(file: &File) -> Result<i64, ProtoError> {
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_INTERNAL_INFORMATION, FileInternalInformation, NtQueryInformationFile,
+    };
+    let mut io = IO_STATUS_BLOCK::default();
+    let mut info = FILE_INTERNAL_INFORMATION::default();
+    let len = size_of::<FILE_INTERNAL_INFORMATION>();
+    // SAFETY: both output buffers remain live for the synchronous query.
+    // The information class, output layout and size agree.
+    let status = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut io,
+            (&raw mut info).cast(),
+            len as u32,
+            FileInternalInformation,
+        )
+    };
+    if status != 0 || io.Information != len || info.IndexNumber == 0 {
+        return Err(denied());
+    }
+    Ok(info.IndexNumber)
 }
 
 #[test]
@@ -660,6 +692,15 @@ fn granted_file_transaction_windows_pane_traverse_only_handle() {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&path)
         .unwrap();
+    let pinned = Directory::open(&path).unwrap();
+    assert!(
+        final_name(&held, VOLUME_NAME_GUID).unwrap()
+            == final_name(pinned.handle(), VOLUME_NAME_GUID).unwrap()
+    );
+    assert_eq!(
+        ntfs_index(&held).unwrap(),
+        ntfs_index(pinned.handle()).unwrap()
+    );
     verified_directory(&held, &path).unwrap();
     assert!(verified_directory(&held, &other).is_err());
 }

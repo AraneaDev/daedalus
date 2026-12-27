@@ -153,8 +153,6 @@ mod windows {
         {
             return None;
         }
-        #[cfg(test)]
-        eprintln!("cwd: reading counted directory path");
         let mut bytes = vec![0; len];
         copy(process, buffer, &mut bytes)?;
         let wide: Vec<_> = bytes
@@ -172,9 +170,6 @@ mod windows {
     }
 
     pub(crate) fn process_directory(pid: u32) -> Option<PathBuf> {
-        // Test output is deliberately stage-only. Never log the sampled path.
-        #[cfg(test)]
-        eprintln!("cwd: opening process");
         let rights =
             PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE | PROCESS_SYNCHRONIZE;
         // SAFETY: a successful OpenProcess returns one owned handle.
@@ -186,11 +181,7 @@ mod windows {
             OwnedHandle::from_raw_handle(raw)
         };
         let raw = process.as_raw_handle();
-        #[cfg(test)]
-        eprintln!("cwd: checking architecture and shell");
         supported(raw)?;
-        #[cfg(test)]
-        eprintln!("cwd: querying process parameters");
         let mut info = PROCESS_BASIC_INFORMATION::default();
         let mut size = 0;
         let expected = size_of::<PROCESS_BASIC_INFORMATION>() as u32;
@@ -208,14 +199,10 @@ mod windows {
             return None;
         }
         let peb = info.PebBaseAddress as usize;
-        #[cfg(test)]
-        eprintln!("cwd: reading native directory record");
         let (path, handle) = cwd(raw, peb)?;
         let mut duplicate = null_mut();
         // A Win32 current directory can have traversal rights only. Duplicate
         // those rights and retain the original tags for the second sample.
-        #[cfg(test)]
-        eprintln!("cwd: duplicating directory handle");
         // SAFETY: the OS validates the untagged source handle. Own only the
         // new, non-inheritable duplicate, never the source.
         let file = unsafe {
@@ -232,16 +219,12 @@ mod windows {
                 return None;
             }
             let owned = OwnedHandle::from_raw_handle(duplicate);
-            #[cfg(test)]
-            eprintln!("cwd: checking handle type");
             if GetFileType(duplicate) != FILE_TYPE_DISK {
                 return None;
             }
             File::from(owned)
         };
         crate::server::verified_directory(&file, &path).ok()?;
-        #[cfg(test)]
-        eprintln!("cwd: checking for child processes");
         // The root may be waiting on another shell with its own location.
         // A missing snapshot cannot prove that the root is alone.
         if crate::process::inventory::ProcessTree::capture()
@@ -250,8 +233,6 @@ mod windows {
         {
             return None;
         }
-        #[cfg(test)]
-        eprintln!("cwd: checking second sample and process liveness");
         let (after, current) = cwd(raw, peb)?;
         // SAFETY: the process handle remains open through the nonblocking wait.
         (after.as_os_str() == path.as_os_str()
