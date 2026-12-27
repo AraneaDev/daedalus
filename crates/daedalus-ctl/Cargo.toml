@@ -8,6 +8,7 @@ license.workspace = true
 base64 = "0.23"
 png = "0.18"
 clap.workspace = true
+crossterm = { version = "0.29", default-features = false, features = ["windows"] }
 clap_complete = "4"
 daedalus-proto = { path = "../daedalus-proto" }
 serde.workspace = true
@@ -19,8 +20,14 @@ uuid.workspace = true
 [target.'cfg(not(windows))'.dependencies]
 shell-words = "1"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_System_Console"] }
+
 [dev-dependencies]
 daedalusd = { path = "../daedalusd" }
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true, features = ["term", "fs"] }
 
 [lints]
 workspace = true

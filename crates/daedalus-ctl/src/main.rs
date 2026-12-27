@@ -399,6 +399,17 @@ impl From<RoleArg> for PaneRole {
 
 #[derive(Debug, Subcommand)]
 enum PaneAction {
+    /// View and type in a running pane. Press Ctrl+] to detach.
+    Attach {
+        /// Pane UUID or @alias of a running named agent.
+        pane_id: commands::pane::Address,
+        /// Discard local input and leave the pane size unchanged.
+        #[arg(long, conflicts_with = "take_size")]
+        read_only: bool,
+        /// Take over resizing the pane to match this terminal.
+        #[arg(long)]
+        take_size: bool,
+    },
     /// List live and finished terminals matching every label across workspaces.
     List {
         #[arg(long)]
@@ -649,6 +660,14 @@ fn has_ambient_agent_identity() -> bool {
 }
 
 async fn run(mut cli: Cli, dae: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if matches!(
+        cli.command,
+        Commands::Pane {
+            action: PaneAction::Attach { .. }
+        }
+    ) {
+        commands::pane::check_tty()?;
+    }
     if dae {
         commands::agent_bus::pane_from_env()?;
     }

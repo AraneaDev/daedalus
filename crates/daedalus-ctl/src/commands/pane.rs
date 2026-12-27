@@ -1,3 +1,5 @@
+mod attach;
+pub(crate) use attach::check_tty;
 mod observed;
 pub(crate) use observed::{Address, condition};
 mod labels;
@@ -23,6 +25,13 @@ pub(crate) async fn execute(
     action: PaneAction,
 ) -> Result<(), ClientError> {
     match action {
+        PaneAction::Attach {
+            pane_id,
+            read_only,
+            take_size,
+        } => {
+            attach::execute(client, pane_id, read_only, take_size).await?;
+        }
         PaneAction::List {
             workspace,
             labels,
