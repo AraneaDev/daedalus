@@ -1,4 +1,5 @@
 """Fixed SSH command. Only the authenticated child pipes carry RPC or package data."""
+
 import json
 import signal
 import socket
@@ -74,8 +75,12 @@ def package(approved):
     args, script = receive()
     if len(args) != (5 if approved else 1):
         raise ValueError
-    with subprocess.Popen(["bash", "-s", "--", *args], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+    with subprocess.Popen(
+        ["bash", "-s", "--", *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as child:
         child.stdin.write(script.encode())
         child.stdin.close()
         output = child.stdout.read(512)
