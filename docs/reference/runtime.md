@@ -93,15 +93,16 @@ describes the interaction, and the
 [agent coordination guide](../guide/agent-coordination.md#recover-an-interrupted-writer)
 describes the operator steps.
 
-## Linux live Runner upgrades
+## Live Runner upgrades on Linux and macOS
 
-A dedicated Linux session can keep up to 64 jobs and their terminal screens through a
+A dedicated Linux or macOS session can keep up to 64 jobs and their terminal screens through a
 planned replacement of the daemon serving clients. Start the job in this mode from
 its working directory. Use a private socket directory and an unused socket path.
-The example keeps the supervisor in the foreground.
+The example keeps the supervisor in the foreground. Use a short directory
+name on macOS so the staging socket also fits the Unix socket path limit.
 
 ```sh
-session=$(mktemp -d)
+session=$(mktemp -d /tmp/daedalus.XXXXXXXX)
 printf 'Session socket %s\n' "$session/runner.sock"
 daedalusd --socket "$session/runner.sock" --live-runner sh -c 'while true; do date; sleep 2; done'
 ```
@@ -118,7 +119,7 @@ command with its arguments. All jobs start in the current directory. For example
 run the following in a fresh session.
 
 ```sh
-session=$(mktemp -d)
+session=$(mktemp -d /tmp/daedalus.XXXXXXXX)
 daedalusd --socket "$session/live.sock" --live-panes '[
   {"role":"service","argv":["sh","-c","while true; do date; sleep 2; done"]},
   {"role":"runner","argv":["sh"]}

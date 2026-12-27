@@ -19,7 +19,7 @@ mod commands;
 mod dispatch;
 use daedalus_proto::ObservedTurn;
 use dispatch::Dispatch;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod live;
 mod output;
 
@@ -60,7 +60,10 @@ impl RunnerCompletions {
 }
 
 #[derive(Debug)]
-#[cfg_attr(target_os = "linux", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "macos"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct ScrollbackPage {
     pub total_scrollback: usize,
     pub rows: Vec<GridRow>,
@@ -68,7 +71,10 @@ pub(crate) struct ScrollbackPage {
 }
 
 #[derive(Debug)]
-#[cfg_attr(target_os = "linux", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "macos"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub(crate) struct ScrollbackAt {
     pub history_generation: u64,
     pub total_scrollback: usize,

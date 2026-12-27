@@ -5,7 +5,7 @@ mod dispatch;
 mod forward;
 mod inbox_reads;
 mod legacy_actions;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod live;
 mod machine_command;
 #[cfg(unix)]

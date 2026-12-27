@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod managed;
 mod named_server;
 use clap::Parser;
@@ -18,7 +18,7 @@ use tracing_subscriber::EnvFilter;
 struct Args {
     /// Print a new personal inbox credential and its policy entry as JSON, then exit.
     #[arg(long, conflicts_with_all = ["server", "explain_provider", "live_capabilities", "poll_provider_rules", "web_port"])]
-    #[cfg_attr(target_os = "linux", arg(conflicts_with_all = ["live_runner", "live_panes", "live_worker"]))]
+    #[cfg_attr(any(target_os = "linux", target_os = "macos"), arg(conflicts_with_all = ["live_runner", "live_panes", "live_worker"]))]
     new_inbox_credential: bool,
     /// Explain prompt and recovery selection for a direct Agent command and exit.
     #[arg(long, num_args=1.., allow_hyphen_values=true)]
@@ -38,15 +38,15 @@ struct Args {
     /// Report live handoff protocol and capacity as JSON and exit.
     #[arg(long)]
     live_capabilities: bool,
-    /// Linux only. Supervise a JSON array of 1–64 objects with role and argv fields.
-    #[cfg(target_os = "linux")]
+    /// Linux and macOS only. Supervise a JSON array of 1–64 objects with role and argv fields.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[arg(long, conflicts_with = "live_runner")]
     live_panes: Option<String>,
-    /// Linux only. Keep a single Runner alive across daemon upgrades in a private socket directory.
-    #[cfg(target_os = "linux")]
+    /// Linux and macOS only. Keep a single Runner alive across daemon upgrades in a private socket directory.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[arg(long, num_args=1.., trailing_var_arg=false, allow_hyphen_values=true)]
     live_runner: Option<Vec<String>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[arg(long, hide = true)]
     live_worker: bool,
     #[arg(long, env = "DAEDALUS_SOCKET")]
@@ -99,7 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut instance = None;
     if let Some(name) = &args.server {
         let server = daedalus_proto::NamedServer::new(name)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if args.live_worker || args.live_runner.is_some() || args.live_panes.is_some() {
             return Err("named servers cannot use Live Runner".into());
         }
@@ -184,12 +184,12 @@ async fn run(
         return Ok(());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if args.live_worker {
         managed::worker().await?;
         return Ok(());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if args.live_runner.is_some() || args.live_panes.is_some() {
         if args.poll_provider_rules
             || args.web_port.is_some()

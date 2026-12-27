@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use daedalus_proto::{
     ClientMessage, PaneId, Request, ResponsePayload, ServerMessage, read_frame,
@@ -93,7 +93,7 @@ async fn failed_candidate_keeps_socket_then_success_keeps_screen_pid_and_one_rec
 
 #[tokio::test]
 async fn impossible_socket_path_rejected_before_launch() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_daedalusd"))
         .current_dir(dir.path())
         .arg("--socket")
@@ -107,7 +107,7 @@ async fn impossible_socket_path_rejected_before_launch() {
 }
 
 async fn handoff() {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in("/tmp").unwrap();
     let dir = root.path();
     let socket = dir.join("session/daemon.sock");
     let log = dir.join("output");
@@ -137,7 +137,8 @@ async fn handoff() {
     fs::write(&log, "").unwrap();
 
     // A replacement that cannot speak the protocol never receives the public path.
-    fs::copy("/bin/false", dir.join("broken")).unwrap();
+    fs::write(dir.join("broken"), "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(dir.join("broken"), fs::Permissions::from_mode(0o700)).unwrap();
     fs::rename(dir.join("broken"), &executable).unwrap();
     kill(pid, Signal::SIGUSR2).unwrap();
     until(&log, "Keeping active daemon").await;
@@ -151,7 +152,7 @@ async fn handoff() {
     kill(pid, Signal::SIGUSR2).unwrap();
     fs::write(dir.join("proceed"), "").unwrap();
     until(&log, "Live daemon ready").await;
-    assert!(!Path::new(&format!("/proc/{old_daemon}")).exists());
+    assert!(exited(old_daemon));
     assert!(
         read_frame::<_, ServerMessage>(&mut client)
             .await
@@ -211,7 +212,7 @@ async fn handoff() {
 #[tokio::test]
 async fn handoff_preserves_independent_pty_roles_dimensions_history_and_input() {
     timeout(Duration::from_secs(60), async {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in("/tmp").unwrap();
         let dir = root.path();
         let socket = dir.join("session/daemon.sock");
         let log = dir.join("output");
@@ -265,6 +266,11 @@ async fn handoff_full_screen_editor_and_shell_across_batches() {
             .await
             .unwrap();
     }
+}
+
+fn exited(pid: i32) -> bool {
+    assert!(pid > 1);
+    kill(Pid::from_raw(pid), None) == Err(nix::errno::Errno::ESRCH)
 }
 
 fn owner(client: &IpcStream) -> i32 {
@@ -327,7 +333,8 @@ exec "$LIVE_TEST_BIN" --nocapture --exact handoff_second_batch_interrupted
         until(&log, "Keeping active daemon").await;
         let candidate = fs::read_to_string(dir.join("first-batch"))
             .unwrap_or_else(|_| panic!("{}", fs::read_to_string(&log).unwrap()));
-        while Path::new(&format!("/proc/{candidate}")).exists() {
+        let candidate = candidate.trim().parse().unwrap();
+        while !exited(candidate) {
             sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(socket.metadata().unwrap().ino(), inode);
@@ -340,7 +347,7 @@ exec "$LIVE_TEST_BIN" --nocapture --exact handoff_second_batch_interrupted
                 .unwrap()
                 .is_none()
         );
-        assert!(!Path::new(&format!("/proc/{old_owner}")).exists());
+        assert!(exited(old_owner));
         client = connect(&socket).await;
         assert_ne!(owner(&client), old_owner);
         assert_ne!(socket.metadata().unwrap().ino(), inode);
@@ -349,7 +356,7 @@ exec "$LIVE_TEST_BIN" --nocapture --exact handoff_second_batch_interrupted
 }
 
 async fn full_screen_session(count: usize, interrupt: bool) {
-    let root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir_in("/tmp").unwrap();
     let dir = root.path();
     let socket = dir.join("session/daemon.sock");
     let log = dir.join("output");
@@ -518,7 +525,7 @@ async fn handoff_preserves_playing_graphics_while_pty_is_idle() {
     }
 
     timeout(Duration::from_secs(60), async {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir_in("/tmp").unwrap();
         let dir = root.path();
         let socket = dir.join("session/daemon.sock");
         let log = dir.join("output");
