@@ -887,3 +887,17 @@ fn graphics_virtual_chain_prioritizes_ancestors_over_z() {
     test(&mut ghostty::GhosttyVt::new(config));
     test(&mut BuiltinVt::new(config));
 }
+
+#[test]
+fn graphics_virtual_repeated_default_placement_validates_in_layer_order() {
+    exercise(|vt| {
+        vt.feed(b"\x1b_Ga=T,U=1,i=42,z=1,f=24,s=1,v=1,c=1,r=1;/wAA\x1b\\");
+        graphics_error(vt, "a=p,i=42,P=42,H=1,z=0", "ECYCLE");
+        vt.feed(b"\x1b_Ga=p,i=42,P=42,H=1,z=2\x1b\\");
+        vt.feed(format!("\x1b[38;5;42m{PLACEHOLDER}").as_bytes());
+        let snapshot = vt.snapshot(PaneId::new(), 0);
+        let images = &snapshot.rows_data[0].images;
+        assert_eq!(images.len(), 2);
+        assert_eq!((images[0].col, images[1].col), (0, 1));
+    });
+}

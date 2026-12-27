@@ -256,6 +256,9 @@ fn admit_chain(
     if let Some(admitted) = decisions[index] {
         return admitted;
     }
+    // Reject re-entry while walking ancestors, even if a later removal
+    // changes which default placement matches the parent.
+    decisions[index] = Some(false);
     let p = &store.placements[index];
     let parent_ok = p.virtual_parent.is_none()
         || store.parent(p.control).is_some_and(|parent| {

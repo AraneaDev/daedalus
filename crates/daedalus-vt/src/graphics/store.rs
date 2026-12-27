@@ -177,6 +177,9 @@ impl Store {
     }
 
     fn resolve(&mut self) -> Result<()> {
+        // Default placement IDs can repeat. Resolve the first match in the
+        // same stable layer order used by eviction and rendering.
+        self.placements.sort_by_key(|p| p.control.z);
         // Recompute absolute coordinates when a named parent is moved.
         // Following more edges than there are nodes implies a cycle.
         for index in 0..self.placements.len() {
@@ -211,7 +214,6 @@ impl Store {
             self.placements[index].top = top;
             self.placements[index].col = col;
         }
-        self.placements.sort_by_key(|p| p.control.z);
         Ok(())
     }
 
