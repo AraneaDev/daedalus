@@ -171,6 +171,13 @@ impl AppState {
             })
     }
 
+    pub fn task_positions_after_append(&self, shell: PaneId) -> Vec<PaneId> {
+        self.task_members()
+            .skip(self.task_members().count().saturating_sub(2))
+            .chain(std::iter::once(shell))
+            .collect()
+    }
+
     pub fn task_positions(&self) -> Vec<PaneId> {
         let Some(tab) = self.task() else {
             return Vec::new();

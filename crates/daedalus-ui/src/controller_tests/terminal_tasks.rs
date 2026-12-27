@@ -788,6 +788,52 @@ fn nested_task() -> (
 }
 
 #[test]
+fn split_launch_keeps_owner() {
+    let (mut w, ws, original) = nested_task();
+    let task = &original.tasks.tabs[0];
+    w.app
+        .state
+        .select_session(ws.id, PaneRole::Agent, task.panes[2]);
+    let metrics = ViewportMetrics {
+        size: (1531, 909).into(),
+        scale_factor: 1.25,
+        cell: (9.5, 19.25),
+    };
+    assert!(w.app.layout_for(metrics).sidebar.is_some());
+    let launch = w.app.task_shell_size(metrics).unwrap();
+    // Complete the same append, save and selection path as a successful spawn.
+    let shell = ws.panes.last().unwrap().id;
+    assert!(!task.panes.contains(&shell));
+    w.app.receive_task_shell(
+        ws.id,
+        w.app.state.terminal_navigation(),
+        Some(task.id),
+        Ok(shell),
+    );
+    let UiCommand::TerminalTasks {
+        request,
+        navigation,
+        select,
+    } = w.command()
+    else {
+        panic!()
+    };
+    let ActionRequest::TerminalSaveTaskTrees { mut layout, .. } = *request else {
+        panic!()
+    };
+    layout.tasks.revision += 1;
+    w.app.receive_layout(ws.id, navigation, select, Ok(layout));
+    assert_eq!(w.app.state.focused_pane_id(), Some(shell));
+    let result = w.app.layout_for(metrics);
+    let viewport = result.pane(w.app.state.focused_role).unwrap().viewport;
+    let measured = (
+        (viewport.width / metrics.cell.0).floor() as u16,
+        (viewport.height / metrics.cell.1).floor() as u16,
+    );
+    assert_eq!(launch, measured);
+}
+
+#[test]
 fn moving_a_nested_pane_saves_one_projected_tree_and_focus_target() {
     use daedalus_ui::bridge::TaskSelection;
     let (mut w, ws, mut expected) = nested_task();

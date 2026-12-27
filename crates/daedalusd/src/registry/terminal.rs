@@ -248,6 +248,7 @@ impl Registry {
         cwd: Option<String>,
         cols: u16,
         rows: u16,
+        resize_owner: Option<Uuid>,
     ) -> Result<PaneSummary, ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(id).await?;
         let mut cwd = cwd.map(PathBuf::from);
@@ -289,6 +290,7 @@ impl Registry {
             PaneInstallKind::Extra,
         );
         launch.cwd = Some(cwd);
+        launch.resize_owner = resize_owner;
         self.install_pane(launch).await
     }
 }

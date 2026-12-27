@@ -1036,6 +1036,30 @@ impl DaedalusApp {
         }
     }
 
+    pub(super) fn task_shell_size(
+        &self,
+        metrics: super::viewport::ViewportMetrics,
+    ) -> Option<(u16, u16)> {
+        let mut tab = self.state.task()?.clone();
+        if self.state.zoomed() {
+            return None;
+        }
+        let key = tab.id.to_string();
+        let mut trees = self
+            .state
+            .task_tree()
+            .map(|tree| Trees::from([(key.clone(), tree.clone())]));
+        let shell = PaneId::new();
+        append_pane(&mut tab, shell, &mut trees);
+        // Selecting the appended shell reveals the final three unparked members.
+        tab.panes = self.state.task_positions_after_append(shell);
+        let root = trees
+            .and_then(|mut trees| trees.remove(&key))
+            .or_else(|| from_flat(&tab))?;
+        let (_, input) = self.workbench_geometry(metrics);
+        input.last_task_pane_size(&tab, &root)
+    }
+
     fn request_task_shell(
         &mut self,
         workspace_id: WorkspaceId,
@@ -1053,7 +1077,10 @@ impl DaedalusApp {
             return;
         }
 
-        let (cols, rows) = self.terminal_pane_size(self.state.focused_role);
+        let (cols, rows) = self
+            .viewport_metrics()
+            .and_then(|metrics| self.task_shell_size(metrics))
+            .unwrap_or_else(|| self.terminal_pane_size(self.state.focused_role));
         self.state.advance_terminal_navigation();
         if !self.task_request(
             ActionRequest::TerminalNewShell {

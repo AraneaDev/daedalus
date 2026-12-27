@@ -124,7 +124,7 @@ async fn new_shell_uses_current_directory_and_rejects_stale_siblings_and_missing
     })
     .await
     .unwrap();
-    let open = |ws, cwd| reg.new_shell(ws, Some(pane), cwd, 80, 24);
+    let open = |ws, cwd| reg.new_shell(ws, Some(pane), cwd, 80, 24, None);
     let shell = open(id, None).await.unwrap();
     assert_eq!(shell.role, PaneRole::Agent);
     let explicit = open(id, Some(root.display().to_string())).await.unwrap();
@@ -297,7 +297,7 @@ async fn foreign_osc7_is_not_a_local_shell_or_recovery_directory() {
     })
     .await
     .unwrap();
-    let open = |cwd| reg.new_shell(id, Some(pane), cwd, 80, 24);
+    let open = |cwd| reg.new_shell(id, Some(pane), cwd, 80, 24, None);
     assert!(
         matches!(open(None).await,Err(ProtoError::InvalidRequest(message)) if message.contains("another host"))
     );
@@ -314,7 +314,14 @@ async fn move_commits_only_after_persistence_and_preserves_running_shell() {
     let nested = dir.path().join("child");
     fs::create_dir(&nested).unwrap();
     let pane = registry
-        .new_shell(source, None, Some(nested.display().to_string()), 80, 24)
+        .new_shell(
+            source,
+            None,
+            Some(nested.display().to_string()),
+            80,
+            24,
+            None,
+        )
         .await
         .unwrap()
         .id;
@@ -535,7 +542,11 @@ async fn moving_across_recording_preferences_never_recaptures_private_output() {
         let (reg, source, destination) = fixture(dir.path()).await;
         let recording = if record_source { source } else { destination };
         reg.recovery_history(recording, Some(true)).await.unwrap();
-        let pane = reg.new_shell(source, None, None, 80, 24).await.unwrap().id;
+        let pane = reg
+            .new_shell(source, None, None, 80, 24, None)
+            .await
+            .unwrap()
+            .id;
         let handle = reg.get_pane(pane).await.unwrap();
         handle
             .send_input(b"echo PRIVATE_MARKER\r".to_vec())
@@ -585,7 +596,7 @@ async fn move_live_target_checks_capacity_and_rolls_back_registration_on_io_fail
     let dir = tempfile::tempdir().unwrap();
     let (registry, source, destination) = fixture(dir.path()).await;
     let pane = registry
-        .new_shell(source, None, None, 80, 24)
+        .new_shell(source, None, None, 80, 24, None)
         .await
         .unwrap()
         .id;
@@ -888,7 +899,7 @@ async fn status_source_sequence_survives_live_moves() {
     let dir = tempfile::tempdir().unwrap();
     let (registry, source, destination) = fixture(dir.path()).await;
     let pane = registry
-        .new_shell(source, None, None, 80, 24)
+        .new_shell(source, None, None, 80, 24, None)
         .await
         .unwrap()
         .id;

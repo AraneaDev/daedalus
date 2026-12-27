@@ -830,6 +830,9 @@ export function createTerminalTasks({
     }, true);
   }
   change("flatten", (_, tab, id, trees) => { delete trees[tab.id]; });
+  function appendTree(root, id) {
+    return { split: { axis: "horizontal", ratio: 50, first: root, second: { leaf: id } } };
+  }
   function move(tasks, trees, id, destination) {
     if (!id) return;
     for (const tab of tasks.tabs) {
@@ -839,7 +842,7 @@ export function createTerminalTasks({
       if (!trees[tab.id]) continue;
       const root = mapTree(trees[tab.id], (leaf) => leaf === id ? null : { leaf });
       project(tab, trees, tab.id === destination
-        ? { split: { axis: "horizontal", ratio: 50, first: root, second: { leaf: id } } } : root);
+        ? appendTree(root, id) : root);
     }
   }
   change("move", (tasks, _, id, trees) => move(tasks, trees, id, byId("task-destination").value));
@@ -874,7 +877,7 @@ export function createTerminalTasks({
 
   return { applyView, placement, projectPane, prepare, forSelection, installSelection, observe, drawTabs, visible, fallback, follow, parked, layout, active, resize, toggleZoom,
     resizeTree,
-    visibleTree,
+    visibleTree, appendTree,
     supportsImage: () => current(view) && view.image,
     supportsCommit: () => current(view) && view.commit,
     supportsChanges: () => current(view) && view.changes,
