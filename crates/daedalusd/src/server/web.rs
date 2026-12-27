@@ -322,7 +322,15 @@ impl Routes {
         let Ok(_permit) = self.actions.try_acquire() else {
             return error(StatusCode::SERVICE_UNAVAILABLE, "busy", "Retry later.");
         };
-        match super::inbox_reads::execute(&self.registry, key, call).await {
+        match super::inbox_reads::execute(
+            &self.registry,
+            Arc::clone(&self.credentials),
+            super::action_auth::Grant::full(origin),
+            key,
+            call,
+        )
+        .await
+        {
             Ok(reads) => json_response(StatusCode::OK, json!(reads)),
             Err(ProtoError::Unauthorized(_)) => forbidden(),
             Err(ProtoError::WorkspaceNotFound(_)) => {

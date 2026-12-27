@@ -187,6 +187,7 @@ bridge! {
     GetFailureTrace {} => Option<FailureTrace>, Option<FailureTrace>;
     SetPinned { pinned: bool } => Change, Change;
     GetSummary {} => Summary, Summary;
+    GetCompletions {} => PaneCompletions, PaneCompletions;
     GetActivity {} => PaneActivity, Activity;
     SetAgentState { state: AgentState, require_live: bool } => StateChange, StateChange;
     VerifyStopped {} => bool, bool;

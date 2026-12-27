@@ -17,7 +17,7 @@ impl Registry {
         (
             tokio::sync::OwnedMutexGuard<()>,
             crate::agent_bus::Store,
-            Vec<daedalus_proto::PaneSummary>,
+            Vec<crate::pane_actor::PaneCompletions>,
         ),
         ProtoError,
     > {
@@ -37,7 +37,7 @@ impl Registry {
         let mut panes = Vec::with_capacity(handles.len());
         for handle in handles {
             // A partial snapshot could incorrectly erase another viewer's read marks.
-            panes.push(handle.summary().await?);
+            panes.push(handle.completions().await?);
         }
         Ok((guard, self.agent_bus.clone(), panes))
     }

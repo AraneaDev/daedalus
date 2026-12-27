@@ -1,7 +1,7 @@
 //! Private viewer bookkeeping stays out of the action journal and workspace settings.
 use crate::{credential_bytes::constant_time_eq, registry::Registry};
 use daedalus_proto::{
-    ProgramState, ProtoError, WorkspaceId,
+    ProtoError, WorkspaceId,
     rpc::{InboxCredential, InboxRead, InboxReads, InboxReceipt},
 };
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
@@ -89,6 +89,8 @@ fn principal(state: &Path, key: &InboxCredential) -> Result<Uuid, ProtoError> {
 
 pub(super) async fn execute(
     registry: &Registry,
+    credentials: std::sync::Arc<super::action_auth::Credentials>,
+    grant: super::action_auth::Grant,
     key: InboxCredential,
     request: InboxRead,
 ) -> Result<InboxReads, ProtoError> {
@@ -108,19 +110,40 @@ pub(super) async fn execute(
     tokio::task::spawn_blocking(move || {
         // Cancellation must not release the guard halfway through a merge.
         let _guard = guard;
-        let mut live: HashSet<_> = bus
+        let resolve = || {
+            credentials.check_inbox(grant, &key)?;
+            principal(&state, &key)
+        };
+        if resolve()? != user {
+            return Err(denied());
+        }
+        let mut retained: HashSet<_> = bus
             .completed_tasks(workspace)?
             .into_iter()
             .map(|(task_id, sequence)| InboxReceipt::Board { task_id, sequence })
             .collect();
-        live.extend(panes.into_iter().filter_map(|pane| {
-            let status = pane.program_status?;
-            (status.state == ProgramState::Done).then_some(InboxReceipt::Done {
-                pane_id: pane.id,
-                revision: status.revision,
-            })
-        }));
-        update(&state, &key, user, workspace, &live, mark)
+        if let Some(InboxReceipt::Done { pane_id, revision }) = mark
+            && !panes
+                .iter()
+                .any(|pane| pane.pane_id == pane_id && pane.visible == Some(revision))
+        {
+            return Err(ProtoError::InvalidRequest(
+                "That completion is not visible.".into(),
+            ));
+        }
+        // A detector override or another report can mask a retained completion.
+        // Only a clear, replacement or eviction should expire its read mark.
+        for pane in panes {
+            retained.extend(
+                pane.retained
+                    .into_iter()
+                    .map(|revision| InboxReceipt::Done {
+                        pane_id: pane.pane_id,
+                        revision,
+                    }),
+            );
+        }
+        update(&state, resolve, user, workspace, &retained, mark)
     })
     .await
     .map_err(|_| unavailable())?
@@ -128,14 +151,14 @@ pub(super) async fn execute(
 
 fn update(
     state: &Path,
-    key: &InboxCredential,
+    resolve: impl Fn() -> Result<Uuid, ProtoError>,
     user: Uuid,
     workspace: WorkspaceId,
     live: &HashSet<InboxReceipt>,
     mark: Option<InboxReceipt>,
 ) -> Result<InboxReads, ProtoError> {
     let authorize = || {
-        if principal(state, key)? == user {
+        if resolve()? == user {
             Ok(())
         } else {
             Err(denied())
@@ -262,7 +285,8 @@ mod tests {
         };
         let live = HashSet::from([receipt]);
         let call = |key: &InboxCredential, mark| {
-            principal(&state, key).and_then(|user| update(&state, key, user, id, &live, mark))
+            principal(&state, key)
+                .and_then(|user| update(&state, || principal(&state, key), user, id, &live, mark))
         };
         let first = call(&alice, Some(receipt)).unwrap();
         let duplicate = call(&alice, Some(receipt)).unwrap();
@@ -274,13 +298,18 @@ mod tests {
         assert!(call(&alice, None).is_err());
         assert!(call(&alice, Some(receipt)).is_err());
         assert_eq!(call(&next, None).unwrap(), first);
-        assert!(update(&state, &next, a, id, &HashSet::new(), Some(receipt)).is_err());
-        assert!(
-            update(&state, &next, a, id, &HashSet::new(), None)
-                .unwrap()
-                .receipts
-                .is_empty()
-        );
+        let after_clear = |mark| {
+            update(
+                &state,
+                || principal(&state, &next),
+                a,
+                id,
+                &HashSet::new(),
+                mark,
+            )
+        };
+        assert!(after_clear(Some(receipt)).is_err());
+        assert!(after_clear(None).unwrap().receipts.is_empty());
         assert!(call(&next, None).unwrap().receipts.is_empty());
     }
 }

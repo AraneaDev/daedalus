@@ -148,6 +148,11 @@ impl CommandTracker {
         self.activity.as_ref()
     }
 
+    /// Includes completed reports temporarily covered by a higher-priority status.
+    pub fn completion_revisions(&self) -> impl Iterator<Item = u64> + '_ {
+        self.programs.completion_revisions()
+    }
+
     pub fn program_status(&self) -> Option<daedalus_proto::ProgramStatus> {
         self.programs.status
     }

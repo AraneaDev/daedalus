@@ -65,8 +65,9 @@ The personal credential grants no command, file or terminal access.
    into that same object. Each user UUID and each token digest must be unique.
    The maximum policy size is 64 KiB.
 3. Create the file with owner-only access from the start (Unix mode `0600`,
-   Windows private ACL). Use a daemon-owned directory that other users cannot
-   write to. Avoid symlinks. Replace the policy atomically when updating it.
+   Windows protected, single-owner ACL on both file and directory). Use a
+   daemon-owned directory that other users cannot write to. Avoid symlinks.
+   Replace the policy atomically when updating it.
 4. Use the same credential in that person's viewers of this daemon. To rotate
    it, generate another and replace the digest under the **existing** user UUID.
    Remove the entry to revoke access. The daemon checks the file on each

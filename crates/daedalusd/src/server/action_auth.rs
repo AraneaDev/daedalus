@@ -462,6 +462,8 @@ fn owner_file_platform_named_rotation() {
     fs::remove_file(other).unwrap();
     red.provision_owner(false).unwrap();
     assert!(credentials.grant_ipc(&red.owner_token().unwrap()).is_err());
+    #[cfg(unix)]
+    super::connection::tests::check_queued_owner(&blue);
     blue.provision_owner(true).unwrap();
     assert!(credentials.revalidate(grant).is_err());
     assert!(credentials.grant_ipc(&first).is_err());

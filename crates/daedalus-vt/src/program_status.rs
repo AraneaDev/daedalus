@@ -112,6 +112,12 @@ impl Programs {
         self.refresh();
     }
 
+    pub fn completion_revisions(&self) -> impl Iterator<Item = u64> + '_ {
+        self.records.iter().filter_map(|(_, status)| {
+            (status.state == ProgramState::Done).then_some(status.revision)
+        })
+    }
+
     pub fn reset_records(&mut self) {
         self.records.clear();
         self.status = None;
