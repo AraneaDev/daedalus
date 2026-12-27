@@ -12,7 +12,7 @@ use std::{io::Read, path::Path};
 
 #[derive(Clone, Copy)]
 pub(super) enum Permission {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(any(unix, test))]
     Commit,
     Command,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -59,6 +59,7 @@ pub(super) fn authorize(
     }
     let operation = match permission {
         Permission::Command => "Machine commands",
+        #[cfg(any(unix, test))]
         Permission::Commit => "Machine commits",
         Permission::Forward(_) => "Forwarded ports",
     };
@@ -67,9 +68,20 @@ pub(super) fn authorize(
     )))
 }
 
+#[cfg(unix)]
+pub(super) fn commit_machine(registry: &Registry, grant: Grant) -> Option<String> {
+    if !grant.is_machine_owner() {
+        return None;
+    }
+    let policy: Policy = load(registry.state_path()?, ".commits.json", MAX_POLICY_BYTES)?;
+    authorize(registry, grant, &policy.machine, Permission::Commit).ok()?;
+    Some(policy.machine)
+}
+
 fn enabled(state: &Path, machine: &str, permission: Permission) -> bool {
     let suffix = match permission {
         Permission::Command => ".commands.json",
+        #[cfg(any(unix, test))]
         Permission::Commit => ".commits.json",
         Permission::Forward(port) => {
             return port != 0

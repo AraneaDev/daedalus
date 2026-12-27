@@ -126,6 +126,7 @@ async fn dispatch(
                 inbox_reads_supported: standard && registry.state_path().is_some(),
                 daemon_epoch: Some(registry.action_cursor().await.epoch),
                 jobs_supported: false,
+                machine_commit: None,
                 agent_board_supported: standard,
                 close_group_supported: false,
                 worktree_preview_supported: false,
@@ -153,6 +154,11 @@ async fn dispatch(
                 persistence_health: registry.persistence_health(),
                 home_dir: std::env::home_dir(),
             }))
+        }
+        ClientMessage::ReviewMachineCommit { .. } | ClientMessage::ConfirmMachineCommit { .. } => {
+            Err(ProtoError::Unauthorized(
+                "Machine commits require private IPC on a Unix host.".into(),
+            ))
         }
         ClientMessage::ReviewMachineCommand(_) | ClientMessage::ConfirmMachineCommand { .. } => {
             Err(ProtoError::Unauthorized(

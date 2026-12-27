@@ -532,6 +532,16 @@ pub enum ClientMessage {
         pane_id: PaneId,
     },
     Job(crate::JobRequest),
+    ReviewMachineCommit {
+        machine: String,
+        workspace: WorkspaceId,
+        pane: PaneId,
+        revision: String,
+        message: String,
+    },
+    ConfirmMachineCommit {
+        challenge: uuid::Uuid,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -663,6 +673,9 @@ pub struct PongInfo {
     pub daemon_epoch: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jobs_supported: bool,
+    /// Machine ID offered to the authenticated owner over private IPC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -758,6 +771,19 @@ pub enum ResponsePayload {
     },
     JobStarted(crate::JobKey),
     JobPage(crate::JobPage),
+    MachineCommitReview {
+        challenge: uuid::Uuid,
+        checkout: PathBuf,
+        changes: crate::actions_v2::ChangeSet,
+        patches: Vec<(
+            String,
+            crate::actions_v2::DiffSection,
+            crate::actions_v2::FilePreview,
+        )>,
+    },
+    MachineCommitted {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

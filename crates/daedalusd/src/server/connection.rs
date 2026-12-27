@@ -83,7 +83,8 @@ pub(super) fn must_finish_during_shutdown(payload: &ClientMessage) -> bool {
     use daedalus_proto::actions_v2::ActionRequest;
 
     match payload {
-        ClientMessage::CreatePreviewedWorktreeV2 { .. }
+        ClientMessage::ConfirmMachineCommit { .. }
+        | ClientMessage::CreatePreviewedWorktreeV2 { .. }
         | ClientMessage::CreatePreviewedWorktree { .. }
         | ClientMessage::CreateWorktreeWorkspace { .. }
         | ClientMessage::CloseWorkspaceGroup { .. } => true,
@@ -118,6 +119,8 @@ struct ConnState {
     #[cfg(windows)]
     named_pipe: bool,
     local_registration: Option<DesktopRegistration>,
+    #[cfg(unix)]
+    pending_commit: Option<super::machine_commit::Review>,
     pending_command: Option<super::machine_command::Review>,
 }
 
@@ -189,6 +192,8 @@ pub(super) async fn handle_client(
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         },
     );
 
@@ -370,6 +375,17 @@ async fn dispatch_connection_message(
 ) -> Result<ResponsePayload, ProtoError> {
     let pending = state.upload.take();
     let review = state.pending_command.take();
+    #[cfg(unix)]
+    let commit = if matches!(
+        payload,
+        ClientMessage::Authenticate { .. }
+            | ClientMessage::ReviewMachineCommit { .. }
+            | ClientMessage::ConfirmMachineCommit { .. }
+    ) {
+        state.pending_commit.take()
+    } else {
+        None
+    };
     state.credentials.revalidate(state.grant)?;
     if let Some(workspace) = state.grant.workspace
         && !matches!(payload, ClientMessage::Authenticate { .. })
@@ -517,6 +533,11 @@ async fn dispatch_connection_message(
             )
             .await?;
             if let ResponsePayload::Pong(info) = &mut reply {
+                #[cfg(unix)]
+                {
+                    info.machine_commit =
+                        super::machine_policy::commit_machine(&state.registry, state.grant);
+                }
                 info.jobs_supported = !state
                     .registry
                     .managed_runner
@@ -617,6 +638,38 @@ async fn dispatch_connection_message(
                 .await;
             Ok(ResponsePayload::WorktreeProvisioned(provisioned))
         }
+        #[cfg(unix)]
+        ClientMessage::ReviewMachineCommit {
+            machine,
+            workspace,
+            pane,
+            revision,
+            message,
+        } => {
+            let request = super::machine_commit::Request {
+                machine,
+                workspace,
+                pane,
+                revision,
+                message,
+            };
+            let (pending, reply) = request
+                .prepare(&state.registry, &state.credentials, state.grant)
+                .await?;
+            state.pending_commit = Some(pending);
+            Ok(reply)
+        }
+        #[cfg(unix)]
+        ClientMessage::ConfirmMachineCommit { challenge } => {
+            super::machine_commit::confirm(
+                &state.registry,
+                &state.credentials,
+                state.grant,
+                commit,
+                challenge,
+            )
+            .await
+        }
         ClientMessage::ReviewMachineCommand(command) => {
             let review =
                 super::machine_command::Review::prepare(&state.registry, state.grant, command)?;
@@ -695,6 +748,312 @@ pub(super) mod tests {
     use crate::supervisor::{IsolationMode, Supervisor};
     use daedalus_proto::WorkspaceId;
     use daedalus_proto::agent_bus::Request as Bus;
+
+    #[cfg(unix)]
+    async fn machine_commit_fixture() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        ConnState,
+        ClientMessage,
+    ) {
+        use crate::{
+            persistence::StateStore,
+            review::{changes, commit::tests::repo},
+        };
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let runtime = tempfile::tempdir().unwrap();
+        let dir = runtime.path().canonicalize().unwrap();
+        let checkout = repo();
+        let root = checkout.path().canonicalize().unwrap();
+        for (suffix, body) in [
+            (
+                "commits",
+                serde_json::json!({"machine":"lab","enabled":true}),
+            ),
+            ("files", serde_json::json!({"machine":"lab","read":[root]})),
+        ] {
+            let path = dir.join(format!("state.{suffix}.json"));
+            fs::write(&path, body.to_string()).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let registry = Arc::new(Registry::new_with_state_store(
+            Supervisor::with_mode(IsolationMode::PgidFallback),
+            ShellIntegration::prepare(&dir).unwrap(),
+            broadcast::channel(16).0,
+            Some(StateStore::new(dir.join("state"))),
+        ));
+        let workspace = registry
+            .create_workspace("Review".into(), root.clone(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let pane = registry
+            .spawn_pane(
+                workspace,
+                daedalus_proto::PaneRole::Agent,
+                Some(vec!["/bin/cat".into()]),
+                None,
+                80,
+                24,
+                Default::default(),
+            )
+            .await
+            .unwrap()
+            .id;
+        let revision = changes::list(&root, Some(&root)).await.unwrap().revision;
+        let connection = ConnState {
+            registry,
+            credentials: Arc::default(),
+            filter: Arc::default(),
+            grant: Grant::full(daedalus_proto::actions::ActionOrigin::HumanAuthenticated),
+            local_socket: false,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+            pending_commit: None,
+        };
+        (
+            runtime,
+            checkout,
+            connection,
+            ClientMessage::ReviewMachineCommit {
+                machine: "lab".into(),
+                workspace,
+                pane,
+                revision,
+                message: "reviewed".into(),
+            },
+        )
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_requires_read_and_current_head() {
+        use crate::review::commit::tests::{git, state};
+        use std::fs;
+        let (runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path();
+        let policy = runtime.path().join("state.files.json");
+        let read = fs::read(&policy).unwrap();
+        fs::write(
+            &policy,
+            serde_json::json!({"machine":"lab","write":[root]}).to_string(),
+        )
+        .unwrap();
+        let dispatch = dispatch_connection_message;
+        assert!(matches!(
+            dispatch(&mut owner, request.clone()).await,
+            Err(ProtoError::Unauthorized(_))
+        ));
+        fs::write(policy, read).unwrap();
+        let grant = owner.grant;
+        owner.grant = Grant::full(daedalus_proto::actions::ActionOrigin::DaemonRpc);
+        assert!(
+            matches!(dispatch(&mut owner,ClientMessage::Ping).await.unwrap(),ResponsePayload::Pong(info) if info.machine_commit.is_none())
+        );
+        assert!(dispatch(&mut owner, request.clone()).await.is_err());
+        owner.grant = grant;
+        let ResponsePayload::MachineCommitReview { challenge, .. } =
+            dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        git(
+            root,
+            &["commit", "--allow-empty", "--only", "-m", "external"],
+        );
+        let before = state(root);
+        assert!(
+            dispatch(
+                &mut owner,
+                ClientMessage::ConfirmMachineCommit { challenge }
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(state(root), before);
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_rechecks_rendered_patches() {
+        use crate::review::{
+            changes,
+            commit::tests::{git, state},
+        };
+        let (_runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path().canonicalize().unwrap();
+        let before = state(&root);
+        let dispatch = dispatch_connection_message;
+        git(&root, &["config", "diff.noprefix", "false"]);
+        let ResponsePayload::MachineCommitReview {
+            challenge, changes, ..
+        } = dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        git(&root, &["config", "diff.noprefix", "true"]);
+        assert_eq!(changes, changes::list(&root, Some(&root)).await.unwrap());
+        assert!(
+            dispatch(
+                &mut owner,
+                ClientMessage::ConfirmMachineCommit { challenge }
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(state(&root), before);
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_prepared_hook_revocation_aborts() {
+        use crate::review::commit::tests::{git, state};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let (runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path();
+        let policy = runtime.path().join("state.commits.json");
+        let hooks = runtime.path().join("hooks");
+        fs::create_dir(&hooks).unwrap();
+        git(root, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        let hook = hooks.join("reference-transaction");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nif test \"$1\" = prepared; then rm '{}'; fi\n",
+                policy.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let before = state(root);
+        let dispatch = dispatch_connection_message;
+        let ResponsePayload::MachineCommitReview { challenge, .. } =
+            dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        let result = dispatch(
+            &mut owner,
+            ClientMessage::ConfirmMachineCommit { challenge },
+        )
+        .await;
+        assert!(!policy.exists());
+        assert!(result.is_err());
+        assert_eq!(state(root), before);
+        assert!(!root.join(".git/refs/heads/main.lock").exists());
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_once() {
+        use crate::review::commit::tests::git;
+        let (_runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path();
+        let remote = tempfile::tempdir().unwrap();
+        git(
+            root,
+            &["clone", "--bare", ".", remote.path().to_str().unwrap()],
+        );
+        git(
+            root,
+            &["remote", "add", "origin", remote.path().to_str().unwrap()],
+        );
+        let before = git(remote.path(), &["rev-parse", "HEAD"]);
+        let dispatch = dispatch_connection_message;
+        assert!(
+            matches!(dispatch(&mut owner,ClientMessage::Ping).await.unwrap(),ResponsePayload::Pong(info) if info.machine_commit.as_deref()==Some("lab"))
+        );
+        let ResponsePayload::MachineCommitReview {
+            challenge,
+            patches,
+            checkout,
+            ..
+        } = dispatch(&mut owner, request).await.unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(checkout, root.canonicalize().unwrap());
+        assert_eq!(patches.len(), 4);
+        let confirm = ClientMessage::ConfirmMachineCommit { challenge };
+        let mut other = ConnState {
+            registry: owner.registry.clone(),
+            credentials: owner.credentials.clone(),
+            filter: Arc::default(),
+            grant: owner.grant,
+            local_socket: false,
+            local_registration: None,
+            upload: None,
+            pending_command: None,
+            pending_commit: None,
+        };
+        assert!(dispatch(&mut other, confirm.clone()).await.is_err());
+        assert!(
+            matches!(dispatch(&mut owner,confirm.clone()).await.unwrap(),ResponsePayload::MachineCommitted{id} if id==git(root,&["rev-parse","HEAD"]))
+        );
+        assert!(dispatch(&mut owner, confirm).await.is_err());
+        assert_eq!(git(root, &["rev-list", "--count", "HEAD"]), "2");
+        assert_eq!(git(remote.path(), &["rev-parse", "HEAD"]), before);
+        owner.registry.close_all().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn machine_commit_stale_or_revoked() {
+        use crate::review::commit::tests::state;
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let (runtime, repo, mut owner, request) = machine_commit_fixture().await;
+        let root = repo.path();
+        let before = state(root);
+        let policy = runtime.path().join("state.commits.json");
+        let dispatch = dispatch_connection_message;
+        let ResponsePayload::MachineCommitReview { challenge, .. } =
+            dispatch(&mut owner, request.clone()).await.unwrap()
+        else {
+            panic!()
+        };
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+        tokio::time::resume();
+        assert!(
+            dispatch(
+                &mut owner,
+                ClientMessage::ConfirmMachineCommit { challenge }
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(state(root), before);
+        for action in [
+            "echo changed > \"$1\"".to_owned(),
+            "echo changed > a".into(),
+            format!("rm '{}'", policy.display()),
+        ] {
+            let hook = root.join(".git/hooks/commit-msg");
+            fs::write(&hook, format!("#!/bin/sh\n{action}\n")).unwrap();
+            fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+            let ResponsePayload::MachineCommitReview { challenge, .. } =
+                dispatch(&mut owner, request.clone()).await.unwrap()
+            else {
+                panic!()
+            };
+            assert!(
+                dispatch(
+                    &mut owner,
+                    ClientMessage::ConfirmMachineCommit { challenge }
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(state(root), before);
+            fs::write(root.join("a"), "complete").unwrap();
+        }
+        assert!(!policy.exists());
+        owner.registry.close_all().await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn job_rpc_requires_the_same_terminal_grant() {
@@ -900,6 +1259,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         (dir, connection, workspace_id, key)
     }
@@ -1063,6 +1424,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         let request = |request| ClientMessage::InboxRead {
             credential: key.clone(),
@@ -1394,6 +1757,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         let ws = registry
             .create_workspace("Upload".into(), allowed.clone(), Default::default())
@@ -1608,6 +1973,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         let request = ClientMessage::ReviewMachineCommand(MachineCommand {
             machine: "lab".into(),
@@ -1748,6 +2115,8 @@ pub(super) mod tests {
             local_registration: None,
             upload: None,
             pending_command: None,
+            #[cfg(unix)]
+            pending_commit: None,
         };
         let refused = |result: Result<ResponsePayload, ProtoError>| matches!(result, Err(ProtoError::Unauthorized(message)) if message.contains("agent token"));
         assert!(refused(
