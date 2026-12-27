@@ -145,6 +145,7 @@ impl SavedLayout {
                         .panes
                         .into_iter()
                         .map(|pane| SavedPane {
+                            auto_shell: false,
                             id: pane.id,
                             role: pane.role,
                             cwd: pane.cwd,

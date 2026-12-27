@@ -417,11 +417,16 @@ impl Registry {
             .find(|pane| pane.id == old_id)
             .ok_or(ProtoError::PaneNotFound(old_id))?;
         pane.id = launch.pane_id;
+        // A crash before an explicitly requested launch completes cannot
+        // turn an unverified replacement into an automatic shell.
+        pane.auto_shell = launch.automatic;
         pane.history.clear();
         // The replacement gets its own binding only after successful installation.
         pane.resume = None;
         pane.binding = None;
-        target.recovery.recover_rules(old_id, launch.pane_id);
+        target
+            .recovery
+            .recover_rules(old_id, launch.pane_id, launch.automatic);
         target
             .recovery
             .update_task_pane(old_id, Some(launch.pane_id));
@@ -435,7 +440,7 @@ impl Registry {
         .await
         .map_err(|error| ProtoError::Internal(format!("Recovery save failed: {error}")))??;
 
-        let resuming = launch.command.is_some();
+        let manual = !launch.automatic;
         let result = if store.durability_confirmed() {
             self.install_without_save(launch).await
         } else {
@@ -456,7 +461,7 @@ impl Registry {
             .await
             .map_err(|error| ProtoError::Internal(format!("Recovery rollback failed: {error}")))?;
         }
-        if resuming {
+        if manual {
             // The new process is live. Never roll back to the consumed offer, even
             // if saving its replacement fails. The layout already has the new ID.
             let installed = self.persistence_snapshot().await;
@@ -465,18 +470,18 @@ impl Registry {
                 match store.save_primary(&installed) {
                     Ok(true) => Ok(()),
                     Ok(false) => Err(ProtoError::IoError(
-                        "Agent launched, but saving its recovery session could not be confirmed."
+                        "Terminal launched, but saving its recovery session could not be confirmed."
                             .into(),
                     )),
                     Err(error) => Err(ProtoError::IoError(format!(
-                        "Agent launched, but saving its recovery session failed: {error}"
+                        "Terminal launched, but saving its recovery session failed: {error}"
                     ))),
                 }
             })
             .await
             .map_err(|error| {
                 ProtoError::Internal(format!(
-                    "Agent launched, but the recovery save task failed: {error}"
+                    "Terminal launched, but the recovery save task failed: {error}"
                 ))
             })??;
         }

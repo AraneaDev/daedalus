@@ -34,6 +34,7 @@ pub(super) struct PaneLaunch {
     pub(super) kind: PaneInstallKind,
     pub(super) assignment: Option<Assignment>,
     pub(super) recovery: Option<SavedPane>,
+    pub(super) automatic: bool,
     /// The folder the pane starts in. `None` means the workspace root.
     pub(super) cwd: Option<PathBuf>,
     /// The launch preset the pane gets, replacing what the program name says.
@@ -64,6 +65,7 @@ impl PaneLaunch {
             kind,
             assignment: None,
             recovery: None,
+            automatic: false,
             cwd: None,
             preset: None,
         }
@@ -128,10 +130,12 @@ fn saved_pane_record(
     cwd: PathBuf,
     tracking: SessionTracking,
     recovering: bool,
+    auto_shell: bool,
 ) -> SavedPane {
     let (resume, binding, reporter) = tracking;
     SavedPane {
         id: summary.id,
+        auto_shell,
         role: summary.role,
         cwd,
         name: summary
@@ -631,6 +635,10 @@ impl Registry {
             )
         };
         let (cols, rows) = native_terminal_grid_dimensions(cols, rows)?;
+        if launch.automatic {
+            // A changed project manifest must not inject startup scripts into a fresh shell.
+            merged_env.clear();
+        }
         merged_env.extend(std::mem::take(&mut launch.env));
 
         // Provider discovery may read local session headers. Keep that I/O
@@ -680,6 +688,38 @@ impl Registry {
             &merged_env,
         );
 
+        let auto_shell = launch.command.is_none()
+            && launch.shell.is_none()
+            && launch.assignment.is_none()
+            && launch.preset.is_none()
+            && launch
+                .recovery
+                .as_ref()
+                .is_none_or(|old| old.assignment_id.is_none())
+            && matches!(
+                Path::new(&spec.program)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some(
+                    "sh" | "bash"
+                        | "dash"
+                        | "zsh"
+                        | "fish"
+                        | "ksh"
+                        | "pwsh"
+                        | "bash.exe"
+                        | "pwsh.exe"
+                        | "powershell.exe"
+                        | "cmd.exe"
+                )
+            );
+        if launch.automatic && !auto_shell {
+            return Err(ProtoError::InvalidRequest(
+                "The default shell is unrecognized. Open the terminal manually.".into(),
+            ));
+        }
         let mut spawned = self
             .supervisor
             .spawn_pty(
@@ -765,7 +805,7 @@ impl Registry {
                 ws.recovery.update_task_pane(old, Some(pane_id));
             }
             if let Some(old) = &recovery {
-                ws.recovery.recover_rules(old.id, pane_id);
+                ws.recovery.recover_rules(old.id, pane_id, launch.automatic);
             }
             let previous = old_pane_id.and_then(|old| {
                 ws.pane_ids.retain(|id| *id != old);
@@ -775,7 +815,8 @@ impl Registry {
                 }
                 panes.remove(&old)
             });
-            let mut saved = saved_pane_record(&summary, cwd, tracking, recovery.is_some());
+            let mut saved =
+                saved_pane_record(&summary, cwd, tracking, recovery.is_some(), auto_shell);
             if let Some(index) = recovery
                 .as_ref()
                 .and_then(|old| ws.recovery.panes.iter().position(|pane| pane.id == old.id))

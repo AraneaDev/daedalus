@@ -51,8 +51,12 @@ impl Recovery {
             && empty_tasks(&self.tasks)
     }
 
-    pub(crate) fn recover_rules(&mut self, old: PaneId, new: PaneId) {
+    pub(crate) fn recover_rules(&mut self, old: PaneId, new: PaneId, automatic: bool) {
         for rule in &mut self.rules {
+            // A fresh shell does not inherit permission to run saved actions.
+            if automatic && (rule.source == old || rule.target == Some(old)) {
+                rule.enabled = false;
+            }
             if rule.source == old {
                 rule.source = new;
             }
@@ -71,6 +75,9 @@ impl Recovery {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SavedPane {
     pub id: PaneId,
+    /// Only a known ordinary shell may be opened without confirmation.
+    #[serde(default)]
+    pub auto_shell: bool,
     pub role: PaneRole,
     pub cwd: PathBuf,
     pub name: String,
@@ -342,6 +349,9 @@ pub(crate) fn normalize(workspaces: &mut [crate::persistence::PersistedWorkspace
         ws.recovery.normalize_tasks();
         for pane in &mut ws.recovery.panes {
             pane.name.retain(plain);
+            if pane.resume.is_some() || pane.binding.is_some() || pane.assignment_id.is_some() {
+                pane.auto_shell = false;
+            }
             if pane.binding.is_none()
                 || pane.resume.is_none()
                 || pane.role != PaneRole::Agent

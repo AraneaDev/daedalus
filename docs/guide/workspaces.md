@@ -166,9 +166,17 @@ and recent workspace actions with their actors. **Copy diagnostics** copies the 
 
 ## Recover terminals after a restart
 
-After a daemon restart, open **Recovery** from Launch on desktop or Workspace actions
-in the browser. The workspace stays dormant until you choose what to open. You can
-inspect a saved terminal’s directory and any recorded output before deciding. Opening a
+After a daemon restart, Daedalus opens fresh shells in their saved positions
+and last recorded directories. This applies to recognized default shells in
+active workspaces. A crash can leave a recent directory change unsaved.
+Shell startup files run as usual. Daedalus does not replay terminal input,
+restart previous commands or resume agents automatically. Rules linked to an
+automatically restored shell are disabled. Review them before enabling them again.
+
+For the remaining terminals, open **Recovery** from Launch on desktop or
+Workspace actions in the browser. Older entries without a known launch type
+and entries with missing directories stay available for manual recovery.
+Inspect the saved directory and any recorded output before deciding. Opening a
 terminal consumes its saved entry. Recorded output remains available in **Recovery**
 under **Previous output**, above the **Terminal restarted** divider.
 
@@ -191,7 +199,6 @@ under **Previous output**, above the **Terminal restarted** divider.
   under `~/.pi/agent/sessions`. If the file changes identity, the directory
   has more than 256 entries or discovery fails, select the session manually.
   Pi's offline flag does not isolate a process from the network.
-
   On Linux, an explicit `opencode --pure --session <id>` can reopen a session
   with the full supported `ses_` identifier. This preserves pure mode.
   The provider must still have that conversation. A fresh shell is available
@@ -418,7 +425,7 @@ directory. Saved presets keep their own launch settings.
 - Task membership, names, order, splits and parking are shared. Focus and zoom belong
   to each viewer. If someone edits the layout while you are arranging it, refresh and
   repeat your change against the latest layout.
-- After a daemon restart, use recovery to reopen terminals in their saved positions.
+- After a daemon restart, use **Recovery** for terminals that did not reopen automatically.
   Parking does not keep processes alive across a restart.
 
 ### Temporarily change your own view
@@ -491,8 +498,8 @@ browser session and leaves other viewers’ sidebars unchanged.
    The first terminal stays on the left. The other two share the right side.
 3. To divide a pane side by side, focus it and use **Split right** with another terminal
    from the same task. Parking a terminal temporarily gives its space to its sibling.
-4. Reconnect and select the task to see the same layout. After a daemon restart, reopen
-   the task’s terminals together from recovery. Use **Flatten task splits** on desktop
+4. Reconnect and select the task to see the same layout. After a daemon restart, review
+   any remaining terminals together in **Recovery**. Use **Flatten task splits** on desktop
    or **Flatten** in the browser to return to a single row or column.
 
 Existing tasks keep their original layout until you make a nested split. Older clients

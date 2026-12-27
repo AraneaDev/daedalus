@@ -141,6 +141,75 @@ impl Registry {
         .map_err(|err| ProtoError::Internal(err.to_string()))
     }
 
+    pub(crate) async fn restore_shells(&self) -> Vec<RecoveryOutcome> {
+        let candidates: Vec<_> = self
+            .workspaces
+            .read()
+            .await
+            .values()
+            .filter(|ws| !ws.stopped)
+            .flat_map(|ws| {
+                ws.recovery
+                    .panes
+                    .iter()
+                    .filter(|pane| pane.auto_shell && !ws.pane_ids.contains(&pane.id))
+                    .map(|pane| (ws.id, pane.id))
+            })
+            .collect();
+        let mut results = Vec::new();
+        for (id, pane_id) in candidates {
+            let (pane, error) = match self.restore_shell(id, pane_id).await {
+                Ok(None) => continue,
+                Ok(Some(pane)) => (Some(pane), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            results.push(RecoveryOutcome {
+                pane_id,
+                pane,
+                error,
+            });
+        }
+        results
+    }
+
+    async fn restore_shell(
+        &self,
+        id: WorkspaceId,
+        pane_id: PaneId,
+    ) -> Result<Option<PaneSummary>, ProtoError> {
+        let _lifecycle = self.lock_workspace_lifecycle(id).await?;
+        // A live attachment or another restore attempt can consume the saved slot.
+        let saved = {
+            let map = self.workspaces.read().await;
+            let ws = map.get(&id).ok_or(ProtoError::WorkspaceNotFound(id))?;
+            if ws.stopped
+                || ws.pane_ids.contains(&pane_id)
+                || self.panes.read().await.contains_key(&pane_id)
+                || ws
+                    .recovery
+                    .records
+                    .finished
+                    .iter()
+                    .any(|entry| entry.pane_id == pane_id)
+            {
+                return Ok(None);
+            }
+            let Some(saved) = ws.recovery.panes.iter().find(|saved| {
+                saved.id == pane_id
+                    && saved.auto_shell
+                    && saved.assignment_id.is_none()
+                    && saved.resume.is_none()
+                    && saved.binding.is_none()
+            }) else {
+                return Ok(None);
+            };
+            saved.clone()
+        };
+        self.open_saved_pane(id, saved, false, 80, 24, true)
+            .await
+            .map(Some)
+    }
+
     pub(crate) async fn recovery_group(
         &self,
         id: WorkspaceId,
@@ -181,6 +250,20 @@ impl Registry {
     ) -> Result<PaneSummary, ProtoError> {
         let _lifecycle = self.lock_workspace_lifecycle(id).await?;
         let saved = self.recovery_offer(id, pane_id).await?;
+        self.open_saved_pane(id, saved, resume, cols, rows, false)
+            .await
+    }
+
+    async fn open_saved_pane(
+        &self,
+        id: WorkspaceId,
+        saved: SavedPane,
+        resume: bool,
+        cols: u16,
+        rows: u16,
+        automatic: bool,
+    ) -> Result<PaneSummary, ProtoError> {
+        let pane_id = saved.id;
         if !saved.cwd.is_absolute()
             || !tokio::fs::metadata(&saved.cwd)
                 .await
@@ -206,6 +289,7 @@ impl Registry {
         };
         let mut launch =
             PaneLaunch::new(id, saved.role, command, cols, rows, PaneInstallKind::Extra);
+        launch.automatic = automatic;
         launch.cwd = Some(saved.cwd.clone());
         launch.replaces = saved.resumed.then_some(pane_id);
         launch.recovery = Some(saved);
@@ -274,6 +358,7 @@ impl Registry {
                             handle.clone(),
                             snapshot.history_enabled && !saved.excluded,
                             saved.captured,
+                            saved.auto_shell,
                         ));
                     }
                 }
@@ -281,10 +366,18 @@ impl Registry {
             (work, budget)
         };
         let mut changed = false;
-        for (pane, record, captured) in work {
+        for (pane, record, captured, auto_shell) in work {
             let Some(update) = pane.recovery(record, captured).await else {
                 continue;
             };
+            // Prefer the shell's own directory on Linux. Foreground programs
+            // can emit OSC 7 for a different directory or host.
+            let mut cwd = update.cwd;
+            if auto_shell
+                && let Ok(Some(path)) = super::terminal::terminal_cwd(pane.clone(), None).await
+            {
+                cwd = Some(path);
+            }
             let mut map = self.workspaces.write().await;
             let Some(ws) = map.get_mut(&pane.workspace_id()) else {
                 continue;
@@ -300,8 +393,11 @@ impl Registry {
             else {
                 continue;
             };
-            if let Some(cwd) = update
-                .cwd
+            if matches!(update.status, Some(PaneStatus::Exited { .. })) && saved.auto_shell {
+                saved.auto_shell = false;
+                changed = true;
+            }
+            if let Some(cwd) = cwd
                 .filter(|path| path.is_absolute() && path.to_str().is_some() && path != &saved.cwd)
             {
                 saved.cwd = cwd;
@@ -366,6 +462,86 @@ mod tests {
             change();
             self.commit_recovery_launch(launch, pane).await
         }
+    }
+
+    #[tokio::test]
+    async fn recovery_cold_start_retries_a_partial_restore_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let registry = || {
+            Registry::new_with_state_store(
+                Supervisor::with_mode(IsolationMode::PgidFallback),
+                ShellIntegration::prepare(root).unwrap(),
+                tokio::sync::broadcast::channel(64).0,
+                Some(StateStore::new(root.join("private/state.json"))),
+            )
+        };
+        let first = registry();
+        let id = first
+            .create_workspace("fixture".into(), root.into(), Default::default())
+            .await
+            .unwrap()
+            .id;
+        let mut ids = Vec::new();
+        for role in [PaneRole::Service, PaneRole::Agent] {
+            ids.push(
+                first
+                    .spawn_pane(id, role, None, None, 80, 24, Default::default())
+                    .await
+                    .unwrap()
+                    .id,
+            );
+        }
+        use daedalus_proto::actions_v2::{AutomationRule, SavedScope};
+        first
+            .set_automation_rule(
+                id,
+                AutomationRule {
+                    id: uuid::Uuid::new_v4(),
+                    source: ids[0],
+                    target: None,
+                    action: "record".into(),
+                    trigger: "done".into(),
+                    enabled: true,
+                    saved: Some(SavedScope {
+                        provider: None,
+                        condition: "always".into(),
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        first.close_all().await;
+        let second = registry();
+        second.restore_persisted_workspaces().await.unwrap();
+        // Interrupt after the first durable ID substitution. Use the exact
+        // snapshot present at that point, without running a final refresh.
+        let survivor = second.restore_shell(id, ids[0]).await.unwrap().unwrap();
+        let snapshot = std::fs::read(root.join("private/state.json")).unwrap();
+        let (left, right) = tokio::join!(second.restore_shells(), second.restore_shells());
+        let results = left.into_iter().chain(right).collect::<Vec<_>>();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].pane_id, ids[1]);
+        assert!(results[0].pane.is_some());
+        assert_eq!(second.workspaces.read().await[&id].pane_ids[0], survivor.id);
+        assert_eq!(second.panes.read().await.len(), 2);
+        assert!(second.restore_shells().await.is_empty());
+        second.close_all().await;
+        std::fs::write(root.join("private/state.json"), snapshot).unwrap();
+        let third = registry();
+        third.restore_persisted_workspaces().await.unwrap();
+        let restored = third.restore_shells().await;
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].pane_id, survivor.id);
+        assert_eq!(restored[1].pane_id, ids[1]);
+        assert!(restored.iter().all(|result| result.pane.is_some()));
+        assert!(third.restore_shells().await.is_empty());
+        assert_eq!(third.panes.read().await.len(), 2);
+        let rules = third.saved_automation_status(id).await.unwrap().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].source, restored[0].pane.as_ref().unwrap().id);
+        assert!(!rules[0].enabled);
+        third.close_all().await;
     }
 
     #[tokio::test]

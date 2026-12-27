@@ -293,7 +293,7 @@ impl Registry {
     }
 }
 
-async fn terminal_cwd(
+pub(super) async fn terminal_cwd(
     handle: crate::pane_actor::PaneHandle,
     cwd: Option<PathBuf>,
 ) -> Result<Option<PathBuf>, ProtoError> {
