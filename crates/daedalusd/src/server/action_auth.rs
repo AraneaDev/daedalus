@@ -79,6 +79,24 @@ impl Credentials {
             })
     }
 
+    /// Never reuse a daemon role credential as a personal inbox credential.
+    pub(super) fn check_inbox(
+        &self,
+        grant: Grant,
+        key: &daedalus_proto::rpc::InboxCredential,
+    ) -> Result<(), ProtoError> {
+        self.revalidate(grant)?;
+        if grant.workspace.is_some()
+            || grant.origin == ActionOrigin::AutomationAuthenticated
+            || self.authenticate(key.0.as_bytes()).is_some()
+        {
+            return Err(ProtoError::Unauthorized(
+                "A separate personal inbox credential is required.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn configure_named(
         &mut self,
         server: daedalus_proto::NamedServer,

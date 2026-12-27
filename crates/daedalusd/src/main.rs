@@ -16,6 +16,10 @@ use tracing_subscriber::EnvFilter;
     about = "Daedalus persistent headless runtime daemon"
 )]
 struct Args {
+    /// Print a new personal inbox credential and its policy entry as JSON, then exit.
+    #[arg(long, conflicts_with_all = ["server", "explain_provider", "live_capabilities", "poll_provider_rules", "web_port"])]
+    #[cfg_attr(target_os = "linux", arg(conflicts_with_all = ["live_runner", "live_panes", "live_worker"]))]
+    new_inbox_credential: bool,
     /// Explain prompt and recovery selection for a direct Agent command and exit.
     #[arg(long, num_args=1.., allow_hyphen_values=true)]
     explain_provider: Option<Vec<String>>,
@@ -70,6 +74,22 @@ struct Args {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = Args::parse();
+    if args.new_inbox_credential {
+        use sha2::{Digest, Sha256};
+        let credential = format!("dinbox.{}", uuid::Uuid::new_v4());
+        let user = uuid::Uuid::new_v4();
+        use std::fmt::Write;
+        let mut digest = String::with_capacity(64);
+        for byte in Sha256::digest(credential.as_bytes()) {
+            write!(digest, "{byte:02x}")?;
+        }
+        let output = serde_json::json!({
+            "credential": credential,
+            "policy": {user.to_string(): digest},
+        });
+        println!("{output}");
+        return Ok(());
+    }
     if args.live_capabilities {
         let mut report = serde_json::to_value(daedalusd::supervisor::LiveCapabilities::probe())?;
         report["version"] = env!("CARGO_PKG_VERSION").into();

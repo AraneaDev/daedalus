@@ -2755,3 +2755,94 @@ async fn phase_03_http_commit_requires_same_origin_launch_and_tab() {
     assert_eq!(reply.status(), StatusCode::NOT_FOUND, "{}", reply.body());
     web.stop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn inbox_reads_require_both_web_and_personal_authentication() {
+    use crate::persistence::{StateStore, write_json_atomic};
+    use crate::server::inbox_reads::digest;
+
+    let directory = TempDir::new().unwrap();
+    let state = directory.path().join("state");
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let registry = Registry::new_with_state_store(
+        Supervisor::with_mode(IsolationMode::PgidFallback),
+        ShellIntegration::prepare(directory.path()).unwrap(),
+        events,
+        Some(StateStore::acquire(state.clone()).unwrap()),
+    );
+    let workspace_id = registry
+        .create_workspace("Inbox".into(), directory.path().into(), Default::default())
+        .await
+        .unwrap()
+        .id;
+    let key = format!("dinbox.{}", Uuid::new_v4());
+    let policy = state.with_extension("inbox-users.json");
+    write_json_atomic(
+        &policy,
+        &json!({Uuid::new_v4().to_string():digest(&daedalus_proto::rpc::InboxCredential(key.clone()))}),
+    )
+    .unwrap();
+    let router = Routes {
+        registry: Arc::new(registry),
+        host: "127.0.0.1:44000".into(),
+        origin: "http://127.0.0.1:44000".into(),
+        token: "launch".into(),
+        credentials: Arc::new(Credentials::shared(Some("shared".into()))),
+        actions: Arc::new(Semaphore::new(MAX_ACTIONS as usize)),
+    };
+    let request = |auth: &str, personal: &str, body: Value| {
+        Request::post("/api/v2/inbox")
+            .header(header::HOST, &router.host)
+            .header(header::ORIGIN, &router.origin)
+            .header(header::AUTHORIZATION, format!("Bearer {auth}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-Daedalus-Inbox", personal)
+            .body(Full::new(Bytes::from(body.to_string())))
+            .unwrap()
+    };
+    let list = json!({"action":"inbox.read.list", "workspace_id":workspace_id});
+    for (auth, personal) in [
+        ("launch", ""),
+        ("launch", "shared"),
+        ("shared", key.as_str()),
+    ] {
+        assert_eq!(
+            router
+                .handle(request(auth, personal, list.clone()))
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let response = router.handle(request("launch", &key, list.clone())).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"revision":0,"receipts":[]})
+    );
+    let mut forged = list.clone();
+    forged["user"] = "forged".into();
+    assert_eq!(
+        router
+            .handle(request("launch", &key, forged))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let mut foreign = list.clone();
+    foreign["workspace_id"] = json!(WorkspaceId::new());
+    assert_eq!(
+        router
+            .handle(request("launch", &key, foreign))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    write_json_atomic(&policy, &json!({})).unwrap();
+    assert_eq!(
+        router.handle(request("launch", &key, list)).await.status(),
+        StatusCode::FORBIDDEN
+    );
+}
