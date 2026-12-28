@@ -5,158 +5,158 @@
 
 ### Bug Fixes
 
-* keep labels clear of the edges and columns in line ([#221](https://github.com/AraneaDev/daedalus/issues/221)) ([cf63392](https://github.com/AraneaDev/daedalus/commit/cf6339259d54082df71c97f5e26f92ca649e8e18))
-* make the code pass the clippy of Rust 1.101 ([#220](https://github.com/AraneaDev/daedalus/issues/220)) ([9644b93](https://github.com/AraneaDev/daedalus/commit/9644b9370848145e78322525effc9128c041d99d))
+* keep labels clear of the edges and columns in line ([#221](https://github.com/AraneaDev/daedalus/issues/221)) ([31f000b](https://github.com/AraneaDev/daedalus/commit/31f000bbfd204ec303317bf06e7e404feb318419))
+* make the code pass the clippy of Rust 1.101 ([#220](https://github.com/AraneaDev/daedalus/issues/220)) ([67d6406](https://github.com/AraneaDev/daedalus/commit/67d6406afdba454102e53b3f83403b5308b68802))
 
 ## [0.0.55](https://github.com/AraneaDev/daedalus/compare/v0.0.54...v0.0.55) (2026-12-17)
 
 
 ### Features
 
-* **ui:** clarify workbench navigation, settings and agent coordination ([#211](https://github.com/AraneaDev/daedalus/issues/211)) ([3a16418](https://github.com/AraneaDev/daedalus/commit/3a1641865d12336afa245c20df42260eaae182df))
+* **ui:** clarify workbench navigation, settings and agent coordination ([#211](https://github.com/AraneaDev/daedalus/issues/211)) ([c88fbcc](https://github.com/AraneaDev/daedalus/commit/c88fbcc974ffc33c2a861e1f038d71d8379ff32a))
 
 
 ### Bug Fixes
 
-* **workspace:** protect agent drafts, settings and reviewed worktree cleanup ([#213](https://github.com/AraneaDev/daedalus/issues/213)) ([f688fc3](https://github.com/AraneaDev/daedalus/commit/f688fc3e6c3062dbc064181958fe9159f68cf957))
+* **workspace:** protect agent drafts, settings and reviewed worktree cleanup ([#213](https://github.com/AraneaDev/daedalus/issues/213)) ([97a2eea](https://github.com/AraneaDev/daedalus/commit/97a2eeaa0e8e96f0916f3e4bcb4cbaaf28f5a3d9))
 
 ## [0.0.54](https://github.com/AraneaDev/daedalus/compare/v0.0.53...v0.0.54) (2026-12-16)
 
 
 ### Features
 
-* add terminal copy mode, clipboard screenshots and pane controls ([#196](https://github.com/AraneaDev/daedalus/issues/196)) ([b3f64c1](https://github.com/AraneaDev/daedalus/commit/b3f64c1f04aaadfbffeea3245697e20bfec59920))
-* coordinate helpers and persist guarded automation rules ([#200](https://github.com/AraneaDev/daedalus/issues/200)) ([12912c6](https://github.com/AraneaDev/daedalus/commit/12912c6434469bb4c2954fbbeb876629962233ae))
-* explain agent detection and verify signed rule updates ([#208](https://github.com/AraneaDev/daedalus/issues/208)) ([bba89a6](https://github.com/AraneaDev/daedalus/commit/bba89a63e7bb128161dbdb8c7ae3e96a9312c6c5))
-* extend agent workflows, owner controls and terminal graphics ([#210](https://github.com/AraneaDev/daedalus/issues/210)) ([5addaba](https://github.com/AraneaDev/daedalus/commit/5addaba6e380ee80e6c6df578a3107bf1c682bd7))
-* manage agent hooks and verify recovery identities ([#209](https://github.com/AraneaDev/daedalus/issues/209)) ([6b51df3](https://github.com/AraneaDev/daedalus/commit/6b51df392acaab7a5285a0a5fc496f0e5bad0ff8))
-* manage named daemons, temporary machines and terminal preview links ([#202](https://github.com/AraneaDev/daedalus/issues/202)) ([bfb2a7c](https://github.com/AraneaDev/daedalus/commit/bfb2a7cafd2126b3b6ee8c2be045a7ef2c647752))
-* organize workspace terminals and move running shells ([#197](https://github.com/AraneaDev/daedalus/issues/197)) ([4ae42ce](https://github.com/AraneaDev/daedalus/commit/4ae42ce20d22037cb4c9e61225f1b83d8e754b3c))
-* personalize shortcuts, labels, themes and notifications ([#198](https://github.com/AraneaDev/daedalus/issues/198)) ([0eaa949](https://github.com/AraneaDev/daedalus/commit/0eaa94974e3bd3ce12e5217d54970ec842a19016))
-* place live shells and navigate panes and agents in a selected viewer ([#206](https://github.com/AraneaDev/daedalus/issues/206)) ([c4c662b](https://github.com/AraneaDev/daedalus/commit/c4c662b8d2e745bca85c52a9f92339c549357c01))
-* render bounded inline terminal graphics in desktop and browser panes ([#201](https://github.com/AraneaDev/daedalus/issues/201)) ([6effa03](https://github.com/AraneaDev/daedalus/commit/6effa03c332d6150e07f6a8e072c95a1a2eacf41))
-* require owner grants for machine files and confirm each one-shot command ([#204](https://github.com/AraneaDev/daedalus/issues/204)) ([3b5fe02](https://github.com/AraneaDev/daedalus/commit/3b5fe02da6b3e949ecfb821452f8ebe85c26058b))
-* review changes, recover tasks and work across connected machines ([#192](https://github.com/AraneaDev/daedalus/issues/192)) ([6f8007d](https://github.com/AraneaDev/daedalus/commit/6f8007dcdddb2f0126538607a1875b2ad85aaabb))
-* review worktree targets and close workspace groups safely ([#207](https://github.com/AraneaDev/daedalus/issues/207)) ([f82269f](https://github.com/AraneaDev/daedalus/commit/f82269ff5015f747c5c64360dc8bcd169b8c469b))
-* select across terminal history and route right-clicks per pane ([#205](https://github.com/AraneaDev/daedalus/issues/205)) ([4528bae](https://github.com/AraneaDev/daedalus/commit/4528bae3ca733a407f6048b570e525a4dd12cc8f))
-* share agent launch templates and explain provider setup and recovery ([#199](https://github.com/AraneaDev/daedalus/issues/199)) ([fa14924](https://github.com/AraneaDev/daedalus/commit/fa149242c5cf3271f25e09256d4d0ec4144fc4de))
-* verify ARM64 installs and manage machine updates and live handoff ([#203](https://github.com/AraneaDev/daedalus/issues/203)) ([177b5e6](https://github.com/AraneaDev/daedalus/commit/177b5e61567480ea1b6e26181e95b69d1e153d54))
+* add terminal copy mode, clipboard screenshots and pane controls ([#196](https://github.com/AraneaDev/daedalus/issues/196)) ([ce45dee](https://github.com/AraneaDev/daedalus/commit/ce45dee123b52a38efc4cc08bcf5797d75199d15))
+* coordinate helpers and persist guarded automation rules ([#200](https://github.com/AraneaDev/daedalus/issues/200)) ([31b5c13](https://github.com/AraneaDev/daedalus/commit/31b5c1359eda4b6cecaf427ab7ebb00b7a2a5426))
+* explain agent detection and verify signed rule updates ([#208](https://github.com/AraneaDev/daedalus/issues/208)) ([4502218](https://github.com/AraneaDev/daedalus/commit/4502218823429bdc908ef1fa0aacc294c0160a65))
+* extend agent workflows, owner controls and terminal graphics ([#210](https://github.com/AraneaDev/daedalus/issues/210)) ([8fc4851](https://github.com/AraneaDev/daedalus/commit/8fc4851274429ecce3fc0e46af396aca34c7749d))
+* manage agent hooks and verify recovery identities ([#209](https://github.com/AraneaDev/daedalus/issues/209)) ([7b2c889](https://github.com/AraneaDev/daedalus/commit/7b2c889e99f9cc84e7bb4bcd99ed85f6ce5309a8))
+* manage named daemons, temporary machines and terminal preview links ([#202](https://github.com/AraneaDev/daedalus/issues/202)) ([9e62481](https://github.com/AraneaDev/daedalus/commit/9e6248101da0104e5ec87e92faecd09e04864928))
+* organize workspace terminals and move running shells ([#197](https://github.com/AraneaDev/daedalus/issues/197)) ([626297d](https://github.com/AraneaDev/daedalus/commit/626297d7656ae0b7147da3adcea9126de522f0c7))
+* personalize shortcuts, labels, themes and notifications ([#198](https://github.com/AraneaDev/daedalus/issues/198)) ([16fa83e](https://github.com/AraneaDev/daedalus/commit/16fa83e7ffc8af5144cbe680a37019ec14ae8843))
+* place live shells and navigate panes and agents in a selected viewer ([#206](https://github.com/AraneaDev/daedalus/issues/206)) ([5079066](https://github.com/AraneaDev/daedalus/commit/5079066ee1876e3a954893748a8726e0a21e108f))
+* render bounded inline terminal graphics in desktop and browser panes ([#201](https://github.com/AraneaDev/daedalus/issues/201)) ([ec75898](https://github.com/AraneaDev/daedalus/commit/ec75898c6b8dacadfdf262b59951baf911578770))
+* require owner grants for machine files and confirm each one-shot command ([#204](https://github.com/AraneaDev/daedalus/issues/204)) ([35b94fa](https://github.com/AraneaDev/daedalus/commit/35b94fa377746c1392f07118f2b3fe94e6f086be))
+* review changes, recover tasks and work across connected machines ([#192](https://github.com/AraneaDev/daedalus/issues/192)) ([fb51f41](https://github.com/AraneaDev/daedalus/commit/fb51f416ff6ac65912b1915bca2a83385a010562))
+* review worktree targets and close workspace groups safely ([#207](https://github.com/AraneaDev/daedalus/issues/207)) ([2c67609](https://github.com/AraneaDev/daedalus/commit/2c676099d5c5651427d534a7de3f5e01f798f4ab))
+* select across terminal history and route right-clicks per pane ([#205](https://github.com/AraneaDev/daedalus/issues/205)) ([a5dd5fd](https://github.com/AraneaDev/daedalus/commit/a5dd5fd98fbd2cedf7310e34c09d438e205e39ec))
+* share agent launch templates and explain provider setup and recovery ([#199](https://github.com/AraneaDev/daedalus/issues/199)) ([e2ca7f2](https://github.com/AraneaDev/daedalus/commit/e2ca7f281e3c447893eb1f11276c505b5530cd4c))
+* verify ARM64 installs and manage machine updates and live handoff ([#203](https://github.com/AraneaDev/daedalus/issues/203)) ([cff5d60](https://github.com/AraneaDev/daedalus/commit/cff5d607922ebabb1be61a86d083b17d60f96914))
 
 ## [0.0.53](https://github.com/AraneaDev/daedalus/compare/v0.0.52...v0.0.53) (2026-12-15)
 
 
 ### Features
 
-* add a cross-workspace agent inbox and shared terminal pins ([#170](https://github.com/AraneaDev/daedalus/issues/170)) ([a711ff3](https://github.com/AraneaDev/daedalus/commit/a711ff394393f8b890a4ffec0d0aeeae90f4f48d))
-* automate runner reports and track approved helpers ([#175](https://github.com/AraneaDev/daedalus/issues/175)) ([750b8f0](https://github.com/AraneaDev/daedalus/commit/750b8f0e984dc7afbb1f1edba8b1f85a6b173be3))
-* capture desktop windows and bridge typed actions over standard streams ([#177](https://github.com/AraneaDev/daedalus/issues/177)) ([4301f3b](https://github.com/AraneaDev/daedalus/commit/4301f3b2d844607951f01343f45c8240ffa71001))
-* install verified packages and upgrade clients and live Linux runners ([#178](https://github.com/AraneaDev/daedalus/issues/178)) ([43c7e93](https://github.com/AraneaDev/daedalus/commit/43c7e9359007bbb4970b88fcc5e885c2ffd54b8b))
-* manage and switch between monitored SSH machines ([#176](https://github.com/AraneaDev/daedalus/issues/176)) ([5f08d5a](https://github.com/AraneaDev/daedalus/commit/5f08d5a932bdc61a96df152bd3977a996a4505c6))
-* organize terminals by task and personalize the workbench ([#174](https://github.com/AraneaDev/daedalus/issues/174)) ([355300e](https://github.com/AraneaDev/daedalus/commit/355300e012a1a700fcb2912e8516b8f880ba03d2))
-* recover individual terminals after a daemon restart ([#173](https://github.com/AraneaDev/daedalus/issues/173)) ([e896db4](https://github.com/AraneaDev/daedalus/commit/e896db472bf93e95580b6db74d1edf46b7276611))
-* report program status and open waiting terminals from alerts ([#171](https://github.com/AraneaDev/daedalus/issues/171)) ([6cc4192](https://github.com/AraneaDev/daedalus/commit/6cc4192729fda7e12430f74d4a8e79031a7d3e33))
-* run any saved preset in either side panel ([#172](https://github.com/AraneaDev/daedalus/issues/172)) ([befc75d](https://github.com/AraneaDev/daedalus/commit/befc75dead8c7eae3deedd3f07d52e790fde0e69))
+* add a cross-workspace agent inbox and shared terminal pins ([#170](https://github.com/AraneaDev/daedalus/issues/170)) ([d3e182c](https://github.com/AraneaDev/daedalus/commit/d3e182c44594a32aad515c93b8737a90a13ad894))
+* automate runner reports and track approved helpers ([#175](https://github.com/AraneaDev/daedalus/issues/175)) ([47f84bb](https://github.com/AraneaDev/daedalus/commit/47f84bba47ac67e810d38f7c970fca684a1a8f5b))
+* capture desktop windows and bridge typed actions over standard streams ([#177](https://github.com/AraneaDev/daedalus/issues/177)) ([06cfb30](https://github.com/AraneaDev/daedalus/commit/06cfb3014390f287961c5956df23af450795368f))
+* install verified packages and upgrade clients and live Linux runners ([#178](https://github.com/AraneaDev/daedalus/issues/178)) ([deb2c01](https://github.com/AraneaDev/daedalus/commit/deb2c01737363df6f494c672a7b2b0010ef7d571))
+* manage and switch between monitored SSH machines ([#176](https://github.com/AraneaDev/daedalus/issues/176)) ([9e1afaf](https://github.com/AraneaDev/daedalus/commit/9e1afafff1c1b2faa1414c390eaff1b07f386f12))
+* organize terminals by task and personalize the workbench ([#174](https://github.com/AraneaDev/daedalus/issues/174)) ([8968f7d](https://github.com/AraneaDev/daedalus/commit/8968f7d2c8b3b11ee12a05dc41dea812172211ac))
+* recover individual terminals after a daemon restart ([#173](https://github.com/AraneaDev/daedalus/issues/173)) ([6b63064](https://github.com/AraneaDev/daedalus/commit/6b63064f7f00cd3e983de9758c5e297fe46eb282))
+* report program status and open waiting terminals from alerts ([#171](https://github.com/AraneaDev/daedalus/issues/171)) ([29c5b2a](https://github.com/AraneaDev/daedalus/commit/29c5b2af1050d3013190a2cbd6825abd0e43affa))
+* run any saved preset in either side panel ([#172](https://github.com/AraneaDev/daedalus/issues/172)) ([8dce25e](https://github.com/AraneaDev/daedalus/commit/8dce25e11a123a9f3faaadbc742350002f3b3da2))
 
 
 ### Bug Fixes
 
-* **daemon:** reject stale Windows parent PIDs during workspace discovery ([#168](https://github.com/AraneaDev/daedalus/issues/168)) ([e7a1700](https://github.com/AraneaDev/daedalus/commit/e7a1700e2f2fcee137664260a88b01db0cbf5211))
+* **daemon:** reject stale Windows parent PIDs during workspace discovery ([#168](https://github.com/AraneaDev/daedalus/issues/168)) ([98e0858](https://github.com/AraneaDev/daedalus/commit/98e08588c23525c1e0667728dd42ea1af75a1707))
 
 ## [0.0.52](https://github.com/AraneaDev/daedalus/compare/v0.0.51...v0.0.52) (2026-12-11)
 
 
 ### Bug Fixes
 
-* close the deferred agent team and Agent Board findings ([#155](https://github.com/AraneaDev/daedalus/issues/155)) ([79ee774](https://github.com/AraneaDev/daedalus/commit/79ee774e160c90bc9c6aae66a7e0379f8369b6b2))
+* close the deferred agent team and Agent Board findings ([#155](https://github.com/AraneaDev/daedalus/issues/155)) ([19031da](https://github.com/AraneaDev/daedalus/commit/19031daca8e36e823e80ba312ae4df9bb1fddd04))
 
 ## [0.0.51](https://github.com/AraneaDev/daedalus/compare/v0.0.50...v0.0.51) (2026-12-11)
 
 
 ### Features
 
-* start agent teams from a one-screen Agent Board ([#153](https://github.com/AraneaDev/daedalus/issues/153)) ([c686536](https://github.com/AraneaDev/daedalus/commit/c6865365ed611d73b605c330a75bd4101095e92c))
+* start agent teams from a one-screen Agent Board ([#153](https://github.com/AraneaDev/daedalus/issues/153)) ([44ae577](https://github.com/AraneaDev/daedalus/commit/44ae5770ccedd2cb6d73e1b10085a5574e8a82f0))
 
 ## [0.0.50](https://github.com/AraneaDev/daedalus/compare/v0.0.49...v0.0.50) (2026-12-10)
 
 
 ### Features
 
-* make the agent bus easy for agents ([#151](https://github.com/AraneaDev/daedalus/issues/151)) ([c83787d](https://github.com/AraneaDev/daedalus/commit/c83787d465f6826abb17e3be608fbe2692407c01))
+* make the agent bus easy for agents ([#151](https://github.com/AraneaDev/daedalus/issues/151)) ([169272b](https://github.com/AraneaDev/daedalus/commit/169272b51585ce9ed1c6725dbb51449442e933f8))
 
 ## [0.0.49](https://github.com/AraneaDev/daedalus/compare/v0.0.48...v0.0.49) (2026-12-09)
 
 
 ### Features
 
-* **ui:** make the Agent Board roomy and calm on desktop ([#148](https://github.com/AraneaDev/daedalus/issues/148)) ([58cfd20](https://github.com/AraneaDev/daedalus/commit/58cfd20e508ecbd04d5b73658ad450f53272fa2b))
+* **ui:** make the Agent Board roomy and calm on desktop ([#148](https://github.com/AraneaDev/daedalus/issues/148)) ([ef44cc6](https://github.com/AraneaDev/daedalus/commit/ef44cc6f1f2819b4fb53c49b8ca94d040d6c3193))
 
 
 ### Bug Fixes
 
-* offer Stop workspace while Compose containers run ([#147](https://github.com/AraneaDev/daedalus/issues/147)) ([d4b08fc](https://github.com/AraneaDev/daedalus/commit/d4b08fc7943a6a8136c1d823a96e69ce1cb287dd))
-* **ui:** open web links in the browser on Windows ([#150](https://github.com/AraneaDev/daedalus/issues/150)) ([6fe66fa](https://github.com/AraneaDev/daedalus/commit/6fe66fa32f5fd1bdd7eaf5e65710a6731c470615))
+* offer Stop workspace while Compose containers run ([#147](https://github.com/AraneaDev/daedalus/issues/147)) ([198f4a8](https://github.com/AraneaDev/daedalus/commit/198f4a885c93d5b1efa88662b56632e5ab34ef4d))
+* **ui:** open web links in the browser on Windows ([#150](https://github.com/AraneaDev/daedalus/issues/150)) ([fe5a475](https://github.com/AraneaDev/daedalus/commit/fe5a475c304845a17d776eefca67a651d5e605a2))
 
 ## [0.0.48](https://github.com/AraneaDev/daedalus/compare/v0.0.47...v0.0.48) (2026-12-09)
 
 
 ### Features
 
-* reorder projects in the sidebar, name Docker in the container badge ([#140](https://github.com/AraneaDev/daedalus/issues/140)) ([f255891](https://github.com/AraneaDev/daedalus/commit/f255891a0ccf7acd8b9ffafa66875159ccb3f2e0))
-* stop and start a whole workspace ([#141](https://github.com/AraneaDev/daedalus/issues/141)) ([507d3fb](https://github.com/AraneaDev/daedalus/commit/507d3fb07c0c09c51b9d53c1b289d67f26391943))
-* widen the sidebar from 240 to 300 pixels ([#143](https://github.com/AraneaDev/daedalus/issues/143)) ([322efce](https://github.com/AraneaDev/daedalus/commit/322efcea0791dbafd5647251e8a45eaf8a691455))
+* reorder projects in the sidebar, name Docker in the container badge ([#140](https://github.com/AraneaDev/daedalus/issues/140)) ([a57df57](https://github.com/AraneaDev/daedalus/commit/a57df5799010ab9eac876ff306cd562054d5e2d8))
+* stop and start a whole workspace ([#141](https://github.com/AraneaDev/daedalus/issues/141)) ([8415eed](https://github.com/AraneaDev/daedalus/commit/8415eed62788e3c2b1cd95fa3e9c716750d0340e))
+* widen the sidebar from 240 to 300 pixels ([#143](https://github.com/AraneaDev/daedalus/issues/143)) ([371b12a](https://github.com/AraneaDev/daedalus/commit/371b12ad33c40429964cdf16fc32fa3db57034f3))
 
 
 ### Bug Fixes
 
-* **deps:** move serde off the yanked 1.0.229 ([#146](https://github.com/AraneaDev/daedalus/issues/146)) ([b416691](https://github.com/AraneaDev/daedalus/commit/b416691768a6090c14f629f207e9d0e0aa997334))
-* launch the saved setup when starting default terminals ([#142](https://github.com/AraneaDev/daedalus/issues/142)) ([32c197a](https://github.com/AraneaDev/daedalus/commit/32c197a40132ce900b019ef7a9be4660c1dcd86a))
+* **deps:** move serde off the yanked 1.0.229 ([#146](https://github.com/AraneaDev/daedalus/issues/146)) ([5bfc26f](https://github.com/AraneaDev/daedalus/commit/5bfc26ffa5f97ec78e0b8a8e1b0b54f91e07214f))
+* launch the saved setup when starting default terminals ([#142](https://github.com/AraneaDev/daedalus/issues/142)) ([8d29311](https://github.com/AraneaDev/daedalus/commit/8d293112edb4bf2bbcda9344404323744091cf73))
 
 ## [0.0.47](https://github.com/AraneaDev/daedalus/compare/v0.0.46...v0.0.47) (2026-12-08)
 
 
 ### Bug Fixes
 
-* **daemon:** stop the pane scope on teardown ([#137](https://github.com/AraneaDev/daedalus/issues/137)) ([69d9c97](https://github.com/AraneaDev/daedalus/commit/69d9c97398a8010a0c2022c284709e6c6660dae6))
+* **daemon:** stop the pane scope on teardown ([#137](https://github.com/AraneaDev/daedalus/issues/137)) ([bcc49ef](https://github.com/AraneaDev/daedalus/commit/bcc49ef7df0e824616038989e709af3ba7fac3f4))
 
 
 ### Refactoring
 
-* remove test-only import cycles ([#138](https://github.com/AraneaDev/daedalus/issues/138)) ([aae5a58](https://github.com/AraneaDev/daedalus/commit/aae5a58d8462f0f4684baf5f7b5df31d56bca70b))
+* remove test-only import cycles ([#138](https://github.com/AraneaDev/daedalus/issues/138)) ([5624b8d](https://github.com/AraneaDev/daedalus/commit/5624b8d0255133f28875df99da2851308b5f7c41))
 
 ## [0.0.46](https://github.com/AraneaDev/daedalus/compare/v0.0.45...v0.0.46) (2026-12-07)
 
 
 ### Bug Fixes
 
-* keep ghostty anchors across screen switches and give shared lists one source ([#132](https://github.com/AraneaDev/daedalus/issues/132)) ([2653ef6](https://github.com/AraneaDev/daedalus/commit/2653ef6c2cc5c2f68a159fe0a40aedc1cd9d1aa8))
-* keep pasted UTF-8 intact and give status, role and agent lists one source ([#134](https://github.com/AraneaDev/daedalus/issues/134)) ([0fe482f](https://github.com/AraneaDev/daedalus/commit/0fe482fb0fdb96976a5e243a5c57de20ca0d858c))
+* keep ghostty anchors across screen switches and give shared lists one source ([#132](https://github.com/AraneaDev/daedalus/issues/132)) ([8fff97e](https://github.com/AraneaDev/daedalus/commit/8fff97efb02a0a5e87410f1198f90ea9a1703de3))
+* keep pasted UTF-8 intact and give status, role and agent lists one source ([#134](https://github.com/AraneaDev/daedalus/issues/134)) ([79abb67](https://github.com/AraneaDev/daedalus/commit/79abb67232772fd94117d3d126d5aeaf227c4fcf))
 
 
 ### Refactoring
 
-* decompose pass 6 ([#135](https://github.com/AraneaDev/daedalus/issues/135)) ([66f7c64](https://github.com/AraneaDev/daedalus/commit/66f7c641ce2518dc631eaa06104067efa52b0fd1))
-* decompose pass 7 ([#136](https://github.com/AraneaDev/daedalus/issues/136)) ([df0265b](https://github.com/AraneaDev/daedalus/commit/df0265b6dfa0b338c45a00a75a013da19e508b6f))
+* decompose pass 6 ([#135](https://github.com/AraneaDev/daedalus/issues/135)) ([fd034d6](https://github.com/AraneaDev/daedalus/commit/fd034d61baf2169192399e2365c6fca089bdfd7b))
+* decompose pass 7 ([#136](https://github.com/AraneaDev/daedalus/issues/136)) ([2422cee](https://github.com/AraneaDev/daedalus/commit/2422ceefaa6a0e035f9effe0a207c4f2acb6ad50))
 
 ## [0.0.45](https://github.com/AraneaDev/daedalus/compare/v0.0.44...v0.0.45) (2026-12-07)
 
 
 ### Bug Fixes
 
-* clear stale failure traces, answer panicked lanes and split oversized modules ([#129](https://github.com/AraneaDev/daedalus/issues/129)) ([b046fb5](https://github.com/AraneaDev/daedalus/commit/b046fb535934325c2db53249210fc73cc24f8408))
-* keep terminal anchors valid across alt-screen apps and split the remaining large modules ([#131](https://github.com/AraneaDev/daedalus/issues/131)) ([1b6775c](https://github.com/AraneaDev/daedalus/commit/1b6775c513dd635af3665f36e5c85ce231099627))
+* clear stale failure traces, answer panicked lanes and split oversized modules ([#129](https://github.com/AraneaDev/daedalus/issues/129)) ([17285a6](https://github.com/AraneaDev/daedalus/commit/17285a66929cf704ed7800949a2441bf3882b87f))
+* keep terminal anchors valid across alt-screen apps and split the remaining large modules ([#131](https://github.com/AraneaDev/daedalus/issues/131)) ([d9c20ec](https://github.com/AraneaDev/daedalus/commit/d9c20ec57ae2962eab6b3944e3327220129ac94a))
 
 ## [0.0.44](https://github.com/AraneaDev/daedalus/compare/v0.0.43...v0.0.44) (2026-12-06)
 
 
 ### Bug Fixes
 
-* keep listeners and lane tasks resilient and split oversized UI, daemon and workbench modules ([#127](https://github.com/AraneaDev/daedalus/issues/127)) ([f47a317](https://github.com/AraneaDev/daedalus/commit/f47a317b202a2051e95d39b77b1fa133e637885b))
-* send lane failure events when a bridge lane task panics ([#128](https://github.com/AraneaDev/daedalus/issues/128)) ([e33aea7](https://github.com/AraneaDev/daedalus/commit/e33aea72de7990dc0e00e81d5bdba3e7441e24e2))
+* keep listeners and lane tasks resilient and split oversized UI, daemon and workbench modules ([#127](https://github.com/AraneaDev/daedalus/issues/127)) ([a184b38](https://github.com/AraneaDev/daedalus/commit/a184b3889018ac6fb945f306bc60bd7e9f7590a4))
+* send lane failure events when a bridge lane task panics ([#128](https://github.com/AraneaDev/daedalus/issues/128)) ([d9a0dbe](https://github.com/AraneaDev/daedalus/commit/d9a0dbef2ce7169d1e7b882f62653fb972c0012c))
 
 
 ### Refactoring
 
-* break the UI import cycle and split oversized UI and daemon modules ([#125](https://github.com/AraneaDev/daedalus/issues/125)) ([62d9ca2](https://github.com/AraneaDev/daedalus/commit/62d9ca2a784f18879d1e0aa6d1f938635f152604))
+* break the UI import cycle and split oversized UI and daemon modules ([#125](https://github.com/AraneaDev/daedalus/issues/125)) ([acae0e4](https://github.com/AraneaDev/daedalus/commit/acae0e4ff0d3f6f9ef73079c79781cbc597021f4))
 
 ## [0.0.43](https://github.com/AraneaDev/daedalus/compare/v0.0.42...v0.0.43) (2026-12-05)
 
