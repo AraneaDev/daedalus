@@ -41,7 +41,10 @@ pub struct LiveCapabilities {
 impl LiveCapabilities {
     pub fn probe() -> Self {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if std::os::unix::net::UnixStream::pair().is_ok() {
+        let available = std::os::unix::net::UnixStream::pair().is_ok();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let available = cfg!(windows);
+        if available {
             return Self {
                 protocol: 3,
                 max_sessions: 64,
@@ -105,6 +108,8 @@ pub struct ProcessHandle {
 }
 
 pub struct SpawnedPty {
+    #[cfg(windows)]
+    pub(crate) integrated_pwsh: bool,
     pub direct: bool,
     pub launch_preset: Option<String>,
     pub master: Box<dyn MasterPty + Send>,
@@ -261,6 +266,13 @@ impl Supervisor {
 
         let launch_preset = launch_preset(role, launch);
         Ok(SpawnedPty {
+            #[cfg(windows)]
+            integrated_pwsh: !launch.direct
+                && !job
+                && role == PaneRole::Agent
+                && Path::new(&launch.program)
+                    .file_stem()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("pwsh")),
             direct: launch.direct,
             launch_preset,
             master: pair.master,
@@ -370,6 +382,8 @@ fn configure_pane_env(
     // credentials after both overlays, including case variants on Windows.
     cmd.env("DAEDALUS_WORKSPACE_ID", identity.workspace_id.to_string());
     cmd.env("DAEDALUS_PANE_ID", identity.pane_id.to_string());
+    #[cfg(windows)]
+    cmd.env("DAEDALUS_HOST_PID", std::process::id().to_string());
     cmd.env("DAEDALUS_PANE_ROLE", identity.role.to_string());
     if let (PaneRole::Agent, Some(token)) = (identity.role, identity.agent_token) {
         cmd.env("DAEDALUS_AUTH_TOKEN", token);
@@ -664,9 +678,9 @@ mod tests {
         };
         assert!(local.negotiate(incompatible, 1).is_err());
         assert!(local.negotiate(local, 65).is_err());
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         assert_eq!(local.negotiate(local, 64).unwrap(), 16);
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         assert!(
             local
                 .negotiate(local, 1)

@@ -638,8 +638,10 @@ wait with an error. If the connection drops or the wait times out, inspect the
 pane before sending again. The command never retries the send.
 
 On Windows, the daemon cannot verify which process will read console input.
-It refuses conditional sends, typed briefs and nudges. You can still type or
-paste into the terminal yourself.
+The daemon refuses conditional writes to the console, typed briefs and nudges.
+You can still type or paste into the terminal yourself. For conditional text
+delivery, [link a separate Codex session](../reference/cli.md#start-an-agent-in-a-shell)
+in PowerShell and send to its alias with `--expect idle`.
 
 ### Start a team from the command line
 

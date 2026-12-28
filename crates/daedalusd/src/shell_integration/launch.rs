@@ -23,8 +23,8 @@ pub(super) fn resolve_windows_default_shell(
     if let Some(paths) = path_env {
         for exe in ["pwsh.exe", "powershell.exe"] {
             for dir in std::env::split_paths(paths) {
-                if dir.join(exe).is_file() {
-                    return exe.to_string();
+                if dir.is_absolute() && dir.join(exe).is_file() {
+                    return dir.join(exe).to_string_lossy().into_owned();
                 }
             }
         }

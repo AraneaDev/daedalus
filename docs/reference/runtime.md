@@ -158,3 +158,36 @@ can still terminate the job. The supervisor and terminal parser themselves updat
 when the session ends. For ordinary workspaces and other operating systems, finish
 jobs and restart the daemon manually. [Desktop updates](../guide/updates) leave
 running daemons alone.
+
+## Windows live Runner upgrades
+
+Use a dedicated foreground supervisor on Windows. Set the same private
+`DAEDALUS_AUTH_TOKEN` in the supervisor and desktop environments. Choose a
+new absolute socket path inside a private local directory. For example,
+
+```powershell
+$socket = Join-Path $env:LOCALAPPDATA 'Daedalus\live\build.sock'
+daedalusd --socket $socket --live-runner cmd.exe /d /q
+```
+
+Connect from a second shell using `daedalus-ui --no-auto-spawn --socket`
+and the same path. The path identifies a local named pipe. Use
+`--live-panes` for several commands. The session limit is 64.
+
+Keep the supervisor console open and under your control. After checking a
+trusted local release, type the following **in the supervisor console**.
+Supply the full path without enclosing quotes. The selected executable
+runs with your account and receives the session credential.
+
+```text
+reload C:\Tools\Daedalus\next\daedalusd.exe
+```
+
+The supervisor keeps the original terminals and switches its public pipe
+after checking the replacement worker, authentication and every screen.
+Reconnect after `Live daemon ready`. Check pending commands before retrying.
+A refused replacement leaves the current worker in place. If a worker exits,
+use the same reload command with a known good build to restore access.
+The selection applies to this session only. Enter `stop` to close all jobs.
+Closing standard input also ends the session. Ordinary workspaces still
+require an explicit restart.

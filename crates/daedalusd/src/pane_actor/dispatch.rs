@@ -243,10 +243,17 @@ impl Turn {
 
 #[derive(Debug)]
 #[cfg_attr(
-    any(target_os = "linux", target_os = "macos"),
+    any(target_os = "linux", target_os = "macos", windows),
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub(super) enum Dispatch {
+    #[cfg_attr(
+        windows,
+        allow(
+            dead_code,
+            reason = "Windows launches through a dedicated pipe and never constructs a terminal start"
+        )
+    )]
     Start {
         command: String,
         preset: Option<String>,
@@ -294,6 +301,7 @@ impl PaneHandle {
         rx.await.map_err(|_| ProtoError::PaneNotFound(self.id))?
     }
 
+    #[cfg(unix)]
     pub(crate) async fn shell_start(
         &self,
         command: String,
@@ -313,7 +321,26 @@ impl PaneHandle {
         Ok(id)
     }
 
+    #[cfg(windows)]
+    pub(crate) async fn connect_codex(&self, generation: Uuid) -> Result<(), ProtoError> {
+        let root = self.monitor_root().ok_or_else(rejected)?;
+        self.codex_link
+            .as_ref()
+            .ok_or_else(rejected)?
+            .start(&root, generation)
+            .await
+    }
+
     pub(crate) async fn shell_generation(&self, generation: Uuid) -> Result<bool, ProtoError> {
+        #[cfg(windows)]
+        if self
+            .codex_link
+            .as_ref()
+            .is_some_and(|link| link.live(generation))
+            && self.monitor_root().is_some_and(|root| root.is_current())
+        {
+            return Ok(true);
+        }
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
             .send(PaneCmd::ShellGeneration { generation, reply })
@@ -335,6 +362,15 @@ impl PaneHandle {
         } else {
             text
         };
+        #[cfg(windows)]
+        if let Some(id) = generation {
+            self.codex_link
+                .as_ref()
+                .ok_or_else(rejected)?
+                .send(id, turn, expected, text, &keys)
+                .await?;
+            return Ok(turn);
+        }
         self.dispatch(
             generation,
             Dispatch::Observe {
@@ -349,6 +385,16 @@ impl PaneHandle {
     }
 
     pub(crate) async fn observed_turn(&self, turn: Uuid) -> Result<ObservedTurn, ProtoError> {
+        #[cfg(windows)]
+        {
+            let state = self
+                .codex_link
+                .as_ref()
+                .map_or(ObservedTurn::Replaced, |link| link.observed(turn));
+            if state != ObservedTurn::Replaced {
+                return Ok(state);
+            }
+        }
         let (reply, rx) = oneshot::channel();
         self.cmd_tx
             .send(PaneCmd::ObservedTurn { turn, reply })

@@ -424,9 +424,10 @@ between sends by rejecting earlier attempts. An unfinished draft blocks
 delivery even after that interval. A standalone Enter or Ctrl+C clears the
 draft once its write succeeds. Ambiguous sequences keep it protected.
 The writer checks the foreground process again before delivering the queued
-input. These checks cover input passing through the pane actor. Windows daemons
-reject conditional sends because several processes can share a console and the
-next reader cannot be verified. Inspect the terminal before entering text manually.
+input. These checks cover input passing through the pane actor. On Windows the shared
+console cannot verify the next reader, so conditional sends require a
+[linked Codex alias](#start-an-agent-in-a-shell). This separate connection
+accepts idle text only and waits for the app server to finish each turn.
 
 Use up to 32 ordered `--key` flags with `home`, `end`, `left`, `right` or a final
 `enter`. The daemon submits once, adding Enter if omitted, and selects paste
@@ -445,9 +446,30 @@ daedalus-ctl pane read @reviewer
 daedalus-ctl pane send @reviewer "Review the patch" --expect idle --wait-observed 120
 ```
 
-On a Windows daemon, launch the program manually in the intended pane.
-Even an empty PowerShell prompt cannot prove which process will receive input.
-An unsupported start leaves the pane untouched and reserves no alias.
+On a Windows daemon, opt in from the intended integrated PowerShell 7.5 or
+newer pane. Pass the full path of a trusted local Codex executable. For example,
+
+```powershell
+Connect-DaedalusCodex -Executable 'C:\Tools\Codex\codex.exe'
+```
+
+Within 60 seconds, run these commands from a **second** PowerShell pane.
+Replace the placeholder with the pane ID printed by the first command.
+
+```powershell
+daedalus-ctl agent start reviewer --pane "PASTE-PANE-ID-HERE" -- codex
+daedalus-ctl pane send @reviewer "Review the patch" --expect idle --wait-observed 120
+daedalus-ctl pane read @reviewer
+```
+
+This starts a separate read-only [Codex app-server](https://developers.openai.com/codex/app-server/)
+thread in the first pane’s working directory. Prompts can reach your configured
+provider. The link accepts one idle text request at a time. Use Ctrl+C in the
+first pane to disconnect. Requests requiring approval close the link.
+Check the pane after a timeout before resending. The daemon checks the pipe
+owner and sends no text through the shared console. Start other Windows
+programs manually. No alias is available for an ordinary interactive Codex
+session.
 
 On supported shells, the command keeps the existing shell and layout. It refuses busy editors,
 unfinished input, unrecognized prompts and unavailable foreground process checks.
