@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.0.57](https://github.com/AraneaDev/daedalus/compare/v0.0.56...v0.0.57) (2026-12-28)
+
+
+### Features
+
+* **cli:** attach to panes and follow terminal jobs across reconnects ([#232](https://github.com/AraneaDev/daedalus/issues/232)) ([ac64157](https://github.com/AraneaDev/daedalus/commit/ac6415759f924ec77dc3bacee65a1d5335fdc39a))
+* **machines:** verify terminal writes, SSH sign-in and upload destinations ([#231](https://github.com/AraneaDev/daedalus/issues/231)) ([5c75421](https://github.com/AraneaDev/daedalus/commit/5c75421707757928c0e72b5bc829d187f9056797))
+* **remote:** review Git commits, stream commands and forward loopback ports ([#233](https://github.com/AraneaDev/daedalus/issues/233)) ([b52c763](https://github.com/AraneaDev/daedalus/commit/b52c763bb5c5a2b3dbdcf9232c438f5e59807fc0))
+* **runtime:** add local desktop plugins and protect daemon recovery ([#235](https://github.com/AraneaDev/daedalus/issues/235)) ([20f7f92](https://github.com/AraneaDev/daedalus/commit/20f7f92970f932d32fc98d1296a24c0d8b66fb4b))
+* **runtime:** support managed terminal handoff on macOS ([#236](https://github.com/AraneaDev/daedalus/issues/236)) ([eb47b01](https://github.com/AraneaDev/daedalus/commit/eb47b01edfa16f12315ce0a47c2de4dc0aeb8533))
+* **terminal:** render virtual images and size new shells for their split ([#234](https://github.com/AraneaDev/daedalus/issues/234)) ([1c214c0](https://github.com/AraneaDev/daedalus/commit/1c214c0a7a1b4f005a0acf4e3817c39bb4895031))
+* **workspace:** restore shells and share inbox reads across viewers ([#229](https://github.com/AraneaDev/daedalus/issues/229)) ([910b522](https://github.com/AraneaDev/daedalus/commit/910b5229f64c7c8954d29c3f6495fa6864170943))
+
 ## [0.0.56](https://github.com/AraneaDev/daedalus/compare/v0.0.55...v0.0.56) (2026-12-25)
 
 
